@@ -129,6 +129,13 @@ bool ExerciseFocus(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     Fixture.Pawn->SetActorLocation(Beside);
     Test.TestTrue(TEXT("One with goods within reach does"), Viewer.Focuses(Guard.Instance));
 
+    const auto Look = [&Fixture, &Guard] {
+        const auto *Views = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+        return Views->Find(Fixture.Living->GetSites()->FindView(Guard.Id))->Frame;
+    };
+    FMythicNpcSnapshot Sent;
+    Sent.Publish(Look(), 0);
+
     auto *Goods = Fixture.Living->GetStorage()->Open(Guard.Id);
     if (!Test.TestTrue(TEXT("The body opens"), Goods && !Goods->IsEmpty())) return false;
     for (int32 Round = 0; !Goods->IsEmpty() && Round < Goods->GetNumSlots(); ++Round) {
@@ -138,6 +145,8 @@ bool ExerciseFocus(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
         Goods->CatchUp();
     }
     Goods->PutAwayIfUnused();
+    Sent.Publish(Look(), 1);
+    Test.TestTrue(TEXT("Joined players learn that it is empty"), Sent.Read().bEmpty);
     return Test.TestFalse(TEXT("An empty body does not take the focus"), Viewer.Focuses(Guard.Instance));
 }
 

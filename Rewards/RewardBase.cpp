@@ -10,8 +10,36 @@
 #include "GAS/Progression/MythicRenownReward.h"
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
+#include "Player/MythicPlayerController.h"
+
+bool FRewardsToGive::HasAny() const {
+    for (TFieldIterator<FObjectProperty> It(StaticStruct()); It; ++It) {
+        if (It->GetObjectPropertyValue_InContainer(this)) return true;
+    }
+    return false;
+}
 
 bool FRewardsToGive::Give(APlayerController *PlayerController, bool IsPrivateItem, int32 ItemLevel, FVector SpawnLocation) const {
+    FItemRewardContext Items(PlayerController);
+    Items.bIsPrivate = IsPrivateItem;
+    Items.ItemLevel = ItemLevel;
+    Items.SpawnLocation = SpawnLocation;
+    FLootRewardContext Loot(PlayerController);
+    Loot.ItemLevel = ItemLevel;
+    Loot.SpawnLocation = SpawnLocation;
+    return GiveAll(Items, Loot);
+}
+
+bool FRewardsToGive::GiveToPack(AMythicPlayerController& Player) const {
+    FItemRewardContext Items(&Player);
+    Items.InventoryProvider = &Player;
+    FLootRewardContext Loot(&Player);
+    Loot.PutInInventory = Player.GetInventoryView()[0];
+    return GiveAll(Items, Loot);
+}
+
+bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot) const {
+    auto* PlayerController = Items.PlayerController;
     if (!IsValid(PlayerController) || !PlayerController->HasAuthority()) {
         UE_LOG(Myth, Error, TEXT("FRewardsToGive::Give PlayerController is null"));
         return false;
@@ -21,25 +49,18 @@ bool FRewardsToGive::Give(APlayerController *PlayerController, bool IsPrivateIte
 
     if (this->XPReward) {
         auto Context = FXPRewardContext(PlayerController);
-        Context.Level = ItemLevel;
+        Context.Level = Items.ItemLevel;
         retval = this->XPReward->Give(Context) && retval;
         UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave XP Reward"))
     }
 
     if (this->ItemReward) {
-        auto Context = FItemRewardContext(PlayerController);
-        Context.bIsPrivate = IsPrivateItem;
-        Context.ItemLevel = ItemLevel;
-        Context.SpawnLocation = SpawnLocation;
-        retval = this->ItemReward->Give(Context) && retval;
+        retval = this->ItemReward->Give(Items) && retval;
         UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Item Reward"))
     }
 
     if (this->LootReward) {
-        auto Context = FLootRewardContext(PlayerController);
-        Context.ItemLevel = ItemLevel;
-        Context.SpawnLocation = SpawnLocation;
-        retval = this->LootReward->Give(Context) && retval;
+        retval = this->LootReward->Give(Loot) && retval;
         UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Loot Reward"))
     }
 

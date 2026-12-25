@@ -1,5 +1,6 @@
 #include "World/Props/MythicPropLayout.h"
 
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LocalLightComponent.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -28,23 +29,30 @@ bool FMythicPropLayout::Burns(const UActorComponent& Part) {
     return Part.IsA<ULocalLightComponent>() || Part.IsA<UFXSystemComponent>();
 }
 
+bool FMythicPropLayout::NeedsCamera(const UActorComponent& Part) {
+    return Burns(Part) || Part.IsA<UDecalComponent>();
+}
+
 TArray<FAreaNavModifier> FMythicPropLayout::FindObstacles(const FTransform& Pose) const {
     TArray<FAreaNavModifier> Obstacles;
     for (const auto& [Mesh, Place] : Meshes) {
-        const auto* Shape = Mesh->GetStaticMesh().Get();
-        const auto* Collision = Shape ? Shape->GetBodySetup() : nullptr;
-        if (!Collision || !Mesh->CanEverAffectNavigation() || !Mesh->IsQueryCollisionEnabled()
-            || Mesh->GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) continue;
-        const auto Block = [&](const FBox& Box) {
-            Obstacles.Add(FAreaNavModifier(Box, Place * Pose, UNavArea_Null::StaticClass()).SetIncludeAgentHeight(true));
-        };
-        const auto& Shapes = Collision->AggGeom;
-        for (const auto& Box : Shapes.BoxElems) Block(Box.CalcAABB(FTransform::Identity, 1.f));
-        for (const auto& Sphere : Shapes.SphereElems) Block(Sphere.CalcAABB(FTransform::Identity, 1.f));
-        for (const auto& Capsule : Shapes.SphylElems) Block(Capsule.CalcAABB(FTransform::Identity, 1.f));
-        for (const auto& Hull : Shapes.ConvexElems) Block(Hull.CalcAABB(FTransform::Identity, FVector::OneVector));
+        if (Mesh->CanEverAffectNavigation()) AddObstacles(*Mesh, Place * Pose, Obstacles);
     }
     return Obstacles;
+}
+
+void FMythicPropLayout::AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles) {
+    const auto* Shape = Mesh.GetStaticMesh().Get();
+    const auto* Collision = Shape ? Shape->GetBodySetup() : nullptr;
+    if (!Collision || !Mesh.IsQueryCollisionEnabled() || Mesh.GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) return;
+    const auto Block = [&](const FBox& Box) {
+        Obstacles.Add(FAreaNavModifier(Box, Pose, UNavArea_Null::StaticClass()).SetIncludeAgentHeight(true));
+    };
+    const auto& Shapes = Collision->AggGeom;
+    for (const auto& Box : Shapes.BoxElems) Block(Box.CalcAABB(FTransform::Identity, 1.f));
+    for (const auto& Sphere : Shapes.SphereElems) Block(Sphere.CalcAABB(FTransform::Identity, 1.f));
+    for (const auto& Capsule : Shapes.SphylElems) Block(Capsule.CalcAABB(FTransform::Identity, 1.f));
+    for (const auto& Hull : Shapes.ConvexElems) Block(Hull.CalcAABB(FTransform::Identity, FVector::OneVector));
 }
 
 FMythicPropLayout::FMythicPropLayout(UClass& Prop) {
@@ -68,7 +76,7 @@ FMythicPropLayout::FMythicPropLayout(UClass& Prop) {
         Places.Add(Node.GetVariableName(), Pose);
         for (const auto* Child : Node.GetChildNodes()) Add(*Child, &Pose);
         if (!Part || Part->IsEditorOnly()) return;
-        if (Burns(*Part)) {
+        if (NeedsCamera(*Part)) {
             Flames.Add({CastChecked<USceneComponent>(Part), Pose});
         } else if (const auto* Mesh = Cast<UStaticMeshComponent>(Part)) {
             Meshes.Add({Mesh, Pose});

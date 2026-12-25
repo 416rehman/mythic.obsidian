@@ -35,6 +35,7 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
     TArray<FText> Problems;
     Bodies.FindProblems(Problems);
     Cemetery.FindProblems(Problems);
+    Farming.FindProblems(Problems);
     for (const FText &Problem : Problems) {
         Context.AddError(Problem);
     }

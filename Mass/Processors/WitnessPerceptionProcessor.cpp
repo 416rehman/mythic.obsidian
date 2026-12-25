@@ -27,6 +27,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
+#include "World/Switches/MythicMovingPartSubsystem.h"
 
 namespace {
 EMythicMoralSeverity JudgeAct(const FMythicMoralAction& Act, const FMythicFactionMoralProfile& Profile) {
@@ -83,7 +84,7 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
             if (Offset.SizeSquared() > FMath::Square(Reach)) return false;
             if (!bVictim && FVector::DotProduct(Pose.GetRotation().GetForwardVector().GetSafeNormal2D(), Offset)
                 < Cosine * Offset.Size2D()) return false;
-            return !World.LineTraceTestByChannel(Eye, Point, ECC_Visibility, Query);
+            return !UMythicMovingPartSubsystem::BlocksSight(World, Eye, Point, ECC_Visibility, Query);
         };
         if ((!bVictim && !Sees(Pending.IncidentLocation)) || !Sees(Face)) continue;
         if (!bDefense) {

@@ -1,8 +1,10 @@
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
 #include "AI/Mounts/MythicRiddenPawn.h"
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/LocalLightComponent.h"
+#include "Engine/DecalActor.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Level.h"
@@ -170,6 +172,45 @@ bool FMythicPropCellTest::RunTest(const FString&) {
     Props->Refresh({First}, Midnight);
     FWorldDelegates::PreLevelRemovedFromWorld.Broadcast(Level, World);
     TestEqual(TEXT("an unloaded cell takes its lights along"), Burning().Num(), 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPropDecalTest, "Mythic.World.Props.Decals",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicPropDecalTest::RunTest(const FString&) {
+    auto* Instance = NewObject<UGameInstance>(GEngine);
+    Instance->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Instance); };
+    auto* World = Instance->GetWorld();
+    auto* Level = World->PersistentLevel.Get();
+    constexpr int32 Copies = 10;
+    for (int32 Index = 0; Index < Copies; ++Index) {
+        World->SpawnActor<ADecalActor>(FVector(Index, 0., 0.), FRotator::ZeroRotator)->UnregisterAllComponents();
+    }
+    auto* Fading = World->SpawnActor<ADecalActor>();
+    Fading->GetDecal()->FadeDuration = 1.f;
+
+    GetMutableDefault<UMythicPropCellTransformer>()->Transform(Level);
+    int32 Actors = 0;
+    for (const auto& Actor : Level->Actors) Actors += Actor && Actor->IsA<ADecalActor>();
+    TestEqual(TEXT("only a decal that fades away stays an actor"), Actors, 1);
+    const auto* Cell = Cast<UMythicPropCell>(Level->GetAssetUserDataOfClass(UMythicPropCell::StaticClass()));
+    if (!TestTrue(TEXT("equal decals share settings"), Cell && Cell->Sources.Num() == 1 && Cell->Sources[0].Spots.Num() == Copies)) return false;
+
+    auto* Props = World->GetSubsystem<UMythicPropSubsystem>();
+    Props->OnWorldBeginPlay(*World);
+    const auto Shown = [World] {
+        TArray<UDecalComponent*> Found;
+        World->GetWorldSettings()->GetComponents(Found);
+        return Found.Num();
+    };
+    Props->Refresh({}, 0.);
+    TestEqual(TEXT("no camera shows no decal"), Shown(), 0);
+    Props->Refresh({FVector::ZeroVector}, 0.);
+    TestEqual(TEXT("a camera shows every decal at any hour"), Shown(), Copies);
+    FWorldDelegates::PreLevelRemovedFromWorld.Broadcast(Level, World);
+    TestEqual(TEXT("an unloaded cell takes its decals along"), Shown(), 0);
     return true;
 }
 

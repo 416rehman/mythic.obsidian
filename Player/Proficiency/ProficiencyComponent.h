@@ -170,6 +170,9 @@ public:
     bool TryGetLevelForDefinition(
         const UProficiencyDefinition *Definition, int32 &OutLevel) const;
 
+    /** A player's level in a proficiency. Zero without a definition or before the first experience. */
+    static int32 FindLevel(const AMythicPlayerController& Player, const UProficiencyDefinition* Definition);
+
 protected:
     bool bIsRestoring = false;
     bool bSemanticDataRequestPending = false;

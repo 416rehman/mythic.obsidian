@@ -41,7 +41,6 @@
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "World/Farming/MythicCropDefinition.h"
-#include "World/Farming/MythicFarmPlot.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -1126,30 +1125,6 @@ bool FMythicClockFarmAndPursuitCadenceTest::RunTest(const FString &) {
                       Row && Row->IntervalSeconds > 0. && Row->HostBudget > 0 && Row->ServerBudget > 0 && Row->ClientBudget > 0)) {
             return false;
         }
-    }
-
-    auto *Crop = NewObject<UMythicCropDefinition>(GetTransientPackage());
-    Crop->StageDurations = {10.0f};
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    AMythicFarmPlot *Plot = Server.World->SpawnActor<AMythicFarmPlot>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
-    if (!TestNotNull(TEXT("farm plot spawns in authority test world"), Plot)) return false;
-
-    const double StartTime = Server.Clock->GetWorldTime();
-    Plot->MoistureSampleTime = StartTime;
-    Plot->PlotState.MoistureQ = 255;
-    Plot->PlotState.bWithered = false;
-    Plot->ApplyPlotState(Crop, 0);
-    Plot->ArmGrowthTimerForModelSeconds(Crop->StageDurations[0], Plot->CurrentGrowthSpeed());
-    if (!TestTrue(TEXT("planted crop starts immature with Clock deadline armed"),
-                  !Plot->IsEmpty() && !Plot->IsMature() && Plot->GetRemainingModelSeconds() > 0.f)) return false;
-
-    Server.Clock->Restore(StartTime + 10.5);
-    Server.AdvanceFrame();
-    TestTrue(TEXT("planted crop matures on Clock deadline without FTimerHandle"), Plot->IsMature());
-    TestEqual(TEXT("mature crop has zero remaining growth seconds"), Plot->GetRemainingModelSeconds(), 0.f);
-    if (Plot->FarmingConfig.MoistureDecayPerSecond > 0.f) {
-        TestTrue(TEXT("moisture decays against Clock elapsed time"), Plot->GetMoisture01() < 1.0f);
     }
     return true;
 }

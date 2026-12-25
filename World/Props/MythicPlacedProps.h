@@ -58,6 +58,8 @@ private:
     UMythicPropSubsystem& GetProps() const;
     bool AddSite(const FMythicEntityId& Id);
     bool CanPackUp(const AController* Viewer, const FMythicEntityId& Id) const;
+    /** True when nothing is stored in it and nothing grows in it. */
+    bool IsUnused(const FMythicEntityId& Id) const;
     bool PackUp(AMythicPlayerController& Player, const FMythicEntityId& Id, FGameplayTag& Failure);
 
     UPROPERTY(Transient)

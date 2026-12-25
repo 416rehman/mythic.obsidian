@@ -20,7 +20,6 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Farming/MythicFarmPlot.h"
 #include "World/Farming/MythicHusbandryRules.h"
 #include "World/Farming/MythicTags_Farming.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -250,7 +249,7 @@ bool UMythicDomesticPopulation::Collect(AMythicPlayerController& Controller, con
         }
         if (!Collected) continue;
         if (Kind.Farming && Kind.FarmingXPPerUnit > 0.f && (Kind.XpNoGainAtOrAboveLevel <= 0
-            || AMythicFarmPlot::ResolveProficiencyLevel(&Controller, Kind.Farming) < Kind.XpNoGainAtOrAboveLevel)) {
+            || UProficiencyComponent::FindLevel(Controller, Kind.Farming) < Kind.XpNoGainAtOrAboveLevel)) {
             if (auto* Tracks = const_cast<UProficiencyComponent*>(Controller.GetProficiencyComponent())) {
                 Tracks->GrantProficiencyXP(Kind.Farming, Kind.FarmingXPPerUnit * Collected);
             }

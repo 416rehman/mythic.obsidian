@@ -154,12 +154,6 @@ UMythicIrrigationAuraComponent::UMythicIrrigationAuraComponent() {
     Magnitude = 1.0f;
 }
 
-UMythicPollinationAuraComponent::UMythicPollinationAuraComponent() {
-    RoleTag = TAG_Influence_Pollination;
-    InfluenceRadius = 1500.0f;
-    Magnitude = 1.0f;
-}
-
 UMythicScarecrowAuraComponent::UMythicScarecrowAuraComponent() {
     RoleTag = TAG_Influence_Deterrence;
     InfluenceRadius = 1200.0f;

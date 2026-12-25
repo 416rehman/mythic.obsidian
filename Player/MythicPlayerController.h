@@ -140,6 +140,9 @@ public:
     TArray<UMythicInventoryComponent *> GetAllInventoryComponents() const;
 
     virtual TConstArrayView<UMythicInventoryComponent *> GetInventoryView() const override;
+
+    /** The first carried item that Fits, or null. Items that a transfer holds are skipped. */
+    UMythicItemInstance* FindCarriedItem(TFunctionRef<bool(UMythicItemInstance&)> Fits) const;
     virtual UMythicInventoryComponent *GetEquipmentInventory() const override { return InventoryComponent; }
 
     /** Returns the ability-system component that owns this player's learned schematic state. */

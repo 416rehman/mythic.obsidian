@@ -3,7 +3,9 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicPropCellTransformer)
 
 #if WITH_EDITOR
+#include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/DecalActor.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMeshActor.h"
 #include "ISMPartition/ISMComponentBatcher.h"
@@ -15,6 +17,8 @@
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Props/MythicPropSubsystem.h"
 #include "World/Sites/MythicSiteComponent.h"
+#include "World/Switches/MythicMovingPartComponent.h"
+#include "World/Switches/MythicSwitchComponent.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionRuntimeCellTransformerISM.h"
@@ -40,8 +44,11 @@ bool IsPlace(const UActorComponent& Part) {
 bool CanShare(const UActorComponent& Part) {
     if (Part.IsEditorOnly() || FMythicPropLayout::Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
         || IsPlace(Part) || Part.GetClass() == USceneComponent::StaticClass()) return true;
-    const auto* Mesh = ExactCast<UStaticMeshComponent>(&Part);
-    return Mesh && Mesh->IsVisible() && !Mesh->BodyInstance.bSimulatePhysics;
+    // A decal that fades out over time also destroys the actor that holds it.
+    if (const auto* Decal = Cast<UDecalComponent>(&Part)) return Decal->GetFadeStartDelay() + Decal->GetFadeDuration() <= 0.f;
+    const bool bKnown = Part.GetClass() == UStaticMeshComponent::StaticClass() || Part.IsA<UMythicMovingPartComponent>();
+    const auto* Mesh = Cast<UStaticMeshComponent>(&Part);
+    return bKnown && Mesh->IsVisible() && !Mesh->BodyInstance.bSimulatePhysics;
 }
 
 void ForEachPart(const AActor& Prop, TFunctionRef<bool(const UActorComponent*)> Visit) {
@@ -54,7 +61,7 @@ void ForEachPart(const AActor& Prop, TFunctionRef<bool(const UActorComponent*)> 
     }
 }
 
-/** The mesh whose collision would stop a player's sight of the aim point, or null. */
+/** The mesh whose collision would stop a player's sight of the aim point, or null. A moving part never does. */
 const UStaticMeshComponent* FindMeshAroundAim(const AActor& Prop) {
     FVector Aim = FVector::ZeroVector;
     ForEachPart(Prop, [&Aim](const UActorComponent* Part) {
@@ -64,7 +71,7 @@ const UStaticMeshComponent* FindMeshAroundAim(const AActor& Prop) {
     if (Aim.IsZero()) return nullptr;
     const UStaticMeshComponent* Found = nullptr;
     ForEachPart(Prop, [&](const UActorComponent* Part) {
-        const auto* Mesh = Cast<UStaticMeshComponent>(Part);
+        const auto* Mesh = Part->IsA<UMythicMovingPartComponent>() ? nullptr : Cast<UStaticMeshComponent>(Part);
         const auto* Body = Mesh && Mesh->GetStaticMesh() ? Mesh->GetStaticMesh()->GetBodySetup() : nullptr;
         if (!Body || Mesh->GetCollisionResponseToChannel(ECC_Visibility) != ECR_Block) return true;
         const auto Pose = Prop.IsTemplate() ? Mesh->GetRelativeTransform() : Mesh->GetComponentTransform().GetRelativeTransform(Prop.GetActorTransform());
@@ -78,7 +85,7 @@ const UStaticMeshComponent* FindMeshAroundAim(const AActor& Prop) {
 FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
     const auto* Native = GetParentNativeClass(Prop.GetClass());
     const bool bPlacedMesh = Native == AStaticMeshActor::StaticClass() && Prop.IsRootComponentStatic();
-    if (Native != AActor::StaticClass() && !bPlacedMesh) return LOCTEXT("Native", "Its parent class runs code of its own.");
+    if (Native != AActor::StaticClass() && Native != ADecalActor::StaticClass() && !bPlacedMesh) return LOCTEXT("Native", "Its parent class runs code of its own.");
     if (Prop.GetIsReplicated()) return LOCTEXT("Replicated", "It replicates. Turn off Replicates.");
     if (Prop.IsHidden() || Prop.IsEditorOnly() || Prop.IsChildActor() || !Prop.Children.IsEmpty()
         || Prop.ActorHasTag(NAME_CellTransformerIgnoreActor)) return LOCTEXT("Excluded", "It is hidden, for the editor only, part of another actor or tagged to stay out.");
@@ -91,7 +98,7 @@ FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
     FText Obstacle;
     ForEachPart(Prop, [&Obstacle](const UActorComponent* Part) {
         if (CanShare(*Part)) return true;
-        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, lights, effects, a Mythic Prop Schedule, a site such as Mythic Storage, an area such as Mythic Secret and a Mythic Spawn Point."),
+        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, a Mythic Moving Part, lights, effects, decals that stay, a Mythic Prop Schedule, a site such as Mythic Storage, an area such as Mythic Secret and a Mythic Spawn Point."),
             ReadName(*Part));
         return false;
     });
@@ -102,7 +109,16 @@ void UMythicPropCellTransformer::FindProblems(const AActor& Prop, TArray<FText>&
     if (const auto Obstacle = GetDefault<UMythicPropCellTransformer>()->FindObstacle(Prop); !Obstacle.IsEmpty()) {
         Problems.Add(FText::Format(LOCTEXT("StaysActor", "Every copy of {0} stays an actor in play. {1}"), ReadName(Prop), Obstacle));
     }
-    ForEachPart(Prop, [&Problems](const UActorComponent* Part) {
+    bool bSwitch = false;
+    ForEachPart(Prop, [&bSwitch](const UActorComponent* Part) {
+        bSwitch |= Part->IsA<UMythicSwitchComponent>();
+        return !bSwitch;
+    });
+    ForEachPart(Prop, [&Problems, bSwitch](const UActorComponent* Part) {
+        const auto* Moving = Cast<UMythicMovingPartComponent>(Part);
+        if (Moving && !bSwitch) {
+            Problems.Add(FText::Format(LOCTEXT("NoSwitch", "Add a Mythic Switch to this prop. Nothing moves {0} without one."), ReadName(*Part)));
+        }
         const auto* Scene = FMythicPropLayout::Burns(*Part) ? CastChecked<USceneComponent>(Part) : nullptr;
         if (Scene && UMythicPropSubsystem::ReadDrawDistance(*Scene) <= 0.f) {
             Problems.Add(FText::Format(LOCTEXT("Unlimited", "Set a max draw distance on {0}. Without one, every loaded copy stays on however far away it is."),
@@ -151,11 +167,11 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
     TMap<FMythicPropMeshKey, FISMComponentBatcher> Meshes;
     UMythicPropCell* Cell = nullptr;
     UMythicSiteCell* Sites = nullptr;
+    UMythicMovingPartCell* Moving = nullptr;
     for (auto& Slot : Level->Actors) {
         AActor* Prop = Slot;
         if (!Props.Contains(Prop)) continue;
         const auto* Schedule = Prop->FindComponentByClass<UMythicPropScheduleComponent>();
-        auto Spot = Schedule ? Schedule->MakeSpot(Prop->GetActorLocation()) : FMythicPropSpot();
         TInlineComponentArray<USceneComponent*> Parts(Prop);
         for (auto* Part : Parts) Part->UpdateComponentToWorld();
         const auto TakePlace = [Level, &Sites](UActorComponent& Part, const FMythicSiteSpot& Place) {
@@ -165,18 +181,30 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
             }
             Sites->Take(Part, Place);
         };
-        if (auto* Site = Prop->FindComponentByClass<UMythicSiteComponent>()) TakePlace(*Site, Site->MakeSpot(*Prop));
+        auto* Site = Prop->FindComponentByClass<UMythicSiteComponent>();
+        // The site leaves its prop below, so the moving parts need its key first.
+        const auto* Switch = Cast<UMythicSwitchComponent>(Site);
+        const auto SwitchKey = Switch ? Switch->FindKey(*Prop) : FGuid();
+        if (Site) TakePlace(*Site, Site->MakeSpot(*Prop));
         // A part keeps its place when its parent moves to the cell.
         for (auto* Part : Parts) Part->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
         for (auto* Part : Parts) {
             if (Part->IsEditorOnly()) continue;
-            if (const auto* Mesh = Cast<UStaticMeshComponent>(Part)) {
+            if (auto* Leaf = Cast<UMythicMovingPartComponent>(Part)) {
+                if (!Moving) {
+                    Moving = NewObject<UMythicMovingPartCell>(Level);
+                    Level->AddAssetUserData(Moving);
+                }
+                Moving->Take(*Leaf, {SwitchKey, Leaf->GetComponentTransform()});
+            } else if (const auto* Mesh = Cast<UStaticMeshComponent>(Part)) {
                 Meshes.FindOrAdd(FMythicPropMeshKey(*Mesh)).Add(Mesh);
-            } else if (FMythicPropLayout::Burns(*Part)) {
+            } else if (FMythicPropLayout::NeedsCamera(*Part)) {
                 if (!Cell) {
                     Cell = NewObject<UMythicPropCell>(Level);
                     Level->AddAssetUserData(Cell);
                 }
+                const bool bTimed = Schedule && FMythicPropLayout::Burns(*Part);
+                auto Spot = bTimed ? Schedule->MakeSpot(Prop->GetActorLocation()) : FMythicPropSpot();
                 Spot.Pose = Part->GetComponentTransform();
                 Cell->Take(*Part, Spot);
             } else if (IsPlace(*Part)) {

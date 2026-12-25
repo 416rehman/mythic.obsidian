@@ -42,7 +42,6 @@
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
-#include "Subsystem/SaveSystem/World/SavedWorldActor.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -302,11 +301,8 @@ void Observe(APlayerController &Player, TSet<FString> &Observed) {
     }
 }
 
-bool Reload(UWorld &World, UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Projection, int32 &WorldBytes) {
-    TArray<FSerializedWorldActorData> Actors;
+bool Reload(UMythicLivingWorldSubsystem &Living, int32 &WorldBytes) {
     TArray<uint8> Blob;
-    if (!FSerializedWorldActorHelper::SerializeAll(&World, {}, Actors)
-        || Actors.ContainsByPredicate([&](const auto &Row) { return Row.ActorId == Projection; })) return false;
     {
         FMemoryWriter Writer(Blob);
         Living.SaveLivingWorld(Writer);
@@ -314,11 +310,7 @@ bool Reload(UWorld &World, UMythicLivingWorldSubsystem &Living, const FMythicEnt
     }
     WorldBytes = Blob.Num();
     FName Error;
-    TArray<FSerializedWorldActorData> Deferred;
-    FSerializedWorldActorHelper Restore;
-    if (!Restore.PreflightDeserialize(&World, Actors, Error)
-        || !Living.PreflightLoadLivingWorld(Blob, Error)
-        || !Restore.DeserializeAll(Deferred) || !Deferred.IsEmpty()) return false;
+    if (!Living.PreflightLoadLivingWorld(Blob, Error)) return false;
     FMemoryReader Reader(Blob, true);
     Living.LoadLivingWorld(Reader);
     return !Reader.IsError() && Reader.AtEnd();
@@ -352,7 +344,7 @@ bool RunAuthority(UWorld &World, APlayerController &Observer) {
     auto Drop = FindDrop(World, Count, ItemId);
     if (Count != 1 || Proof(*Drop.Item) != Expected) return false;
     int32 Bytes = 0;
-    if (!Reload(World, *Living, Drop.Id, Bytes)
+    if (!Reload(*Living, Bytes)
         || !Registry->HasPendingPossessions(Id, Incident) || (FindDrop(World, Count, ItemId), Count)) return false;
     UE_LOG(Myth, Display, TEXT("MythicPossessionQA reloaded"));
     Living->RetryNpcPossessions();

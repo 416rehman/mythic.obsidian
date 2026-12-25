@@ -11,6 +11,7 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "NativeGameplayTags.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
@@ -157,6 +158,32 @@ bool FMythicContextActionProjectionRateLimitTest::RunTest(
               FMath::IsFinite(Rules::GetRequestThrottleDelaySeconds(
                   10.0, 9.0,
                   std::numeric_limits<float>::quiet_NaN())));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicContextActionRefusalTextTest,
+    "Mythic.World.Entity.ContextActions.RefusalText",
+    EAutomationTestFlags_ApplicationContextMask
+        | EAutomationTestFlags::ProductFilter)
+
+bool FMythicContextActionRefusalTextTest::RunTest(const FString &Parameters) {
+    auto *Action = NewObject<UMythicContextActionDefinition>();
+    Action->UnavailableReasonFallback = INVTEXT("Stall closed");
+    Action->UnavailableReasonTextOverrides.Add(CONTEXT_ACTION_REASON_LOCKED, INVTEXT("Locked"));
+    const auto Describe = [Action](const FGameplayTag Reason) {
+        return UMythicContextActionDefinition::DescribeRefusal(Action, Reason).ToString();
+    };
+    TestEqual(TEXT("The action explains its own refusal"), Describe(CONTEXT_ACTION_REASON_UNAVAILABLE), TEXT("Stall closed"));
+    TestEqual(TEXT("A reason with its own row uses it"), Describe(CONTEXT_ACTION_REASON_LOCKED), TEXT("Locked"));
+    for (const FGameplayTag Shared : {CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag(), CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag(),
+             CONTEXT_ACTION_REASON_NOT_FOCUSED.GetTag(), CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag(), CONTEXT_ACTION_REASON_STALE.GetTag()}) {
+        TestFalse(FString::Printf(TEXT("%s does not blame the stall"), *Shared.ToString()), Describe(Shared) == TEXT("Stall closed"));
+        TestFalse(FString::Printf(TEXT("%s has words without an asset"), *Shared.ToString()),
+            UMythicContextActionDefinition::DescribeRefusal(nullptr, Shared).IsEmpty());
+    }
+    Action->UnavailableReasonTextOverrides.Add(CONTEXT_ACTION_REASON_OUT_OF_RANGE, INVTEXT("Step up to the counter"));
+    TestEqual(TEXT("A row wins over the shared wording"), Describe(CONTEXT_ACTION_REASON_OUT_OF_RANGE), TEXT("Step up to the counter"));
     return true;
 }
 

@@ -44,13 +44,6 @@ struct FBench {
         return Cast<UMythicStationInventory>(Study.Open(Player));
     }
 
-    /** Lets time pass, as play does. */
-    void Wait(double Seconds) const {
-        auto *Clock = Study.World->GetSubsystem<UMythicClockSubsystem>();
-        Clock->Restore(Clock->GetWorldTime() + Seconds);
-        Study.World->Tick(LEVELTICK_All, 0.f);
-    }
-
     static int32 Count(const UMythicInventoryComponent &Inventory, const TCHAR *Path) {
         return Inventory.GetItemCount(FStorageStudy::LoadItem(Path));
     }
@@ -97,15 +90,15 @@ void CheckOrders(FStorageStudy &Study) {
     Study.Give(*Second, MetalPath, 2);
     Study.Give(*Second, TimberPath, 5);
     Test.TestTrue(TEXT("a second player orders at the same bench"), Theirs->Start(*Second, Bench.Axe->RecipeId, 1));
-    Bench.Wait(Bench.Axe->Process.Duration);
+    Study.Wait(Bench.Axe->Process.Duration);
     Test.TestEqual(TEXT("the first player has their axe"), Bench.Count(*First, AxePath), 1);
     Test.TestEqual(TEXT("the second player waited for nobody"), Bench.Count(*Second, AxePath), 1);
     const int32 Metal = Bench.Count(*First, MetalPath);
     const int32 PerPiece = Bench.Ingot->Products[0].Quantity;
-    Bench.Wait(Bench.Ingot->Process.Duration);
+    Study.Wait(Bench.Ingot->Process.Duration);
     Test.TestEqual(TEXT("the next order follows piece by piece"), Bench.Count(*First, MetalPath), Metal + PerPiece);
     Test.TestTrue(TEXT("two pieces are left"), Mine->GetJobs().Num() == 1 && Mine->GetJobs()[0].Left == 2);
-    Bench.Wait(Bench.Ingot->Process.Duration * 2.);
+    Study.Wait(Bench.Ingot->Process.Duration * 2.);
     Test.TestEqual(TEXT("time that passes at once finishes everything it covers"), Bench.Count(*First, MetalPath), Metal + 3 * PerPiece);
     Test.TestTrue(TEXT("nothing is left at the bench"), Mine->GetJobs().IsEmpty() && Mine->IsEmpty());
 }
@@ -122,9 +115,9 @@ void CheckReturns(FStorageStudy &Study) {
     auto *Station = Bench.Open(*Player);
     if (!Test.TestTrue(TEXT("three ingots are ordered"), Station && Station->Start(*Player, Bench.Ingot->RecipeId, 3))) return;
     const float BurnSeconds = Bench.Ingot->Process.AcceptedFuels[0].BurnSecondsPerUnit;
-    Bench.Wait(Bench.Ingot->Process.Duration);
+    Study.Wait(Bench.Ingot->Process.Duration);
     // One second into the second unit of fuel for the piece in hand.
-    Bench.Wait(BurnSeconds + 1.);
+    Study.Wait(BurnSeconds + 1.);
     Station->Cancel(Station->GetJobs()[0].Number);
     const int32 Burned = FMath::CeilToInt32((Bench.Ingot->Process.Duration + BurnSeconds + 1.f) / BurnSeconds);
     Test.TestTrue(TEXT("a cancelled order keeps only what it finished and burned"), Station->GetJobs().IsEmpty()
@@ -149,7 +142,7 @@ void CheckReturns(FStorageStudy &Study) {
     const FGuid Tool = Axe->GetItemInstanceGuid();
     Edge->ServerApplyWear(Edge->GetMaxDurability() / 2);
     Test.TestTrue(TEXT("the worn axe is taken"), Station->Start(*Player, Recipe->RecipeId, 1) && Bench.Count(*Player, AxePath) == 0);
-    Bench.Wait(Recipe->Process.Duration);
+    Study.Wait(Recipe->Process.Duration);
     const auto *Back = Player->GetInventoryView()[0]->GetAllSlots().FindByPredicate([Tool](const auto &Slot) {
         return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == Tool;
     });
@@ -174,7 +167,7 @@ void CheckAbsence(FStorageStudy &Study) {
 
     Bench.WalkAway(*Player);
     Test.TestTrue(TEXT("walking away closes the window and the work goes on"), !Player->GetOpenContainer() && Storage.CountOpen() == 1);
-    Bench.Wait(PieceSeconds * 2.);
+    Study.Wait(PieceSeconds * 2.);
     const auto *Record = Storage.FindRecord({Study.Id, Holder});
     Test.TestTrue(TEXT("finished goods wait at the bench, saved"), Storage.CountOpen() == 0 && Record && !Record->Contents.IsEmpty()
         && Bench.Count(*Player, AxePath) == 0);
@@ -184,18 +177,18 @@ void CheckAbsence(FStorageStudy &Study) {
         Station && Bench.Count(*Station, AxePath) == 1 && Station->IsTrayFull())) return;
     int32 Moved = 0;
     Station->TryTransferPlayerItemToAnySlot(Station->LocateItem(0), Player->GetInventoryView()[0], Moved);
-    Bench.Wait(0.);
+    Study.Wait(0.);
     Test.TestTrue(TEXT("room in the tray lets the other one through"), Bench.Count(*Player, AxePath) == 2 && !Station->IsTrayFull());
 
     // Save in the middle of a piece, let it finish, then return to the save.
     Station->Start(*Player, Bench.Axe->RecipeId, 1);
-    Bench.Wait(PieceSeconds / 2.);
+    Study.Wait(PieceSeconds / 2.);
     const double Saved = Clock.GetWorldTime();
     const int32 Timber = Bench.Count(*Player, TimberPath);
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Study.Living->SaveLivingWorld(Writer);
-    Bench.Wait(PieceSeconds);
+    Study.Wait(PieceSeconds);
     Test.TestEqual(TEXT("the third axe is done"), Bench.Count(*Player, AxePath), 3);
     FMemoryReader Reader(Bytes);
     Study.Living->LoadLivingWorld(Reader);
@@ -203,7 +196,7 @@ void CheckAbsence(FStorageStudy &Study) {
     Station = Bench.Open(*Player);
     Test.TestTrue(TEXT("a loaded save has the order as it was"), !Reader.IsError() && Station && Station->GetJobs().Num() == 1
         && Station->GetJobs()[0].Left == 1 && Bench.Count(*Player, TimberPath) == Timber);
-    Bench.Wait(PieceSeconds / 2.);
+    Study.Wait(PieceSeconds / 2.);
     Test.TestTrue(TEXT("it finishes on time"), Station && Station->GetJobs().IsEmpty() && Bench.Count(*Player, AxePath) == 4);
 
     // An order outlasts its player's stay.
@@ -211,7 +204,7 @@ void CheckAbsence(FStorageStudy &Study) {
     APawn *Body = Player->GetPawn();
     Player->Destroy();
     if (IsValid(Body)) Body->Destroy();
-    Bench.Wait(PieceSeconds);
+    Study.Wait(PieceSeconds);
     Test.TestTrue(TEXT("the bench keeps the order of a player who left"), Storage.CountOpen() == 0 && Storage.FindRecord({Study.Id, Holder}));
     Player = Study.Join(8, Character);
     Station = Bench.Open(*Player);

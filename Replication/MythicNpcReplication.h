@@ -13,6 +13,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Death/MythicCorpseTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/Farming/MythicCropLook.h"
 #include "World/LivingWorld/NPCGeneration/MythicKindId.h"
 #include "MythicNpcReplication.generated.h"
 
@@ -82,11 +83,17 @@ struct FMythicNpcFrame {
     UPROPERTY() TOptional<FMythicCorpseMotion> Fall;
     // Nothing is left to take from this body, so it has no prompt.
     UPROPERTY() bool bEmpty = false;
+    // What grows on this farm plot.
+    UPROPERTY() TOptional<FMythicCropLook> Crop;
 
     FTransform Pose() const;
     bool Intersects(const FMythicMassViewer& Viewer, float Lead) const;
     bool CanDeferStride(const FMythicNpcFrame& Published, const FMythicMassViewer& Viewer, float Lead) const;
     FPrimaryAssetId Cover() const;
+    /** False when a viewer who has the other row needs all of this one, and not only what moves and fights. */
+    bool HasSameLook(const FMythicNpcFrame& Other) const {
+        return Instance == Other.Instance && Presentation == Other.Presentation && bEmpty == Other.bEmpty && Crop == Other.Crop;
+    }
     /** False for a body, which is a place to search. */
     bool IsCharacter() const { return Presentation == EMythicMassPresentation::Animated; }
     bool IsBody() const { return Presentation == EMythicMassPresentation::Body; }
@@ -386,6 +393,8 @@ public:
     void Reveal(FMassEntityHandle Entity);
     /** Tells viewers that nothing is left to take from a body. */
     void MarkEmpty(FMassEntityHandle Entity);
+    /** Changes what grows on a farm plot. */
+    void ShowCrop(FMassEntityHandle Entity, const TOptional<FMythicCropLook>& Crop);
     /** The public look of an NPC. False when its kind or outfit cannot be shown. */
     bool DescribeNpc(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity, FMythicNpcView& View) const;
     /** False when the row is private to somebody else. */

@@ -17,6 +17,7 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Sites/MythicWorldSites.h"
@@ -43,6 +44,21 @@ public:
     bool IsReady() const {
         return Game->GetSubsystem<UItemizationSubsystem>()->AreItemCreationClosuresPrewarmed()
             && Game->GetSubsystem<UConversionSubsystem>()->AreRecipesReady();
+    }
+
+    /** Lets time pass. The clock runs what is due only as fast as the simulation, on its own thread, keeps up. */
+    void Wait(double Seconds) const {
+        auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
+        const double End = Clock->GetWorldTime() + Seconds;
+        bool bReached = false;
+        Clock->Restore(End);
+        uint64 Reached = Clock->ScheduleAt(End, FSimpleDelegate::CreateLambda([&bReached] { bReached = true; }));
+        for (int32 Step = 0; Step < 2000 && !bReached; ++Step) {
+            World->Tick(LEVELTICK_All, 0.f);
+            FPlatformProcess::Sleep(0.f);
+        }
+        Clock->Cancel(Reached);
+        Test.TestTrue(TEXT("the time passes"), bReached);
     }
 
     /** Puts a container into the world. Name is its public identity. */

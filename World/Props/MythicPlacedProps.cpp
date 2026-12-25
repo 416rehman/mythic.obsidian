@@ -14,6 +14,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/Farming/MythicFarms.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Props/MythicPropLayout.h"
 #include "World/Props/MythicPropSubsystem.h"
@@ -93,7 +94,7 @@ void UMythicPlacedProps::GatherContextActions_Implementation(AController* Viewer
     if (!CanPackUp(Viewer, Id)) return;
     auto& Offer = Offers.AddDefaulted_GetRef();
     Offer.Definition = GetPackUpAction();
-    if (Living->GetStorage()->IsEmpty(Id)) {
+    if (IsUnused(Id)) {
         Offer.Availability = EMythicContextActionAvailability::Available;
     } else {
         Offer.Availability = EMythicContextActionAvailability::UnavailableWithReason;
@@ -106,7 +107,7 @@ bool UMythicPlacedProps::CanExecuteContextAction_Implementation(AController* Vie
     FMythicEntityId Id;
     const auto* Site = Living->GetSites()->Resolve(Subject, Id);
     if (Site && CanPackUp(Viewer, Id) && GetPackUpAction()->ActionTag == Action) {
-        Failure = Living->GetStorage()->IsEmpty(Id) ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
+        Failure = IsUnused(Id) ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
         return !Failure.IsValid();
     }
     auto* Provider = Site ? Site->Settings->FindProvider(*Living) : nullptr;
@@ -124,6 +125,10 @@ bool UMythicPlacedProps::ExecuteContextAction_Implementation(AController* Viewer
         return PackUp(*CastChecked<AMythicPlayerController>(Viewer), Id, Failure);
     }
     return Execute_ExecuteContextAction(Site->Settings->FindProvider(*Living), Viewer, Subject, Action, Revision, Failure);
+}
+
+bool UMythicPlacedProps::IsUnused(const FMythicEntityId& Id) const {
+    return Living->GetStorage()->IsEmpty(Id) && !Living->GetFarms()->FindPlot(Id);
 }
 
 bool UMythicPlacedProps::CanPackUp(const AController* Viewer, const FMythicEntityId& Id) const {
@@ -151,6 +156,7 @@ bool UMythicPlacedProps::PackUp(AMythicPlayerController& Player, const FMythicEn
     Pack->NotifyOwnerItemAcquired(Definition, 1);
     Living->GetSites()->Remove(Id);
     Living->GetStorage()->Forget(Id);
+    Living->GetFarms()->Forget(Id);
     Records.Remove(Id);
     return true;
 }

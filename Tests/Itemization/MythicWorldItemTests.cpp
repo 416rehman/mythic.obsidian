@@ -14,7 +14,6 @@
 #include "Serialization/MemoryWriter.h"
 #include "Tests/Interaction/MythicLocalViewer.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
-#include "World/Clock/MythicClockSubsystem.h"
 
 namespace {
 const TCHAR *DroppedAxe = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Tools/Tool_IronAxe.Tool_IronAxe");
@@ -25,7 +24,6 @@ struct FDropStudy {
     explicit FDropStudy(FStorageStudy &InStudy) : Study(InStudy) {
         Study.Place(*NewObject<UMythicStorageComponent>(), TEXT("DA_Identity_Chest"), 1);
         Items = Study.Living->GetWorldItems();
-        Clock = Study.World->GetSubsystem<UMythicClockSubsystem>();
     }
 
     UMythicItemInstance *Make(const TCHAR *Path, int32 Quantity = 1) const {
@@ -54,23 +52,8 @@ struct FDropStudy {
         return Offers;
     }
 
-    /** Lets time pass. The clock runs what is due only as fast as the simulation, on its own thread, keeps up. */
-    void Wait(double Seconds) const {
-        const double End = Clock->GetWorldTime() + Seconds;
-        bool bReached = false;
-        Clock->Restore(End);
-        uint64 Reached = Clock->ScheduleAt(End, FSimpleDelegate::CreateLambda([&bReached] { bReached = true; }));
-        for (int32 Step = 0; Step < 2000 && !bReached; ++Step) {
-            Study.World->Tick(LEVELTICK_All, 0.f);
-            FPlatformProcess::Sleep(0.f);
-        }
-        Clock->Cancel(Reached);
-        Study.Test.TestTrue(TEXT("the time passes"), bReached);
-    }
-
     FStorageStudy &Study;
     UMythicWorldItems *Items = nullptr;
-    UMythicClockSubsystem *Clock = nullptr;
 };
 
 void StartDropTest(FAutomationTestBase &Test, TFunction<void(FDropStudy &)> Check) {
@@ -154,9 +137,9 @@ bool FMythicWorldItemWalkOverTest::RunTest(const FString &) {
         const FVector Place = Record->Pose.GetLocation();
         Pawn.SetActorLocation(Place);
 
-        Drops.Wait(Settings.ThrowSeconds * 0.5);
+        Drops.Study.Wait(Settings.ThrowSeconds * 0.5);
         Test.TestTrue(TEXT("nothing is taken while it is in the air"), Drops.Items->Find(Wood) != nullptr);
-        for (int32 Step = 0; Step < 4 && Drops.Items->Find(Wood); ++Step) Drops.Wait(Settings.ThrowSeconds);
+        for (int32 Step = 0; Step < 4 && Drops.Items->Find(Wood); ++Step) Drops.Study.Wait(Settings.ThrowSeconds);
         Test.TestTrue(TEXT("wood underfoot is taken"), !Drops.Items->Find(Wood) && Bag->GetItem(0) && Bag->GetItem(0)->GetStacks() == 5);
         Test.TestTrue(TEXT("an axe waits for the key"), Drops.Items->Find(Axe) != nullptr);
 
@@ -164,15 +147,15 @@ bool FMythicWorldItemWalkOverTest::RunTest(const FString &) {
         Bag->GetItem(0)->SetStackSize(Definition->StackSizeMax);
         const auto More = Drops.Drop(DroppedWood, 5, Here);
         Pawn.SetActorLocation(Drops.Items->Find(More)->Pose.GetLocation());
-        for (int32 Step = 0; Step < 4; ++Step) Drops.Wait(Settings.ThrowSeconds);
+        for (int32 Step = 0; Step < 4; ++Step) Drops.Study.Wait(Settings.ThrowSeconds);
         Test.TestTrue(TEXT("a full pack leaves wood on the ground"), Drops.Items->Find(More) != nullptr);
         Bag->GetItem(0)->SetStackSize(1);
-        for (int32 Step = 0; Step < 2; ++Step) Drops.Wait(Settings.ThrowSeconds);
+        for (int32 Step = 0; Step < 2; ++Step) Drops.Study.Wait(Settings.ThrowSeconds);
         Test.TestTrue(TEXT("a player who stands still is not asked again"), Drops.Items->Find(More) != nullptr);
         Pawn.SetActorLocation(Here + FVector(Settings.WalkOverReach * 10., 0., 0.));
-        for (int32 Step = 0; Step < 2; ++Step) Drops.Wait(Settings.ThrowSeconds);
+        for (int32 Step = 0; Step < 2; ++Step) Drops.Study.Wait(Settings.ThrowSeconds);
         Pawn.SetActorLocation(Drops.Items->Find(More)->Pose.GetLocation());
-        for (int32 Step = 0; Step < 4 && Drops.Items->Find(More); ++Step) Drops.Wait(Settings.ThrowSeconds);
+        for (int32 Step = 0; Step < 4 && Drops.Items->Find(More); ++Step) Drops.Study.Wait(Settings.ThrowSeconds);
         Test.TestTrue(TEXT("walking back takes it"), !Drops.Items->Find(More) && Bag->GetItem(0)->GetStacks() == 6);
     });
     return true;
@@ -214,7 +197,7 @@ bool FMythicWorldItemSaveTest::RunTest(const FString &) {
         }
         Test.TestTrue(TEXT("a private item is still private"), Items.Take(Private, Other, false) == EMythicInventoryActionResult::InvalidRequest);
 
-        Drops.Wait(GetDefault<UMythicLootSettings>()->PrivateDropSeconds);
+        Drops.Study.Wait(GetDefault<UMythicLootSettings>()->PrivateDropSeconds);
         Test.TestTrue(TEXT("the saved time opens it to everyone"), !Items.Find(Private)->Recipient.IsValid()
             && Items.Take(Private, Other, false) == EMythicInventoryActionResult::Succeeded);
         Test.TestTrue(TEXT("the public item is untouched"), Items.Find(Public) != nullptr);
@@ -243,7 +226,7 @@ bool FMythicWorldItemReleaseTest::RunTest(const FString &) {
         const double Wait = GetDefault<UMythicLootSettings>()->PrivateDropSeconds;
         const FVector Here = Player.GetPawn()->GetActorLocation();
         const auto First = Drops.Drop(DroppedAxe, 1, Here, &Player);
-        Drops.Wait(Wait * 0.5);
+        Drops.Study.Wait(Wait * 0.5);
         const auto Second = Drops.Drop(DroppedAxe, 1, Here, &Player);
         const auto *Sites = Drops.Study.Living->GetSites();
         Test.TestTrue(TEXT("both are private"), Sites->Find(First)->OnlyFor.IsValid() && Sites->Find(Second)->OnlyFor.IsValid());
@@ -252,11 +235,11 @@ bool FMythicWorldItemReleaseTest::RunTest(const FString &) {
         auto &Back = *Drops.Study.Join(2, Character);
         Test.TestEqual(TEXT("the owner finds the items again after leaving"), Drops.FindOffers(Back, First).Num(), 2);
 
-        Drops.Wait(Wait * 0.5);
+        Drops.Study.Wait(Wait * 0.5);
         Test.TestTrue(TEXT("each item opens at its own time"), !Sites->Find(First)->OnlyFor.IsValid() && Sites->Find(Second)->OnlyFor.IsValid());
         Test.TestTrue(TEXT("then others are offered it"),
             Drops.FindOffers(Other, First).Num() == 2 && Drops.FindOffers(Other, Second).IsEmpty());
-        Drops.Wait(Wait * 0.5);
+        Drops.Study.Wait(Wait * 0.5);
         Test.TestEqual(TEXT("the second opens later"), Drops.FindOffers(Other, Second).Num(), 2);
     });
     return true;

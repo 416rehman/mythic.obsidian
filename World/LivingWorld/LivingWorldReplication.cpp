@@ -11,6 +11,7 @@
 #include "Misc/ScopeExit.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
+#include "World/Switches/MythicMovingPartSubsystem.h"
 #include "Engine/World.h"
 
 AMythicLivingWorldReplicator::AMythicLivingWorldReplicator() {
@@ -64,6 +65,8 @@ void AMythicLivingWorldReplicator::SetGameState(AGameStateBase *NewState) {
         Next->LivingProjection = this;
         if (!HasAuthority()) {
             OnRep_Weather();
+            // A player who joins sees open doors standing open, not opening.
+            if (auto *Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>()) Parts->Restore(UsedSwitches);
         }
         Next->OnLivingWorldProxiesChanged.Broadcast();
     }
@@ -83,6 +86,18 @@ void AMythicLivingWorldReplicator::OnRep_Weather() {
             Environment->ApplyWeather(Weather);
         }
     }
+}
+
+void AMythicLivingWorldReplicator::PublishSwitches(const TArray<FGuid> &Used) {
+    check(HasAuthority());
+    UsedSwitches = Used;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicLivingWorldReplicator, UsedSwitches, this);
+    ForceNetUpdate();
+}
+
+void AMythicLivingWorldReplicator::OnRep_UsedSwitches() {
+    auto *Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>();
+    if (Parts && ForWorld(GetWorld()) == this) Parts->Follow(UsedSwitches);
 }
 
 void AMythicLivingWorldReplicator::PostNetReceive() {
@@ -180,6 +195,7 @@ void AMythicLivingWorldReplicator::GetLifetimeReplicatedProps(TArray<FLifetimePr
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, EncounterProxies, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, SettlementProxies, Push);
     DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, Weather, Push);
+    DOREPLIFETIME_WITH_PARAMS_FAST(AMythicLivingWorldReplicator, UsedSwitches, Push);
 }
 
 bool AMythicLivingWorldReplicator::TerritoryProxyNeedsUpdate(const FMythicTerritoryProxyItem &Existing, FMythicFactionId NewFaction, uint8 NewContestedLevel) {

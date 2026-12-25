@@ -91,13 +91,13 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action|Presentation")
     FText DisplayName;
 
-    /** Optional localized generic explanation used when a safe reason tag has no more specific localized mapping. */
+    /** Why this action can't happen right now, in the player's words, such as "Stall closed". Being too far away, facing away, something in the way and a full pack have shared wording and don't use it. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action|Presentation")
     FText UnavailableReasonFallback;
 
     /**
-     * Localized player copy for safe Context.Action.Reason.* categories this action chooses to explain. Missing keys
-     * use Unavailable Reason Fallback, so replicated reason tags never become raw player-facing strings.
+     * Player-facing text for single refusal reasons, such as "You need seeds" for a missing item. A row here wins over
+     * the shared wording and over Unavailable Reason Fallback.
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action|Presentation")
     TMap<FGameplayTag, FText> UnavailableReasonTextOverrides;
@@ -168,6 +168,9 @@ public:
     bool bExplainWhenUnavailable = true;
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;
+
+    /** What the prompt and the notice after a refused press tell the player. Definition is null when its asset isn't loaded. */
+    static FText DescribeRefusal(const UMythicContextActionDefinition *Definition, FGameplayTag Reason);
 
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;

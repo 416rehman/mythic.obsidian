@@ -5,6 +5,7 @@
 #include "UObject/PrimaryAssetId.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
+#include "World/Farming/MythicCropLook.h"
 #include "MythicWorldSites.generated.h"
 
 struct FMassEntityManager;
@@ -34,6 +35,8 @@ struct MYTHIC_API FMythicWorldSite {
     TSharedPtr<const FMythicNpcFrame> Body;
     /** True for a body with nothing left to take. */
     bool bEmpty = false;
+    /** What grows on a farm plot. */
+    TOptional<FMythicCropLook> Crop;
     /** How a dropped item reached this place. */
     TOptional<FMythicNpcFlightPath> Throw;
     /** Set while a viewer is near. */
@@ -68,6 +71,8 @@ public:
     void Reveal(const FMythicEntityId& Id);
     /** Tells viewers that nothing is left to take from a body. */
     void MarkEmpty(const FMythicEntityId& Id);
+    /** Tells viewers what grows on a farm plot now. Nothing leaves it bare. */
+    void ShowCrop(const FMythicEntityId& Id, const TOptional<FMythicCropLook>& Crop);
 
     const FMythicWorldSite* Find(const FMythicEntityId& Id) const { return Sites.Find(Id); }
     FMassEntityHandle FindView(const FMythicEntityId& Id) const;

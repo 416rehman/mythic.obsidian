@@ -90,14 +90,6 @@ public:
 };
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
-class MYTHIC_API UMythicPollinationAuraComponent : public UMythicInfluenceSourceComponent {
-    GENERATED_BODY()
-
-public:
-    UMythicPollinationAuraComponent();
-};
-
-UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))
 class MYTHIC_API UMythicScarecrowAuraComponent : public UMythicInfluenceSourceComponent {
     GENERATED_BODY()
 

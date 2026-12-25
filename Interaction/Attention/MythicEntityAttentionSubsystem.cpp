@@ -18,6 +18,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
+#include "World/Switches/MythicMovingPartSubsystem.h"
 
 bool UMythicEntityAttentionSubsystem::FSignalState::IsExpired(
     const double NowSeconds) const {
@@ -1231,8 +1232,8 @@ bool UMythicEntityAttentionSubsystem::ResolveLineOfSight(
         }
         UWorld *World = Controller.GetWorld();
         bHasLineOfSight = World
-            && !World->LineTraceTestByChannel(
-                ViewLocation, Candidate.AnchorWorldLocation, ECC_Visibility,
+            && !UMythicMovingPartSubsystem::BlocksSight(
+                *World, ViewLocation, Candidate.AnchorWorldLocation, ECC_Visibility,
                 QueryParams);
     }
 

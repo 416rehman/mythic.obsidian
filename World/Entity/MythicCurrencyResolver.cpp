@@ -14,7 +14,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicIdentitySettings.h"
-#include "Subsystem/SaveSystem/World/MythicSaveableActor.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -116,12 +115,6 @@ FMythicEntityId ResolveEntityId(const AActor *Actor) {
         const FMythicEntityId BoundId = Life->GetBoundEntityId();
         if (BoundId.IsValid()) {
             return BoundId;
-        }
-    }
-    if (const IMythicSaveableActor *Saveable = Cast<IMythicSaveableActor>(Actor)) {
-        const FMythicEntityId SaveId = Saveable->GetSaveableActorId();
-        if (SaveId.IsValid()) {
-            return SaveId;
         }
     }
     return {};

@@ -36,9 +36,13 @@ struct MYTHIC_API FMythicPropLayout {
 
     /** True for the parts that a schedule switches. */
     static bool Burns(const UActorComponent& Part);
+    /** True for the parts that a machine without a camera never needs: whatever burns, and decals. */
+    static bool NeedsCamera(const UActorComponent& Part);
 
     /** Where nobody can walk while a copy stands at Pose. */
     TArray<FAreaNavModifier> FindObstacles(const FTransform& Pose) const;
+    /** The same for one mesh, unless its collision lets walkers through. */
+    static void AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles);
 
     TArray<TPart<UStaticMeshComponent>> Meshes;
     TArray<TPart<USceneComponent>> Flames;

@@ -10,6 +10,9 @@ class UAbilityReward;
 class UAttributeReward;
 class UXPReward;
 class URenownReward;
+class AMythicPlayerController;
+struct FItemRewardContext;
+struct FLootRewardContext;
 USTRUCT(Blueprintable, BlueprintType)
 struct FRewardContext {
     GENERATED_BODY()
@@ -64,7 +67,16 @@ struct FRewardsToGive {
     UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Rewards")
     TObjectPtr<URenownReward> RenownReward;
 
+    /** True when at least one kind of reward is set. */
+    bool HasAny() const;
+
     bool Give(APlayerController *PlayerController, bool IsPrivateItem = true, int32 ItemLevel = 0, FVector SpawnLocation = FVector::ZeroVector) const;
 
+    /** Items go into the player's pack. What does not fit drops beside the player. */
+    bool GiveToPack(AMythicPlayerController& Player) const;
+
     FText GetPreviewText() const;
+
+private:
+    bool GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot) const;
 };

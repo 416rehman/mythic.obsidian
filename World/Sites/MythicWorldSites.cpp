@@ -107,6 +107,13 @@ void UMythicWorldSites::MarkEmpty(const FMythicEntityId& Id) {
     if (Site->View.IsSet()) GetWorld()->GetSubsystemChecked<UMythicNpcReplicationSubsystem>()->MarkEmpty(Site->View);
 }
 
+void UMythicWorldSites::ShowCrop(const FMythicEntityId& Id, const TOptional<FMythicCropLook>& Crop) {
+    auto* Site = Sites.Find(Id);
+    if (!Site) return;
+    Site->Crop = Crop;
+    if (Site->View.IsSet()) GetWorld()->GetSubsystemChecked<UMythicNpcReplicationSubsystem>()->ShowCrop(Site->View, Crop);
+}
+
 FMassEntityHandle UMythicWorldSites::FindView(const FMythicEntityId& Id) const {
     const auto* Site = Sites.Find(Id);
     return Site ? Site->View : FMassEntityHandle();

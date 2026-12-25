@@ -120,6 +120,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "UI/MythicUIStyle.h"
 #include "UObject/ObjectKey.h"
+#include "World/Switches/MythicMovingPartSubsystem.h"
 
 namespace {
 // Local input on a listen host can overlap a Mass phase. Validate the whole request at flush.
@@ -172,22 +173,6 @@ FGameplayTag MythicSanitizeContextActionFailure(const FGameplayTag Candidate) {
                && !Candidate.MatchesTagExact(CONTEXT_ACTION_REASON_ROOT)
            ? Candidate
            : CONTEXT_ACTION_REASON_UNAVAILABLE;
-}
-
-FText MythicDescribeContextActionFailure(const FGameplayTag Reason) {
-    if (Reason == CONTEXT_ACTION_REASON_INVENTORY_FULL) {
-        return NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
-    }
-    if (Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE) {
-        return NSLOCTEXT("MythicContextActions", "OutOfRange", "Move closer");
-    }
-    if (Reason == CONTEXT_ACTION_REASON_OBSTRUCTED) {
-        return NSLOCTEXT("MythicContextActions", "Obstructed", "Something is in the way");
-    }
-    if (Reason == CONTEXT_ACTION_REASON_NOT_FOCUSED) {
-        return NSLOCTEXT("MythicContextActions", "NotFocused", "Face the target");
-    }
-    return NSLOCTEXT("MythicContextActions", "Unavailable", "Action unavailable");
 }
 
 bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller,
@@ -246,8 +231,8 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
                     == EMythicContextActionLineOfSightPolicy::ViewerPawnToSubject
                 ? ViewerPawn->GetPawnViewLocation()
                 : ViewLocation;
-        if (World->LineTraceTestByChannel(
-                TraceStart, SubjectLocation,
+        if (UMythicMovingPartSubsystem::BlocksSight(
+                *World, TraceStart, SubjectLocation,
                 Policy.DiscoveryTraceChannel, QueryParams)) {
             OutFailureReason = CONTEXT_ACTION_REASON_OBSTRUCTED;
             return false;
@@ -301,8 +286,8 @@ bool MythicValidateContextActionDiscovery(
     QueryParams.AddIgnoredActor(ViewerPawn);
     QueryParams.AddIgnoredActor(Controller);
     if (const auto *Actor = Cast<AActor>(Subject)) QueryParams.AddIgnoredActor(Actor);
-    if (World->LineTraceTestByChannel(
-            OutViewLocation, SubjectLocation,
+    if (UMythicMovingPartSubsystem::BlocksSight(
+            *World, OutViewLocation, SubjectLocation,
             Policy.DiscoveryTraceChannel, QueryParams)) {
         OutFailureReason = CONTEXT_ACTION_REASON_OBSTRUCTED;
         return false;
@@ -449,6 +434,17 @@ TArray<UMythicInventoryComponent *> AMythicPlayerController::GetAllInventoryComp
 
 TConstArrayView<UMythicInventoryComponent *> AMythicPlayerController::GetInventoryView() const {
     return {&InventoryComponent, InventoryComponent ? 1 : 0};
+}
+
+UMythicItemInstance* AMythicPlayerController::FindCarriedItem(TFunctionRef<bool(UMythicItemInstance&)> Fits) const {
+    for (const auto* Inventory : GetInventoryView()) {
+        if (!Inventory) continue;
+        for (const auto& Slot : Inventory->GetAllSlots()) {
+            auto* Item = Slot.SlottedItemInstance.Get();
+            if (Item && !UMythicInventoryComponent::IsItemMutationFrozen(Item) && Fits(*Item)) return Item;
+        }
+    }
+    return nullptr;
 }
 
 UMythicCombatComponent *AMythicPlayerController::GetSchematicsASC() const {
@@ -2820,9 +2816,7 @@ void AMythicPlayerController::ClientNotifyContextActionRejected_Implementation(
     const FPrimaryAssetId DefinitionId(UMythicContextActionDefinition::PrimaryAssetType, ActionTag.GetTagName());
     const UMythicContextActionDefinition *Definition = Cast<UMythicContextActionDefinition>(
         UAssetManager::Get().GetPrimaryAssetObject(DefinitionId));
-    const FText *Override = Definition ? Definition->UnavailableReasonTextOverrides.Find(Reason) : nullptr;
-    PresentContextActionRejection(Subject, ActionTag,
-        Override && !Override->IsEmpty() ? *Override : MythicDescribeContextActionFailure(Reason), Reason);
+    PresentContextActionRejection(Subject, ActionTag, UMythicContextActionDefinition::DescribeRefusal(Definition, Reason), Reason);
 }
 
 void AMythicPlayerController::PresentContextActionRejection(

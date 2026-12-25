@@ -29,10 +29,6 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicRegionalPressureConfig {
     GENERATED_BODY()
 
-    /** Seconds between pressure checks (ONE repeating server timer, armed only while >= 1 rated source is live). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "10.0"))
-    float CheckIntervalSeconds = 60.0f;
-
     /** Pressure shed per second per (cell, channel) accumulator — the lazy linear decay rate. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DecayPerSecond = 0.005f;

@@ -153,9 +153,10 @@ void UMythicPropSubsystem::Build(FMassEntityHandle Row) {
     }
     if (!World->IsNetMode(NM_Client)) Copy->Obstacle = BlockRoutes(Layout.FindObstacles(Pose));
     if (World->IsNetMode(NM_DedicatedServer) || Layout.Flames.IsEmpty()) return;
-    auto Spot = Layout.Schedule ? Layout.Schedule->MakeSpot(Pose.GetLocation()) : FMythicPropSpot();
     Copy->Flames.Reset(NewObject<UMythicPropCell>(this));
     for (const auto& Part : Layout.Flames) {
+        const bool bTimed = Layout.Schedule && FMythicPropLayout::Burns(*Part.Settings);
+        auto Spot = bTimed ? Layout.Schedule->MakeSpot(Pose.GetLocation()) : FMythicPropSpot();
         Spot.Pose = Part.Pose * Pose;
         auto& Source = Copy->Flames->Sources.AddDefaulted_GetRef();
         Source.Settings = const_cast<USceneComponent*>(Part.Settings);
@@ -192,8 +193,10 @@ void UMythicPropSubsystem::AddActor(const UMythicPropScheduleComponent& Schedule
 }
 
 float UMythicPropSubsystem::ReadDrawDistance(const USceneComponent& Settings) {
-    const auto* Light = Cast<ULightComponent>(&Settings);
-    return Light ? Light->MaxDrawDistance : CastChecked<UPrimitiveComponent>(&Settings)->LDMaxDrawDistance;
+    if (const auto* Light = Cast<ULightComponent>(&Settings)) return Light->MaxDrawDistance;
+    // Unreal fades a decal by its size on screen, so it has no distance of its own.
+    const auto* Effect = Cast<UPrimitiveComponent>(&Settings);
+    return Effect ? Effect->LDMaxDrawDistance : 0.f;
 }
 
 void UMythicPropSubsystem::Tick(float DeltaSeconds) {

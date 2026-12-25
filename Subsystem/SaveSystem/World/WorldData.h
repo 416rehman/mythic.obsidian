@@ -1,7 +1,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "SavedWorldActor.h"
 #include "SavedWorldFlags.h"
 #include "GameplayTagContainer.h"
 #include "GameModes/GameState/MythicSessionRuleValues.h"
@@ -12,10 +11,6 @@
 USTRUCT(BlueprintType)
 struct FSerializedWorldData {
     GENERATED_BODY()
-
-    /** Saveable placed and runtime actors; Blueprint may inspect/author the serialized DTO but does not load it. */
-    UPROPERTY(BlueprintReadWrite)
-    TArray<FSerializedWorldActorData> SavedActors;
 
     /** Opaque living-world subsystem payload serialized through its native archive contract. */
     UPROPERTY(SaveGame)

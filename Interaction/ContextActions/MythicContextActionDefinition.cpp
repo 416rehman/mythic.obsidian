@@ -12,6 +12,30 @@ FPrimaryAssetId UMythicContextActionDefinition::GetPrimaryAssetId() const {
     return ActionTag.IsValid() ? FPrimaryAssetId(PrimaryAssetType, ActionTag.GetTagName()) : FPrimaryAssetId();
 }
 
+FText UMythicContextActionDefinition::DescribeRefusal(const UMythicContextActionDefinition *Definition, const FGameplayTag Reason) {
+    const FText *Override = Definition ? Definition->UnavailableReasonTextOverrides.Find(Reason) : nullptr;
+    if (Override && !Override->IsEmpty()) {
+        return *Override;
+    }
+    if (Reason == CONTEXT_ACTION_REASON_INVENTORY_FULL) {
+        return LOCTEXT("InventoryFull", "Inventory is full");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE) {
+        return LOCTEXT("OutOfRange", "Move closer");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_OBSTRUCTED) {
+        return LOCTEXT("Obstructed", "Something is in the way");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_NOT_FOCUSED) {
+        return LOCTEXT("NotFocused", "Face the target");
+    }
+    // A target that is gone says nothing about the action, so its own wording would mislead.
+    const bool bTargetGone = Reason == CONTEXT_ACTION_REASON_INVALID_TARGET || Reason == CONTEXT_ACTION_REASON_STALE;
+    return Definition && !bTargetGone && !Definition->UnavailableReasonFallback.IsEmpty()
+        ? Definition->UnavailableReasonFallback
+        : LOCTEXT("Unavailable", "Action unavailable");
+}
+
 #if WITH_EDITOR
 EDataValidationResult UMythicContextActionDefinition::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);

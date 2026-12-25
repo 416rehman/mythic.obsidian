@@ -250,8 +250,16 @@ public:
     UFUNCTION(BlueprintPure, Category = "Living World", meta = (DisplayName = "Get All Encounter Proxies"))
     TArray<FMythicEncounterProxyItem> K2_GetAllEncounterProxies() const;
     void PublishWeather(const FMythicWeatherProjection &State);
+    void PublishSwitches(const TArray<FGuid> &Used);
 
 private:
+    /** Every door, gate and lever that is not as its level placed it. */
+    UPROPERTY(ReplicatedUsing = OnRep_UsedSwitches)
+    TArray<FGuid> UsedSwitches;
+
+    UFUNCTION()
+    void OnRep_UsedSwitches();
+
     UPROPERTY(ReplicatedUsing = OnRep_Weather)
     FMythicWeatherProjection Weather;
 

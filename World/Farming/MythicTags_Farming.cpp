@@ -13,7 +13,6 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Item_Feed, "Itemization.Type.Farming.Feed", "
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Crop_Type, "Crop.Type", "Root tag for crop identity (leaves e.g. Crop.Type.Wheat) — pollination-diversity honey counts distinct leaves");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Influence_Irrigation, "Influence.Irrigation", "P4 role: irrigation well/sprinkler coverage — plots inside auto-refill moisture at sample time");
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Influence_Pollination, "Influence.Pollination", "P4 role: bee-hive pollination coverage — crop quality input + extra-yield roll");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Influence_Deterrence, "Influence.Deterrence", "P4 role: scarecrow deterrence — raises the farm-raid pressure threshold (habituates)");
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Farming_GraveEssence, "Farming.GraveEssence", "Generic Gravebloom essence stamped by burying an identity-less corpse at a plot");

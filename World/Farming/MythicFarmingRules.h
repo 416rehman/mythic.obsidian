@@ -3,15 +3,10 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Serialization/MemoryReader.h"
-#include "Serialization/MemoryWriter.h"
 #include "World/Gathering/MythicYieldQuality.h"
 #include "MythicFarmingRules.generated.h"
 
-struct FMythicStageAdvance {
-    int32 NewStageIndex = 0;
-    float RemainingToNextStage = 0.0f;
-};
+class UMythicContextActionDefinition;
 
 struct FMythicMoistureSample {
     float NewMoisture = 0.0f;
@@ -28,153 +23,171 @@ struct FMythicCropQualityInputs {
     int32 FarmingLevel = 0;
 };
 
+/** What players do at a farm plot or a beehive. Each action sets its own key, range and words. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicFarmActions {
+    GENERATED_BODY()
+
+    /** Puts a carried seed into bare soil. It says why when the player has none that can grow now. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Plant;
+
+    /** Fills the soil of a growing crop with water. It is unavailable while the soil is wet. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Water;
+
+    /** Uses up a carried fertilizer for better produce. Players see it only while they carry some. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Fertilize;
+
+    /** Buries a nearby body in bare soil, which feeds the next crop. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Bury;
+
+    /** Takes the produce of a grown crop and leaves bare soil. Players see it once the crop is ripe. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Harvest;
+
+    /** Takes the compost of a crop that died of drought and leaves bare soil. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Clear;
+
+    /** Takes all honey from a beehive. It is unavailable while the hive is empty. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Actions")
+    TSoftObjectPtr<UMythicContextActionDefinition> Collect;
+
+    /** Calls Visit with the name of each action and the action. */
+    void ForEach(TFunctionRef<void(const TCHAR*, const TSoftObjectPtr<UMythicContextActionDefinition>&)> Visit) const {
+        Visit(TEXT("Plant"), Plant);
+        Visit(TEXT("Water"), Water);
+        Visit(TEXT("Fertilize"), Fertilize);
+        Visit(TEXT("Bury"), Bury);
+        Visit(TEXT("Harvest"), Harvest);
+        Visit(TEXT("Clear"), Clear);
+        Visit(TEXT("Collect"), Collect);
+    }
+};
+
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicFarmingConfig {
     GENERATED_BODY()
 
-    // ── Moisture ──
-    /** Moisture (0..1) lost per second. Default: full → bone-dry in one hour of real time. Purely cosmetic until the
-     *  growth/wither knobs below are authored (growth speed defaults 1.0; wither defaults off). */
+    /** The actions that players get at farm plots and beehives. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Actions")
+    FMythicFarmActions Actions;
+
+    /** Water that soil loses each second, where 1 is full. The default empties it in an hour. Raise it to make players water more often. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0"))
     float MoistureDecayPerSecond = 1.0f / 3600.0f;
 
-    /** Moisture at/above this counts as WET for the wet-uptime quality accumulator. */
+    /** Soil at or above this counts as wet, from 0 to 1. Time spent wet improves the produce. Raise it to ask for more careful watering. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float WetMoistureThreshold = 0.5f;
 
-    /** Growth SPEED multiplier at moisture 0 (bone-dry). 1.0 (default) = moisture never affects growth — the INERT
-     *  default (unwatered crops behave exactly like today). Author e.g. 0.5 to make dry crops grow at half speed;
-     *  never a total stop (the plot floors the effective speed). */
+    /** Growing speed in dry soil, where 1 is full speed. Lower it to make watering speed up the harvest. A crop never stops growing. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float DryGrowthSpeedMultiplier = 1.0f;
 
-    /** Continuous bone-dry seconds after which a GROWING crop withers (withered → harvest yields the crop's compost
-     *  feedstock rewards, never nothing and never a lost plot — C6). 0 (default) = crops NEVER wither. Mature crops
-     *  never wither (today's park-forever harvest behaviour is preserved). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0"))
+    /** Seconds of fully dry soil that kill a growing crop. Zero means that drought kills nothing. A dead crop still gives compost, and a ripe one never dies. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0", Units = "s"))
     float WitherAfterDrySeconds = 0.0f;
 
-    /** Rain waters for free: while the weather is Environment.Weather.Rain at a sample point, the window resolves as
-     *  fully wet + moisture refills (same as irrigation coverage). Positive-only — safe to leave on. */
+    /** Lets rain fill the soil of every plot under open weather. Turn it off to make players water in any weather. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture")
     bool bRainRefillsMoisture = true;
 
-    // ── Quality bonus chances (added on top of the shared P1 mastery ladder; tiers only MANIFEST when a crop def
-    //    authors per-tier reward overrides, so these are inert on unauthored content) ──
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float WetUptimeFineChanceBonus = 0.10f; // at 100% wet uptime
+    /** Players can water a crop once the moisture of its soil falls below this, from 0 to 1. Raise it to let them water more often. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Moisture", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float WaterBelowMoisture = 0.9f;
 
+    /** Added chance of Fine produce for a crop whose soil was wet the whole time. Raise it to reward steady watering. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float WetUptimeFineChanceBonus = 0.10f;
+
+    /** Added chance of Pristine produce for a crop whose soil was wet the whole time. Raise it to reward steady watering. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float WetUptimePristineChanceBonus = 0.03f;
 
+    /** Added chance of Fine produce for a fertilized crop. Raise it to make fertilizer worth more. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float FertilizerFineChanceBonus = 0.10f;
 
+    /** Added chance of Pristine produce for a fertilized crop. Raise it to make fertilizer worth more. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float FertilizerPristineChanceBonus = 0.03f;
 
+    /** Added chance of Fine produce for a crop that grows over a buried body. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float GraveEssenceFineChanceBonus = 0.10f;
 
+    /** Added chance of Pristine produce for a crop that grows over a buried body. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float GraveEssencePristineChanceBonus = 0.05f;
 
-    /** Fine-chance bonus per point of summed Influence.Pollination magnitude at the plot (capped below). */
+    /** Added chance of Fine produce for each beehive within Hive Reach, up to the cap below. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PollinationFineChanceBonusPerMagnitude = 0.05f;
 
+    /** Added chance of Pristine produce for each beehive within Hive Reach, up to the cap below. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PollinationPristineChanceBonusPerMagnitude = 0.02f;
 
-    /** Pollination magnitude is clamped to this before the per-magnitude bonuses (hive stacking has a ceiling). */
+    /** Beehives above this number add nothing more to a crop. Raise it to reward larger apiaries. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0"))
     float PollinationMagnitudeCap = 2.0f;
 
+    /** Added chance of Fine produce for a crop harvested in its preferred season. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SeasonMatchFineChanceBonus = 0.05f;
 
+    /** Added chance of Pristine produce for a crop harvested in its preferred season. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SeasonMatchPristineChanceBonus = 0.02f;
 
-    /** Hard ceilings on the folded chances (rails — quality is never guaranteed). */
+    /** Highest chance of Fine produce after all bonuses. Lower it to keep good produce uncertain for the best farmer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MaxFineChance = 0.60f;
 
+    /** Highest chance of Pristine produce after all bonuses. Lower it to keep the best produce rare for the best farmer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Quality", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MaxPristineChance = 0.30f;
 
-    // ── Pollination extra-yield roll (the hive's second payoff besides quality) ──
-    /** Chance of +1 harvest yield per point of (capped) pollination magnitude, resolved by an injected roll. */
+    /** How far from a beehive crops profit from its bees, and the hive from different crops, in centimeters. Raise it for looser farms. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pollination", meta = (ClampMin = "0.0", Units = "cm"))
+    float HiveReach = 1500.0f;
+
+    /** Chance of one more unit of produce for each beehive within Hive Reach, up to the cap above. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pollination", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PollinationYieldBonusChancePerMagnitude = 0.10f;
 
-    // ── Gravebloom ──
-    /** A corpse within this radius (cm) of an empty plot can be buried into it (the Gravebloom verb). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Gravebloom", meta = (ClampMin = "100.0"))
+    /** How close a body must lie to bare soil before players can bury it there, in centimeters. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Burial", meta = (ClampMin = "100.0", Units = "cm"))
     float GraveburyRadius = 400.0f;
 
-    // ── Scarecrow habituation (the farm channel reads these through the pressure subsystem) ──
-    /** Each deterred raid probe deposits this much habituation on the cell (creatures learn the scarecrow is a bluff). */
+    /** How much raiders learn from each raid that a scarecrow turns away. Raise it to make them see through it sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scarecrow", meta = (ClampMin = "0.0"))
     float HabituationPerDeterredCheck = 1.0f;
 
-    /** Habituation deposits shed per second (default: one deposit fades in ~30 minutes). */
+    /** How much of that raiders forget each second. The default forgets one raid in half an hour. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scarecrow", meta = (ClampMin = "0.0"))
     float HabituationDecayPerSecond = 1.0f / 1800.0f;
 
-    /** How hard habituation erodes deterrence: effectiveness = magnitude / (1 + deposits × this). */
+    /** How much each raid they remember weakens a scarecrow. Zero keeps scarecrows at full strength forever. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Scarecrow", meta = (ClampMin = "0.0"))
     float HabituationEffectFactor = 0.5f;
-};
 
-struct FMythicFarmPlotSaveData {
-    uint8 Version = 0;
-
-    FString CropPath;
-    int32 Stage = -1;
-    double RemainingSeconds = 0.0;
-
-    uint8 MoistureQ = 255;
-    float WetUptimeSeconds = 0.0f;
-    float GrowTimeSeconds = 0.0f;
-    float DryStreakSeconds = 0.0f;
-    bool bWithered = false;
-    FString FertilizerTagName;
-    FString GraveEssenceTagName;
+#if WITH_EDITOR
+    /** Adds a message for each action that is missing. */
+    void FindProblems(TArray<FText>& Problems) const;
+#endif
 };
 
 struct FMythicFarmingRules {
-    static FMythicStageAdvance ResolveStageAdvance(float ElapsedSeconds, TConstArrayView<float> StageDurations) {
-        FMythicStageAdvance Out;
-        float Remaining = FMath::Max(0.0f, ElapsedSeconds);
-        for (int32 i = 0; i < StageDurations.Num(); ++i) {
-            const float Dur = StageDurations[i];
-            if (Remaining >= Dur) {
-                Remaining -= FMath::Max(0.0f, Dur);
-                Out.NewStageIndex = i + 1;
-            }
-            else {
-                Out.RemainingToNextStage = Dur - Remaining;
-                return Out;
-            }
-        }
-        Out.RemainingToNextStage = 0.0f;
-        return Out;
-    }
-
-    static bool CanPlant(bool bEmpty, bool bHasSeed, int32 FarmingLevel, int32 MinLevel) {
-        return bEmpty && bHasSeed && (MinLevel <= 0 || FarmingLevel >= MinLevel);
-    }
-
     static bool CanPlantInSeason(const FGameplayTagContainer &AllowedSeasons, const FGameplayTag &CurrentSeason) {
         if (AllowedSeasons.IsEmpty() || !CurrentSeason.IsValid()) {
             return true;
         }
         return AllowedSeasons.HasTag(CurrentSeason);
-    }
-
-    static bool CanHarvest(int32 Stage, int32 MatureStage) {
-        return MatureStage >= 0 && Stage >= MatureStage;
     }
 
     static int32 ComputeHarvestYield(int32 BaseYield, int32 FarmingLevel, float BonusPerLevel, float Roll01) {
@@ -199,13 +212,6 @@ struct FMythicFarmingRules {
         const float Capped = FMath::Clamp(PollinationMagnitude, 0.0f, FMath::Max(0.0f, Config.PollinationMagnitudeCap));
         const float Chance = FMath::Clamp(Capped * FMath::Max(0.0f, Config.PollinationYieldBonusChancePerMagnitude), 0.0f, 1.0f);
         return (FMath::Clamp(Roll01, 0.0f, 1.0f) < Chance) ? 1 : 0;
-    }
-
-    static float MoistureAtTime(float MoistureAtSample, double SampleTime, double Now, float DecayPerSecond) {
-        const double Gap = FMath::Max(0.0, Now - SampleTime);
-        const float Decayed = FMath::Clamp(MoistureAtSample, 0.0f, 1.0f) -
-                              FMath::Max(0.0f, DecayPerSecond) * static_cast<float>(Gap);
-        return FMath::Clamp(Decayed, 0.0f, 1.0f);
     }
 
     static FMythicMoistureSample SampleMoistureWindow(float StartMoisture, float WindowSeconds, float DecayPerSecond,
@@ -290,86 +296,5 @@ struct FMythicFarmingRules {
         const float Deposits = FMath::Max(0.0f, HabituationDeposits);
         const float Factor = FMath::Max(0.0f, HabituationEffectFactor);
         return Mag / (1.0f + Deposits * Factor);
-    }
-
-    static double RemainingSecondsToNextStage(double Deadline, double Now) {
-        return FMath::Max(0.0, Deadline - Now);
-    }
-
-    static double RebuildDeadline(double Now, double RemainingSeconds) {
-        return Now + FMath::Max(0.0, RemainingSeconds);
-    }
-
-    static constexpr int32 SaveMagic = 0x4D594650;
-    static constexpr uint8 SaveVersion = 1;
-
-    static void EncodePlotSave(const FMythicFarmPlotSaveData &Data, TArray<uint8> &OutBytes) {
-        FMemoryWriter Writer(OutBytes);
-        int32 Magic = SaveMagic;
-        uint8 Version = SaveVersion;
-        Writer << Magic;
-        Writer << Version;
-
-        FString CropPath = Data.CropPath;
-        int32 Stage = Data.Stage;
-        double RemainingSeconds = Data.RemainingSeconds;
-        Writer << CropPath;
-        Writer << Stage;
-        Writer << RemainingSeconds;
-
-        uint8 MoistureQ = Data.MoistureQ;
-        float WetUptimeSeconds = Data.WetUptimeSeconds;
-        float GrowTimeSeconds = Data.GrowTimeSeconds;
-        float DryStreakSeconds = Data.DryStreakSeconds;
-        uint8 Withered = Data.bWithered ? 1 : 0;
-        FString FertilizerTagName = Data.FertilizerTagName;
-        FString GraveEssenceTagName = Data.GraveEssenceTagName;
-        Writer << MoistureQ;
-        Writer << WetUptimeSeconds;
-        Writer << GrowTimeSeconds;
-        Writer << DryStreakSeconds;
-        Writer << Withered;
-        Writer << FertilizerTagName;
-        Writer << GraveEssenceTagName;
-    }
-
-    static bool DecodePlotSave(const TArray<uint8> &InBytes, FMythicFarmPlotSaveData &Out) {
-        Out = FMythicFarmPlotSaveData();
-        if (InBytes.Num() == 0) {
-            return false;
-        }
-
-        if (InBytes.Num() >= static_cast<int32>(sizeof(int32))) {
-            int32 Lead = 0;
-            FMemory::Memcpy(&Lead, InBytes.GetData(), sizeof(int32));
-            if (Lead == SaveMagic) {
-                FMemoryReader Reader(InBytes);
-                int32 Magic = 0;
-                Reader << Magic;
-                Reader << Out.Version;
-                Reader << Out.CropPath;
-                Reader << Out.Stage;
-                Reader << Out.RemainingSeconds;
-                if (Out.Version >= 1) {
-                    uint8 Withered = 0;
-                    Reader << Out.MoistureQ;
-                    Reader << Out.WetUptimeSeconds;
-                    Reader << Out.GrowTimeSeconds;
-                    Reader << Out.DryStreakSeconds;
-                    Reader << Withered;
-                    Reader << Out.FertilizerTagName;
-                    Reader << Out.GraveEssenceTagName;
-                    Out.bWithered = Withered != 0;
-                }
-                return !Reader.IsError();
-            }
-        }
-
-        FMemoryReader Reader(InBytes);
-        Reader << Out.CropPath;
-        Reader << Out.Stage;
-        Reader << Out.RemainingSeconds;
-        Out.Version = 0;
-        return !Reader.IsError();
     }
 };

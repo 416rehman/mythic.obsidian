@@ -48,6 +48,7 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/UnrealType.h"
 #include "World/Props/MythicPropCellTransformer.h"
+#include "WorldPartition/WorldPartitionActorDescUtils.h"
 
 namespace MythicArchTests {
 
@@ -779,6 +780,10 @@ bool FMythicArchPlacedActorsTest::RunTest(const FString &) {
         Registry.GetAssetsByPath(*ULevel::GetExternalActorsPath(Package), Actors, true);
         TestFalse(FString::Printf(TEXT("%s has placed actors"), *Package), Actors.IsEmpty());
         for (const FAssetData &Actor : Actors) {
+            const auto Descriptor = FWorldPartitionActorDescUtils::GetActorDescriptorFromAssetData(Actor);
+            if (Descriptor && Descriptor->GetActorIsEditorOnly()) {
+                continue;
+            }
             UClass *Class = Actor.GetClass(EResolveClass::Yes);
             if (TestNotNull(FString::Printf(TEXT("the class of %s"), *Actor.PackageName.ToString()), Class)) {
                 ++Placed.FindOrAdd(Class);

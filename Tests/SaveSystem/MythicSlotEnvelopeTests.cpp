@@ -30,9 +30,6 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     const double GatherStart = FPlatformTime::Seconds();
     auto Captured = Living->CaptureLivingWorld();
     if (!TestTrue(TEXT("the authority detached all sections"), Captured.IsValid())) return false;
-    if (!TestTrue(TEXT("the actor owner captured"), FSerializedWorldActorHelper::SerializeAll(World, {}, Data.SavedActors))) {
-        return false;
-    }
     const double GatherSeconds = FPlatformTime::Seconds() - GatherStart;
     const double EncodeStart = FPlatformTime::Seconds();
     {
@@ -73,10 +70,10 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     auto *Restored = UMythicSaveGame::ReadFrame(Frame);
     const double ReadSeconds = FPlatformTime::Seconds() - ReadStart;
     if (!TestNotNull(TEXT("the frame decodes"), Restored)) return false;
-    AddInfo(FString::Printf(TEXT("SlotEnvelope actors=%d blob_bytes=%d full_bytes=%d capture_bytes=%d "
+    AddInfo(FString::Printf(TEXT("SlotEnvelope blob_bytes=%d full_bytes=%d capture_bytes=%d "
                                  "frame_bytes=%d gather_s=%.6f full_ue_s=%.6f capture_s=%.6f seal_s=%.6f read_s=%.6f "
                                  "native_encode_s=%.6f worker_s=%.6f frozen_bytes=%d"),
-                            Data.SavedActors.Num(), BlobBytes, Plain.Num(), TaggedBytes, Frame.Num(),
+                            BlobBytes, Plain.Num(), TaggedBytes, Frame.Num(),
                             GatherSeconds, FullSeconds, CaptureSeconds, SealSeconds, ReadSeconds,
                             EncodeSeconds, WorkerSeconds, Captured->Frozen.Num()));
     TestTrue(TEXT("the entire LivingWorld snapshot survived"),
@@ -84,7 +81,6 @@ bool FMythicPersistenceSlotEnvelopeTest::RunTest(const FString &) {
     FName Diagnostic;
     TestTrue(TEXT("the restored blob passes the owning domain's preflight"),
              Living->PreflightLoadLivingWorld(Restored->WorldData.LivingWorldBlob, Diagnostic));
-    TestEqual(TEXT("actor rows survived"), Restored->WorldData.SavedActors.Num(), Data.SavedActors.Num());
 
     for (const int32 Index : {0, TaggedBytes, TaggedBytes + BlobBytes, Frame.Num() - 1}) {
         Frame[Index] ^= 1;

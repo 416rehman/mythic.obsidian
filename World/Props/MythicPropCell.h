@@ -6,7 +6,7 @@
 class UMythicClockSettings;
 class USceneComponent;
 
-/** One place where a light or effect burns. */
+/** One place where a light or effect burns, or where a decal lies. */
 USTRUCT()
 struct MYTHIC_API FMythicPropSpot {
     GENERATED_BODY()
@@ -37,7 +37,7 @@ struct FMythicPropSource {
     TArray<FMythicPropSpot> Spots;
 };
 
-/** Lights and effects taken from the props in one streaming cell. Their meshes become instances beside it. */
+/** Lights, effects and decals taken from the props in one streaming cell. Their meshes become instances beside it. */
 UCLASS()
 class MYTHIC_API UMythicPropCell final : public UAssetUserData {
     GENERATED_BODY()

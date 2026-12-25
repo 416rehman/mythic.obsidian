@@ -1,124 +1,112 @@
-
 #pragma once
 
-#include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Rewards/RewardBase.h"
+#include "World/Gathering/MythicYieldQuality.h"
 #include "MythicCropDefinition.generated.h"
 
-class UStaticMesh;
 class UProficiencyDefinition;
+class UStaticMesh;
 
-UENUM(BlueprintType)
-enum class EMythicCropStage : uint8 {
-    Empty    UMETA(DisplayName = "Empty"),
-    Growing  UMETA(DisplayName = "Growing"),
-    Mature   UMETA(DisplayName = "Mature"),
-    Withered UMETA(DisplayName = "Withered"),
-};
-
+/** How one crop grows, looks and pays. The Seed part of an item names the crop that the item plants. */
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicCropDefinition : public UDataAsset {
     GENERATED_BODY()
 
 public:
-    // Display name (details panel / harvest callout).
+    /** The name of the crop for players and designers. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop")
     FText DisplayName;
 
-    // Seconds each growth stage lasts before advancing to the next. Num() == number of growth stages; the crop is MATURE
-    // once all of them have elapsed (mature stage index == Num()). Non-positive entries advance instantly.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Growth")
+    /** How long each stage of growth lasts, in world seconds on wet soil. One game day is 2,880. The crop is ripe after the last one. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Growth", meta = (ClampMin = "0"))
     TArray<float> StageDurations;
 
-    // Per-stage soft mesh, indexed by the growth stage the plot is IN (0 = first seedling stage ... Num() = mature).
-    // Ideally has StageDurations.Num() + 1 entries (one per growth stage plus the mature visual); the cosmetic BP event
-    // indexes this defensively. Soft so unplanted plots don't force-load every crop mesh.
+    /**
+     * The mesh for each stage and one more for the ripe crop. Its origin stands on the soil. A stage without a mesh shows the one before.
+     * The base material needs Used with Instanced Static Meshes.
+     */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Growth")
     TArray<TSoftObjectPtr<UStaticMesh>> StageMeshes;
 
-    // Rewards granted on harvest (items via ItemReward/LootReward — the yield count is scaled by YieldMin/Max + level).
-    // This is the COMMON-tier block; the optional per-tier blocks below manifest the P1 quality tiers (C1: quality on
-    // stackable produce = distinct item DEFINITIONS per tier). Unauthored tier blocks fall back down the ladder
-    // (Pristine → Fine → this), so an unauthored crop routes these rewards for EVERY rolled tier — the inert default.
+    /** The mesh of a crop that died of drought. Leave it empty to keep the mesh of its last stage. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Growth")
+    TSoftObjectPtr<UStaticMesh> WitheredMesh;
+
+    /** Given once for each unit of produce of common quality. Better produce without rewards of its own gives this too. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
     FRewardsToGive HarvestRewards;
 
-    // OPTIONAL: rewards routed when the harvest rolls FINE quality (point ItemReward at the Fine item definition,
-    // e.g. Wheat_Fine carrying Itemization.Quality.Fine). Empty = fall back to HarvestRewards.
+    /** Given instead when the harvest is Fine. Leave it empty to give the common rewards. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest|Quality")
     FRewardsToGive HarvestRewardsFine;
 
-    // OPTIONAL: rewards routed when the harvest rolls PRISTINE quality. Empty = fall back to Fine, then HarvestRewards.
+    /** Given instead when the harvest is Pristine. Leave it empty to give the Fine rewards, or the common ones. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest|Quality")
     FRewardsToGive HarvestRewardsPristine;
 
-    // OPTIONAL: compost-feedstock rewards a WITHERED crop yields when cleared (C6: wither is never a total loss).
-    // Only reachable when Farming.WitherAfterDrySeconds is authored > 0 (crops never wither by default).
+    /** Given once when a player clears a crop that died of drought, such as compost. Crops die only when Wither After Dry Seconds is set. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest|Quality")
     FRewardsToGive WitheredHarvestRewards;
 
-    // Farming proficiency track to grant XP to on harvest (reuses the existing Farming/Harvesting proficiency).
+    /** The proficiency that this crop trains. Its level also raises the yield and the quality. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
     TObjectPtr<UProficiencyDefinition> FarmingProficiency;
 
-    // Flat Farming XP granted per harvest (before the component's own scaling).
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
+    /** Experience for each harvest, zero or more. Raise it for crops that take longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0"))
     float FarmingXPOnHarvest = 10.0f;
 
-    // Anti-grind: no Farming XP once the harvester's Farming level reaches/passes this (0 = no cap). Mirrors
-    // UConversionRecipe's XpNoGainAtOrAboveLevel.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
+    /** Players at this level or above learn nothing more from this crop. Zero lets everybody learn. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0"))
     int32 XpNoGainAtOrAboveFarmingLevel = 0;
 
-    // Base yield range (inclusive) rolled at harvest, THEN scaled by the harvester's Farming level via
-    // FMythicFarmingRules::ComputeHarvestYield.
+    /** Least units of produce from one harvest, before the level of the player adds to it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0"))
     int32 YieldMin = 1;
 
+    /** Most units of produce from one harvest, before the level of the player adds to it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0"))
     int32 YieldMax = 1;
 
-    // Extra yield fraction per Farming level (fed to ComputeHarvestYield as BonusPerLevel).
+    /** Added share of the yield for each proficiency level. 0.05 gives five percent more produce for each level. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0"))
     float YieldBonusPerFarmingLevel = 0.05f;
 
-    // Minimum Farming level required to plant this crop (0 = anyone can plant).
+    /** The proficiency level a player needs to plant it. Zero lets anyone plant it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Plant", meta = (ClampMin = "0"))
     int32 MinFarmingLevelToPlant = 0;
 
-    // Optional: this crop needs watering (the plot's secondary interact) to advance past a stage. Cosmetic hook for the
-    // plot's SECONDARY interact; the base plot treats water as an optional accelerant.
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Plant")
-    bool bRequiresWater = false;
-
-    // ── Wave L (FARMING DEPTH) ──
-    // Crop IDENTITY leaf under Crop.Type.* (e.g. Crop.Type.Wheat). The bee hive counts DISTINCT leaves inside its
-    // pollination radius for diversity-resonance honey. Unset = this crop doesn't count toward hive diversity.
+    /** What kind of crop it is. Beehives count the different kinds around them for better honey. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Plant", meta = (Categories = "Crop.Type"))
     FGameplayTag CropTypeTag;
 
-    // Seasons (Environment.Season.*) this crop may be PLANTED in. EMPTY = plantable year-round (the inert default).
-    // Only bites when a calendar source exists (UMythicEnvironmentSubsystem::GetSeasonTag resolves); a season-less
-    // world never blocks planting. Already-growing crops are never killed by a season change (gentle law).
+    /** The seasons in which it can be planted. Empty means all year. A crop that grows already survives the change of season. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Plant", meta = (Categories = "Environment.Season"))
     FGameplayTagContainer AllowedSeasonTags;
 
-    // OPTIONAL preferred season (Environment.Season.*): harvesting during it adds the season-match quality bonus.
-    // Unset = no seasonal quality input.
+    /** A harvest in this season has a better chance of Fine and Pristine produce. Empty means that no season helps. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Plant", meta = (Categories = "Environment.Season"))
     FGameplayTag PreferredSeasonTag;
 
-    // Multi-harvest: after harvesting, regrow from RegrowToStage instead of clearing the plot to empty.
+    /** On lets the same plant grow again after a harvest. Off leaves bare soil. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest")
     bool bRegrowable = false;
 
-    // The growth stage a regrowable crop resets to after harvest (skips the seedling stage so regrowth is faster).
+    /** The stage a plant goes back to after a harvest. Zero is the first. A higher one ripens sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Crop|Harvest", meta = (ClampMin = "0", EditCondition = "bRegrowable"))
     int32 RegrowToStage = 1;
 
-    // Number of growth stages (== duration count). The MATURE stage index is exactly this value.
+    /** The stage in which the crop is ripe. */
     UFUNCTION(BlueprintPure, Category = "Crop")
     int32 GetMatureStageIndex() const { return StageDurations.Num(); }
+
+    /** What stands on the soil in a stage. */
+    TSoftObjectPtr<UStaticMesh> FindMesh(int32 Stage, bool bWithered) const;
+    const FRewardsToGive& FindRewards(EMythicYieldQuality Quality) const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+#endif
 };

@@ -5,7 +5,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
-#include "World/Farming/MythicFarmPlot.h"
+#include "World/Farming/MythicFarms.h"
 #include "World/Farming/MythicTags_Farming.h"
 #include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -32,11 +32,12 @@ void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         HarvestConfig = Settings->HarvestPressure;
         bHarvestPressureEnabled = Settings->bHarvestPressureEnabled;
     }
+    CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(&InWorld, GetDefault<UMythicClockSettings>()->RegionalPressureCadenceId,
+        {}, FSimpleDelegate::CreateUObject(this, &ThisClass::HandleCheck));
 }
 
 void UMythicRegionalPressureSubsystem::Deinitialize() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CheckCadenceHandle);
-    Sources.Reset();
     Cells.Reset();
     HabituationByCell.Reset();
     PendingRaids.Reset();
@@ -85,56 +86,6 @@ float UMythicRegionalPressureSubsystem::QueryPressure(const FVector &Location, c
     return FMythicRegionalPressureRules::ValueAtTime(State->Value, State->LastUpdateTime, Now(), Config.DecayPerSecond);
 }
 
-
-void UMythicRegionalPressureSubsystem::RegisterRatedSource(AActor *Source, const FGameplayTag &Channel, float RatePerSecond) {
-    if (!IsAuthority() || !Source || !Channel.IsValid()) {
-        return;
-    }
-    for (FRatedSource &Existing : Sources) {
-        if (Existing.Actor == Source && Existing.Channel == Channel) {
-            Existing.RatePerSecond = FMath::Max(0.0f, RatePerSecond);
-            return;
-        }
-    }
-    FRatedSource NewSource;
-    NewSource.Actor = Source;
-    NewSource.Channel = Channel;
-    NewSource.RatePerSecond = FMath::Max(0.0f, RatePerSecond);
-    NewSource.LastAccrueTime = Now();
-    Sources.Add(NewSource);
-    UpdateCheckTimer();
-}
-
-void UMythicRegionalPressureSubsystem::UnregisterRatedSource(AActor *Source, const FGameplayTag &Channel) {
-    if (!Source) {
-        return;
-    }
-    const double CurrentTime = Now();
-    const int32 Removed = Sources.RemoveAll([&](FRatedSource &Entry) {
-        if (Entry.Actor != Source || Entry.Channel != Channel) {
-            return false;
-        }
-        if (AActor *Actor = Entry.Actor.Get()) {
-            const float Tail = Entry.RatePerSecond * static_cast<float>(FMath::Max(0.0, CurrentTime - Entry.LastAccrueTime));
-            if (Tail > 0.0f) {
-                FMythicPressureCellState &State = Cells.FindOrAdd(FMythicPressureKey(CellOf(Actor->GetActorLocation()), Entry.Channel));
-                FMythicRegionalPressureRules::Accumulate(State, Tail, CurrentTime, Config.DecayPerSecond);
-            }
-        }
-        return true;
-    });
-    if (Removed > 0) {
-        UpdateCheckTimer();
-    }
-}
-
-void UMythicRegionalPressureSubsystem::RegisterFarmPlot(AMythicFarmPlot *Plot) {
-    RegisterRatedSource(Plot, TAG_Pressure_Farm, Config.FarmPressurePerMaturePlotPerSecond);
-}
-
-void UMythicRegionalPressureSubsystem::UnregisterFarmPlot(AMythicFarmPlot *Plot) {
-    UnregisterRatedSource(Plot, TAG_Pressure_Farm);
-}
 
 void UMythicRegionalPressureSubsystem::NotifyHuntingKillNear(const FVector &Location) {
     if (!IsAuthority()) {
@@ -190,35 +141,6 @@ EMythicYieldQuality UMythicRegionalPressureSubsystem::DepleteHarvestQuality(cons
     return FMythicYieldQuality::DepleteTier(RolledTier, DropSteps, EMythicYieldQuality::Common);
 }
 
-int32 UMythicRegionalPressureSubsystem::GetLiveSourceCount() const {
-    int32 Count = 0;
-    for (const FRatedSource &Source : Sources) {
-        if (Source.Actor.IsValid()) {
-            ++Count;
-        }
-    }
-    return Count;
-}
-
-
-void UMythicRegionalPressureSubsystem::UpdateCheckTimer() {
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    const bool bAnySource = GetLiveSourceCount() > 0;
-    if (bAnySource && CheckCadenceHandle == 0) {
-        if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
-            CheckCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
-                World, ClockSettings->RegionalPressureCadenceId, TOptional<uint32>{},
-                FSimpleDelegate::CreateUObject(this, &UMythicRegionalPressureSubsystem::HandleCheck));
-        }
-    } else if (!bAnySource && CheckCadenceHandle != 0) {
-        UMythicClockSubsystem::CancelHandle(World, CheckCadenceHandle);
-        PendingRaids.Reset();
-    }
-}
-
 void UMythicRegionalPressureSubsystem::HandleCheck() {
     if (!IsAuthority()) {
         return;
@@ -231,30 +153,16 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
     };
     TMap<FMythicCellCoord, FCluster> FarmClusters;
 
-    bool bAnyDead = false;
-    for (FRatedSource &Source : Sources) {
-        AActor *Actor = Source.Actor.Get();
-        if (!Actor) {
-            bAnyDead = true;
-            continue;
-        }
-        const float Dt = static_cast<float>(FMath::Max(0.0, CurrentTime - Source.LastAccrueTime));
-        Source.LastAccrueTime = CurrentTime;
-        const FVector Location = Actor->GetActorLocation();
-        const FMythicCellCoord Cell = CellOf(Location);
-        if (Source.RatePerSecond > 0.0f && Dt > 0.0f) {
-            FMythicPressureCellState &State = Cells.FindOrAdd(FMythicPressureKey(Cell, Source.Channel));
-            FMythicRegionalPressureRules::Accumulate(State, Source.RatePerSecond * Dt, CurrentTime, Config.DecayPerSecond);
-        }
-        if (Source.Channel == TAG_Pressure_Farm) {
-            FCluster &Cluster = FarmClusters.FindOrAdd(Cell);
-            Cluster.Sum += Location;
+    const auto* Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (const auto* Farms = Living ? Living->GetFarms() : nullptr) {
+        Farms->VisitRipe([&](const FVector& Place) {
+            FCluster& Cluster = FarmClusters.FindOrAdd(CellOf(Place));
+            Cluster.Sum += Place;
             ++Cluster.Count;
-        }
+        });
     }
-    if (bAnyDead) {
-        Sources.RemoveAll([](const FRatedSource &Entry) { return !Entry.Actor.IsValid(); });
-    }
+    // Raiders turn back when the crops they came for are gone.
+    PendingRaids.RemoveAll([&FarmClusters](const FPendingFarmRaid& Raid) { return !FarmClusters.Contains(Raid.Cell); });
 
     ProcessDueRaids(CurrentTime);
 
@@ -269,7 +177,6 @@ void UMythicRegionalPressureSubsystem::HandleCheck() {
             It.RemoveCurrent();
         }
     }
-    UpdateCheckTimer();
 }
 
 
@@ -379,19 +286,10 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
         return false;
     }
 
-    TArray<AMythicFarmPlot *> CellPlots;
-    for (const FRatedSource &Source : Sources) {
-        if (Source.Channel != TAG_Pressure_Farm) {
-            continue;
-        }
-        AMythicFarmPlot *Plot = Cast<AMythicFarmPlot>(Source.Actor.Get());
-        if (Plot && CellOf(Plot->GetActorLocation()) == Raid.Cell) {
-            CellPlots.Add(Plot);
-        }
-    }
-    for (AMythicFarmPlot *Plot : CellPlots) {
-        Plot->ServerApplyRaidStageRegression(RaidPolicy.StageRegressionPerRaid);
-    }
+    const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto* Farms = Living ? Living->GetFarms() : nullptr;
+    const int32 Trampled = Farms ? Farms->Trample(RaidPolicy.StageRegressionPerRaid,
+        [&](const FVector& Place) { return CellOf(Place) == Raid.Cell; }) : 0;
 
     if (FMythicPressureCellState *State = Cells.Find(FMythicPressureKey(Raid.Cell, TAG_Pressure_Farm))) {
         State->Value = 0.0f;
@@ -399,7 +297,7 @@ bool UMythicRegionalPressureSubsystem::DispatchFarmRaid(const FPendingFarmRaid &
     }
 
     UE_LOG(Myth, Log, TEXT("RegionalPressure: farm raid — %d/%d raider(s) on the fields at %s, %d plot(s) trampled (stage regression only)"),
-           Spawned, PackCount, *Raid.Center.ToCompactString(), CellPlots.Num());
+           Spawned, PackCount, *Raid.Center.ToCompactString(), Trampled);
     return true;
 }
 

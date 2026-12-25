@@ -147,6 +147,8 @@ private:
     struct FStationaryInstance {
         FMassEntityHandle Agent;
         FStaticMeshInstanceVisualizationDescHandle Mesh;
+        /** The asset that names the mesh. */
+        FSoftObjectPath Source;
     };
     struct FStreamBudget {
         int32 Loads;
@@ -158,6 +160,8 @@ private:
         FStreamBudget& Budget);
     bool ResolveAppearance(const FMythicNpcFrame& Frame, FMythicNpcVisual& Visual, FStreamBudget& Budget);
     bool ShowStationary(const FCandidate& Candidate, FStreamBudget& Budget);
+    /** The mesh of the crop that grows there, or the identity that carries one. */
+    static FSoftObjectPath FindStationarySource(const FMythicNpcFrame& Frame);
     void WithdrawStationary();
     void Withdraw(FMassInstancedSkinnedMeshInfoArrayView& Infos, FMassEntityHandle Entity, FMythicNpcVisual& Visual);
     void FinishWithdrawals(UWorld* World, ELevelTick TickType, float DeltaSeconds);
@@ -166,7 +170,7 @@ private:
     TMap<FMythicEntityPresentationInstance, FMassEntityHandle> Visible;
     TMap<FMythicEntityPresentationInstance, TWeakObjectPtr<const AActor>> Riding;
     TMap<FMythicEntityPresentationInstance, FStationaryInstance> Stationary;
-    TMap<FName, FStationaryResource> StationaryResources;
+    TMap<FSoftObjectPath, FStationaryResource> StationaryResources;
     TMap<FMassEntityHandle, FMythicNpcMeshes> PendingWithdrawals;
     TMap<FName, FPartResource> Parts;
     TMap<TPair<FMythicKindId, uint8>, FMeshResource> Meshes;

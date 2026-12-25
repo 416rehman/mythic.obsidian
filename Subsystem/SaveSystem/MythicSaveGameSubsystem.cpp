@@ -1340,15 +1340,6 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         return;
     }
 
-    const auto *Scope = World->GetSubsystem<UMythicWorldSaveSubsystem>();
-    if (!Scope || !FSerializedWorldActorHelper::SerializeAll(World,
-                                                   Scope->DeferredPlacedActorRestores,
-                                                   WorldData.SavedActors)) {
-        UE_LOG(MythSaveLoad, Error,
-               TEXT("SaveWorld: saved world actor capture failed"));
-        return;
-    }
-
     FString Failure;
     Living = LivingWorld->CaptureLivingWorld(&Failure);
     if (!Living) {
@@ -1548,17 +1539,8 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             return;
         }
 
-        FSerializedWorldActorHelper ActorRestore;
-        if (!ActorRestore.PreflightDeserialize(
-                World, Data.SavedActors, HarvestDiagnostic)) {
-            UE_LOG(MythSaveLoad, Error,
-                   TEXT("AsyncWorldLoadFinished: saved world actor preflight failed (%s)"),
-                   *HarvestDiagnostic.ToString());
-            return;
-        }
         UMythicLivingWorldSubsystem *LivingWorld = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        auto *Scope = World->GetSubsystem<UMythicWorldSaveSubsystem>();
-        auto LivingFrame = Scope && LivingWorld ? LivingWorld->PrepareLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic) : nullptr;
+        auto LivingFrame = LivingWorld ? LivingWorld->PrepareLivingWorld(Data.LivingWorldBlob, HarvestDiagnostic) : nullptr;
         if (!LivingFrame) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("AsyncWorldLoadFinished: living world preflight failed (%s)"),
@@ -1587,11 +1569,6 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
             UE_LOG(MythSaveLoad, Fatal,
                    TEXT("AsyncWorldLoadFinished: a preflighted harvest world restore failed after its durable outbox was installed (%s)"),
                    *HarvestDiagnostic.ToString());
-        }
-
-        if (!ActorRestore.DeserializeAll(Scope->DeferredPlacedActorRestores)) {
-            UE_LOG(MythSaveLoad, Fatal,
-                   TEXT("AsyncWorldLoadFinished: a preflighted saved world actor domain failed installation"));
         }
 
         if (!LivingWorld->InstallLivingWorld(*LivingFrame)) {

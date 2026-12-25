@@ -14,9 +14,9 @@
 #include "Misc/App.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerController.h"
+#include "Tests/Interaction/MythicInteractableTestTypes.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "World/Interactables/MythicToggleable.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicInteractionFocusRankingTest,
@@ -126,7 +126,7 @@ bool FMythicInteractableInputTest::RunTest(const FString &) {
     AMythicPlayerController *Controller = World->SpawnActor<AMythicPlayerController>();
     AMythicPlayerState *State = World->SpawnActor<AMythicPlayerState>();
     ACharacter *Character = World->SpawnActor<ACharacter>();
-    AMythicToggleable *Lever = World->SpawnActor<AMythicToggleable>(
+    AMythicInteractableTestLever *Lever = World->SpawnActor<AMythicInteractableTestLever>(
         FVector(100.0, 0.0, 0.0), FRotator::ZeroRotator);
     if (!Controller || !State || !Character || !Lever) {
         AddError(TEXT("Could not spawn the interactable fixture."));
@@ -210,12 +210,7 @@ bool FMythicInteractableInputTest::RunTest(const FString &) {
     InputFrame(false);
     TestTrue(TEXT("Enhanced Input rejects a formerly focused actor beyond reach"), Lever->IsOn());
 
-    const FStructProperty *ActionProperty = FindFProperty<FStructProperty>(
-        Lever->GetClass(), TEXT("InteractionAction"));
-    if (!TestNotNull(TEXT("the toggleable has a native action definition"), ActionProperty)) {
-        return false;
-    }
-    FMythicInteractionAction *InteractionAction = ActionProperty->ContainerPtrToValuePtr<FMythicInteractionAction>(Lever);
+    FMythicInteractionAction *InteractionAction = &Lever->Action;
     InteractionAction->HoldDurationSeconds = 1.0f;
     Lever->SetActorLocation(FVector(100.0, 0.0, 0.0));
     FMythicControlsInteractionTestAccess::SetUp(*Controls, *Interaction, *Controller, Action);

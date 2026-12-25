@@ -144,7 +144,7 @@ bool UMythicNpcReplicationSubsystem::HasVisibleContact(const FVector& Eye, const
 
 void FMythicNpcSnapshot::Publish(const FMythicNpcFrame& Frame, uint32 Sequence, bool bEvents, bool bOutfit) {
     static std::atomic<uint64> Next{1};
-    if (!Serial || Value.Instance != Frame.Instance || Value.Presentation != Frame.Presentation) Value = Frame;
+    if (!Serial || !Value.HasSameLook(Frame)) Value = Frame;
     else {
         Value.Vitality = Frame.Vitality;
         Value.Motion = Frame.Motion;
@@ -399,7 +399,7 @@ void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Conte
         auto& Item = Handler.GetAgentItem(Data.Handle);
         const auto& Prior = Item.Agent.Snapshot.Read();
         const bool bNewInstance = Prior.Instance != Frame.Instance;
-        const bool bNewLook = bNewInstance || Prior.Presentation != Frame.Presentation || Prior.bEmpty != Frame.bEmpty;
+        const bool bNewLook = !Prior.HasSameLook(Frame);
         if (!bNewLook && Frame.IsSite()) continue;
         const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence()
             || Prior.Events.Events.Num() != Frame.Events.Events.Num();
@@ -555,6 +555,10 @@ void UMythicNpcReplicationSubsystem::Reveal(FMassEntityHandle Entity) {
 
 void UMythicNpcReplicationSubsystem::MarkEmpty(FMassEntityHandle Entity) {
     if (auto* View = Views.Find(Entity)) View->Frame.bEmpty = true;
+}
+
+void UMythicNpcReplicationSubsystem::ShowCrop(FMassEntityHandle Entity, const TOptional<FMythicCropLook>& Crop) {
+    if (auto* View = Views.Find(Entity)) View->Frame.Crop = Crop;
 }
 
 bool UMythicNpcReplicationSubsystem::IsFor(const FMythicNpcView& View, const AController* Viewer) const {
@@ -732,6 +736,7 @@ bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMyth
     Frame.Presentation = Site.bLoose ? EMythicMassPresentation::LooseItem : EMythicMassPresentation::Site;
     Frame.PublicIdentity = Site.Identity.PrimaryAssetName;
     Frame.Item = Site.Item;
+    Frame.Crop = Site.Crop;
     View.bPrivate = Site.OnlyFor.IsValid();
     const double Ground = Site.Pose.GetLocation().Z;
     Frame.Motion.Location = FVector(Site.Anchor.X, Site.Anchor.Y, Ground).GridSnap(0.1);

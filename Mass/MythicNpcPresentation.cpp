@@ -11,6 +11,7 @@
 #include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
+#include "Itemization/Inventory/Fragments/Passive/SeedFragment.h"
 #include "Mass/MythicMassPlayback.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "MassCommandBuffer.h"
@@ -34,6 +35,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseFallSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/Farming/MythicCropDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "WorldPartition/WorldPartitionRuntimeCell.h"
@@ -273,25 +275,34 @@ void UMythicNpcPresentationSubsystem::FinishWithdrawals(UWorld* World, ELevelTic
     PendingWithdrawals.Reset();
 }
 
+FSoftObjectPath UMythicNpcPresentationSubsystem::FindStationarySource(const FMythicNpcFrame& Frame) {
+    if (const auto* Crop = Frame.Crop ? USeedFragment::FindCrop(Frame.Crop->Seed) : nullptr) {
+        return Crop->FindMesh(Frame.Crop->Stage, Frame.Crop->bWithered).ToSoftObjectPath();
+    }
+    return Frame.PublicIdentity.IsNone() ? FSoftObjectPath() : UAssetManager::Get().GetPrimaryAssetPath(Frame.Cover());
+}
+
 bool UMythicNpcPresentationSubsystem::ShowStationary(const FCandidate& Candidate, FStreamBudget& Budget) {
     const auto& Frame = Candidate.View->Frame;
-    if (Frame.PublicIdentity.IsNone()) return false;
+    const auto Source = FindStationarySource(Frame);
+    if (!Source.IsValid()) return false;
     auto* Representation = GetWorld()->GetSubsystem<UMassRepresentationSubsystem>();
     if (!Representation) return false;
-    auto& Resource = StationaryResources.FindOrAdd(Frame.PublicIdentity);
+    auto& Resource = StationaryResources.FindOrAdd(Source);
     if (!Resource.Mesh.IsValid()) {
         if (Resource.Load.IsPending()) return false;
         const auto& Handle = Resource.Load.Handle;
-        auto* Cover = Handle && !Handle->WasCanceled() ? Cast<UMythicEntityIdentityDefinition>(Handle->GetLoadedAsset()) : nullptr;
-        if (!Cover) {
-            const auto Path = UAssetManager::Get().GetPrimaryAssetPath(Frame.Cover());
-            if (Path.IsValid()) Resource.Load.Request(GetWorld()->GetTimeSeconds(), Budget.Loads, {&Path, 1});
+        auto* Loaded = Handle && !Handle->WasCanceled() ? Handle->GetLoadedAsset() : nullptr;
+        if (!Loaded) {
+            Resource.Load.Request(GetWorld()->GetTimeSeconds(), Budget.Loads, {&Source, 1});
             return false;
         }
-        if (Budget.Batches <= 0 || !Cover->StationaryMesh || Cover->StationaryMesh->IsCompiling()) return false;
+        const auto* Cover = Cast<UMythicEntityIdentityDefinition>(Loaded);
+        auto* Mesh = Cover ? Cover->StationaryMesh.Get() : Cast<UStaticMesh>(Loaded);
+        if (Budget.Batches <= 0 || !Mesh || Mesh->IsCompiling()) return false;
         FStaticMeshInstanceVisualizationDesc Desc;
         auto& Part = Desc.Meshes.AddDefaulted_GetRef();
-        Part.Mesh = Cover->StationaryMesh;
+        Part.Mesh = Mesh;
         Part.bCastShadows = true;
         Part.bRequiresExternalInstanceIDTracking = true;
         Resource.Mesh = Representation->FindOrAddStaticMeshDesc(Desc);
@@ -303,8 +314,14 @@ bool UMythicNpcPresentationSubsystem::ShowStationary(const FCandidate& Candidate
     if (!Infos.IsValidIndex(Index)) return false;
     auto* Range = Infos[Index].GetLODSignificanceRange(0.f);
     if (!Range) return false;
-    Range->AddInstance(Candidate.Agent, Frame.Pose());
-    Stationary.Add(Frame.Instance, {Candidate.Agent, Resource.Mesh});
+    auto Pose = Frame.Pose();
+    // A crop stands on the soil, which is where players aim.
+    if (Frame.Crop) Pose.AddToTranslation(FVector::UpVector * Frame.AnchorHeight);
+    if (const auto* Old = Stationary.Find(Frame.Instance); Old && Infos.IsValidIndex(Old->Mesh.ToIndex())) {
+        Infos[Old->Mesh.ToIndex()].RemoveInstance(Old->Agent, 0.f);
+    }
+    Range->AddInstance(Candidate.Agent, Pose);
+    Stationary.Add(Frame.Instance, {Candidate.Agent, Resource.Mesh, Source});
     return true;
 }
 
@@ -521,8 +538,10 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
         if (Distance > MaxSquared) continue;
         if (Frame.IsStationary()) {
             if (const auto* Existing = Stationary.Find(Frame.Instance)) {
-                if (Existing->Agent == Agent) Keep.Add(Frame.Instance);
-                continue;
+                const auto Source = FindStationarySource(Frame);
+                // A crop stays as it was until the mesh of its next stage has loaded.
+                if (Existing->Agent == Agent && (Existing->Source == Source || Frame.Crop)) Keep.Add(Frame.Instance);
+                if (Existing->Agent != Agent || Existing->Source == Source) continue;
             }
         } else if (const auto* Entity = Visible.Find(Frame.Instance); Entity && Manager.IsEntityActive(*Entity)) {
             // Keep a complete outfit while its replacement streams.

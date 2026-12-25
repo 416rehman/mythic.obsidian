@@ -50,6 +50,8 @@ class UMythicAreas;
 class UMythicCorpses;
 class UMythicGraves;
 class UMythicSpoor;
+class UMythicFarms;
+class UMythicSwitches;
 class UMythicWorldItems;
 class UMythicWorldSites;
 class UMythicWorldStorage;
@@ -118,6 +120,8 @@ public:
     UMythicGraves *GetGraves() const { return Graves; }
     UMythicSpoor *GetSpoor() const { return Spoor; }
     UMythicAreas *GetAreas() const { return Areas; }
+    UMythicSwitches *GetSwitches() const { return Switches; }
+    UMythicFarms *GetFarms() const { return Farms; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
@@ -402,6 +406,12 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAreas> Areas;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicSwitches> Switches;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicFarms> Farms;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldVendors> Vendors;

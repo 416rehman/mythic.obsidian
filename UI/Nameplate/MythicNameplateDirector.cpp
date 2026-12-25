@@ -22,6 +22,7 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Interaction/IMythicInteractable.h"
 #include "Interaction/MythicInteractionComponent.h"
 #include "Interaction/MythicInteractionFocusRules.h"
@@ -57,6 +58,7 @@
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
+#include "World/Switches/MythicMovingPartSubsystem.h"
 
 #define LOCTEXT_NAMESPACE "MythicNameplateDirector"
 
@@ -2048,7 +2050,7 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
                 || (Hit.GetComponent() == Marker.Key.Object.Get() && Hit.Item == Marker.HarvestInstanceIndex);
         } else {
             SightParams.AddIgnoredActor(Cast<AActor>(Marker.Key.Object.Get()));
-            bVisible = !World.LineTraceTestByChannel(CameraLocation, Marker.WorldAnchor, ECC_Visibility, SightParams);
+            bVisible = !UMythicMovingPartSubsystem::BlocksSight(World, CameraLocation, Marker.WorldAnchor, ECC_Visibility, SightParams);
         }
         InteractableMarkerVisibility.Add(Marker.Key,
             FInteractableMarkerVisibility{CameraLocation, Marker.WorldAnchor, NowSeconds, bVisible});
@@ -2731,15 +2733,9 @@ void UMythicNameplateDirector::GatherActions(
         const bool bInventoryFull = bServerAvailable && bPackFull && Definition == Pickup;
         Candidate.bAvailable = bServerAvailable && !bInventoryFull;
         Candidate.Projection.bAvailable = Candidate.bAvailable;
-        if (bInventoryFull) {
-            Candidate.Projection.UnavailableReason = NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
-        } else if (!bServerAvailable) {
-            const FText *Reason = Definition->UnavailableReasonTextOverrides.Find(Grant.UnavailableReasonTag);
-            Candidate.Projection.UnavailableReason = Reason && !Reason->IsEmpty() ? *Reason
-                : Definition->UnavailableReasonFallback;
-            if (Candidate.Projection.UnavailableReason.IsEmpty()) {
-                Candidate.Projection.UnavailableReason = NSLOCTEXT("MythicContextActions", "Unavailable", "Action unavailable");
-            }
+        if (!Candidate.bAvailable) {
+            Candidate.Projection.UnavailableReason = UMythicContextActionDefinition::DescribeRefusal(
+                Definition, bInventoryFull ? CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag() : Grant.UnavailableReasonTag);
         }
         Candidate.Projection.OfferRevision = Grant.OfferRevision;
         Candidate.Projection.HoldDurationSeconds =

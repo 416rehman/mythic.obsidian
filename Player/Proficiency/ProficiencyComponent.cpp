@@ -697,6 +697,13 @@ bool UProficiencyComponent::TryGetLevelForDefinition(
     return OutLevel >= 0;
 }
 
+int32 UProficiencyComponent::FindLevel(const AMythicPlayerController& Player, const UProficiencyDefinition* Definition) {
+    int32 Level = 0;
+    const auto* Skills = Player.GetProficiencyComponent();
+    if (Skills && Definition) Skills->TryGetLevelForDefinition(Definition, Level);
+    return Level;
+}
+
 void UProficiencyComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 

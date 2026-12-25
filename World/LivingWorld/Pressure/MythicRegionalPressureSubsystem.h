@@ -9,8 +9,6 @@
 #include "World/Gathering/MythicYieldQuality.h"
 #include "MythicRegionalPressureSubsystem.generated.h"
 
-class AMythicFarmPlot;
-
 UCLASS()
 class MYTHIC_API UMythicRegionalPressureSubsystem : public UMythicAuthorityWorldSubsystem {
     GENERATED_BODY()
@@ -22,12 +20,6 @@ public:
     void AddPressure(const FVector &Location, const FGameplayTag &Channel, float Amount);
 
     float QueryPressure(const FVector &Location, const FGameplayTag &Channel);
-
-    void RegisterRatedSource(AActor *Source, const FGameplayTag &Channel, float RatePerSecond);
-    void UnregisterRatedSource(AActor *Source, const FGameplayTag &Channel);
-
-    void RegisterFarmPlot(AMythicFarmPlot *Plot);
-    void UnregisterFarmPlot(AMythicFarmPlot *Plot);
 
     void NotifyHuntingKillNear(const FVector &Location);
 
@@ -48,16 +40,7 @@ public:
      *  Common). Returns RolledTier unchanged when disabled / pressure 0 / inert quality weight. */
     EMythicYieldQuality DepleteHarvestQuality(const FVector &Location, EMythicYieldQuality RolledTier);
 
-    int32 GetLiveSourceCount() const;
-
 private:
-    struct FRatedSource {
-        TWeakObjectPtr<AActor> Actor;
-        FGameplayTag Channel;
-        float RatePerSecond = 0.0f;
-        double LastAccrueTime = 0.0;
-    };
-
     struct FPendingFarmRaid {
         FMythicCellCoord Cell;
         FVector Center = FVector::ZeroVector;
@@ -65,7 +48,6 @@ private:
         float PressureAtTelegraph = 0.0f;
     };
 
-    void UpdateCheckTimer();
     void HandleCheck();
 
     void EvaluateFarmCell(const FMythicCellCoord &Cell, const FVector &Center, double Now);
@@ -78,7 +60,6 @@ private:
     bool IsPacingRestPhase() const;
     FMythicCellCoord CellOf(const FVector &Location) const;
 
-    TArray<FRatedSource> Sources;
     TMap<FMythicPressureKey, FMythicPressureCellState> Cells;
     TMap<FMythicCellCoord, FMythicPressureCellState> HabituationByCell;
     TArray<FPendingFarmRaid> PendingRaids;

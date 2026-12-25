@@ -3,7 +3,6 @@
 #include "GameplayTagContainer.h"
 #include "NativeGameplayTags.h"
 #include "World/Ownership/MythicOwnership.h"
-#include "World/Interactables/MythicToggleable.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -73,15 +72,6 @@ bool FMythicTheftCrimeTest::RunTest(const FString &Parameters) {
               MythicTheftCrime::ShouldSubmitTheft(OwnedByA, FactionA, true));
     TestFalse(TEXT("disabled master switch → no submit"),
               MythicTheftCrime::ShouldSubmitTheft(OwnedByA, FactionB, false));
-
-    TestTrue(TEXT("pick: roll below chance succeeds"),
-             AMythicToggleable::ResolvePickLock( 5, 5, 0.49f));
-    TestFalse(TEXT("pick: roll at/above chance fails"),
-              AMythicToggleable::ResolvePickLock(5, 5, 0.5f));
-    TestTrue(TEXT("pick: skill advantage raises chance vs parity"),
-             AMythicToggleable::ComputePickSuccessChance(10, 5) > AMythicToggleable::ComputePickSuccessChance(5, 5));
-    TestTrue(TEXT("pick: difficulty disadvantage lowers chance vs parity"),
-             AMythicToggleable::ComputePickSuccessChance(5, 10) < AMythicToggleable::ComputePickSuccessChance(5, 5));
 
     return true;
 }

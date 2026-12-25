@@ -70,7 +70,7 @@
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/GameDirector/MythicGameDirectorSubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
-#include "World/Interactables/MythicToggleable.h"
+#include "World/Switches/MythicSwitches.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Input/MythicControlsComponent.h"
@@ -2377,19 +2377,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         } else {
             Detail += TEXT("{grey}(no AMythicGameState - wrong game mode?)\n");
         }
-        {
-            int32 ToggN = 0;
-            int32 ToggOn = 0;
-            for (TActorIterator<AMythicToggleable> It(World); It; ++It) {
-                if (AMythicToggleable *T = *It) {
-                    ++ToggN;
-                    if (T->IsOn()) {
-                        ++ToggOn;
-                    }
-                }
-            }
-            Detail += FString::Printf(TEXT("{white}Toggleables: {yellow}%d{white} (on {green}%d{white})\n"), ToggN, ToggOn);
-        }
+        Detail += FString::Printf(TEXT("{white}Switches in use: {yellow}%d{white}\n"), LW->GetSwitches()->GetUsed().Num());
         Detail += FString::Printf(TEXT("{white}Containers in use: {yellow}%d{white}\n"), LW->GetStorage()->CountOpen());
         uint64 SimTick = 0;
         float SimInterval = 0.0f;

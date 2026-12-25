@@ -28,6 +28,40 @@ struct MYTHIC_API FMythicFactionRecognitionRule {
 };
 
 USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicLockRules {
+    GENERATED_BODY()
+
+    /** Chance from 0 to 1 that a try opens a lock when the player's level equals the lock's Pick Level. Raise it to make every lock easier. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locks", meta = (ClampMin = "0", ClampMax = "1"))
+    float BaseChance = 0.f;
+
+    /** Added to the chance for each level above the lock, and taken away for each level below it, from 0 to 1. Raise it to make skill matter more. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locks", meta = (ClampMin = "0", ClampMax = "1"))
+    float ChancePerLevel = 0.f;
+
+    /** Smallest chance a try can have, above 0 and at most 1. Raise it so that patience opens hard locks sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locks", meta = (ClampMin = "0.01", ClampMax = "1"))
+    float MinimumChance = 0.f;
+
+    /** Largest chance a try can have, from 0 to 1. Lower it so that even a master fails now and then. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Locks", meta = (ClampMin = "0", ClampMax = "1"))
+    float MaximumChance = 0.f;
+
+    /** The line a player reads when the lock opens under their hands. */
+    UPROPERTY(EditAnywhere, Category = "Locks")
+    FText GaveWay;
+
+    /** The line a player reads after a try that did not open the lock. */
+    UPROPERTY(EditAnywhere, Category = "Locks")
+    FText Held;
+
+    /** The chance of one try by a player who is this many levels above the lock. A player below it has a negative number. */
+    float FindChance(int32 LevelsAbove) const {
+        return FMath::Clamp(BaseChance + ChancePerLevel * LevelsAbove, MinimumChance, MaximumChance);
+    }
+};
+
+USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicDiplomacyConfig {
     GENERATED_BODY()
 
@@ -177,6 +211,10 @@ public:
     /** Enable server-side theft and lockpicking crime reporting on owned containers, stalls, and doors via MythicOwnership. Disable to suppress all property crimes globally. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ownership")
     bool bOwnershipCrimeEnabled = true;
+
+    /** How likely a player is to pick a lock, and what they read afterwards. Applies to every Mythic Switch with a Pick Action. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ownership")
+    FMythicLockRules Locks;
 
     /** Lines and reactions offered in order when addressing a person. Remove an approach to stop offering it. */
     UPROPERTY(Config, EditAnywhere, Category = "Conversation")

@@ -70,7 +70,7 @@ struct FMythicPlacedPropCopy {
 };
 
 /**
- * Gives nearby props their lights and effects, and builds the props that players put down from their rows. Every other
+ * Gives nearby props their lights, effects and decals, and builds the props that players put down from their rows. Every other
  * copy is only a row in its streaming cell.
  */
 UCLASS()
@@ -98,7 +98,10 @@ public:
 
     void Refresh(TConstArrayView<FVector> Eyes, double WorldTime);
 
-    /** Distance in centimeters set on a light or effect. Zero means no limit. */
+    /** Keeps walkers out of these places until the navigation element is removed. Not valid without obstacles. */
+    FNavigationElementHandle BlockRoutes(TArray<FAreaNavModifier> Obstacles);
+
+    /** Distance in centimeters set on a light or effect. Zero means no limit, as for a decal. */
     static float ReadDrawDistance(const USceneComponent& Settings);
 
 private:
@@ -107,7 +110,6 @@ private:
     void AddCell(const UMythicPropCell& Cell);
     void RemoveCell(const UMythicPropCell& Cell);
     void Build(FMassEntityHandle Row);
-    FNavigationElementHandle BlockRoutes(TArray<FAreaNavModifier> Obstacles);
 
     UPROPERTY(Transient)
     TArray<FMythicShownPropCell> Cells;

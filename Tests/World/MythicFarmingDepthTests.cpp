@@ -1,6 +1,5 @@
 
 #include "Misc/AutomationTest.h"
-#include "Serialization/MemoryWriter.h"
 #include "World/Farming/MythicFarmingRules.h"
 #include "World/Gathering/MythicYieldQuality.h"
 
@@ -13,17 +12,6 @@ bool FMythicFarmingDepthTest::RunTest(const FString &Parameters) {
     using Rules = FMythicFarmingRules;
     const FMythicFarmingConfig DefaultConfig;
     const FMythicYieldQualityRules QualityRules;
-
-    {
-        const float Decay = 1.0f / 3600.0f;
-        TestEqual(TEXT("no elapsed time → unchanged"), Rules::MoistureAtTime(1.0f, 100.0, 100.0, Decay), 1.0f);
-        TestTrue(TEXT("30min → ~0.5"), FMath::IsNearlyEqual(Rules::MoistureAtTime(1.0f, 0.0, 1800.0, Decay), 0.5f, 0.001f));
-        TestEqual(TEXT("60min → exactly dry"), Rules::MoistureAtTime(1.0f, 0.0, 3600.0, Decay), 0.0f);
-        TestEqual(TEXT("way past dry → floors at 0"), Rules::MoistureAtTime(1.0f, 0.0, 999999.0, Decay), 0.0f);
-        TestEqual(TEXT("negative gap clamps → unchanged"), Rules::MoistureAtTime(0.7f, 500.0, 100.0, Decay), 0.7f);
-        TestEqual(TEXT("zero decay → moisture never moves"), Rules::MoistureAtTime(0.3f, 0.0, 1.0e6, 0.0f), 0.3f);
-        TestEqual(TEXT("over-1 input clamps to 1"), Rules::MoistureAtTime(5.0f, 0.0, 0.0, Decay), 1.0f);
-    }
 
     {
         const float Decay = 1.0f / 3600.0f;
@@ -183,83 +171,6 @@ bool FMythicFarmingDepthTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("habituation erodes deterrence"),
                  Rules::DeterrenceEffectiveness(2.0f, 2.0f, 0.5f) < Rules::DeterrenceEffectiveness(2.0f, 1.0f, 0.5f));
         TestEqual(TEXT("factor 0 → habituation-immune"), Rules::DeterrenceEffectiveness(2.0f, 50.0f, 0.0f), 2.0f);
-    }
-
-    {
-        TArray<uint8> LegacyBytes;
-        {
-            FMemoryWriter Writer(LegacyBytes);
-            FString CropPath = TEXT("/Game/Mythic/Farming/DA_Crop_Wheat.DA_Crop_Wheat");
-            int32 Stage = 2;
-            double RemainingSeconds = 42.5;
-            Writer << CropPath;
-            Writer << Stage;
-            Writer << RemainingSeconds;
-        }
-
-        FMythicFarmPlotSaveData Out;
-        TestTrue(TEXT("v0 legacy payload decodes"), Rules::DecodePlotSave(LegacyBytes, Out));
-        TestEqual(TEXT("v0 detected as version 0"), static_cast<int32>(Out.Version), 0);
-        TestEqual(TEXT("v0 crop path preserved"), Out.CropPath, FString(TEXT("/Game/Mythic/Farming/DA_Crop_Wheat.DA_Crop_Wheat")));
-        TestEqual(TEXT("v0 stage preserved"), Out.Stage, 2);
-        TestEqual(TEXT("v0 remaining preserved"), Out.RemainingSeconds, 42.5);
-        TestEqual(TEXT("v0 → full moisture default"), static_cast<int32>(Out.MoistureQ), 255);
-        TestFalse(TEXT("v0 → not withered"), Out.bWithered);
-        TestEqual(TEXT("v0 → zero wet uptime"), Out.WetUptimeSeconds, 0.0f);
-        TestEqual(TEXT("v0 → zero grow time"), Out.GrowTimeSeconds, 0.0f);
-        TestEqual(TEXT("v0 → zero dry streak"), Out.DryStreakSeconds, 0.0f);
-        TestTrue(TEXT("v0 → no fertilizer tag"), Out.FertilizerTagName.IsEmpty());
-        TestTrue(TEXT("v0 → no grave essence tag"), Out.GraveEssenceTagName.IsEmpty());
-
-        TArray<uint8> EmptyLegacy;
-        {
-            FMemoryWriter Writer(EmptyLegacy);
-            FString CropPath;
-            int32 Stage = -1;
-            double RemainingSeconds = 0.0;
-            Writer << CropPath;
-            Writer << Stage;
-            Writer << RemainingSeconds;
-        }
-        FMythicFarmPlotSaveData EmptyOut;
-        TestTrue(TEXT("v0 empty-plot payload decodes"), Rules::DecodePlotSave(EmptyLegacy, EmptyOut));
-        TestEqual(TEXT("v0 empty plot → stage -1"), EmptyOut.Stage, -1);
-        TestTrue(TEXT("v0 empty plot → no crop"), EmptyOut.CropPath.IsEmpty());
-    }
-
-    {
-        FMythicFarmPlotSaveData In;
-        In.CropPath = TEXT("/Game/Mythic/Farming/DA_Crop_Pumpkin.DA_Crop_Pumpkin");
-        In.Stage = 3;
-        In.RemainingSeconds = 128.25;
-        In.MoistureQ = 97;
-        In.WetUptimeSeconds = 456.5f;
-        In.GrowTimeSeconds = 900.0f;
-        In.DryStreakSeconds = 12.0f;
-        In.bWithered = true;
-        In.FertilizerTagName = TEXT("Item.Fertilizer.Bonemeal");
-        In.GraveEssenceTagName = TEXT("Npc.Kind.Wolf");
-
-        TArray<uint8> Bytes;
-        Rules::EncodePlotSave(In, Bytes);
-        FMythicFarmPlotSaveData Out;
-        TestTrue(TEXT("v1 payload decodes"), Rules::DecodePlotSave(Bytes, Out));
-        TestEqual(TEXT("v1 version stamped"), static_cast<int32>(Out.Version), static_cast<int32>(Rules::SaveVersion));
-        TestEqual(TEXT("v1 crop path round-trips"), Out.CropPath, In.CropPath);
-        TestEqual(TEXT("v1 stage round-trips"), Out.Stage, In.Stage);
-        TestEqual(TEXT("v1 remaining round-trips"), Out.RemainingSeconds, In.RemainingSeconds);
-        TestEqual(TEXT("v1 moisture round-trips"), static_cast<int32>(Out.MoistureQ), static_cast<int32>(In.MoistureQ));
-        TestEqual(TEXT("v1 wet uptime round-trips"), Out.WetUptimeSeconds, In.WetUptimeSeconds);
-        TestEqual(TEXT("v1 grow time round-trips"), Out.GrowTimeSeconds, In.GrowTimeSeconds);
-        TestEqual(TEXT("v1 dry streak round-trips"), Out.DryStreakSeconds, In.DryStreakSeconds);
-        TestTrue(TEXT("v1 withered round-trips"), Out.bWithered);
-        TestEqual(TEXT("v1 fertilizer tag round-trips"), Out.FertilizerTagName, In.FertilizerTagName);
-        TestEqual(TEXT("v1 essence tag round-trips"), Out.GraveEssenceTagName, In.GraveEssenceTagName);
-
-        TArray<uint8> Garbage = {0xFF, 0x01};
-        FMythicFarmPlotSaveData GarbageOut;
-        TestFalse(TEXT("garbage payload refuses"), Rules::DecodePlotSave(Garbage, GarbageOut));
-        TestFalse(TEXT("empty payload refuses"), Rules::DecodePlotSave(TArray<uint8>(), GarbageOut));
     }
 
     return true;

@@ -15,6 +15,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/Farming/MythicFarms.h"
 #include "GAS/AttributeSets/Shared/MythicLifeState.h"
 #include "MassMovementFragments.h"
 #include "MassCommonFragments.h"
@@ -50,6 +51,7 @@
 #include "World/Hunting/MythicSpoor.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
+#include "World/Switches/MythicSwitches.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
@@ -149,9 +151,11 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     Replicator = World->SpawnActor<AMythicLivingWorldReplicator>();
     if (!Replicator) return false;
     if (!AdoptWeather()) Replicator->PublishWeather(WeatherView->GetProjection());
+    Replicator->PublishSwitches(Switches->GetUsed());
     Replicator->SyncProxies(this);
     Sites->Start();
     Areas->Start();
+    Farms->Start();
     DesignerSpawnerRegistry->Start();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
@@ -174,6 +178,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     StopSimulation();
     if (Sites) Sites->Stop();
     if (Areas) Areas->Stop();
+    if (Farms) Farms->Stop();
     if (DesignerSpawnerRegistry) DesignerSpawnerRegistry->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
@@ -1133,6 +1138,10 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     DesignerSpawnerRegistry->Initialize(*this);
     Sites = NewObject<UMythicWorldSites>(this);
     Areas = NewObject<UMythicAreas>(this);
+    Switches = NewObject<UMythicSwitches>(this);
+    Switches->Initialize(*this);
+    Farms = NewObject<UMythicFarms>(this);
+    Farms->Initialize(*this);
     Storage = NewObject<UMythicWorldStorage>(this);
     Storage->Initialize(*this);
     PlacedProps = NewObject<UMythicPlacedProps>(this);
@@ -1461,7 +1470,9 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems)
             && Visit(EId::Corpses, Living.Corpses.Get(), Bodies)
             && Visit(EId::Graves, Living.Graves.Get(), Graves)
-            && Visit(EId::Areas, Living.Areas.Get(), Areas);
+            && Visit(EId::Areas, Living.Areas.Get(), Areas)
+            && Visit(EId::Switches, Living.Switches.Get(), Switches)
+            && Visit(EId::Farms, Living.Farms.Get(), Farms);
     }
 
     template <typename T, typename Storage>
@@ -1676,6 +1687,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicCorpses::FCheckpoint Bodies;
     UMythicGraves::FCheckpoint Graves;
     UMythicAreas::FCheckpoint Areas;
+    UMythicSwitches::FCheckpoint Switches;
+    UMythicFarms::FCheckpoint Farms;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;
