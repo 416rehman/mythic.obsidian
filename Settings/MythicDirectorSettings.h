@@ -87,7 +87,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicApexHuntConfig ApexHunts;
 
-    /** Spoor trail lifetime, rain washout multiplier, staleness floor, node stride, heading jitter, and per-region node caps used by apex hunts. */
+    /** The trail that leads a hunter to the quarry: how the tracks look, how far apart they lie, how long they last and what reading them says. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Hunting")
     FMythicSpoorConfig Spoor;
 

@@ -19,10 +19,8 @@
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
-#include "World/Hunting/MythicSpoorTrail.h"
+#include "World/Hunting/MythicSpoor.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/EnvironmentController/EnvironmentTags.h"
-#include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -41,7 +39,6 @@ void UMythicApexHuntSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     if (InWorld.GetNetMode() == NM_Client) {
         return;
     }
-    SpoorConfig = UMythicDirectorSettings::Get().Spoor;
     bEnabled = UMythicDirectorSettings::Get().bEnableApexHunts;
     if (bEnabled && Config.Targets.Num() > 0) {
         if (auto* Signals = InWorld.GetSubsystem<UMassSignalSubsystem>()) {
@@ -77,13 +74,6 @@ double UMythicApexHuntSubsystem::Now() const {
     const UWorld *World = GetWorld();
     return World ? UMythicClockSubsystem::Now(*World) : 0.0;
 }
-
-bool UMythicApexHuntSubsystem::IsRainingNow() const {
-    const UWorld *World = GetWorld();
-    const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World);
-    return Env && Env->MatchesWeather(Environment_Weather_Rain);
-}
-
 
 void UMythicApexHuntSubsystem::HandleCheck() {
     const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
@@ -182,15 +172,14 @@ bool UMythicApexHuntSubsystem::TryOfferTarget(int32 TargetIndex) {
         }
     }
 
-    if (Config.TrailNodeCount > 0) {
-        SpawnTrailStart(AnchorPawn->GetActorLocation(), HuntSite);
-    }
-
     FMythicActiveApexOffer Offer;
     Offer.TargetIndex = TargetIndex;
     Offer.Objective = Obj;
     Offer.Apex = Hunt.Lead;
     Offer.EncounterId = Hunt.EncounterId;
+    if (auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>(); Living && Living->GetSpoor()) {
+        Offer.Trail = Living->GetSpoor()->Leave(AnchorPawn->GetActorLocation(), Hunt.Lead);
+    }
     ActiveObjectiveRoots.Add(Obj);
     ActiveOffers.Add(MoveTemp(Offer));
 
@@ -232,24 +221,6 @@ UObjectiveDefinition *UMythicApexHuntSubsystem::BuildApexObjective(const FMythic
     return Obj;
 }
 
-void UMythicApexHuntSubsystem::SpawnTrailStart(const FVector &HunterLocation, const FVector &HuntSite) {
-    const auto &Config = UMythicDirectorSettings::Get().ApexHunts;
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    if (AMythicSpoorTrail::CountNodesNear(World, HunterLocation, SpoorConfig.RegionCheckRadiusCm) >= FMath::Max(1, SpoorConfig.MaxNodesPerRegion)) {
-        return;
-    }
-    const FVector FirstLoc = FMythicSpoorRules::NextStepLocation(HunterLocation, HuntSite, FMath::Max(600.0f, SpoorConfig.StepDistanceCm * 0.5f),
-                                                                 SpoorConfig.StepJitterDegrees, FMath::FRand());
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    if (AMythicSpoorTrail *Node = World->SpawnActor<AMythicSpoorTrail>(AMythicSpoorTrail::StaticClass(), FTransform(FirstLoc), Params)) {
-        Node->ServerInitTrailNode(HuntSite, FMath::Max(0, Config.TrailNodeCount - 1), SpoorConfig, IsRainingNow());
-    }
-}
-
 void UMythicApexHuntSubsystem::HandleApexDeath(FName, TConstArrayView<FMassEntityHandle> Entities) {
     const auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     for (int32 i = ActiveOffers.Num() - 1; i >= 0; --i) {
@@ -267,6 +238,9 @@ void UMythicApexHuntSubsystem::RetireOffer(int32 OfferIndex) {
         return;
     }
     LastOfferEndTimeByTarget.Add(ActiveOffers[OfferIndex].TargetIndex, Now());
+    if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>(); Living && Living->GetSpoor()) {
+        Living->GetSpoor()->Forget(ActiveOffers[OfferIndex].Trail);
+    }
     ActiveObjectiveRoots.Remove(ActiveOffers[OfferIndex].Objective);
     ActiveOffers.RemoveAt(OfferIndex);
 }

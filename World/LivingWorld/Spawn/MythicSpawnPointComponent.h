@@ -22,7 +22,7 @@ public:
     FGameplayTag Assignment;
 
     /** Job from the NPC catalog, used without an assignment. It sets the daily work, the equipment and the combat training. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spawn Point", meta = (Categories = "NPC.Role", EditCondition = "!Assignment.IsValid()"))
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spawn Point", meta = (Categories = "NPC.Role"))
     FGameplayTag ResidentRole;
 
     /** Faction that employs this resident, used without an assignment. Its rules must allow the chosen job. */

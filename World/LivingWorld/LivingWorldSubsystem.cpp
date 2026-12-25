@@ -47,6 +47,7 @@
 #include "World/Areas/MythicAreas.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
+#include "World/Hunting/MythicSpoor.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
@@ -1142,6 +1143,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Corpses->Initialize(*this);
     Graves = NewObject<UMythicGraves>(this);
     Graves->Initialize(*this);
+    Spoor = NewObject<UMythicSpoor>(this);
+    Spoor->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);

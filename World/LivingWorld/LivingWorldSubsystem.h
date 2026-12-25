@@ -49,6 +49,7 @@ class UMythicPlacedProps;
 class UMythicAreas;
 class UMythicCorpses;
 class UMythicGraves;
+class UMythicSpoor;
 class UMythicWorldItems;
 class UMythicWorldSites;
 class UMythicWorldStorage;
@@ -115,6 +116,7 @@ public:
     UMythicWorldItems *GetWorldItems() const { return WorldItems; }
     UMythicCorpses *GetCorpses() const { return Corpses; }
     UMythicGraves *GetGraves() const { return Graves; }
+    UMythicSpoor *GetSpoor() const { return Spoor; }
     UMythicAreas *GetAreas() const { return Areas; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
@@ -394,6 +396,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicGraves> Graves;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicSpoor> Spoor;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAreas> Areas;

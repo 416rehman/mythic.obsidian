@@ -54,10 +54,6 @@ struct MYTHIC_API FMythicApexHuntConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "1000.0"))
     float SpawnMaxDistance = 0.f;
 
-    /** Number of hunt clues, at least one. Raise for more trail markers or lower for sparser guidance. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0"))
-    int32 TrailNodeCount = 0;
-
     /** Nonnegative local pressure added per kill, even without offers. Raise to close hunts sooner or lower to permit more hunting. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Apex Hunts", meta = (ClampMin = "0.0"))
     float HuntPressurePerKill = 0.f;

@@ -6,7 +6,7 @@
 #include "Mass/EntityHandle.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
-#include "World/Hunting/MythicSpoorRules.h"
+#include "World/Entity/MythicEntityId.h"
 #include "MythicApexHuntSubsystem.generated.h"
 
 class UObjectiveDefinition;
@@ -30,6 +30,7 @@ private:
         UObjectiveDefinition *Objective = nullptr;
         FMassEntityHandle Apex;
         uint32 EncounterId = 0;
+        FMythicEntityId Trail;
     };
 
     void HandleCheck();
@@ -39,8 +40,6 @@ private:
     UObjectiveDefinition *BuildApexObjective(const FMythicApexHuntTarget &HuntTarget,
         const UMythicNpcKindDefinition &Kind, const FVector &HuntSite);
 
-    void SpawnTrailStart(const FVector &HunterLocation, const FVector &HuntSite);
-
     void HandleApexDeath(FName Signal, TConstArrayView<FMassEntityHandle> Entities);
     void RetireOffer(int32 OfferIndex);
 
@@ -48,7 +47,6 @@ private:
 
     bool IsAuthority() const;
     double Now() const;
-    bool IsRainingNow() const;
 
     TArray<FMythicActiveApexOffer> ActiveOffers;
     TMap<int32, double> LastOfferEndTimeByTarget;
@@ -57,7 +55,6 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UObjectiveDefinition>> ActiveObjectiveRoots;
 
-    FMythicSpoorConfig SpoorConfig;
     bool bEnabled = false;
     bool bWarnedMissingContent = false;
 };
