@@ -89,7 +89,7 @@
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 
-#include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "UI/WarMap/MythicWarMapSubsystem.h"
@@ -2422,71 +2422,29 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         }
         {
             Detail += TEXT("\n{cyan}Designer spawners (server){white}\n");
-            TSet<FName> ShownIds;
-            int32 SpawnerN = 0;
-            int32 ShownSpawner = 0;
-            for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
-                AMythicDesignerSpawner *Sp = *It;
-                if (!Sp) {
-                    continue;
-                }
-                ++SpawnerN;
-                ShownIds.Add(Sp->DesignerId);
-                if (ShownSpawner >= 16) {
-                    continue;
-                }
-                ++ShownSpawner;
-
-                const int32 Live = Sp->GetLiveCount();
-                const int32 Ever = Sp->GetSpawnsEver();
-                const int32 Remaining = FMath::Max(0, Sp->MaxSpawnsEver - Ever);
-                const bool bPerma = Sp->IsPermaDead();
-                const bool bMet = Sp->AreConditionsMet();
-                double CooldownLeft = 0.0;
-                if (const UMythicDesignerSpawnerRegistry *Reg = LW->GetDesignerSpawnerRegistry()) {
-                    if (const FMythicDesignerSpawnerState *St = Reg->Find(Sp->DesignerId)) {
-                        CooldownLeft = FMath::Max(0.0, (St->LastDeathTime + Sp->RespawnCooldownSeconds) - RecordTime);
-                    }
-                }
-                const bool bAtCap = Live >= Sp->MaxConcurrent;
-                const TCHAR *StateWord =
-                    bPerma                         ? TEXT("{red}PERMADEAD{white}")
-                    : (Remaining == 0)             ? TEXT("{grey}EXHAUSTED{white}")
-                    : (CooldownLeft > 0.0)         ? TEXT("{yellow}COOLDOWN{white}")
-                    : bAtCap                       ? TEXT("{yellow}AT-CAP{white}")
-                    : (Live > 0)                   ? TEXT("{green}LIVE{white}")
-                    : (bMet ? TEXT("{green}READY{white}") : TEXT("{grey}WAITING{white}"));
-
-                Detail += FString::Printf(
-                    TEXT("  {white}%s %s live {yellow}%d{white}/{grey}%d{white} rem {yellow}%d{white}/{grey}%d{white} cd {yellow}%.0fs{white} cond %s\n"),
-                    Sp->DesignerId.IsNone() ? TEXT("{red}(NONE-id){white}") : *Sp->DesignerId.ToString(),
-                    StateWord, Live, Sp->MaxConcurrent, Remaining, Sp->MaxSpawnsEver, CooldownLeft,
-                    bMet ? TEXT("{green}met{white}") : TEXT("{grey}no{white}"));
-            }
-            if (SpawnerN > ShownSpawner) {
-                Detail += FString::Printf(TEXT("  {grey}... %d more loaded spawner(s){white}\n"), SpawnerN - ShownSpawner);
-            }
-
-            if (const UMythicDesignerSpawnerRegistry *Reg = LW->GetDesignerSpawnerRegistry()) {
-                const auto& States = Reg->GetStates();
-                int32 ShownReg = 0;
-                for (const auto& [Id, State] : States) {
-                    if (ShownIds.Contains(Id)) {
+            if (const UMythicDesignerSpawnerRegistry *Registry = LW->GetDesignerSpawnerRegistry()) {
+                int32 Shown = 0;
+                for (const auto &[Id, Point] : Registry->GetPoints()) {
+                    const auto *Settings = Point.Settings.Get();
+                    if (!Settings) {
                         continue;
                     }
-                    if (ShownReg >= 8) {
-                        Detail += TEXT("  {grey}... (more persisted, no actor){white}\n");
+                    if (++Shown > 16) {
                         break;
                     }
-                    ++ShownReg;
-                    Detail += FString::Printf(TEXT("  {grey}[persisted] %s spawnsEver {yellow}%d{white} perma %s{white}\n"),
-                                              *Id.ToString(), State.SpawnsEver,
-                                              State.bPermaDead ? TEXT("{red}Y") : TEXT("{grey}N"));
+                    const auto *State = Registry->Find(Id);
+                    const int32 Live = State ? State->Alive.Num() : 0;
+                    const int32 Left = Settings->GetLives() - (State ? State->SpawnsEver : 0);
+                    const double Wait = State && State->LastDeathTime > 0. ? State->LastDeathTime + Settings->RespawnCooldownSeconds - RecordTime : 0.;
+                    const bool bMet = Settings->AreConditionsMet(*LW, Point.Pose.GetLocation());
+                    Detail += FString::Printf(
+                        TEXT("  {white}%s at %s live {yellow}%d{white}/{grey}%d{white} lives left {yellow}%d{white} wait {yellow}%.0fs{white} cond %s\n"),
+                        *(Settings->Assignment.IsValid() ? Settings->Assignment : Settings->ResidentRole).ToString(),
+                        *Point.Pose.GetLocation().ToCompactString(), Live, Settings->MaxConcurrent, Left, FMath::Max(0., Wait),
+                        bMet ? TEXT("{green}met{white}") : TEXT("{grey}no{white}"));
                 }
-                Detail += FString::Printf(TEXT("  {white}Spawners loaded {yellow}%d{white}  registry entries {yellow}%d{white}\n"),
-                                          SpawnerN, States.Num());
-            } else if (SpawnerN == 0) {
-                Detail += TEXT("  {grey}(no designer spawners placed){white}\n");
+                Detail += FString::Printf(TEXT("  {white}Loaded {yellow}%d{white}  saved rows {yellow}%d{white}\n"),
+                                          Registry->GetPoints().Num(), Registry->GetStates().Num());
             }
         }
 

@@ -58,7 +58,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
-#include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
@@ -67,12 +67,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Sites/MythicWorldSites.h"
+#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/AttributeSets/Shared/MythicCondition.h"
-
-struct FMythicDesignerSpawnerTestAccess {
-    static void Evaluate(AMythicDesignerSpawner& Spawner) { Spawner.TickEvaluate(); }
-};
 
 namespace {
 struct FResidentViewWorld {
@@ -269,16 +266,14 @@ static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game
     auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Registry = Living->GetDesignerSpawnerRegistry();
     auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const FName Key(TEXT("RestoreTest"));
+    const auto Key = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid(1, 2, 3, 4));
     const FTransform Spawn(FVector(35000., 42000., 15000.));
-    auto* Spawner = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
-    Spawner->DesignerId = Key;
-    Spawner->ResidentRole = MythicTestIdentity::CivilianRole();
-    Spawner->Faction = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
-    Spawner->FinishSpawning(Spawn);
-    Test.TestTrue(TEXT("The source keeps its authored capsule centre"), Spawner->GetActorTransform().Equals(Spawn));
-    FMythicDesignerSpawnerTestAccess::Evaluate(*Spawner);
-    if (!Test.TestEqual(TEXT("The source created one resident"), Spawner->GetLiveCount(), 1)) return false;
+    const TStrongObjectPtr<UMythicSpawnPointComponent> Point(NewObject<UMythicSpawnPointComponent>());
+    Point->ResidentRole = MythicTestIdentity::CivilianRole();
+    Point->Faction = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
+    Registry->AddPoint(Key, *Point, Spawn);
+    Registry->FillPoints();
+    if (!Test.TestTrue(TEXT("The point created one resident"), Registry->Find(Key) && Registry->Find(Key)->Alive.Num() == 1)) return false;
     const auto First = Registry->Find(Key)->Alive[0];
     const auto Id = First.EntityId;
     auto* Records = Living->GetPersistentNPCRegistry();
@@ -291,7 +286,7 @@ static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game
     const FVector Feet = Spawn.GetLocation() - Lift;
     Test.TestTrue(TEXT("The designer's resident has a real schedule, a faction and a role"),
         Resident && Record && Record->Provenance == EMythicEntityIdentityProvenance::DesignerSpawner
-        && Resident->RoleTag == Spawner->ResidentRole && Resident->Faction.IsValid() && Resident->HomeCell == Cell
+        && Resident->RoleTag == Point->ResidentRole && Resident->Faction.IsValid() && Resident->HomeCell == Cell
         && Manager.GetFragmentDataChecked<FMythicScheduleFragment>(First.Entity).HomeCell == Cell
         && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(First.Entity).GetEntityId() == Id
         && Manager.DoesEntityHaveElement<FMythicSignificanceFragment>(First.Entity)
@@ -334,7 +329,7 @@ static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game
     Roof->SetWorldScale3D(FVector(6., 6., .2));
     Roof->SetCollisionProfileName(TEXT("BlockAll"));
     Roof->RegisterComponent();
-    Spawner->bUseExactPlacedTransform = false;
+    Point->bExactPlace = false;
     Test.TestEqual(TEXT("The outdoor spawn search would reject the resident's new indoor location"),
         MythicPlacement::CheckSpawn(World, Placement, Moved + Lift), EMythicSpawnPlacementResult::Protected);
 
@@ -347,8 +342,8 @@ static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game
     if (!Test.TestTrue(TEXT("The timeline change removed the old row and its public instance"),
         !Reader.IsError() && !Manager.IsEntityValid(First.Entity) && !Views->Find(First.Entity)
         && !Views->Resolve(PreviousInstance).IsSet() && !FMythicEntityPresentationView(World, PreviousInstance).IsValid())) return false;
-    FMythicDesignerSpawnerTestAccess::Evaluate(*Spawner);
-    if (!Test.TestEqual(TEXT("The max-once spawner restored one resident"), Spawner->GetLiveCount(), 1)) return false;
+    Registry->FillPoints();
+    if (!Test.TestEqual(TEXT("A point with one life restored one resident"), Registry->Find(Key)->Alive.Num(), 1)) return false;
     const auto Second = Registry->Find(Key)->Alive[0];
     if (!Test.TestTrue(TEXT("An existing indoor resident keeps the same identity, location and spawn count"),
         Registry->Find(Key)->SpawnsEver == 1 && Second.EntityId == Id && Manager.IsEntityValid(Second.Entity)
@@ -359,15 +354,22 @@ static bool CheckDesignerResident(FAutomationTestBase& Test, UGameInstance& Game
     if (!Living->ReadBodyCondition(Second.Entity, Id, Restored)) return false;
     Test.TestEqual(TEXT("The wound survived"), Restored.Health.Value, Wound.Health.Value, UE_KINDA_SMALL_NUMBER);
     Test.TestEqual(TEXT("Hydration survived"), Restored.Needs.Hydration.Value, Wound.Needs.Hydration.Value, UE_KINDA_SMALL_NUMBER);
-    Spawner->Destroy();
-    Test.TestTrue(TEXT("Unloading the source leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
+    Registry->RemovePoint(Key);
+    Test.TestTrue(TEXT("Unloading the point leaves the resident in the world"), Manager.IsEntityActive(Second.Entity)
         && Registry->Owns(Id) && Living->TryRetireEntityIdentity(Id) == EMythicEntityRetirementResult::RetainedByDurableReference);
     Test.TestTrue(TEXT("The restored resident can be killed"),
         MythicMassHit::NpcHitsNpc(*Living, Second.Entity, Second.Entity, Restored.MaxHealth * 100.f).bKilled);
     Manager.FlushCommands();
     const auto* State = Registry->Find(Key);
-    Test.TestTrue(TEXT("Combat closes the final life even while the source is unloaded"),
-        !Registry->Owns(Id) && Records->IsPermaDead(Id) && State && State->Alive.IsEmpty() && State->bPermaDead && State->SpawnsEver == 1);
+    Test.TestTrue(TEXT("Combat closes the final life even while the point is unloaded"),
+        !Registry->Owns(Id) && Records->IsPermaDead(Id) && State && State->Alive.IsEmpty() && State->SpawnsEver == 1);
+    Point->bExactPlace = true;
+    Registry->AddPoint(Key, *Point, Spawn);
+    Registry->FillPoints();
+    Test.TestTrue(TEXT("A spent point stays empty"), Registry->Find(Key)->Alive.IsEmpty());
+    Point->MaxSpawnsEver = 2;
+    Registry->FillPoints();
+    Test.TestTrue(TEXT("Another life brings somebody new"), Registry->Find(Key)->Alive.Num() == 1 && Registry->Find(Key)->Alive[0].EntityId != Id);
     return true;
 }
 
@@ -868,14 +870,18 @@ static bool CheckPracticeTarget(FAutomationTestBase& Test, UGameInstance& Game) 
     FMythicPlacementParams Placement;
     Living->GetRoleKind()->Body.SetDimensions(Placement);
     const FTransform Spawn(FVector(35000., 42000., 15000.));
-    const FName PracticeKey(TEXT("PracticeTest"));
-    auto* Post = World->SpawnActorDeferred<AMythicDesignerSpawner>(AMythicDesignerSpawner::StaticClass(), Spawn);
-    Post->DesignerId = PracticeKey;
+    const auto PracticeKey = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid(1, 2, 3, 4));
+    const auto OtherKey = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid(1, 2, 3, 5));
+    const TStrongObjectPtr<UMythicSpawnPointComponent> Post(NewObject<UMythicSpawnPointComponent>());
     Post->Assignment = MythicTestIdentity::TrainingAssignment();
-    Post->AuthoredWorldIdentityGuid = FGuid::NewGuid();
-    Post->FinishSpawning(Spawn);
-    FMythicDesignerSpawnerTestAccess::Evaluate(*Post);
-    if (!Test.TestEqual(TEXT("An exact catalog placement supplies its own role"), Post->GetLiveCount(), 1)) return false;
+    Post->bOnePerson = true;
+    Registry->AddPoint(PracticeKey, *Post, Spawn);
+    Registry->AddPoint(OtherKey, *Post, FTransform(Spawn.GetLocation() + FVector::RightVector * 1000.));
+    Registry->FillPoints();
+    if (!Test.TestTrue(TEXT("Each copy of a post supplies its own NPC"), Registry->Find(PracticeKey) && Registry->Find(OtherKey)
+        && Registry->Find(PracticeKey)->Alive.Num() == 1 && Registry->Find(OtherKey)->Alive.Num() == 1)) return false;
+    Test.TestTrue(TEXT("One person keeps the identity of the copy"),
+        Registry->Find(PracticeKey)->Alive[0].EntityId.GetAuthorityGuid() == PracticeKey.GetAuthorityGuid());
     const auto Practice = Registry->Find(PracticeKey)->Alive[0];
     const auto* Target = Records->FindResident(Practice.EntityId);
     const auto* Spawned = Records->FindIdentityRecord(Practice.EntityId);
@@ -927,6 +933,8 @@ static bool CheckPracticeTarget(FAutomationTestBase& Test, UGameInstance& Game) 
         Living->MassCombat().Describe(Manager, {Practice.Entity, Practice.EntityId}, Body))) return false;
     Test.TestTrue(TEXT("A practice post has no page, hunting credit or testimony"), !Body.Tags.HasTag(CODEX_BESTIARY_ROOT)
         && !Body.Tags.HasTag(TAG_NPC_HUNTABLE) && !Body.Tags.HasTag(TAG_NPC_WITNESS));
+    Test.TestTrue(TEXT("An area skill hits a calm practice post"),
+        UMythicCombatRelationshipLibrary::AreaReaches(World, Player->GetPersistentEntityId(), Practice.EntityId));
     FMythicCondition Life;
     Test.TestTrue(TEXT("Damage is visible before depletion"),
         MythicMassHit::NpcHitsNpc(*Living, Practice.Entity, Practice.Entity, 1.f).Lost > 0.f

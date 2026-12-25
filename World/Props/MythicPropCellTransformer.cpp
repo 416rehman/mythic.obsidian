@@ -9,6 +9,7 @@
 #include "ISMPartition/ISMComponentBatcher.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "World/Areas/MythicAreaComponent.h"
+#include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "World/Props/MythicPropCell.h"
 #include "World/Props/MythicPropLayout.h"
 #include "World/Props/MythicPropScheduleComponent.h"
@@ -31,9 +32,14 @@ FText ReadName(const AActor& Prop) {
     return Prop.IsTemplate() ? Prop.GetClass()->GetDisplayNameText() : FText::FromString(Prop.GetActorLabel());
 }
 
+/** A part that is only a place with settings. */
+bool IsPlace(const UActorComponent& Part) {
+    return Part.IsA<UMythicAreaComponent>() || Part.IsA<UMythicSpawnPointComponent>();
+}
+
 bool CanShare(const UActorComponent& Part) {
     if (Part.IsEditorOnly() || FMythicPropLayout::Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
-        || Part.IsA<UMythicAreaComponent>() || Part.GetClass() == USceneComponent::StaticClass()) return true;
+        || IsPlace(Part) || Part.GetClass() == USceneComponent::StaticClass()) return true;
     const auto* Mesh = ExactCast<UStaticMeshComponent>(&Part);
     return Mesh && Mesh->IsVisible() && !Mesh->BodyInstance.bSimulatePhysics;
 }
@@ -85,7 +91,7 @@ FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
     FText Obstacle;
     ForEachPart(Prop, [&Obstacle](const UActorComponent* Part) {
         if (CanShare(*Part)) return true;
-        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, lights, effects, a Mythic Prop Schedule, a site such as Mythic Storage and an area such as Mythic Secret."),
+        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, lights, effects, a Mythic Prop Schedule, a site such as Mythic Storage, an area such as Mythic Secret and a Mythic Spawn Point."),
             ReadName(*Part));
         return false;
     });
@@ -173,7 +179,7 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
                 }
                 Spot.Pose = Part->GetComponentTransform();
                 Cell->Take(*Part, Spot);
-            } else if (Part->IsA<UMythicAreaComponent>()) {
+            } else if (IsPlace(*Part)) {
                 const FMythicSiteSpot Place{FActorInstanceGuid::GetActorInstanceGuid(*Prop), Part->GetComponentTransform()};
                 Part->SetRelativeTransform(FTransform::Identity);
                 TakePlace(*Part, Place);

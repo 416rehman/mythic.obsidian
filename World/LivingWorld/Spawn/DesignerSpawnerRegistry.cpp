@@ -5,11 +5,20 @@
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
 #include "MassSignalSubsystem.h"
+#include "Engine/Level.h"
+#include "Engine/World.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicIdentitySettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Sites/MythicSiteComponent.h"
+#include "World/Sites/MythicWorldSites.h"
 
 namespace {
 constexpr int32 MaxSerializedSpawnerStates = 1'000'000;
@@ -29,9 +38,97 @@ void UMythicDesignerSpawnerRegistry::Initialize(UMythicLivingWorldSubsystem& Liv
     Signals->GetSignalDelegateByName(MythicMass::Died()).AddUObject(this, &ThisClass::OnDeath);
 }
 
-bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicNpcSpawnRequest& Request,
-    const FTransform& Feet, bool bStationary, bool bFinalLife) {
-    if (!WorldOwner || Source.IsNone() || !Feet.IsValid() || Request.Purpose != EMythicNpcPurpose::Designer) return false;
+UMythicDesignerSpawnerRegistry* UMythicDesignerSpawnerRegistry::Find(const UWorld* World) {
+    const auto* Living = World && World->GetNetMode() != NM_Client ? World->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return Living ? Living->GetDesignerSpawnerRegistry() : nullptr;
+}
+
+void UMythicDesignerSpawnerRegistry::Start() {
+    FWorldDelegates::LevelAddedToWorld.AddUObject(this, &ThisClass::AddLevel);
+    FWorldDelegates::PreLevelRemovedFromWorld.AddUObject(this, &ThisClass::RemoveLevel);
+    auto* World = GetWorld();
+    for (auto* Level : World->GetLevels()) AddLevel(Level, World);
+}
+
+void UMythicDesignerSpawnerRegistry::Stop() {
+    FWorldDelegates::LevelAddedToWorld.RemoveAll(this);
+    FWorldDelegates::PreLevelRemovedFromWorld.RemoveAll(this);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), Cadence);
+    Points.Reset();
+}
+
+void UMythicDesignerSpawnerRegistry::AddLevel(ULevel* Level, UWorld* World) {
+    if (World != GetWorld() || !Level) return;
+    UMythicSiteCell::VisitSpots<UMythicSpawnPointComponent>(*Level, [this](const auto& Settings, const FMythicSiteSpot& Spot) {
+        AddPoint(UMythicWorldSites::MakeId(Spot.Id), Settings, Spot.Pose);
+    });
+}
+
+void UMythicDesignerSpawnerRegistry::RemoveLevel(ULevel* Level, UWorld* World) {
+    if (World != GetWorld() || !Level) return;
+    UMythicSiteCell::VisitSpots<UMythicSpawnPointComponent>(*Level, [this](const auto&, const FMythicSiteSpot& Spot) {
+        RemovePoint(UMythicWorldSites::MakeId(Spot.Id));
+    });
+}
+
+void UMythicDesignerSpawnerRegistry::AddPoint(const FMythicEntityId& Id, const UMythicSpawnPointComponent& Settings, const FTransform& Pose) {
+    if (!Id.IsValid()) return;
+    Points.Add(Id, {&Settings, Pose});
+    if (Cadence) return;
+    Cadence = UMythicClockSubsystem::RegisterWorldCadence(GetWorld(), GetDefault<UMythicClockSettings>()->DesignerSpawnerCadenceId, {},
+        FSimpleDelegate::CreateUObject(this, &ThisClass::FillPoints));
+}
+
+void UMythicDesignerSpawnerRegistry::RemovePoint(const FMythicEntityId& Id) {
+    Points.Remove(Id);
+    if (Points.IsEmpty()) UMythicClockSubsystem::CancelHandle(GetWorld(), Cadence);
+}
+
+void UMythicDesignerSpawnerRegistry::FillPoints() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDesignerSpawnerRegistry_FillPoints);
+    if (!WorldOwner->IsSystemActive()) return;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    for (const auto& [Id, Point] : Points) {
+        const auto* Settings = Point.Settings.Get();
+        if (!Settings) continue;
+        if (const auto* State = States.Find(Id); State && (State->SpawnsEver >= Settings->GetLives()
+            || State->Alive.Num() >= Settings->MaxConcurrent
+            || (State->LastDeathTime > 0. && Now - State->LastDeathTime < Settings->RespawnCooldownSeconds))) continue;
+        if (Settings->AreConditionsMet(*WorldOwner, Point.Pose.GetLocation())) Fill(Id, *Settings, Point.Pose);
+    }
+}
+
+void UMythicDesignerSpawnerRegistry::Fill(const FMythicEntityId& Id, const UMythicSpawnPointComponent& Settings, const FTransform& Pose) {
+    const auto* State = States.Find(Id);
+    FMythicPlacementParams Search;
+    Search.IdentitySeed = HashCombineFast(GetTypeHash(Id), State ? State->SpawnsEver : 0);
+    Search.CellCenterXY = Pose.GetLocation();
+    WorldOwner->GetRoleKind()->Body.SetDimensions(Search);
+    FTransform Feet = Pose;
+    if (Settings.bExactPlace) {
+        Search.bRequireOutdoorSpace = false;
+        Search.bRequireConcealment = false;
+        if (MythicPlacement::CheckSpawn(GetWorld(), Search, Pose.GetLocation()) != EMythicSpawnPlacementResult::Ready) return;
+    } else if (!MythicPlacement::FindValidSpawn(GetWorld(), Search, Feet)) {
+        return;
+    }
+    Feet.AddToTranslation(-FVector::UpVector * (Search.CapsuleHalfHeight + UMythicIdentitySettings::Get().GroundClearance));
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Designer;
+    Request.Assignment = Settings.Assignment;
+    if (!Settings.Assignment.IsValid()) {
+        Request.Role = Settings.ResidentRole;
+        Request.Faction = Settings.Faction;
+    }
+    Request.Location = Feet.GetLocation();
+    Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
+    if (Settings.bOnePerson) Request.AuthoredGuid = Id.GetAuthorityGuid();
+    Spawn(Id, Request, Feet, Settings.bStationary);
+}
+
+bool UMythicDesignerSpawnerRegistry::Spawn(const FMythicEntityId& Source, const FMythicNpcSpawnRequest& Request,
+    const FTransform& Feet, bool bStationary) {
+    if (!WorldOwner || !Source.IsValid() || !Feet.IsValid() || Request.Purpose != EMythicNpcPurpose::Designer) return false;
     auto* Mass = WorldOwner->GetWorld()->GetSubsystem<UMassEntitySubsystem>();
     if (!Mass || Mass->GetEntityManager().RequiresDeferredCommands()) return false;
     auto& Manager = Mass->GetMutableEntityManager();
@@ -49,9 +146,8 @@ bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicNpcSpawnRe
     }
     auto& State = States.FindOrAdd(Source);
     const int32 Index = State.Alive.Add({Id, Feet, Members[0], bStationary || Roles.bPracticeTarget});
-    Owners.Emplace(Id, TPair<FName, int32>(Source, Index));
+    Owners.Emplace(Id, TPair<FMythicEntityId, int32>(Source, Index));
     ++State.SpawnsEver;
-    State.bFinalLife = bFinalLife;
     BindPlacement(Manager, State.Alive[Index]);
     return true;
 }
@@ -59,8 +155,7 @@ bool UMythicDesignerSpawnerRegistry::Spawn(FName Source, const FMythicNpcSpawnRe
 FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& Site, FGameplayTag Type,
     const FTransform& Feet, FPostChanged Changed) {
     if (!WorldOwner || !Site.IsValid() || !Type.IsValid() || !Feet.IsValid()) return {};
-    const FName Source(*Site.GetAuthorityGuid().ToString(EGuidFormats::Digits));
-    const auto* State = Find(Source);
+    const auto* State = Find(Site);
     if (!State) {
         FMythicNpcSpawnRequest Request;
         Request.Purpose = EMythicNpcPurpose::Designer;
@@ -68,10 +163,10 @@ FMythicEntityId UMythicDesignerSpawnerRegistry::BindPost(const FMythicEntityId& 
         Request.Location = Feet.GetLocation();
         Request.Cell = WorldOwner->GetTerritoryGrid()->WorldToCell(Request.Location);
         Request.AuthoredGuid = Site.GetAuthorityGuid();
-        if (!Spawn(Source, Request, Feet, true, true)) return {};
-        State = Find(Source);
+        if (!Spawn(Site, Request, Feet, true)) return {};
+        State = Find(Site);
     }
-    if (!State || State->bPermaDead || State->Alive.Num() != 1) return {};
+    if (!State || State->Alive.Num() != 1) return {};
     const auto& Row = State->Alive[0];
     const auto* Records = WorldOwner->GetPersistentNPCRegistry();
     const auto* Record = Records ? Records->FindIdentityRecord(Row.EntityId) : nullptr;
@@ -152,7 +247,6 @@ void UMythicDesignerSpawnerRegistry::RemoveLive(const FMythicEntityId& Id) {
     if (!Owner) return;
     auto& State = States.FindChecked(Owner->Key);
     State.LastDeathTime = UMythicClockSubsystem::Now(*WorldOwner->GetWorld());
-    State.bPermaDead = State.bFinalLife;
     const int32 Index = Owner->Value;
     Owners.Remove(Id);
     auto& Rows = State.Alive;
@@ -204,10 +298,8 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
         return;
     }
     auto SerializeState = [&](FMythicDesignerSpawnerState& State) {
-        uint8 Perma = State.bPermaDead ? 1 : 0;
-        Ar << State.SpawnsEver << Perma << State.LastDeathTime << State.bFinalLife;
-        State.bPermaDead = !!Perma;
-        if (State.SpawnsEver < 0 || Perma > 1 || !FMath::IsFinite(State.LastDeathTime)) { Ar.SetError(); return; }
+        Ar << State.SpawnsEver << State.LastDeathTime;
+        if (State.SpawnsEver < 0 || !FMath::IsFinite(State.LastDeathTime)) { Ar.SetError(); return; }
         int32 Num = State.Alive.Num();
         Ar << Num;
         if (Num < 0 || Num > State.SpawnsEver || Num > MaxLiveNPCsPerSpawner) { Ar.SetError(); return; }
@@ -221,8 +313,8 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
     };
     if (Ar.IsSaving()) {
         for (auto& Pair : Pending.BySpawner) {
-            FString Name = Pair.Key.ToString();
-            Ar << Name;
+            FMythicEntityId Id = Pair.Key;
+            Id.SerializeAuthority(Ar);
             SerializeState(Pair.Value);
             if (Ar.IsError()) return;
         }
@@ -230,17 +322,16 @@ void UMythicDesignerSpawnerRegistry::SerializeCheckpoint(FArchive &Ar, FCheckpoi
         auto &Loaded = Pending.BySpawner;
         auto &LoadedOwners = Pending.ByEntity;
         for (int32 i = 0; i < Count; ++i) {
-            FString Name;
-            Ar << Name;
-            const FName Id(*Name);
-            if (Id.IsNone() || Loaded.Contains(Id)) { Ar.SetError(); return; }
+            FMythicEntityId Id;
+            Id.SerializeAuthority(Ar);
+            if (!Id.IsValid() || Loaded.Contains(Id)) { Ar.SetError(); return; }
             auto& State = Loaded.Add(Id);
             SerializeState(State);
             if (Ar.IsError()) return;
             for (int32 j = 0; j < State.Alive.Num(); ++j) {
                 const auto& Row = State.Alive[j];
                 if (LoadedOwners.Contains(Row.EntityId)) { Ar.SetError(); return; }
-                LoadedOwners.Emplace(Row.EntityId, TPair<FName, int32>(Id, j));
+                LoadedOwners.Emplace(Row.EntityId, TPair<FMythicEntityId, int32>(Id, j));
             }
         }
     }

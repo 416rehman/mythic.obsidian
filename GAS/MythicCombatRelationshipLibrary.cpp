@@ -82,6 +82,18 @@ bool IsFoe(const UWorld &World, const FMythicEntityId &Npc, const FMythicEntityI
     return Instinct.Predation > 0.f || Instinct.Competition > 0.f;
 }
 
+const FMythicNpcAssignment *FindJob(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Npc) {
+    const auto *Registry = Living.GetPersistentNPCRegistry();
+    const auto *Record = Registry ? Registry->FindIdentityRecord(Npc) : nullptr;
+    return Record ? Living.GetRoleCatalog().FindAssignment(Record->Origin.Assignment) : nullptr;
+}
+
+bool IsPracticeTarget(const UWorld &World, const FMythicEntityId &Npc) {
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Job = Living ? FindJob(*Living, Npc) : nullptr;
+    return Job && Job->bPracticeTarget;
+}
+
 ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEntityId &ObserverId, const FMythicEntityId &OtherId) {
     // A wolf or a deer belongs to no faction. A calm one is nobody's enemy.
     if (IsFoe(World, ObserverId, OtherId) || IsFoe(World, OtherId, ObserverId)) return ETeamAttitude::Hostile;
@@ -110,10 +122,7 @@ ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEn
 
     const auto SourceFaction = MythicCurrency::ResolveNpcFaction(World, ObserverId);
     const auto TargetFaction = MythicCurrency::ResolveNpcFaction(World, OtherId);
-    const auto* Registry = LivingWorld->GetPersistentNPCRegistry();
-    const auto* Record = Registry ? Registry->FindIdentityRecord(ObserverId) : nullptr;
-    const auto* Job = Record ? LivingWorld->GetRoleCatalog().FindAssignment(Record->Origin.Assignment) : nullptr;
-    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction, Job).Faction);
+    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction, FindJob(*LivingWorld, ObserverId)).Faction);
 }
 
 const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &EntityId, const AMythicPlayerState *Player, FString &Session) {
@@ -614,7 +623,8 @@ bool UMythicCombatRelationshipLibrary::AreaReaches(const AActor *Source, const A
 bool UMythicCombatRelationshipLibrary::AreaReaches(const UWorld *World, const FMythicEntityId &SourceEntityId,
                                                    const FMythicEntityId &TargetEntityId) {
     return IsHostileForAbilityEffects(World, SourceEntityId, TargetEntityId)
-        || SpillsOnto(World, Resolve(World, SourceEntityId, TargetEntityId));
+        || SpillsOnto(World, Resolve(World, SourceEntityId, TargetEntityId))
+        || (World && IsPracticeTarget(*World, TargetEntityId));
 }
 
 void UMythicCombatRelationshipLibrary::RemoveRefusedTargets(TArray<FHitResult> &Hits, const AActor *Source) {

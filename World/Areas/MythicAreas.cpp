@@ -29,17 +29,6 @@ void VisitSectors(const FSphere& Place, TFunctionRef<void(const FIntPoint&)> Vis
         for (int32 Y = First.Y; Y <= Last.Y; ++Y) Visit({X, Y});
     }
 }
-
-/** Calls Visit for each area taken from the props of a streaming cell. */
-void VisitCell(ULevel& Level, TFunctionRef<void(const FMythicEntityId&, const UMythicAreaComponent&, const FTransform&)> Visit) {
-    const auto* Cell = Cast<UMythicSiteCell>(Level.GetAssetUserDataOfClass(UMythicSiteCell::StaticClass()));
-    if (!Cell) return;
-    for (const auto& Source : Cell->Sources) {
-        const auto* Settings = Cast<UMythicAreaComponent>(Source.Settings);
-        if (!Settings) continue;
-        for (const auto& Spot : Source.Spots) Visit(UMythicWorldSites::MakeId(Spot.Id), *Settings, Spot.Pose);
-    }
-}
 }
 
 UMythicAreas* UMythicAreas::Find(const UWorld* World) {
@@ -65,12 +54,16 @@ void UMythicAreas::Stop() {
 
 void UMythicAreas::AddLevel(ULevel* Level, UWorld* World) {
     if (World != GetWorld() || !Level) return;
-    VisitCell(*Level, [this](const FMythicEntityId& Id, const UMythicAreaComponent& Settings, const FTransform& Pose) { Add(Id, Settings, Pose); });
+    UMythicSiteCell::VisitSpots<UMythicAreaComponent>(*Level, [this](const auto& Settings, const FMythicSiteSpot& Spot) {
+        Add(UMythicWorldSites::MakeId(Spot.Id), Settings, Spot.Pose);
+    });
 }
 
 void UMythicAreas::RemoveLevel(ULevel* Level, UWorld* World) {
     if (World != GetWorld() || !Level) return;
-    VisitCell(*Level, [this](const FMythicEntityId& Id, const UMythicAreaComponent&, const FTransform&) { Remove(Id); });
+    UMythicSiteCell::VisitSpots<UMythicAreaComponent>(*Level, [this](const auto&, const FMythicSiteSpot& Spot) {
+        Remove(UMythicWorldSites::MakeId(Spot.Id));
+    });
 }
 
 void UMythicAreas::Add(const FMythicEntityId& Id, const UMythicAreaComponent& Settings, const FTransform& Pose) {

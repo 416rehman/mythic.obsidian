@@ -51,7 +51,6 @@
 #include "World/Sites/MythicWorldSites.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
-#include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
@@ -86,7 +85,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include <type_traits>
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
-#include "EngineUtils.h"
 #include "Misc/ScopeExit.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
@@ -153,6 +151,7 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     Replicator->SyncProxies(this);
     Sites->Start();
     Areas->Start();
+    DesignerSpawnerRegistry->Start();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
 }
@@ -174,6 +173,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     StopSimulation();
     if (Sites) Sites->Stop();
     if (Areas) Areas->Stop();
+    if (DesignerSpawnerRegistry) DesignerSpawnerRegistry->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
     if (SettlementRegistry) {
@@ -1312,9 +1312,6 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
 
     if (VitalSchedule) VitalSchedule.ToSharedRef()->CancelBodies();
     Combat.Reset();
-    for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
-        It->BeginLivingWorldRestore();
-    }
 
     if (UMythicEntityPresentationRegistry *PresentationRegistry =
             World->GetSubsystem<UMythicEntityPresentationRegistry>()) {
@@ -1416,9 +1413,6 @@ bool UMythicLivingWorldSubsystem::CompleteEntityIdentityRestoreBarrier() {
         for (const FMythicEntityId &EntityId : LoadedIdentities) {
             TryRetireEntityIdentity(EntityId);
         }
-    }
-    for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
-        It->CompleteLivingWorldRestore();
     }
     return true;
 }

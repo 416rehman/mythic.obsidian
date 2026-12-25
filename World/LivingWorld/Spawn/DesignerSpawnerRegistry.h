@@ -5,7 +5,9 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "DesignerSpawnerRegistry.generated.h"
 
+class ULevel;
 class UMythicLivingWorldSubsystem;
+class UMythicSpawnPointComponent;
 struct FMythicNpcSpawnRequest;
 
 struct FMythicPostDuty {
@@ -20,10 +22,29 @@ class MYTHIC_API UMythicDesignerSpawnerRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 4;
+    static constexpr int32 SaveVersion = 5;
+
+    /** Null on a client. */
+    static UMythicDesignerSpawnerRegistry* Find(const UWorld* World);
 
     void Initialize(UMythicLivingWorldSubsystem& Living);
-    bool Spawn(FName Source, const FMythicNpcSpawnRequest& Request, const FTransform& Feet, bool bStationary, bool bFinalLife);
+
+    /** Reads the spawn points of every loaded level and follows the ones that stream. */
+    void Start();
+    void Stop();
+
+    void AddPoint(const FMythicEntityId& Id, const UMythicSpawnPointComponent& Settings, const FTransform& Pose);
+    void RemovePoint(const FMythicEntityId& Id);
+    /** Fills each loaded point that is due an NPC. */
+    void FillPoints();
+
+    struct FPoint {
+        TWeakObjectPtr<const UMythicSpawnPointComponent> Settings;
+        FTransform Pose;
+    };
+    const TMap<FMythicEntityId, FPoint>& GetPoints() const { return Points; }
+
+    bool Spawn(const FMythicEntityId& Source, const FMythicNpcSpawnRequest& Request, const FTransform& Feet, bool bStationary);
     using FPostChanged = TDelegate<void(const FMythicPostDuty&)>;
     FMythicEntityId BindPost(const FMythicEntityId& Site, FGameplayTag Type, const FTransform& Feet, FPostChanged Changed);
     void UnbindPost(const FMythicEntityId& Id) { Posts.Remove(Id); }
@@ -34,15 +55,15 @@ public:
     bool Owns(const FMythicEntityId& Id) const { return Owners.Contains(Id); }
 
     const auto& GetStates() const { return States; }
-    const FMythicDesignerSpawnerState* Find(FName DesignerId) const {
-        return States.Find(DesignerId);
+    const FMythicDesignerSpawnerState* Find(const FMythicEntityId& Source) const {
+        return States.Find(Source);
     }
 
     virtual void Serialize(FArchive& Ar) override;
 
     struct FCheckpoint {
-        TMap<FMythicEntityId, TPair<FName, int32>> ByEntity;
-        TMap<FName, FMythicDesignerSpawnerState> BySpawner;
+        TMap<FMythicEntityId, TPair<FMythicEntityId, int32>> ByEntity;
+        TMap<FMythicEntityId, FMythicDesignerSpawnerState> BySpawner;
     };
     bool CaptureCheckpoint(FCheckpoint &Pending);
     static void SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending);
@@ -51,11 +72,15 @@ public:
 private:
     void OnDeath(FName Signal, TConstArrayView<FMassEntityHandle> Entities);
     void RemoveLive(const FMythicEntityId& Id);
+    void AddLevel(ULevel* Level, UWorld* World);
+    void RemoveLevel(ULevel* Level, UWorld* World);
+    void Fill(const FMythicEntityId& Id, const UMythicSpawnPointComponent& Settings, const FTransform& Pose);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> WorldOwner;
     TMap<FMythicEntityId, FPostChanged> Posts;
-    TMap<FMythicEntityId, TPair<FName, int32>> Owners;
-    UPROPERTY()
-    TMap<FName, FMythicDesignerSpawnerState> States;
+    TMap<FMythicEntityId, TPair<FMythicEntityId, int32>> Owners;
+    TMap<FMythicEntityId, FMythicDesignerSpawnerState> States;
+    TMap<FMythicEntityId, FPoint> Points;
+    uint64 Cadence = 0;
 };

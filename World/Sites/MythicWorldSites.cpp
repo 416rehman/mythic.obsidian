@@ -21,10 +21,6 @@ FIntPoint Sector(const FVector& Position) {
     const double Width = UMythicPopulationSettings::Get().MaxDistance;
     return FIntPoint(FMath::FloorToInt(Position.X / Width), FMath::FloorToInt(Position.Y / Width));
 }
-
-const UMythicSiteCell* FindCell(ULevel* Level) {
-    return Cast<UMythicSiteCell>(Level->GetAssetUserDataOfClass(UMythicSiteCell::StaticClass()));
-}
 }
 
 void UMythicWorldSites::Start() {
@@ -45,22 +41,12 @@ void UMythicWorldSites::Stop() {
 
 void UMythicWorldSites::AddLevel(ULevel* Level, UWorld* World) {
     if (World != GetWorld() || !Level) return;
-    const auto* Cell = FindCell(Level);
-    if (!Cell) return;
-    for (const auto& Source : Cell->Sources) {
-        const auto* Settings = Cast<UMythicSiteComponent>(Source.Settings);
-        if (!Settings) continue;
-        for (const auto& Spot : Source.Spots) Add(*Settings, Spot);
-    }
+    UMythicSiteCell::VisitSpots<UMythicSiteComponent>(*Level, [this](const auto& Settings, const FMythicSiteSpot& Spot) { Add(Settings, Spot); });
 }
 
 void UMythicWorldSites::RemoveLevel(ULevel* Level, UWorld* World) {
     if (World != GetWorld() || !Level) return;
-    const auto* Cell = FindCell(Level);
-    if (!Cell) return;
-    for (const auto& Source : Cell->Sources) {
-        for (const auto& Spot : Source.Spots) Remove(MakeId(Spot.Id));
-    }
+    UMythicSiteCell::VisitSpots<UMythicSiteComponent>(*Level, [this](const auto&, const FMythicSiteSpot& Spot) { Remove(MakeId(Spot.Id)); });
 }
 
 FMythicWorldSite FMythicWorldSite::MakeStone(UMythicEntityIdentityDefinition& Identity, const FVector& Place, UObject& Provider) {

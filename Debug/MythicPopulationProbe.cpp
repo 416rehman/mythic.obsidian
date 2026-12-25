@@ -56,7 +56,7 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
-#include "World/LivingWorld/Spawn/MythicDesignerSpawner.h"
+#include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "WorldPartition/WorldPartitionStreamingSource.h"
 #include "WorldPartition/WorldPartitionSubsystem.h"
@@ -890,12 +890,15 @@ struct FProbe final : IWorldPartitionStreamingSourceProvider {
             }
             if (bServer) {
                 FArray Spawners;
-                for (TActorIterator<AMythicDesignerSpawner> It(World); It; ++It) {
-                    FObject Row = MakeShared<FJsonObject>();
-                    Row->SetStringField(TEXT("actor"), It->GetName());
-                    Row->SetNumberField(TEXT("live"), It->GetLiveCount());
-                    Row->SetNumberField(TEXT("spawned"), It->GetSpawnsEver());
-                    Append(Spawners, Row);
+                if (const auto *DesignerSpawners = LivingWorld ? LivingWorld->GetDesignerSpawnerRegistry() : nullptr) {
+                    for (const auto &Point : DesignerSpawners->GetPoints()) {
+                        const auto *State = DesignerSpawners->Find(Point.Key);
+                        FObject Row = MakeShared<FJsonObject>();
+                        Row->SetStringField(TEXT("point"), Point.Key.ToDebugString());
+                        Row->SetNumberField(TEXT("live"), State ? State->Alive.Num() : 0);
+                        Row->SetNumberField(TEXT("spawned"), State ? State->SpawnsEver : 0);
+                        Append(Spawners, Row);
+                    }
                 }
                 Out->SetArrayField(TEXT("designer_spawners"), Spawners);
             }

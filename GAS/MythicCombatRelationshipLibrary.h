@@ -128,7 +128,7 @@ public:
     static bool IsHostileForAbilityEffects(const AActor *Source, const AActor *Target);
     static bool IsHostileForAbilityEffects(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
-    /** Whether an area effect from Source hits Target: an enemy, or an ally while friendly fire is on. A neutral is spared. */
+    /** Whether an area effect from Source hits Target: an enemy, an ally while friendly fire is on, or a training target. A neutral is spared. */
     static bool AreaReaches(const AActor *Source, const AActor *Target);
     static bool AreaReaches(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 

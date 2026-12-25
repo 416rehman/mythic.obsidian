@@ -99,12 +99,8 @@ struct FMythicDesignerSpawnerState {
     int32 SpawnsEver = 0;
 
     UPROPERTY()
-    bool bPermaDead = false;
-
-    UPROPERTY()
     double LastDeathTime = 0.0;
 
-    bool bFinalLife = false;
     TArray<FMythicDesignerLiveNPC> Alive;
 };
 

@@ -7,7 +7,6 @@
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicPlayerController.h"
 #include "World/Areas/MythicAreas.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #if WITH_EDITOR

@@ -2,13 +2,14 @@
 
 #include "Components/ActorComponent.h"
 #include "Engine/AssetUserData.h"
+#include "Engine/Level.h"
 #include "MythicSiteComponent.generated.h"
 
 class UMythicEntityIdentityDefinition;
 class UMythicLivingWorldSubsystem;
 class UStaticMeshComponent;
 
-/** One placed copy of a site or an area. */
+/** One placed copy of a site, an area or a spawn point. */
 USTRUCT()
 struct MYTHIC_API FMythicSiteSpot {
     GENERATED_BODY()
@@ -20,7 +21,7 @@ struct MYTHIC_API FMythicSiteSpot {
     UPROPERTY()
     FTransform Pose;
 
-    /** The world position players aim at. An area has none. */
+    /** The world position players aim at. Only a site has one. */
     UPROPERTY()
     FVector Anchor = FVector::ZeroVector;
 };
@@ -81,7 +82,7 @@ struct FMythicSiteSource {
     TArray<FMythicSiteSpot> Spots;
 };
 
-/** The sites and areas taken from the props in one streaming cell. */
+/** The sites, areas and spawn points taken from the props in one streaming cell. */
 UCLASS()
 class MYTHIC_API UMythicSiteCell final : public UAssetUserData {
     GENERATED_BODY()
@@ -91,6 +92,18 @@ public:
     /** Takes the component from its prop, or shares the settings of an equal one. */
     void Take(UActorComponent& Part, const FMythicSiteSpot& Spot);
 #endif
+
+    /** Calls Visit for every copy of one kind in a level. */
+    template <typename T>
+    static void VisitSpots(ULevel& Level, TFunctionRef<void(const T&, const FMythicSiteSpot&)> Visit) {
+        const auto* Cell = Cast<UMythicSiteCell>(Level.GetAssetUserDataOfClass(StaticClass()));
+        if (!Cell) return;
+        for (const auto& Source : Cell->Sources) {
+            const auto* Settings = Cast<T>(Source.Settings);
+            if (!Settings) continue;
+            for (const auto& Spot : Source.Spots) Visit(*Settings, Spot);
+        }
+    }
 
     UPROPERTY()
     TArray<FMythicSiteSource> Sources;
