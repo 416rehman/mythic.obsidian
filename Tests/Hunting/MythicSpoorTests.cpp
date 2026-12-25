@@ -97,12 +97,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpoorSettingsTest, "Mythic.Hunting.Spoor
 
 bool FMythicSpoorSettingsTest::RunTest(const FString&) {
     const auto& Settings = UMythicDirectorSettings::Get();
+    TestTrue(TEXT("Hunts are on only when there are tracks to follow"), !Settings.bEnableApexHunts || !Settings.Spoor.Tracks.IsNull());
+#if WITH_EDITOR
     auto Rules = Settings.Spoor;
-    TestTrue(TEXT("Hunts are on only when there are tracks to follow"), !Settings.bEnableApexHunts || !Rules.Tracks.IsNull());
     if (Rules.Tracks.IsNull()) Rules.Tracks = TestTracks;
     TArray<FText> Problems;
     Rules.FindProblems(Problems);
     for (const auto& Problem : Problems) AddError(Problem.ToString());
-    return Problems.IsEmpty();
+#endif
+    return true;
 }
 #endif

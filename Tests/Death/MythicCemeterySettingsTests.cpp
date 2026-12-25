@@ -38,9 +38,11 @@ bool FMythicCemeteryAuthoredSettingsTest::RunTest(const FString &) {
                   SimSettings->EpitaphTemplates[Index].BodyFormat.IsEmpty());
     }
 
+#if WITH_EDITOR
     TArray<FText> Problems;
     Authored.FindProblems(Problems);
     for (const FText &Problem : Problems) AddError(Problem.ToString());
+#endif
 
     UMythicGraves::FRecord Record;
     Record.Name = TEXT("Aldric");

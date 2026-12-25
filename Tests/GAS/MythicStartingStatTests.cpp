@@ -17,6 +17,7 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Rewards/AttributeReward.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicStatDefinition.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/GAS/MythicStartingStatTestTypes.h"
