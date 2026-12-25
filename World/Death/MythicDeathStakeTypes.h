@@ -4,6 +4,9 @@
 #include "CoreMinimal.h"
 #include "MythicDeathStakeTypes.generated.h"
 
+class UMythicContextActionDefinition;
+class UMythicEntityIdentityDefinition;
+
 USTRUCT(BlueprintType)
 struct FMythicDeathStakeConfig {
     GENERATED_BODY()
@@ -32,20 +35,23 @@ struct FMythicDeathStakeConfig {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0", Units = "s"))
     float GravestoneLifetimeSeconds = 0;
 
-    /** Server recovery distance in centimetres. Raise to interact from farther away or lower to require
-     * approaching the grave. Zero disables the distance check. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0", Units = "cm"))
-    float RecoveryDistance = 0;
+    /** The name of a player's gravestone and, as its Stationary Mesh, the stone itself. A death takes no gold while
+     * this is empty. The base material needs Used with Instanced Static Meshes. */
+    UPROPERTY(EditAnywhere, Category = "Death Stake")
+    TSoftObjectPtr<UMythicEntityIdentityDefinition> Stone;
 
-    /** Radius of the interaction sphere in centimetres, above zero. Raise to make the marker easier to focus
-     * or lower to avoid masking nearby items. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0", Units = "cm"))
-    float InteractionRadius = 0;
+    /** The action that returns the gold to its owner. The owner and their party get it. It sets the key, the hold time,
+     * the range in centimeters and the line of sight. */
+    UPROPERTY(EditAnywhere, Category = "Death Stake")
+    TSoftObjectPtr<UMythicContextActionDefinition> RecoverAction;
 
-    /** Network culling distance in centimetres, above zero. Raise for earlier visibility at greater replication
-     * cost or lower to limit traffic. Keep it greater than recovery distance. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Death Stake", meta = (ClampMin = "0", Units = "cm"))
-    float ReplicationDistance = 0;
+    /** The action that shows everyone else the epitaph below. It sets the key, the range in centimeters and the line of sight. */
+    UPROPERTY(EditAnywhere, Category = "Death Stake")
+    TSoftObjectPtr<UMythicContextActionDefinition> ReadAction;
+
+    /** What the stone says to everyone else. {name} stands for the name of the player who died. */
+    UPROPERTY(EditAnywhere, Category = "Death Stake")
+    FText Epitaph;
 };
 
 struct FMythicDeathStakeRules {
@@ -68,12 +74,5 @@ struct FMythicDeathStakeRules {
         }
         const int32 MinS = FMath::Clamp(Config.MinStake, 0, UpperCap);
         return FMath::Clamp(FMath::FloorToInt32(Raw), MinS, UpperCap);
-    }
-
-    static bool CanRecover(bool bIsOwner, bool bIsPartyMember, bool bRecoverInRange) {
-        if (!bRecoverInRange) {
-            return false;
-        }
-        return bIsOwner || bIsPartyMember;
     }
 };

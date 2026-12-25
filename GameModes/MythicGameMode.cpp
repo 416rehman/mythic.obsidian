@@ -54,7 +54,8 @@ void AMythicGameMode::RequestRespawn(AController *Controller) {
     Request.Corpse = Corpse;
     Request.Death = Corpse->GetActorLocation();
     if (auto *Escrow = State->GetHarvestRewardEscrow()) {
-        Escrow->ReserveDeathStake(Corpse->GetActorTransform(), &Request.Stake);
+        const FVector Ground = Corpse->GetActorLocation() - FVector::UpVector * Corpse->GetSimpleCollisionHalfHeight();
+        Escrow->ReserveDeathStake(FTransform(Ground), &Request.Stake);
     }
     SchedulePlacement(Request, GetDefault<UMythicCombatSettings>()->RespawnDelay);
 }

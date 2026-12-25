@@ -340,7 +340,7 @@ bool FindApproach(UWorld& World, UNavigationSystemV1& Nav, const FNavLocation& F
     if (FVector::DistSquaredXY(Foot, Site.Origin) > FMath::Square(Settings.LocalScatterRadius)) return false;
     const auto Center = Foot + FVector::UpVector * (Params.CapsuleHalfHeight + Settings.GroundClearance);
     if (CheckPreparedSpawn(&World, Params, Center, Ignore, {}) != EMythicSpawnPlacementResult::Ready) return false;
-    Site.Recovery = Center;
+    Site.Recovery = Foot;
     return true;
 }
 

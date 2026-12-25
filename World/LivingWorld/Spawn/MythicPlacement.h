@@ -55,6 +55,7 @@ struct MYTHIC_API FMythicArrivalBounds {
 
 struct MYTHIC_API FMythicPlayerSite : FMythicArrivalBounds {
     FTransform Transform = FTransform::Identity;
+    /** Ground the player can walk to, for a gravestone that would stand out of reach. */
     TOptional<FVector> Recovery;
 };
 

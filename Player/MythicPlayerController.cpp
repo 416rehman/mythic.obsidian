@@ -50,6 +50,7 @@
 #include "Proficiency/ProficiencyComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Proficiency/ProficiencyDefinition.h"
@@ -271,6 +272,11 @@ bool MythicValidateContextActionDiscovery(
     UWorld *World = Controller ? Controller->GetWorld() : nullptr;
     if (!Controller || !ViewerPawn || !World || !IsValid(Subject) || !Policy.bValid
         || Subject->GetWorld() != World || SubjectLocation.ContainsNaN()) {
+        return false;
+    }
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(ViewerPawn);
+    if (Life && (Life->IsDead() || Life->IsDowned())) {
+        OutFailureReason = CONTEXT_ACTION_REASON_UNAVAILABLE;
         return false;
     }
 

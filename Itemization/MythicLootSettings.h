@@ -11,7 +11,6 @@
 #include "World/Hunting/MythicSkinningRules.h"
 #include "MythicLootSettings.generated.h"
 
-class AMythicPlayerGravestone;
 class UInventoryProfile;
 class UItemDefinition;
 class UMaterialInterface;
@@ -152,10 +151,6 @@ public:
      * Raise the stake for more risk or lengthen the window to make recovery easier. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")
     FMythicDeathStakeConfig DeathStake;
-
-    /** Concrete gravestone class spawned at the death site. The server charges no gold if this class cannot spawn. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")
-    TSubclassOf<AMythicPlayerGravestone> GravestoneClass;
 
     /**
      * Number of TALENTS rolled on an item, indexed by EItemRarity (Common=0, Rare=1, Epic=2, Legendary=3, Mythic=4).

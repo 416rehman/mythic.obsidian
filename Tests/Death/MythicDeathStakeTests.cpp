@@ -1,20 +1,22 @@
 #include "Misc/AutomationTest.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicCombatSettings.h"
-#include "World/Death/MythicPlayerGravestone.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "EngineUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/ItemizationSubsystem.h"
+#include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
@@ -23,9 +25,14 @@
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Player/MythicPlayerState.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/Sites/MythicWorldSites.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDeathStakeTest,
@@ -37,8 +44,9 @@ bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
 
     const auto *Items = GetDefault<UMythicLootSettings>();
     const auto &Cfg = Items->DeathStake;
-    TestTrue(TEXT("marker can be focused and replicated at recovery distance"),
-             Cfg.InteractionRadius > 0 && Cfg.RecoveryDistance > 0 && Cfg.ReplicationDistance >= Cfg.RecoveryDistance);
+    const auto *Grave = Cfg.Stone.LoadSynchronous();
+    TestTrue(TEXT("The shipped gravestone can be seen, recovered and read"), Grave && Grave->StationaryMesh
+        && Cfg.RecoverAction.LoadSynchronous() && Cfg.ReadAction.LoadSynchronous() && !Cfg.Epitaph.IsEmpty());
     TestTrue(TEXT("Combat owns the respawn wait"), GetDefault<UMythicCombatSettings>()->RespawnDelay > 0);
 
     {
@@ -107,23 +115,6 @@ bool FMythicDeathStakeTest::RunTest(const FString &Parameters) {
         }
     }
 
-    {
-        TestTrue(TEXT("owner, in range → recover"),
-                 Rules::CanRecover(true, false, true));
-        TestTrue(TEXT("party member, in range → recover"),
-                 Rules::CanRecover(false, true, true));
-        TestTrue(TEXT("owner+party, in range → recover"),
-                 Rules::CanRecover(true, true, true));
-        TestFalse(TEXT("stranger, in range → denied"),
-                  Rules::CanRecover(false, false, true));
-        TestFalse(TEXT("owner, out of range → denied"),
-                  Rules::CanRecover(true, false, false));
-        TestFalse(TEXT("party member, out of range → denied"),
-                  Rules::CanRecover(false, true, false));
-        TestFalse(TEXT("stranger, out of range → denied"),
-                  Rules::CanRecover(false, false, false));
-    }
-
     return true;
 }
 
@@ -132,7 +123,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
     FAutomationTestBase &Test;
     TStrongObjectPtr<UGameInstance> Game;
     double Deadline = FPlatformTime::Seconds() + 30.;
-    TWeakObjectPtr<AMythicPlayerGravestone> Expiring;
+    FMythicEntityId Expiring;
     TWeakObjectPtr<UMythicHarvestRewardEscrowComponent> OwnerEscrow;
 
     AMythicPlayerController *Join(UWorld &World, UMythicSessionPartySubsystem &Party) {
@@ -159,11 +150,9 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         return Party.IsReadyController(Controller) && Inventory->GetNumSlots() ? Controller : nullptr;
     }
 
-    static AMythicPlayerGravestone *Marker(UWorld &World) {
-        for (TActorIterator<AMythicPlayerGravestone> It(&World); It; ++It) {
-            if (IsValid(*It) && !It->IsActorBeingDestroyed()) return *It;
-        }
-        return nullptr;
+    bool HasStone(const FMythicEntityId &Receipt) const {
+        const auto *Living = Game->GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        return Living && Living->GetSites()->Find(Receipt);
     }
 
     void Exercise(UWorld &World) {
@@ -171,7 +160,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         const double Lifetime = Items->DeathStake.GravestoneLifetimeSeconds;
         auto *Gold = Items->GetCurrencyItemDefinition();
         if (!Test.TestTrue(TEXT("the shipped purse and marker are ready"),
-                           Gold && Gold->StackSizeMax > Items->DeathStake.MinStake && Lifetime > 0. && Items->GravestoneClass)) return;
+                           Gold && Gold->StackSizeMax > Items->DeathStake.MinStake && Lifetime > 0. && Items->DeathStake.Stone.Get())) return;
         if (!Test.TestTrue(TEXT("authority world starts"), World.SetGameMode(FURL()))) return;
         World.InitializeActorsForPlay(FURL());
         auto *State = World.GetGameState<AMythicGameState>();
@@ -183,6 +172,9 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         auto *Guest = Join(World, *Party);
         if (!Test.TestTrue(TEXT("two players have real carried inventories"), Owner && Guest)) return;
         auto *Escrow = Owner->GetPlayerState<AMythicPlayerState>()->GetHarvestRewardEscrow();
+        const auto StoneAt = [&World](const FMythicEntityId &Id) {
+            return World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetSites()->Find(Id)->Pose.GetLocation();
+        };
         const auto Balance = [&] { return UMythicInventoryComponent::CountCarriedCurrency(*Owner, *Gold); };
         const auto Change = [&](int32 Delta) { return UMythicInventoryComponent::TryChangeCarriedCurrency(*Owner, *Gold, Delta); };
         const int32 GuestBefore = Guest->GetCarriedCurrency();
@@ -211,15 +203,35 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         FMythicEntityId Receipt;
         if (!Test.TestTrue(TEXT("a death reserves carried gold"), Escrow->ReserveDeathStake(FTransform::Identity, &Receipt)
                           && Receipt.IsValid())) return;
-        auto *Stone = Marker(World);
         const int32 Amount = Initial - Balance();
-        if (!Test.TestTrue(TEXT("the stone covers exactly the debit"), Stone && Amount > 0 && Amount < Gold->StackSizeMax)) return;
+        if (!Test.TestTrue(TEXT("the stone covers exactly the debit"), HasStone(Receipt) && Amount > 0 && Amount < Gold->StackSizeMax)) return;
 
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 1.f, nullptr);
-        Stone->OnPrimaryInteract_Implementation(Guest);
-        if (!Test.TestTrue(TEXT("strangers cannot redeem a visible marker"), IsValid(Stone) && Balance() == Initial - Amount)) return;
+        if (!Test.TestTrue(TEXT("strangers cannot redeem a visible marker"), !Escrow->TryRecoverStake(Receipt, *Guest)
+                && HasStone(Receipt) && Balance() == Initial - Amount)) return;
+        auto &Sites = *World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetSites();
+        if (!Test.TestTrue(TEXT("the stone stands in the world"),
+            Sites.Show(World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager(), Receipt))) return;
+        const auto Subject = World.GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Receipt))->Frame.Instance;
+        const auto Offers = [&](AMythicPlayerController *Viewer, const UMythicContextActionDefinition *Action) {
+            TArray<FMythicContextActionOffer> Found;
+            IMythicContextActionProvider::Execute_GatherContextActions(Escrow, Viewer, Subject, Found);
+            return Found.Num() == 1 && Found[0].Definition == Action;
+        };
+        const auto *Recover = Items->DeathStake.RecoverAction.Get();
+        const auto *Read = Items->DeathStake.ReadAction.Get();
+        Test.TestTrue(TEXT("the owner can recover and a stranger can read"), Offers(Owner, Recover) && Offers(Guest, Read));
+        Owner->PlayerState->SetPlayerName(TEXT("Wren"));
+        const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Game.Get()));
+        Notices->Bind(Guest);
+        FGameplayTag Failure;
+        Test.TestTrue(TEXT("the epitaph names the owner"),
+            IMythicContextActionProvider::Execute_ExecuteContextAction(Escrow, Guest, Subject, Read->ActionTag, 0, Failure)
+            && Notices->LastNotice.Text.ToString().Contains(TEXT("Wren")));
+
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 0.f, nullptr);
         State->AuthoritySetSessionRule(SESSION_RULE_SHAREDPARTY, 1.f, nullptr);
+        Test.TestTrue(TEXT("a party member can recover too"), Offers(Guest, Recover));
 
         const int32 BeforeFill = Balance();
         for (int32 Index = 0; Index < Owner->GetInventoryComponent()->GetNumSlots(); ++Index) {
@@ -230,22 +242,19 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
             return;
         }
         const int32 Full = Balance();
-        Stone->OnPrimaryInteract_Implementation(Guest);
         if (!Test.TestTrue(TEXT("one free coin of capacity cannot accept a partial stake"),
-                           IsValid(Stone) && Balance() == Full && Guest->GetCarriedCurrency() == GuestBefore)) return;
+                           !Escrow->TryRecoverStake(Receipt, *Guest) && HasStone(Receipt) && Balance() == Full && Guest->GetCarriedCurrency() == GuestBefore)) return;
         if (!Test.TestTrue(TEXT("room becomes available"), Change(BeforeFill - Full))) return;
 
         Clock->Restore(Lifetime / 2., true);
-        const FVector Approach = FVector::ForwardVector * Items->DeathStake.InteractionRadius;
+        const FVector Approach = FVector::ForwardVector * Owner->GetPawn()->GetSimpleCollisionHalfHeight();
         Escrow->MoveDeathStake(Owner->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId(), Approach);
-        if (!Test.TestTrue(TEXT("only the exact receipt can move the marker"), IsValid(Stone) && Stone->GetActorLocation().IsZero())) return;
+        if (!Test.TestTrue(TEXT("only the exact receipt can move the marker"), HasStone(Receipt) && StoneAt(Receipt).IsZero())) return;
         Escrow->MoveDeathStake(Receipt, Approach);
-        if (!Test.TestFalse(TEXT("the unreachable marker retired"), IsValid(Stone))) return;
-        Stone = Marker(World);
         if (!Test.TestTrue(TEXT("moving the stone keeps the original debit"),
-                Stone && Stone->GetActorLocation().Equals(Approach) && Balance() == Initial - Amount)) return;
+                HasStone(Receipt) && StoneAt(Receipt).Equals(Approach) && Balance() == Initial - Amount)) return;
         Party->UnregisterController(Owner);
-        if (!Test.TestFalse(TEXT("a departed owner has no live marker"), IsValid(Stone))) return;
+        if (!Test.TestFalse(TEXT("a departed owner has no live marker"), HasStone(Receipt))) return;
         auto *Save = NewObject<UMythicSaveGame>();
         TArray<uint8> Bytes;
         if (!Test.TestTrue(TEXT("currency and reservation enter one checked character archive"),
@@ -273,24 +282,20 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         Test.TestFalse(TEXT("a different character cannot adopt the receipt"), Stranger->RestoreSaveSnapshot(Snapshot, Diagnostic));
         Clock->Restore(Lifetime + Lifetime, true);
         if (!Test.TestTrue(TEXT("disconnected time does not spend the remaining lifetime"),
-                           FSerializedCharacterData::Deserialize(Owner, Loaded->CharacterData) && !Marker(World))) return;
+                           FSerializedCharacterData::Deserialize(Owner, Loaded->CharacterData) && !HasStone(Receipt))) return;
         Party->RegisterController(Owner);
-        Stone = Marker(World);
-        if (!Test.TestNotNull(TEXT("the owner presents the saved stake on rejoin"), Stone)) return;
-        Stone->OnPrimaryInteract_Implementation(Guest);
-        Test.TestFalse(TEXT("an ally completes the return"), IsValid(Stone));
-        Test.TestFalse(TEXT("a simultaneous request cannot redeem the same stone"), Escrow->TryRecoverStake(*Stone, *Owner));
+        if (!Test.TestTrue(TEXT("the owner presents the saved stake on rejoin"), HasStone(Receipt))) return;
+        Test.TestTrue(TEXT("an ally completes the return"), Escrow->TryRecoverStake(Receipt, *Guest) && !HasStone(Receipt));
+        Test.TestFalse(TEXT("a simultaneous request cannot redeem the same stone"), Escrow->TryRecoverStake(Receipt, *Owner));
         Test.TestEqual(TEXT("the original recipient is paid once"), Balance(), Initial);
         Test.TestEqual(TEXT("the opener is never paid"), Guest->GetCarriedCurrency(), GuestBefore);
-        if (!Test.TestTrue(TEXT("the next death has its own receipt"), Escrow->ReserveDeathStake(FTransform::Identity))) return;
-        Stone = Marker(World);
-        if (!Test.TestNotNull(TEXT("the second stone appears"), Stone)) return;
-        Stone->OnPrimaryInteract_Implementation(Owner);
+        if (!Test.TestTrue(TEXT("the next death has its own receipt"), Escrow->ReserveDeathStake(FTransform::Identity, &Receipt)
+                && HasStone(Receipt))) return;
+        Test.TestTrue(TEXT("the owner recovers alone"), Escrow->TryRecoverStake(Receipt, *Owner));
         Test.TestEqual(TEXT("owner recovery restores the same purse"), Balance(), Initial);
-        if (!Test.TestTrue(TEXT("another stake can expire independently"), Escrow->ReserveDeathStake(FTransform::Identity))) return;
-        Expiring = Marker(World);
+        if (!Test.TestTrue(TEXT("another stake can expire independently"), Escrow->ReserveDeathStake(FTransform::Identity, &Expiring))) return;
         OwnerEscrow = Escrow;
-        Test.TestTrue(TEXT("a pending stake has a marker"), Expiring.IsValid());
+        Test.TestTrue(TEXT("a pending stake has a marker"), HasStone(Expiring));
         Clock->Restore(Clock->GetWorldTime() + Lifetime);
     }
 
@@ -299,7 +304,7 @@ public:
         Game->InitializeStandalone();
     }
     virtual bool Update() override {
-        if (Expiring.IsExplicitlyNull()) {
+        if (!Expiring.IsValid()) {
             auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
             auto *Catalog = Game->GetSubsystem<UItemizationSubsystem>();
             if (Registry && Registry->IsActiveRulesetReady() && Catalog && Catalog->AreItemCreationClosuresPrewarmed()) {
@@ -312,8 +317,8 @@ public:
             }
         } else {
             Game->GetWorld()->Tick(LEVELTICK_All, 0.f);
-            if (Expiring.IsValid() && FPlatformTime::Seconds() < Deadline) return false;
-            Test.TestFalse(TEXT("the Clock removes the marker at expiry"), Expiring.IsValid());
+            if (HasStone(Expiring) && FPlatformTime::Seconds() < Deadline) return false;
+            Test.TestFalse(TEXT("the Clock removes the marker at expiry"), HasStone(Expiring));
             Test.TestTrue(TEXT("the expired receipt awaits durable settlement"), OwnerEscrow.IsValid() && OwnerEscrow->NeedsStakeRetry());
         }
         DestroyOwnedAbilityTestWorld(Game.Get());

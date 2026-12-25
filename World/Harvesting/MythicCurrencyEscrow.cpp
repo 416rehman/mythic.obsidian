@@ -3,18 +3,22 @@
 #include "Engine/World.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Pawn.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicSessionPartySubsystem.h"
+#include "UI/HUD/MythicHudNotice.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicPlayerGravestone.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Sites/MythicWorldSites.h"
 
 namespace {
 constexpr int32 LastStakeDangerTier = static_cast<int32>(EMythicDangerTier::COUNT) - 1;
@@ -44,16 +48,62 @@ AMythicPlayerController *UMythicHarvestRewardEscrowComponent::ReadyRecipient() c
     return Party && Party->IsReadyController(Controller) && Controller->PlayerState == Player ? Controller : nullptr;
 }
 
-bool UMythicHarvestRewardEscrowComponent::PresentStake(FLiveStake &Stake, AMythicPlayerState &Player) {
-    UClass *MarkerClass = GetDefault<UMythicLootSettings>()->GravestoneClass.Get();
-    if (!MarkerClass || MarkerClass->HasAnyClassFlags(CLASS_Abstract)) return false;
-    FActorSpawnParameters Params;
-    Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-    auto *Marker = GetWorld()->SpawnActor<AMythicPlayerGravestone>(MarkerClass, Stake.Reservation.Site, Params);
-    if (!Marker) return false;
-    Stake.Stone = Marker;
-    Marker->ShowStake(*this, FText::FromString(Player.GetPlayerName()));
-    return Stake.Stone.IsValid();
+bool UMythicHarvestRewardEscrowComponent::CanRecover(const AMythicPlayerController *Opener) const {
+    const auto *Recipient = ReadyRecipient();
+    const auto *Party = GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    if (!Recipient || !Party || !Party->IsReadyController(Opener)) return false;
+    return Recipient == Opener || UMythicCombatRelationshipLibrary::IsAbilityPartyMember(
+        Recipient->GetPlayerState<AMythicPlayerState>(), Opener->GetPlayerState<AMythicPlayerState>());
+}
+
+bool UMythicHarvestRewardEscrowComponent::PlaceStone(const FMythicReservedCurrency &Stake) {
+    auto *Living = StakeEconomy(GetWorld());
+    auto *Stone = GetDefault<UMythicLootSettings>()->DeathStake.Stone.Get();
+    return Living && Stone && Living->GetSites()->Add(Stake.Receipt, FMythicWorldSite::MakeStone(*Stone, Stake.Site.GetLocation(), *this));
+}
+
+void UMythicHarvestRewardEscrowComponent::RemoveStone(const FMythicEntityId &Receipt) {
+    if (auto *Living = StakeEconomy(GetWorld())) Living->GetSites()->Remove(Receipt);
+}
+
+void UMythicHarvestRewardEscrowComponent::GatherContextActions_Implementation(AController *Viewer,
+    FMythicEntityPresentationInstance Subject, TArray<FMythicContextActionOffer> &Offers) const {
+    const auto *Living = StakeEconomy(GetWorld());
+    FMythicEntityId Receipt;
+    if (!Viewer || !Living || !Living->GetSites()->Resolve(Subject, Receipt)
+        || !Stakes.ContainsByPredicate([&Receipt](const FLiveStake &Stake) { return Stake.Reservation.Receipt == Receipt; })) return;
+    const auto &Rules = GetDefault<UMythicLootSettings>()->DeathStake;
+    auto &Offer = Offers.AddDefaulted_GetRef();
+    Offer.Definition = CanRecover(Cast<AMythicPlayerController>(Viewer)) ? Rules.RecoverAction.Get() : Rules.ReadAction.Get();
+    Offer.Availability = EMythicContextActionAvailability::Available;
+}
+
+bool UMythicHarvestRewardEscrowComponent::CanExecuteContextAction_Implementation(AController *Viewer,
+    FMythicEntityPresentationInstance Subject, FGameplayTag Action, int64, FGameplayTag &Failure) const {
+    TArray<FMythicContextActionOffer> Offers;
+    GatherContextActions_Implementation(Viewer, Subject, Offers);
+    const bool bOffered = !Offers.IsEmpty() && Action.IsValid() && Offers[0].GetActionTag() == Action;
+    Failure = bOffered ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
+    return bOffered;
+}
+
+bool UMythicHarvestRewardEscrowComponent::ExecuteContextAction_Implementation(AController *Viewer,
+    FMythicEntityPresentationInstance Subject, FGameplayTag Action, int64 Revision, FGameplayTag &Failure) {
+    auto *Player = Cast<AMythicPlayerController>(Viewer);
+    if (!Player || !CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
+    if (CanRecover(Player)) {
+        FMythicEntityId Receipt;
+        StakeEconomy(GetWorld())->GetSites()->Resolve(Subject, Receipt);
+        if (TryRecoverStake(Receipt, *Player)) return true;
+        Failure = CONTEXT_ACTION_REASON_INVENTORY_FULL;
+        return false;
+    }
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Dialogue;
+    Notice.Text = FText::FormatNamed(GetDefault<UMythicLootSettings>()->DeathStake.Epitaph, TEXT("name"),
+        FText::FromString(CastChecked<AMythicPlayerState>(GetOwner())->GetPlayerName()));
+    Player->ClientRaiseHudNotice(Notice);
+    return true;
 }
 
 bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Site, FMythicEntityId *Receipt) {
@@ -84,9 +134,9 @@ bool UMythicHarvestRewardEscrowComponent::ReserveDeathStake(const FTransform &Si
 
     {
         TGuardValue<bool> Changing(bChangingStake, true);
-        if (!PresentStake(Stake, *Player)) return false;
+        if (!PlaceStone(Row)) return false;
         if (Row.Amount && !UMythicInventoryComponent::TryChangeCarriedCurrency(*Recipient, *Coin, -Row.Amount)) {
-            if (auto *Marker = Stake.Stone.Get()) Marker->Destroy();
+            RemoveStone(Row.Receipt);
             return false;
         }
         if (Receipt) *Receipt = Row.Receipt;
@@ -108,36 +158,24 @@ void UMythicHarvestRewardEscrowComponent::MoveDeathStake(const FMythicEntityId &
 
     {
         TGuardValue<bool> Changing(bChangingStake, true);
-        // The marker sleeps after its first update. Replace it without restarting expiry or charging again.
-        FLiveStake Moved = *Stake;
-        Moved.Reservation.Site.SetLocation(Location);
-        if (!PresentStake(Moved, *Player)) return;
-        if (auto *Old = Stake->Stone.Get()) Old->Destroy();
-        *Stake = MoveTemp(Moved);
+        RemoveStone(Receipt);
+        Stake->Reservation.Site.SetLocation(Location);
+        bRetryStakes |= !PlaceStone(Stake->Reservation);
         ++EscrowRevision;
     }
     WriteStakes();
 }
 
-bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(AMythicPlayerGravestone &Stone, AMythicPlayerController &Opener) {
-    if (!bStakesOnline || HasOpenMutation() || !IsValid(&Stone) || EscrowRevision == MAX_uint64) return false;
+bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(const FMythicEntityId &Receipt, AMythicPlayerController &Opener) {
+    if (!bStakesOnline || HasOpenMutation() || EscrowRevision == MAX_uint64 || !CanRecover(&Opener) || !Opener.GetPawn()) return false;
     auto *Recipient = ReadyRecipient();
-    const auto *Party = GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
-    if (!Recipient || !Party || !Party->IsReadyController(&Opener)) return false;
     const auto *Player = Recipient->GetPlayerState<AMythicPlayerState>();
-    const auto *Interactor = Opener.GetPlayerState<AMythicPlayerState>();
     const auto *Harvest = GetWorld()->GetSubsystem<UMythicHarvestWorldSubsystem>();
-    const int32 Index = Stakes.IndexOfByPredicate([&Stone](const FLiveStake &Row) { return Row.Stone.Get() == &Stone; });
-    if (Index == INDEX_NONE || !Harvest || !Player || !Interactor) return false;
+    const int32 Index = Stakes.IndexOfByPredicate([&Receipt](const FLiveStake &Row) { return Row.Reservation.Receipt == Receipt; });
+    if (Index == INDEX_NONE || !Harvest) return false;
     const auto &Stake = Stakes[Index];
     if (Stake.Reservation.Recipient != Player->GetPersistentEntityId() || Stake.Reservation.WorldEpoch != Harvest->GetWorldEpoch()
         || Stake.Snapshot(UMythicClockSubsystem::Now(*GetWorld())).IsExpired()) return false;
-    const bool bOwner = Recipient == &Opener;
-    const bool bAlly = !bOwner && UMythicCombatRelationshipLibrary::IsAbilityPartyMember(Player, Interactor);
-    const APawn *Pawn = Opener.GetPawn();
-    if (!Pawn || Pawn->GetController() != &Opener || !FMythicDeathStakeRules::CanRecover(bOwner, bAlly, Stone.IsActorInRange(Pawn))) {
-        return false;
-    }
 
     const int32 Amount = Stake.Reservation.Amount;
     auto *Coin = GetDefault<UMythicLootSettings>()->GetCurrencyItemDefinition();
@@ -150,7 +188,7 @@ bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(AMythicPlayerGraveston
     }
     ScheduleStakes();
     WriteStakes();
-    if (IsValid(&Stone)) Stone.FinishRecovery(Opener);
+    RemoveStone(Receipt);
     if (Amount && IsValid(Recipient)) Recipient->NotifyItemAcquired(Coin, Amount);
     return true;
 }
@@ -175,8 +213,7 @@ void UMythicHarvestRewardEscrowComponent::SetStakesOnline(bool bOnline) {
     for (auto &Stake : Stakes) {
         Stake.Reservation = Stake.Snapshot(Now);
         Stake.Deadline = 0.;
-        if (auto *Marker = Stake.Stone.Get()) Marker->Destroy();
-        Stake.Stone.Reset();
+        RemoveStone(Stake.Reservation.Receipt);
     }
     ScheduleStakes();
 }
@@ -213,7 +250,8 @@ void UMythicHarvestRewardEscrowComponent::ServiceStakes() {
     if (HasOpenMutation() || !bStakesOnline) return;
     auto *Recipient = ReadyRecipient();
     const auto *Harvest = GetWorld()->GetSubsystem<UMythicHarvestWorldSubsystem>();
-    if (!Recipient || !Harvest) return;
+    const auto *Living = StakeEconomy(GetWorld());
+    if (!Recipient || !Harvest || !Living) return;
     auto *Player = Recipient->GetPlayerState<AMythicPlayerState>();
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     const uint64 Before = EscrowRevision;
@@ -226,11 +264,10 @@ void UMythicHarvestRewardEscrowComponent::ServiceStakes() {
             if (Row.WorldEpoch != Harvest->GetWorldEpoch() || Row.Recipient != Player->GetPersistentEntityId()) continue;
             if (Row.bExpires && !Stake.Deadline && Row.Remaining > 0.) Stake.Deadline = Now + Row.Remaining;
             if (!Row.bExpires || Stake.Deadline > Now) {
-                if (!Stake.Stone.IsValid() && !PresentStake(Stake, *Player)) bRetryStakes = true;
+                if (!Living->GetSites()->Find(Row.Receipt) && !PlaceStone(Row)) bRetryStakes = true;
                 continue;
             }
-            if (auto *Marker = Stake.Stone.Get()) Marker->Destroy();
-            Stake.Stone.Reset();
+            RemoveStone(Row.Receipt);
             Stake.Deadline = 0.;
             Row.Remaining = 0.;
             if (EscrowRevision == MAX_uint64) continue;

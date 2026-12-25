@@ -2,12 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 
 #include "MythicHarvestRewardEscrowComponent.generated.h"
 
 class AMythicPlayerController;
-class AMythicPlayerGravestone;
 class AMythicPlayerState;
 
 enum class EMythicHarvestEscrowStageStatus : uint8 {
@@ -43,7 +43,7 @@ public:
  */
 UCLASS()
 class MYTHIC_API UMythicHarvestRewardEscrowComponent final
-    : public UActorComponent {
+    : public UActorComponent, public IMythicContextActionProvider {
     GENERATED_BODY()
 
 public:
@@ -51,7 +51,15 @@ public:
 
     bool ReserveDeathStake(const FTransform &Site, FMythicEntityId *Receipt = nullptr);
     void MoveDeathStake(const FMythicEntityId &Receipt, const FVector &Location);
-    bool TryRecoverStake(AMythicPlayerGravestone &Stone, AMythicPlayerController &Opener);
+    bool TryRecoverStake(const FMythicEntityId &Receipt, AMythicPlayerController &Opener);
+
+    virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        TArray<FMythicContextActionOffer> &Offers) const override;
+    virtual bool CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        FGameplayTag Action, int64 Revision, FGameplayTag &Failure) const override;
+    virtual bool ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
+        FGameplayTag Action, int64 Revision, FGameplayTag &Failure) override;
+
     void SetStakesOnline(bool bOnline);
     bool HasPendingStakes() const { return !Stakes.IsEmpty(); }
     bool NeedsStakeRetry() const { return bStakesOnline && bRetryStakes; }
@@ -108,14 +116,16 @@ public:
 private:
     struct FLiveStake {
         FMythicReservedCurrency Reservation;
-        TWeakObjectPtr<AMythicPlayerGravestone> Stone;
         double Deadline = 0.;
 
         FMythicReservedCurrency Snapshot(double Now) const;
     };
 
     AMythicPlayerController *ReadyRecipient() const;
-    bool PresentStake(FLiveStake &Stake, AMythicPlayerState &Player);
+    /** The owner and their party. */
+    bool CanRecover(const AMythicPlayerController *Opener) const;
+    bool PlaceStone(const FMythicReservedCurrency &Stake);
+    void RemoveStone(const FMythicEntityId &Receipt);
     void WriteStakes();
     void ScheduleStakes();
     void ServiceStakes();

@@ -1,5 +1,6 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Algo/Count.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "NiagaraSystem.h"
@@ -34,6 +35,9 @@ void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths
         if (!Path.IsNull()) OutPaths.Add(Path);
     };
     Add(WorldItems.Identity.ToSoftObjectPath());
+    Add(DeathStake.Stone.ToSoftObjectPath());
+    Add(DeathStake.RecoverAction.ToSoftObjectPath());
+    Add(DeathStake.ReadAction.ToSoftObjectPath());
     // The server names these in the message to the player who hears them.
     Add(WorldItems.PickupSound.ToSoftObjectPath());
     for (const auto &Sound : WorldItems.DismantleSounds) Add(Sound.ToSoftObjectPath());
@@ -263,6 +267,11 @@ EDataValidationResult UMythicLootSettings::IsDataValid(FDataValidationContext &C
         }
     }
     ValidateWorldItems(Errors);
+    const auto *Stone = DeathStake.Stone.LoadSynchronous();
+    if (!Stone || !Stone->StationaryMesh || !DeathStake.RecoverAction.LoadSynchronous() || !DeathStake.ReadAction.LoadSynchronous()
+        || DeathStake.Epitaph.IsEmpty()) {
+        Errors.Add(LOCTEXT("BadGravestone", "Death Stake needs a Stone with a Stationary Mesh, a Recover Action, a Read Action and an Epitaph."));
+    }
     for (const FText &Error : Errors) {
         Context.AddError(Error);
     }
