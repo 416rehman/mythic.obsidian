@@ -118,6 +118,7 @@
 #include "MassEntitySubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UObject/ObjectKey.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
 
@@ -622,19 +623,13 @@ void AMythicPlayerController::ShowSessionFailure(const FText &Title, const FText
     if (Reason.IsEmpty()) {
         return;
     }
-    // The kit pushes onto the Common UI layout of a player with a viewport; anything else has no screen to show it on.
-    UCommonActivatableWidget *Prompt =
-        Cast<UCommonLocalPlayer>(LocalPlayer) && LocalPlayer->GetGameInstance()
-            ? FMythicUIStyle::PushConfirmPrompt(
-                  LocalPlayer, nullptr, FGameplayTag(),
-                  Title, Reason,
-                  NSLOCTEXT("Mythic", "DisconnectedOk", "OK"),
-                  NSLOCTEXT("Mythic", "DisconnectedClose", "Close"), nullptr, NAME_None)
-            : nullptr;
+    auto *Prompt = FMythicUIStyle::PushConfirmPrompt(LocalPlayer);
     if (!Prompt) {
         UE_LOG(Myth, Warning, TEXT("Could not show the session error for %s: %s"), *GetNameSafe(LocalPlayer),
                *Reason.ToString());
+        return;
     }
+    Prompt->Ask(Title, Reason, {}, NSLOCTEXT("Mythic", "DisconnectedOk", "OK"));
 }
 
 void AMythicPlayerController::BeginPlay() {

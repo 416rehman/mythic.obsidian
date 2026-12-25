@@ -1,4 +1,5 @@
 #include "MythicGameMode.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Player/MythicPlayerController.h"
@@ -150,6 +151,28 @@ void AMythicGameMode::PutAwayCharacter(const APlayerController &Leaving) {
     Saves->ReleaseCharacter(Slot, State);
 }
 
+void AMythicGameMode::SendPlayersHome(const EMythicWorldLeave Outcome) {
+    UWorld *World = GetWorld();
+    UNetDriver *Driver = World->GetNetDriver();
+    // A server travel has already told its players where to go.
+    if (!Driver || Driver->ClientConnections.IsEmpty() || !World->NextURL.IsEmpty()) return;
+
+    const FText Closed = GetNetMode() == NM_ListenServer
+        ? NSLOCTEXT("MythicGameMode", "HostLeft", "The host closed this world.")
+        : NSLOCTEXT("MythicGameMode", "ServerClosed", "The server shut down.");
+    const FText Progress = Outcome == EMythicWorldLeave::Failed
+        ? NSLOCTEXT("MythicGameMode", "ClosedUnsaved", "It could not be saved. You return to its last save when you come back.")
+        : NSLOCTEXT("MythicGameMode", "ClosedSaved", "Your character is saved.");
+    const FText Reason = FText::Format(NSLOCTEXT("MythicGameMode", "ClosedReason", "{0} {1}"), Closed, Progress);
+    for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
+        APlayerController *Player = It->Get();
+        if (Player && !Player->IsLocalController()) Player->ClientReturnToMainMenuWithTextReason(Reason);
+    }
+    // The connections close before the driver would next send anything. Its send is complete only after the second call.
+    Driver->TickFlush(World->GetDeltaSeconds());
+    Driver->PostTickFlush();
+}
+
 bool AMythicGameMode::ResolveSessionAdmin(bool bLocalController, ENetMode NetMode, const FString &NetId,
                                           TConstArrayView<FString> AdminIds, bool bListenHostIsAdmin) {
     switch (NetMode) {
@@ -204,7 +227,8 @@ void AMythicGameMode::WorldRestoreFinished(bool bSuccess) {
 }
 
 void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
-    if (!HasAuthority() || !NewPlayer || !NewPlayer->PlayerState) {
+    const bool bInMenu = !UMythicAuthorityWorldSubsystem::IsPlayMap(*GetWorld());
+    if (bInMenu || !HasAuthority() || !NewPlayer || !NewPlayer->PlayerState) {
         Super::OnPostLogin(NewPlayer);
         return;
     }

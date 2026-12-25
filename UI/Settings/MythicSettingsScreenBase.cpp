@@ -29,6 +29,7 @@
 #include "Player/MythicPlayerState.h"
 #include "TimerManager.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -884,26 +885,24 @@ bool UMythicSettingsScreenBase::NeedsPvPConfirm() const {
 }
 
 void UMythicSettingsScreenBase::OpenPvPConfirm() {
-    bool bConfirmBound = false;
-    UCommonActivatableWidget *Prompt = FMythicUIStyle::PushConfirmPrompt(
-        GetOwningLocalPlayer(), ConfirmPromptClass.Get(), ConfirmPromptLayerTag,
-        NSLOCTEXT("Mythic", "PvPPromptTitle", "Enable Player vs Player?"),
-        NSLOCTEXT("Mythic", "PvPPromptBody",
-                  "Everyone outside your party becomes attackable and the shared party dissolves."),
-        NSLOCTEXT("Mythic", "PvPPromptYes", "Enable"), NSLOCTEXT("Mythic", "PvPPromptNo", "Keep Off"), this,
-        GET_FUNCTION_NAME_CHECKED(UMythicSettingsScreenBase, HandlePvPConfirmed), &bConfirmBound);
-    if (!Prompt || !bConfirmBound) {
+    auto *Prompt = FMythicUIStyle::PushConfirmPrompt(GetOwningLocalPlayer());
+    if (!Prompt) {
         // A missing prompt is a kit fault, not a reason to swallow the host's Apply.
         UE_LOG(Myth, Warning, TEXT("Settings: PvP confirm prompt unavailable; applying without it"));
         CommitApply();
+        return;
     }
-}
-
-void UMythicSettingsScreenBase::HandlePvPConfirmed() {
-    // Declining leaves the staged flip where it was: the player can still Cancel Changes or flip it back.
-    if (IsActivated() && !bLeavingSettings && UMythicSettingAccess::HasStagedChanges()) {
-        CommitApply();
-    }
+    Prompt->Ask(NSLOCTEXT("Mythic", "PvPPromptTitle", "Enable Player vs Player?"),
+        NSLOCTEXT("Mythic", "PvPPromptBody",
+                  "Everyone outside your party becomes attackable and the shared party dissolves."),
+        NSLOCTEXT("Mythic", "PvPPromptYes", "Enable"), NSLOCTEXT("Mythic", "PvPPromptNo", "Keep Off"),
+        FMythicPromptAnswered::CreateWeakLambda(this, [this](EMythicPromptAnswer Answer) {
+            // Declining leaves the staged flip where it was: the player can still Cancel Changes or flip it back.
+            if (Answer == EMythicPromptAnswer::Confirmed && IsActivated() && !bLeavingSettings
+                && UMythicSettingAccess::HasStagedChanges()) {
+                CommitApply();
+            }
+        }));
 }
 
 void UMythicSettingsScreenBase::CommitApply() {

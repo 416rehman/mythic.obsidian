@@ -66,8 +66,6 @@ public:
     /** Last seen stack depth, so a page popped by CommonUI still restores the menu. */
     int32 LastStackCount = 0;
 
-    void QuitNow();
-
 protected:
     virtual void NativeConstruct() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
@@ -111,21 +109,8 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape", meta = (Categories = "UI.Layer"))
     FGameplayTag SettingsLayerTag;
 
-    /**
-     * The confirm prompt Quit opens (WBP_ConfirmModal). Quit is the one thing on this screen you cannot take back, so
-     * it is never one click away. Unset falls back to the kit's prompt by path, so an unconfigured menu still asks.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape")
-    TSubclassOf<UCommonActivatableWidget> QuitPromptClass;
-
-    /** Layer the prompt is pushed to. Unset falls back to UI.Layer.Modal. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape", meta = (Categories = "UI.Layer"))
-    FGameplayTag QuitPromptLayerTag;
-
 private:
     void AddEntry(EMythicEscapeAction Action, const FText &Label);
-
-    void OpenQuitPrompt();
 
     void FocusFirstRow();
 

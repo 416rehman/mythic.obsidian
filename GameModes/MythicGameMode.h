@@ -10,6 +10,7 @@
 class UMythicSaveGameSubsystem;
 class AMythicPlayerController;
 struct FMythicGuestProof;
+enum class EMythicWorldLeave : uint8;
 
 UCLASS(Config=Game)
 class MYTHIC_API AMythicGameMode : public AGameModeBase {
@@ -26,6 +27,8 @@ public:
     virtual void Logout(AController *Exiting) override;
     /** Saves a leaving player's character and frees it for the next login. Call while the player still has a body. */
     void PutAwayCharacter(const APlayerController &Leaving);
+    /** Sends every remote player to their main menu with the reason, before this world closes its connections. */
+    void SendPlayersHome(EMythicWorldLeave Outcome);
     virtual void OnPostLogin(AController *NewPlayer) override;
     void FinishGuestLogin(AMythicPlayerController *Player, const FMythicGuestProof &Proof);
     virtual void RestartPlayer(AController *NewPlayer) override;

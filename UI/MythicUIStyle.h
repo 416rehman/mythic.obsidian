@@ -21,6 +21,7 @@ class UCommonButtonStyle;
 class UCommonTextStyle;
 class UCommonTextBlock;
 class UMythicBoundActionButton;
+class UMythicConfirmPromptWidget;
 class UMythicDamageNumberConfig;
 class UUserWidget;
 class UWidget;
@@ -61,6 +62,10 @@ public:
     /** High-emphasis compact style for the action that commits a screen transaction. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Buttons")
     TSoftClassPtr<UCommonButtonStyle> PrimaryActionButtonStyle;
+
+    /** Prompt the game asks its questions with, such as quitting or turning on Player vs Player. */
+    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Prompts")
+    TSoftClassPtr<UMythicConfirmPromptWidget> ConfirmPromptClass;
 
     /** Medium-emphasis compact style for reversible secondary actions. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Buttons")
@@ -296,14 +301,6 @@ struct MYTHIC_API FMythicUIStyle {
 
     static void BindButtonClicked(UWidget *Button, UObject *Handler, FName FunctionName);
 
-    /**
-     * Pushes the kit's confirm prompt (WBP_ConfirmModal) and binds Handler.ConfirmFunction to its OnConfirm.
-     * A null class or invalid layer falls back to the kit prompt on UI.Layer.Modal. Returns null when nothing
-     * was pushed; bOutConfirmBound reports whether the prompt exposed OnConfirm, so a caller can decide what an
-     * unanswerable prompt means for its own action.
-     */
-    static UCommonActivatableWidget *PushConfirmPrompt(ULocalPlayer *LocalPlayer, UClass *PromptClass,
-                                                       FGameplayTag Layer, const FText &Title, const FText &Body,
-                                                       const FText &Yes, const FText &No, UObject *Handler,
-                                                       FName ConfirmFunction, bool *bOutConfirmBound = nullptr);
+    /** Opens the kit's prompt over everything else for this player. Null when the player has no screen to show it on. */
+    static UMythicConfirmPromptWidget *PushConfirmPrompt(ULocalPlayer *LocalPlayer);
 };

@@ -57,6 +57,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Autosave", meta = (ClampMin = "1"))
     int32 AutosaveHistoryCount;
 
+    /** Real seconds a game that is closing waits for its last save, at least one. After that the save counts as failed: a player is asked what to do, a server closes. Raise for slow drives or very large worlds. Lower to give up sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Leaving", meta = (ClampMin = "1", Units = "s"))
+    double LeaveTimeoutSeconds;
+
     /** Characters in a saved inventory key, at least one. Raise to allow longer container names or lower to bound Persistence metadata. */
     UPROPERTY(Config, EditAnywhere, Category = "Inventory", meta = (ClampMin = "1"))
     int32 MaxStableContainerIdCharacters;

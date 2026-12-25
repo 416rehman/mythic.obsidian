@@ -7,6 +7,7 @@
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGameManifest.h"
 #include "Mythic/World/Harvesting/MythicHarvestReceiptTypes.h"
 #include "Tasks/Task.h"
+#include "Containers/Ticker.h"
 #include "Containers/RingBuffer.h"
 #include "UObject/StrongObjectPtr.h"
 #include "MythicSaveGameSubsystem.generated.h"
@@ -18,6 +19,7 @@ class APlayerState;
 class UMythicSaveGame;
 struct FMythicLivingWorldCapture;
 class USaveGame;
+namespace UE { class FManualResetEvent; }
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnSaveGameActionStarted, const FString&, SlotName);
 
@@ -44,6 +46,15 @@ enum class EMythicCharacterLoadResult : uint8 {
     Failed,
 };
 
+/** What leaving a world did with its progress. */
+enum class EMythicWorldLeave : uint8 {
+    /** This game holds no saved world: a guest, a menu, or a development map without a world slot. */
+    NothingToSave,
+    Saved,
+    Failed,
+};
+
+DECLARE_DELEGATE_OneParam(FMythicWorldLeft, EMythicWorldLeave);
 DECLARE_DELEGATE_OneParam(FMythicWorldReady, bool);
 DECLARE_DELEGATE_OneParam(FMythicCharacterLoadComplete, EMythicCharacterLoadResult);
 
@@ -191,6 +202,21 @@ public:
     void BeginAuthorityWorld(UWorld &World, const FString &Slot, FMythicWorldReady Ready = {});
     void EndAuthorityWorld(UWorld &World);
     float GetAutosaveTimeRemaining() const;
+
+    /** True while this game holds an open world that leaving has to save. */
+    bool HasWorldToSave() const;
+
+    /**
+     * Saves the world and everyone in it from one frame, then closes the world to further saves. Left runs once with
+     * the outcome. After Failed the world is still open and play goes on. Does nothing while already leaving.
+     */
+    void LeaveWorld(FMythicWorldLeft Left);
+
+    /** The player stays after all. A save that has started still finishes. */
+    void CancelLeaving();
+
+    /** LeaveWorld for a world that ends now. Returns once everything is written or the leave timeout ran out. */
+    EMythicWorldLeave CloseWorld(UWorld &World);
 
     /** A transfer is safe to forget when either authority index can recover it. */
     uint64 GetCoveredDeliverySequence(const UWorld &World) const;
@@ -418,7 +444,28 @@ private:
     void CancelAutosave();
     void ArmAutosave();
     void Autosave();
+    /** Captures the world and every present character in this frame. False when any of them could not be captured. */
+    bool Checkpoint();
     void FinishCheckpoint(const FWorldWrite &Write, bool bSuccess);
+
+    struct FLeaving {
+        FMythicWorldLeft Left;
+        double Deadline = 0.;
+        bool bCaptured = false;
+        bool bFailed = false;
+    };
+    TOptional<FLeaving> Leaving;
+    FTSTicker::FDelegateHandle LeavingTick;
+    TWeakObjectPtr<UWorld> SavedWorld;
+    void StartLeaving(FMythicWorldLeft Left);
+    bool ContinueLeaving(float DeltaTime);
+
+    /** Windows ends the process once its close handler returns, so that thread waits here until this game has ended. */
+    TSharedPtr<UE::FManualResetEvent> GameEnded;
+    FDelegateHandle TerminateHandle;
+    FDelegateHandle LogOffHandle;
+    void WatchForExit();
+    void StopWatchingForExit();
 
     static FString SanitizeSlotName(const FString &Input);
 
@@ -452,6 +499,8 @@ private:
     void StartSlotWrite(UMythicSaveGame &Save, const FString &Slot, TSharedPtr<FMythicLivingWorldCapture> Living = {});
     void CaptureSlot(FSlotCapture &&Request);
     void DrainCaptures(bool bFlush);
+    /** Moves every write as far as it goes without waiting for the disk, and collects those the disk has finished. */
+    void PumpWrites();
     void SubmitSealedSlot(const FString &Slot, const TSharedPtr<TArray<uint8>> &Expected);
     void FindSaveGames(TArray<FString> &OutSaveFiles) const;
     void UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove = false);

@@ -57,10 +57,6 @@ protected:
     UFUNCTION()
     void HandleBackAction();
 
-    /** The PvP prompt's Confirm. Commits the transaction the prompt interrupted, if the screen is still open. */
-    UFUNCTION()
-    void HandlePvPConfirmed();
-
     /**
      * Exclusive selection for the rail.
      *
@@ -234,17 +230,6 @@ protected:
     /** Status line while a session row the player cannot write has focus. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
     FText SessionReadOnlyHint = NSLOCTEXT("Mythic", "SettingsSessionReadOnly", "Only the host can change session rules.");
-
-    /**
-     * The prompt raised before Player vs Player goes on (WBP_ConfirmModal). Turning it on dissolves the shared
-     * party for everyone, so it is never one Apply away. Unset falls back to the kit's prompt by path.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    TSubclassOf<UCommonActivatableWidget> ConfirmPromptClass;
-
-    /** Layer the prompt is pushed to. Unset falls back to UI.Layer.Modal. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings", meta = (Categories = "UI.Layer"))
-    FGameplayTag ConfirmPromptLayerTag;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> Rail;

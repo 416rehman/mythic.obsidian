@@ -8,8 +8,8 @@
 #include "Components/Button.h"
 #include "Components/PanelWidget.h"
 #include "Components/VerticalBoxSlot.h"
-#include "Kismet/KismetSystemLibrary.h"
 #include "PrimaryGameLayout.h"
+#include "System/MythicGameInstance.h"
 #include "UI/MythicHUDLayout.h"
 #include "UI/MythicUIStyle.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
@@ -17,10 +17,6 @@
 void UMythicEscapeClickProxy::HandleClicked() {
     UMythicEscapeMenuWidget *Owner = Menu.Get();
     if (!Owner) {
-        return;
-    }
-    if (Action == EMythicEscapeAction::Quit && GetOuter() != Owner) {
-        Owner->QuitNow();
         return;
     }
     Owner->RunAction(Action);
@@ -181,28 +177,7 @@ void UMythicEscapeMenuWidget::RunAction(EMythicEscapeAction Action) {
         }
 
         case EMythicEscapeAction::Quit:
-            OpenQuitPrompt();
+            if (auto *Game = GetGameInstance<UMythicGameInstance>()) Game->AskToQuit();
             break;
     }
-}
-
-void UMythicEscapeMenuWidget::OpenQuitPrompt() {
-    UMythicEscapeClickProxy *Proxy = NewObject<UMythicEscapeClickProxy>(this);
-    Proxy->Menu = this;
-    Proxy->Action = EMythicEscapeAction::Quit;
-    UCommonActivatableWidget *Prompt = FMythicUIStyle::PushConfirmPrompt(
-        GetOwningLocalPlayer(), QuitPromptClass.Get(), QuitPromptLayerTag,
-        NSLOCTEXT("Mythic", "QuitPromptTitle", "Quit to Desktop?"),
-        NSLOCTEXT("Mythic", "QuitPromptBody", "Anything since your last save will be lost."),
-        NSLOCTEXT("Mythic", "QuitPromptYes", "Quit"), NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"), Proxy,
-        GET_FUNCTION_NAME_CHECKED(UMythicEscapeClickProxy, HandleClicked));
-    if (!Prompt) {
-        QuitNow();
-        return;
-    }
-    Proxy->Rename(nullptr, Prompt);
-}
-
-void UMythicEscapeMenuWidget::QuitNow() {
-    UKismetSystemLibrary::QuitGame(this, GetOwningPlayer(), EQuitPreference::Quit, false);
 }

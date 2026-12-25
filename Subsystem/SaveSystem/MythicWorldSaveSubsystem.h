@@ -19,6 +19,9 @@ public:
     bool IsReady() const { return Phase == EPhase::Ready; }
     bool IsWaiting() const { return Phase == EPhase::Preparing || Phase == EPhase::Restoring; }
 
+    /** Saves this world and tells its players, while their connections are still open. */
+    void Close();
+
 private:
     friend class UMythicSaveGameSubsystem;
     enum class EPhase : uint8 { Preparing, Restoring, Ready, Failed, Ended };

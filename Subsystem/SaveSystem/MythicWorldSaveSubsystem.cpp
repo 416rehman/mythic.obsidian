@@ -60,6 +60,14 @@ void UMythicWorldSaveSubsystem::Finish(bool bSuccess) {
     }
 }
 
+void UMythicWorldSaveSubsystem::Close() {
+    if (!IsReady()) return;
+    UWorld *World = GetWorld();
+    auto *Saves = UGameInstance::GetSubsystem<UMythicSaveGameSubsystem>(World->GetGameInstance());
+    const auto Outcome = Saves ? Saves->CloseWorld(*World) : EMythicWorldLeave::NothingToSave;
+    if (auto *Mode = World->GetAuthGameMode<AMythicGameMode>()) Mode->SendPlayersHome(Outcome);
+}
+
 void UMythicWorldSaveSubsystem::OnWorldEndPlay(UWorld &InWorld) {
     Release();
     Super::OnWorldEndPlay(InWorld);

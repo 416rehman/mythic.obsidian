@@ -11,6 +11,7 @@
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "HAL/FileManager.h"
 #include "Async/Async.h"
+#include "Async/ManualResetEvent.h"
 #include "PlatformFeatures.h"
 #include "SaveGameSystem.h"
 
@@ -246,12 +247,15 @@ FString UMythicSaveGameSubsystem::SanitizeSlotName(const FString &Input) {
 void UMythicSaveGameSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     bShuttingDown = false;
+    WatchForExit();
 }
 
 void UMythicSaveGameSubsystem::Deinitialize() {
     bShuttingDown = true;
     if (UWorld *World = AuthorityWorld.Get()) EndAuthorityWorld(*World);
-    DrainCaptures(true);
+    const double Deadline = FPlatformTime::Seconds() + UMythicPersistenceSettings::Get().LeaveTimeoutSeconds;
+    while (!InFlightSaveSlots.IsEmpty() && FPlatformTime::Seconds() < Deadline) PumpWrites();
+    StopWatchingForExit();
     Super::Deinitialize();
 }
 
@@ -298,17 +302,9 @@ void UMythicSaveGameSubsystem::DrainCaptures(bool bFlush) {
     if (bCapturing) return;
     TGuardValue<bool> Guard(bCapturing, true);
     const double BudgetMs = UMythicPersistenceSettings::Get().GatherBudgetMs;
-    while (!PendingCaptures.IsEmpty() || (bShuttingDown && !PendingSeals.IsEmpty())) {
-        if (PendingCaptures.IsEmpty()) {
-            // Shutdown cannot wait on platform callbacks. Only join the detached serializer and submit its bytes.
-            const FString Slot = PendingSeals.CreateConstIterator().Key();
-            const FSlotSeal Seal = PendingSeals.FindChecked(Slot);
-            Seal.Worker.Wait();
-            SubmitSealedSlot(Slot, Seal.Bytes);
-            continue;
-        }
+    while (!PendingCaptures.IsEmpty()) {
         // Let one older request through even if gathering consumes the entire frame budget.
-        if (!bFlush && !bShuttingDown && !CaptureBudget.CanStart(GFrameCounter, PendingCaptures.First().Frame, BudgetMs)) break;
+        if (!bFlush && !CaptureBudget.CanStart(GFrameCounter, PendingCaptures.First().Frame, BudgetMs)) break;
         CaptureBudget.Started(GFrameCounter);
         FSlotCapture Request = PendingCaptures.PopFrontValue();
         CaptureSlot(MoveTemp(Request));
@@ -319,6 +315,19 @@ void UMythicSaveGameSubsystem::DrainCaptures(bool bFlush) {
         FCoreDelegates::OnEndFrame.Remove(CaptureHandle);
         CaptureHandle.Reset();
     }
+}
+
+void UMythicSaveGameSubsystem::PumpWrites() {
+    DrainCaptures(true);
+    while (!PendingSeals.IsEmpty()) {
+        const FString Slot = PendingSeals.CreateConstIterator().Key();
+        const FSlotSeal Seal = PendingSeals.FindChecked(Slot);
+        Seal.Worker.Wait();
+        SubmitSealedSlot(Slot, Seal.Bytes);
+    }
+    // The platform reports a finished write through the core ticker.
+    FTSTicker::GetCoreTicker().Tick(0.f);
+    FPlatformProcess::YieldThread();
 }
 
 void UMythicSaveGameSubsystem::CaptureSlot(FSlotCapture &&Request) {
@@ -647,6 +656,7 @@ bool UMythicSaveGameSubsystem::ReplaceUnusableCharacter(const FString &SlotName,
 void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, const int32 UserIndex, bool bSuccess) {
     if (!InFlightSaveSlots.Remove(SlotName)) return;
     UE_LOG(MythSaveLoad, Log, TEXT("Async Save Finished for %s: %s"), *SlotName, bSuccess ? TEXT("Success") : TEXT("Failed"));
+    ON_SCOPE_EXIT { if (Leaving && !bSuccess) Leaving->bFailed |= Leaving->bCaptured; };
     FInFlightCharacterSave CharacterSave;
     if (InFlightCharacterSaves.RemoveAndCopyValue(SlotName,
                                                    CharacterSave)) {
@@ -1143,6 +1153,7 @@ void UMythicSaveGameSubsystem::BeginAuthorityWorld(UWorld &World, const FString 
     }
     StartupComplete = MoveTemp(Ready);
     AuthorityWorld = &World;
+    SavedWorld.Reset();
     AuthoritySlot = SanitizeSlotName(Slot);
     // An outgoing map may still be sealing the first snapshot of this deployment.
     if (WorldWrites.Contains(AuthoritySlot) || WorldSlotExists(AuthoritySlot)) {
@@ -1164,6 +1175,7 @@ void UMythicSaveGameSubsystem::EndAuthorityWorld(UWorld &World) {
         }
     }
     if (AuthorityWorld.Get() == &World) {
+        CancelLeaving();
         CancelAutosave();
         StartupComplete.Unbind();
         AuthorityWorld.Reset();
@@ -1214,26 +1226,126 @@ void UMythicSaveGameSubsystem::Autosave() {
     UWorld *World = AuthorityWorld.Get();
     if (!World || World != GetWorld() || World->GetNetMode() == NM_Client || !PendingWorldLoadSlots.IsEmpty()) return;
     ArmAutosave();
-    if (InFlightSaveSlots.Contains(AuthoritySlot)) return;
+    if (!InFlightSaveSlots.Contains(AuthoritySlot)) Checkpoint();
+}
+
+bool UMythicSaveGameSubsystem::Checkpoint() {
+    const UWorld *World = AuthorityWorld.Get();
     const FString Slot = AuthoritySlot;
     SaveWorld(Slot);
     FWorldWrite *Write = WorldWrites.Find(Slot);
     const AGameStateBase *State = World->GetGameState();
-    if (!Write || Write->Source.Get() != World || !State) return;
+    if (!Write || Write->Source.Get() != World || !State) return false;
 
     // Stage this frame's loaded characters in the normal queue. An independent newer save always takes precedence.
     Write->Checkpoint = FGuid::NewGuid();
-    const FGuid Checkpoint = Write->Checkpoint;
+    const FGuid Stamp = Write->Checkpoint;
+    bool bCaptured = true;
     Write->Characters.Reserve(State->PlayerArray.Num());
     for (APlayerState *Player : State->PlayerArray) {
         if (!IsValid(Player)) continue;
         FString Character = CharacterSlotClaims.FindSlotHeldBy(Player);
         if (Character.IsEmpty() || !CharacterSlotClaims.IsLoadedBy(Character, Player)
             || QueuedCharacterSaves.Contains(Character)) continue;
-        if (QueueCharacterSave(Player, Character, {}, true, nullptr, Checkpoint)) {
+        if (QueueCharacterSave(Player, Character, {}, true, nullptr, Stamp)) {
             WorldWrites.FindChecked(Slot).Characters.Add(MoveTemp(Character));
+        } else {
+            bCaptured = false;
         }
     }
+    return bCaptured;
+}
+
+bool UMythicSaveGameSubsystem::HasWorldToSave() const {
+    const UWorld *World = AuthorityWorld.Get();
+    return World && World == GetWorld() && bAuthorityReady;
+}
+
+void UMythicSaveGameSubsystem::StartLeaving(FMythicWorldLeft Left) {
+    Leaving.Emplace();
+    Leaving->Left = MoveTemp(Left);
+    Leaving->Deadline = FPlatformTime::Seconds() + UMythicPersistenceSettings::Get().LeaveTimeoutSeconds;
+}
+
+void UMythicSaveGameSubsystem::LeaveWorld(FMythicWorldLeft Left) {
+    if (!HasWorldToSave()) {
+        Left.ExecuteIfBound(EMythicWorldLeave::NothingToSave);
+        return;
+    }
+    if (Leaving) return;
+    StartLeaving(MoveTemp(Left));
+    LeavingTick = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &ThisClass::ContinueLeaving));
+}
+
+void UMythicSaveGameSubsystem::CancelLeaving() {
+    FTSTicker::RemoveTicker(LeavingTick);
+    LeavingTick.Reset();
+    Leaving.Reset();
+}
+
+EMythicWorldLeave UMythicSaveGameSubsystem::CloseWorld(UWorld &World) {
+    if (SavedWorld.Get() == &World) return EMythicWorldLeave::Saved;
+    if (AuthorityWorld.Get() != &World || !HasWorldToSave()) return EMythicWorldLeave::NothingToSave;
+
+    // A leave the player started is finished here. Nobody is left to hear about it.
+    CancelLeaving();
+    EMythicWorldLeave Outcome = EMythicWorldLeave::Failed;
+    StartLeaving(FMythicWorldLeft::CreateLambda([&Outcome](EMythicWorldLeave Result) { Outcome = Result; }));
+    while (ContinueLeaving(0.f)) PumpWrites();
+    if (Outcome == EMythicWorldLeave::Failed) {
+        UE_LOG(MythSaveLoad, Error, TEXT("%s ended without saving. Its last checkpoint stands."), *World.GetName());
+        // A character newer than its world could own the same thing twice.
+        CharacterSlotClaims = {};
+        EndAuthorityWorld(World);
+    }
+    return Outcome;
+}
+
+bool UMythicSaveGameSubsystem::ContinueLeaving(float) {
+    const bool bExpired = FPlatformTime::Seconds() >= Leaving->Deadline;
+    if (!bExpired) {
+        if (!Leaving->bCaptured) {
+            // Whatever is being written now was captured before the player chose to leave.
+            if (!HasWorldToSave() || !PendingWorldLoadSlots.IsEmpty() || InFlightSaveSlots.Contains(AuthoritySlot)
+                || !QueuedCharacterSaves.IsEmpty()) return true;
+            Leaving->bCaptured = true;
+            Leaving->bFailed |= !Checkpoint();
+            return true;
+        }
+        if (!InFlightSaveSlots.IsEmpty()) return true;
+    }
+    const bool bSaved = !bExpired && !Leaving->bFailed;
+    const FMythicWorldLeft Left = MoveTemp(Leaving->Left);
+    Leaving.Reset();
+    LeavingTick.Reset();
+    if (bSaved) {
+        UWorld &World = *AuthorityWorld;
+        SavedWorld = &World;
+        CharacterSlotClaims = {};
+        EndAuthorityWorld(World);
+    }
+    Left.ExecuteIfBound(bSaved ? EMythicWorldLeave::Saved : EMythicWorldLeave::Failed);
+    return false;
+}
+
+void UMythicSaveGameSubsystem::WatchForExit() {
+    GameEnded = MakeShared<UE::FManualResetEvent>();
+    const auto Limit = UE::FMonotonicTimeSpan::FromSeconds(UMythicPersistenceSettings::Get().LeaveTimeoutSeconds);
+    TerminateHandle = FCoreDelegates::GetApplicationWillTerminateDelegate().AddLambda([Ended = GameEnded, Limit]() {
+        if (!IsInGameThread()) Ended->WaitFor(Limit);
+    });
+    LogOffHandle = FCoreDelegates::OnUserLoginChangedEvent.AddWeakLambda(this, [this](bool bLoggedIn, int32, int32) {
+        if (UWorld *World = AuthorityWorld.Get(); World && !bLoggedIn) CloseWorld(*World);
+    });
+}
+
+void UMythicSaveGameSubsystem::StopWatchingForExit() {
+    if (!GameEnded) return;
+    // The waiting thread holds the delegate's lock, so it has to be released before the binding is removed.
+    GameEnded->Notify();
+    GameEnded.Reset();
+    FCoreDelegates::GetApplicationWillTerminateDelegate().Remove(TerminateHandle);
+    FCoreDelegates::OnUserLoginChangedEvent.Remove(LogOffHandle);
 }
 
 void UMythicSaveGameSubsystem::FinishCheckpoint(const FWorldWrite &Write, bool bSuccess) {

@@ -470,6 +470,38 @@ bool FMythicCharacterSlotLoadGateTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicMenuLoginTest,
+    "Mythic.SaveSystem.CharacterSlot.MenuNeedsNoCharacter",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicMenuLoginTest::RunTest(const FString &Parameters) {
+    const FString ShippedMenu = UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Client);
+    ON_SCOPE_EXIT { UGameMapsSettings::SetGameDefaultMap(ShippedMenu); };
+    UPackage *Package = CreatePackage(TEXT("/Temp/MythicMenuLoginTest"));
+    UGameMapsSettings::SetGameDefaultMap(Package->GetName() + TEXT(".Menu"));
+
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone(TEXT("Menu"), Package);
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    if (!TestTrue(TEXT("the shipped game mode opens a menu"), World && World->SetGameMode(FURL()))) return false;
+    World->InitializeActorsForPlay(FURL());
+    auto *Mode = World->GetAuthGameMode<AMythicGameMode>();
+    auto *Player = World->SpawnActor<AMythicPlayerController>(Mode->PlayerControllerClass);
+    Player->SetPlayer(NewObject<ULocalPlayer>(GEngine));
+    Player->PlayerState = World->SpawnActor<APlayerState>();
+
+    int32 Logins = 0;
+    const FDelegateHandle LoginHandle = FGameModeEvents::OnGameModePostLoginEvent().AddLambda(
+        [&Logins, Mode](AGameModeBase *Source, APlayerController *) { Logins += Source == Mode; });
+    Mode->OnPostLogin(Player);
+    FGameModeEvents::OnGameModePostLoginEvent().Remove(LoginHandle);
+    TestEqual(TEXT("the player enters the menu"), Logins, 1);
+    TestFalse(TEXT("nobody is refused for having no character there"), Player->PlayerState->IsOnlyASpectator());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCharacterLoginPossessionTest,
     "Mythic.SaveSystem.CharacterSlot.LoginPossession",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
