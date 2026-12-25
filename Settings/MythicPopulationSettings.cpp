@@ -69,6 +69,106 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
 #undef LOCTEXT_NAMESPACE
 #endif
 
+FMythicArmWeights FMythicNpcPresentationTuning::ArmClearanceFor(FName Frame, float BodyMassIndex) const {
+    const auto* Curves = ArmClearance.Find(Frame);
+    if (!Curves) return {};
+    const auto Weight = [BodyMassIndex](const FRuntimeFloatCurve& Curve) {
+        return FMath::Clamp(Curve.GetRichCurveConst()->Eval(BodyMassIndex, 0.f), 0.f, 1.f);
+    };
+    return {Weight(Curves->Standing), Weight(Curves->Moving)};
+}
+
+bool FMythicNpcPresentationTuning::HasValidArmClearance() const {
+    for (const auto& [Frame, Curves] : ArmClearance) {
+        if (Frame.IsNone() || !Curves.IsValid()) return false;
+    }
+    return true;
+}
+
+namespace {
+bool HasShares(const FRuntimeFloatCurve& Curve, float Limit = MAX_flt) {
+    const auto& Keys = Curve.EditorCurveData.GetConstRefOfKeys();
+    return !Curve.ExternalCurve && !Keys.IsEmpty() && !Keys.ContainsByPredicate([Limit](const FRichCurveKey& Key) {
+        return !FMath::IsFinite(Key.Time) || Key.Time <= 0.f || !(Key.Value >= 0.f && Key.Value <= Limit);
+    });
+}
+}
+
+bool FMythicArmClearance::IsValid() const {
+    return HasShares(Standing, 1.f) && HasShares(Moving, 1.f);
+}
+
+// A bell curve puts most people near the middle. The limit keeps out caricatures.
+float FMythicBodyTuning::Draw(FRandomStream& Random, float Spread) const {
+    float Deviate = 0.f;
+    do {
+        Deviate = FMath::Sqrt(-2.f * FMath::Loge(1.f - Random.FRand())) * FMath::Cos(UE_TWO_PI * Random.FRand());
+    } while (FMath::Abs(Deviate) > SpreadLimit);
+    return Spread * Deviate;
+}
+
+FMythicBodyShape FMythicBodyTuning::Sample(uint32 Person) const {
+    FRandomStream Random(HashCombineFast(Person, 5));
+    FMythicBodyShape Body;
+    Body.BodyMassIndex = Random.FRand() < UnusualShare ? Random.FRandRange(WeightRange.X, WeightRange.Y)
+        : FMath::Clamp(TypicalWeight * FMath::Exp(Draw(Random, WeightSpread)), WeightRange.X, WeightRange.Y);
+    Body.Muscle = FMath::Clamp(TypicalMuscle + Draw(Random, MuscleSpread), MuscleRange.X, MuscleRange.Y);
+    const auto DrawSlider = [&](float& Slider, float Spread) { Slider = FMath::Clamp(Draw(Random, Spread), -1.f, 1.f); };
+    for (float* Slider : {&Body.Belly, &Body.Hips}) DrawSlider(*Slider, FigureSpread);
+    for (const auto Slider : MythicBodyShape::FigureSliders) DrawSlider(Body.*Slider, FigureSpread);
+    for (const auto Slider : MythicBodyShape::FaceSliders) DrawSlider(Body.*Slider, FaceSpread);
+    for (float* Slider : {&Body.SkinTone, &Body.HairTone, &Body.EyeTone}) DrawSlider(*Slider, ToneSpread);
+    const auto Stature = SampleStature(Person);
+    Body.Legs = Stature.Legs;
+    Body.HeadSize = Stature.HeadSize;
+    return Body;
+}
+
+FMythicStature FMythicBodyTuning::SampleStature(uint32 Person) const {
+    FRandomStream Random(HashCombineFast(Person, 6));
+    const float Extra = Draw(Random, HeightSpread);
+    FMythicStature Stature;
+    Stature.Legs = FMath::Clamp(LegsByHeight * Extra + Draw(Random, LegSpread), -1.f, 1.f);
+    Stature.Scale = (1.f + Extra) / (1.f - LegReach * Stature.Legs);
+    const float Head = (1.f + HeadByHeight * Extra) / Stature.Scale;
+    Stature.HeadSize = FMath::Clamp((Head - 1.f) / HeadReach + Draw(Random, HeadSpread), -1.f, 1.f);
+    return Stature;
+}
+
+float FMythicBodyTuning::Brightness(const FMythicBodyShape& Body, FName Parameter) const {
+    if (Parameter == SkinTone.Parameter) return 1.f + SkinTone.Reach * Body.SkinTone;
+    if (Parameter == HairTone.Parameter) return 1.f + HairTone.Reach * Body.HairTone;
+    if (Parameter == EyeTone.Parameter) return 1.f + EyeTone.Reach * Body.EyeTone;
+    return 1.f;
+}
+
+float FMythicBodyTuning::ShareAt(const FRuntimeFloatCurve& Curve, float BodyMassIndex) const {
+    return Curve.GetRichCurveConst()->Eval(BodyMassIndex, 0.f);
+}
+
+float FMythicBodyTuning::ArmWeight(const FMythicBodyShape& Body) const {
+    return Body.BodyMassIndex + MuscleArmWeight * FMath::Max(Body.Muscle, 0.f);
+}
+
+bool FMythicBodyMaterialParameters::IsValid() const {
+    return !Shapes.IsNone() && !Layout.IsNone() && !Values.Contains(FName())
+        && Values.Num() * sizeof(FLinearColor) == sizeof(MythicBodyShape::FMaterialValues);
+}
+
+bool FMythicBodyTuning::IsValid() const {
+    const auto IsShare = [](float Value) { return Value >= 0.f && Value <= 1.f; };
+    const auto IsTone = [&](const FMythicToneTuning& Tone) { return !Tone.Parameter.IsNone() && IsShare(Tone.Reach); };
+    return Material.IsValid() && WeightRange.X > 0.f && FMath::IsFinite(WeightRange.Y) && TypicalWeight >= WeightRange.X && TypicalWeight <= WeightRange.Y
+        && WeightSpread >= 0.f && FMath::IsFinite(WeightSpread) && UnusualShare >= 0.f && UnusualShare <= 1.f
+        && MuscleRange.X >= -1.f && MuscleRange.Y <= 1.f && TypicalMuscle >= MuscleRange.X && TypicalMuscle <= MuscleRange.Y
+        && MuscleSpread >= 0.f && MuscleSpread <= 1.f && FigureSpread >= 0.f && FigureSpread <= 1.f
+        && FaceSpread >= 0.f && FaceSpread <= 1.f && HeightSpread >= 0.f && HeightSpread <= 0.1f
+        && IsShare(LegSpread) && LegsByHeight >= 0.f && FMath::IsFinite(LegsByHeight) && LegReach >= 0.f && LegReach <= 0.2f
+        && IsShare(HeadSpread) && IsShare(HeadByHeight) && HeadReach > 0.f && HeadReach <= 0.5f
+        && IsShare(ToneSpread) && IsTone(SkinTone) && IsTone(HairTone) && IsTone(EyeTone)
+        && SpreadLimit > 0.f && FMath::IsFinite(SpreadLimit) && MuscleArmWeight >= 0.f && FMath::IsFinite(MuscleArmWeight) && HasShares(MuscleByWeight) && HasShares(FigureByWeight);
+}
+
 bool UMythicPopulationSettings::HasValidAdmission() const {
     const auto *Clock = GetDefault<UMythicClockSettings>();
     const auto *Cadence = Clock->AdmissionCadence();
@@ -81,7 +181,7 @@ bool UMythicPopulationSettings::HasValidAdmission() const {
         && FMath::IsFinite(BodyVisibilityCheckInterval) && BodyVisibilityCheckInterval > 0.
         && FMath::IsFinite(BodyRetentionMarginCells) && BodyRetentionMarginCells >= 0.f
         && FMath::IsFinite(MaxDistance) && MaxDistance > 0.f && MaxDistance <= MaxPreparationDistance
-        && Presentation.IsValid()
+        && Presentation.IsValid() && BodyShapes.IsValid()
         && AnimationLayers.Contains(EMythicNpcRig::Modular) && LayersFor(EMythicNpcRig::Modular).IsValid()
         && AnimationLayers.Contains(EMythicNpcRig::SingleMesh) && LayersFor(EMythicNpcRig::SingleMesh).IsValid()
         && MindsPerPlayer > 0 && PromotionsPerPlayer > 0 && DemotionsPerPlayer > 0;

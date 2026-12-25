@@ -25,6 +25,11 @@ struct FMythicCorpseRig {
     /** Seconds into the animation at which the fall takes its pose, from 0 up. */
     UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
     float StanceSeconds = 0.f;
+
+    /** Body mass index of the mesh, above 0. Heavier people rest on thicker physics shapes than the mesh has, and slimmer people
+     * on thinner ones. Lower it when heavy bodies sink into the ground, raise it when they float. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "10", ClampMax = "50"))
+    float BodyMassIndex = 0.f;
 };
 
 /** The bones that a falling person's body needs, by their names in the meshes of the Rigs. */

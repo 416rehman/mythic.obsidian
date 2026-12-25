@@ -1,7 +1,10 @@
 #include "World/Death/MythicCorpseFallSubsystem.h"
 
 #include "Animation/AnimSequence.h"
+#include "Animation/AnimSequenceTransformProviderData.h"
+#include "Animation/BlendProfile.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Character/Appearance/MythicAppearanceMeshComponent.h"
 #include "Components/PoseableMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -11,12 +14,14 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/WorldSettings.h"
-#include "Materials/MaterialInstanceDynamic.h"
+#include "Mass/MythicMassPlayback.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/PhysicsSettings.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicCorpseFallSubsystem)
@@ -38,10 +43,20 @@ T* MakeMesh(UWorld& World) {
     return Mesh;
 }
 
-void Wear(const FMythicCorpseFall& Fall, USkinnedMeshComponent& Pose) {
-    for (auto& Part : Fall.Parts) {
-        Part->AttachToComponent(&Pose, FAttachmentTransformRules::SnapToTargetIncludingScale);
-        Part->SetLeaderPoseComponent(&Pose, true);
+/** Culling uses the bounds of each worn part, so these must follow the bones. */
+void ShowPose(UPoseableMeshComponent& Pose) {
+    Pose.MarkRefreshTransformDirty();
+    Pose.InvalidateCachedBounds();
+    Pose.RefreshBoneTransforms();
+}
+
+/** Heavy people rest on a thicker trunk, so they do not sink into the ground. */
+void Thicken(USkeletalMeshComponent& Rig, float Girth) {
+    const auto& Skeleton = Rig.GetSkeletalMeshAsset()->GetRefSkeleton();
+    const auto& Bones = FMythicCorpseConfig::Get().Bones;
+    const int32 Pelvis = Skeleton.FindBoneIndex(Bones.Pelvis);
+    for (int32 Bone = Skeleton.FindBoneIndex(Bones.Chest); Bone != INDEX_NONE && Bone >= Pelvis; Bone = Skeleton.GetParentIndex(Bone)) {
+        if (auto* Limb = Rig.GetBodyInstance(Skeleton.GetBoneName(Bone), false)) Limb->UpdateBodyScale(Limb->Scale3D * Girth);
     }
 }
 
@@ -77,6 +92,42 @@ bool Launch(USkeletalMeshComponent& Rig, const FVector& LinearVelocity, const FV
     }
     return true;
 }
+}
+
+TArray<FMythicFallFit> FMythicFallFit::For(const FMythicNpcFrame& Frame, USkeletalMesh& Mesh) {
+    TArray<FMythicFallFit> Fits;
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto* Catalog = UMythicAppearanceCatalog::Get();
+    const auto* Part = Catalog && !Frame.Outfit.Parts.IsEmpty() ? Catalog->FindPart(Frame.Outfit.Parts[0].Part) : nullptr;
+    // The crowd has just played this layer, so it is loaded.
+    const auto* Found = Part ? Settings.PartProviders.Find(Part->Mesh) : nullptr;
+    const auto* Provider = Found ? Found->Get() : nullptr;
+    FMythicNpcGait Gait;
+    if (!Provider || !MythicNpcPlayback::ConfigureGait(*Provider, Gait) || Gait.BodyLayer == INDEX_NONE) return Fits;
+
+    const auto& Body = Frame.Outfit.Body;
+    const FMythicBodyLayer Layer(Body.Legs, Settings.Presentation.ArmClearanceFor(Part->Frame, Settings.BodyShapes.ArmWeight(Body)).Moving);
+    const int32 Sequence = Layer.bShortLegs ? Gait.ShortLegsSequence : Gait.LongLegsSequence;
+    auto* Clip = Cast<UAnimSequence>(Provider->GetSequences()[Sequence].Sequence.Get());
+#if WITH_EDITOR
+    // Until this is done, the editor returns source keys, which hold additive sizes in another form.
+    if (Clip) Clip->WaitOnExistingCompression();
+#endif
+    // The clip holds no size for bones outside this mask.
+    const auto* Mask = Mesh.GetSkeleton()->GetBlendProfile(Provider->GetLayers()[Gait.BodyLayer].BoneMaskProfileName);
+    if (!Clip || !Clip->IsCompressedDataValid() || !Mask) return Fits;
+    const FAnimExtractContext Time(double(Gait.BodyLength * Layer.Progress));
+    for (const auto& Entry : Mask->ProfileEntries) {
+        const FName Name = Entry.BoneReference.BoneName;
+        const int32 Source = Clip->GetSkeleton()->GetReferenceSkeleton().FindBoneIndex(Name);
+        const int32 Bone = Mesh.GetRefSkeleton().FindBoneIndex(Name);
+        if (Entry.BlendScale <= 0.f || Source == INDEX_NONE || Bone == INDEX_NONE) continue;
+        FTransform Change = FTransform::Identity;
+        Clip->GetBoneTransform(Change, FSkeletonPoseBoneIndex(Source), Time, false);
+        Fits.Add({Bone, FQuat::Slerp(FQuat::Identity, Change.GetRotation(), Layer.Weight),
+            FMath::Lerp(FVector::OneVector, Change.GetScale3D(), double(Layer.Weight))});
+    }
+    return Fits;
 }
 
 void FMythicCorpseFall::Destroy() {
@@ -208,11 +259,25 @@ bool UMythicCorpseFallSubsystem::Begin(const FMythicNpcView& View, FMythicCorpse
     Rig.SetAllMotorsAngularPositionDrive(false, false);
     Rig.SetAllMotorsAngularVelocityDrive(false, false);
     Rig.SetEnableGravity(true);
+    const float BodyMassIndex = Frame.Outfit.Body.BodyMassIndex;
+    if (BodyMassIndex > 0.f && Model->BodyMassIndex > 0.f) Fall.Girth = FMath::Sqrt(BodyMassIndex / Model->BodyMassIndex);
+    Thicken(Rig, Fall.Girth);
     const auto Path = Fall.Motion.ResolvePresentation(FMythicCorpseConfig::Get().Throw);
     if (!Launch(Rig, Path.LaunchVelocity, Path.AngularVelocity)) return false;
     Fall.Start = Rig.GetBoneLocation(FMythicCorpseConfig::Get().Bones.Pelvis);
     Fall.StartedAt = FPlatformTime::Seconds();
-    Wear(Fall, Rig);
+
+    Fall.Fits = FMythicFallFit::For(Frame, *Mesh);
+    auto& Pose = *(Fall.Pose = MakeMesh<UPoseableMeshComponent>(*GetWorld()));
+    Pose.SetSkinnedAsset(Mesh);
+    Pose.SetHiddenInGame(true, false);
+    Pose.RegisterComponentWithWorld(GetWorld());
+    Pose.SetComponentTickEnabled(false);
+    FollowRig(Fall);
+    for (auto& Part : Fall.Parts) {
+        Part->AttachToComponent(&Pose, FAttachmentTransformRules::SnapToTargetIncludingScale);
+        Part->SetLeaderPoseComponent(&Pose, true);
+    }
     return true;
 }
 
@@ -224,26 +289,22 @@ bool UMythicCorpseFallSubsystem::Dress(const FMythicNpcFrame& Frame, FMythicCorp
         // The crowd has just drawn this outfit, so what is not loaded here cannot be shown at all.
         auto* Mesh = Part && Part->Socket.IsNone() ? Part->Mesh.Get() : nullptr;
         if (!Mesh) return false;
-        auto* Shown = Fall.Parts.Add_GetRef(MakeMesh<USkeletalMeshComponent>(*GetWorld())).Get();
+        auto* Shown = Fall.Parts.Add_GetRef(MakeMesh<UMythicAppearanceMeshComponent>(*GetWorld())).Get();
         Shown->SetSkeletalMeshAsset(Mesh);
         Shown->RegisterComponentWithWorld(GetWorld());
         Shown->SetComponentTickEnabled(false);
-        for (const auto& Binding : Part->Materials) {
-            const int32 Slot = Shown->GetMaterialIndex(Binding.Slot);
-            if (Slot == INDEX_NONE) continue;
-            if (auto* Base = Binding.Material.Get()) Shown->SetMaterial(Slot, Base);
-            const auto* Color = Row.Colors.FindByPredicate([&Binding](const auto& Entry) { return Entry.Channel == Binding.Channel; });
-            const auto* Palette = Color ? Catalog->FindPalette(Color->Palette, Binding.PaletteDomain) : nullptr;
-            auto* Material = Palette ? Shown->CreateDynamicMaterialInstance(Slot) : nullptr;
-            if (Material) Palette->Apply(*Material);
-        }
+        Shown->Paint(*Catalog, Row, Frame.Outfit.Body);
     }
+    TArray<UMythicAppearanceMeshComponent*, TInlineAllocator<MythicAppearanceLimits::Parts>> Worn;
+    for (const auto& Part : Fall.Parts) Worn.Add(Part.Get());
+    Frame.Outfit.Body.ApplyTo(Worn);
     return true;
 }
 
 void UMythicCorpseFallSubsystem::Simulate(const FMythicEntityPresentationInstance& Body, FMythicCorpseFall& Fall, float DeltaSeconds) const {
     auto& Rig = *Fall.Rig;
     const auto& Limits = FMythicCorpseConfig::Get().Throw;
+    FollowRig(Fall);
     // The solver clamps its step on slow frames, even when the game clock jumps ahead.
     Fall.Simulated += FMath::Min(DeltaSeconds, UPhysicsSettings::Get()->MaxPhysicsDeltaTime);
     const FName PelvisBone = FMythicCorpseConfig::Get().Bones.Pelvis;
@@ -263,18 +324,16 @@ void UMythicCorpseFallSubsystem::Simulate(const FMythicEntityPresentationInstanc
     const bool bAsleep = Fall.Simulated >= FMythicCorpseConfig::Get().MinFallSeconds && Pelvis && !Pelvis->IsInstanceAwake();
     if (!bAsleep && Fall.Simulated < FMythicCorpseConfig::Get().MaxFallSeconds && Travel.Size2D() < Limits.MaxTravel
         && FPlatformTime::Seconds() - Fall.StartedAt < FMythicCorpseConfig::Get().MaxRealFallSeconds) return;
-    HoldPose(Fall);
+    Rig.DestroyComponent();
+    Fall.Rig = nullptr;
     if (!StandsUpright(*Fall.Pose) || !BeginTopple(Fall)) MovePrompt(Body, Fall);
 }
 
-void UMythicCorpseFallSubsystem::HoldPose(FMythicCorpseFall& Fall) const {
+void UMythicCorpseFallSubsystem::FollowRig(FMythicCorpseFall& Fall) const {
     auto& Rig = *Fall.Rig;
-    auto& Pose = *(Fall.Pose = MakeMesh<UPoseableMeshComponent>(*GetWorld()));
-    Pose.SetSkinnedAsset(Rig.GetSkeletalMeshAsset());
+    auto& Pose = *Fall.Pose;
     Pose.SetWorldTransform(Rig.GetComponentTransform());
-    Pose.SetHiddenInGame(true, false);
-    Pose.RegisterComponentWithWorld(GetWorld());
-    // After physics, the component space bones hold the pose that the clothing was showing.
+    // Physics moves only the component space bones.
     const auto& Bones = Rig.GetComponentSpaceTransforms();
     const auto& Skeleton = Rig.GetSkeletalMeshAsset()->GetRefSkeleton();
     if (Bones.Num() == Skeleton.GetNum()) {
@@ -283,15 +342,15 @@ void UMythicCorpseFallSubsystem::HoldPose(FMythicCorpseFall& Fall) const {
             const int32 Parent = Skeleton.GetParentIndex(Bone);
             Pose.BoneSpaceTransforms[Bone] = Parent == INDEX_NONE ? Bones[Bone] : Bones[Bone].GetRelativeTransform(Bones[Parent]);
         }
-        Pose.MarkRefreshTransformDirty();
     } else {
         Pose.CopyPoseFromSkeletalComponent(&Rig);
     }
-    Pose.RefreshBoneTransforms();
-    Wear(Fall, Pose);
-    Pose.SetComponentTickEnabled(false);
-    Rig.DestroyComponent();
-    Fall.Rig = nullptr;
+    for (const auto& Fit : Fall.Fits) {
+        auto& Bone = Pose.BoneSpaceTransforms[Fit.Bone];
+        Bone.SetRotation(Fit.Turn * Bone.GetRotation());
+        Bone.SetScale3D(Bone.GetScale3D() * Fit.Size);
+    }
+    ShowPose(Pose);
 }
 
 bool UMythicCorpseFallSubsystem::BeginTopple(FMythicCorpseFall& Fall) const {
@@ -323,7 +382,7 @@ bool UMythicCorpseFallSubsystem::BeginTopple(FMythicCorpseFall& Fall) const {
         FHitResult PelvisGround;
         FHitResult HeadGround;
         if (!FindFloor(Landing, PelvisGround) || !FindFloor(Head, HeadGround)) continue;
-        double Rise = FMath::Max(PelvisGround.ImpactPoint.Z + 16. - Landing.Z, HeadGround.ImpactPoint.Z + 12. - Head.Z);
+        double Rise = FMath::Max(PelvisGround.ImpactPoint.Z + 16. * Fall.Girth - Landing.Z, HeadGround.ImpactPoint.Z + 12. - Head.Z);
         for (const FName Foot : {Bones.LeftFoot, Bones.RightFoot}) {
             if (Pose.GetBoneIndex(Foot) == INDEX_NONE) continue;
             const FVector Sole = Landing + Rotation.RotateVector(Pose.GetBoneLocation(Foot) - Pivot);
@@ -387,8 +446,7 @@ void UMythicCorpseFallSubsystem::MoveTopple(const FMythicEntityPresentationInsta
         + FVector::UpVector * (Topple.Rise * Drop);
     Pose.SetWorldTransform(FTransform(Rotation * Topple.Start.GetRotation(), Location, Topple.Start.GetScale3D()));
     for (const auto& Joint : Topple.Joints) Pose.BoneSpaceTransforms[Joint.Bone].SetRotation(FQuat::Slerp(Joint.Initial, Joint.Target, Alpha));
-    Pose.MarkRefreshTransformDirty();
-    Pose.RefreshBoneTransforms();
+    ShowPose(Pose);
     if (Topple.Elapsed < Topple.Duration) return;
     Fall.Topple.Reset();
     MovePrompt(Body, Fall);

@@ -76,6 +76,11 @@ void VisitLook(FArchive& Ar, FMythicNpcFrame& Look) {
     Ar << Location << Look.Motion.Yaw << Look.Motion.Pitch << Look.Motion.Roll << Look.AnchorHeight << Look.ContactRadius
         << Look.Scale << Rig << Look.Coat << Look.Phase;
     MythicArchive::VisitName(Ar, Look.Outfit.Frame);
+    auto& Body = Look.Outfit.Body;
+    Ar << Body.BodyMassIndex << Body.Muscle << Body.Belly << Body.Hips;
+    for (const auto Slider : MythicBodyShape::FigureSliders) Ar << Body.*Slider;
+    for (const auto Slider : MythicBodyShape::FaceSliders) Ar << Body.*Slider;
+    for (const auto Slider : MythicBodyShape::PoseAndToneSliders) Ar << Body.*Slider;
     // Every name is saved at least as its length.
     MythicArchive::VisitRows(Ar, Look.Outfit.Parts, 2 * sizeof(int32), [&Ar](FMythicAppearancePartState& Part) {
         MythicArchive::VisitName(Ar, Part.Part);
@@ -84,7 +89,7 @@ void VisitLook(FArchive& Ar, FMythicNpcFrame& Look) {
             MythicArchive::VisitName(Ar, Color.Palette);
         });
     });
-    if (Ar.IsError() || Location.ContainsNaN() || Look.Scale.ContainsNaN() || !StaticEnum<EMythicNpcRig>()->IsValidEnumValue(Rig)
+    if (Ar.IsError() || Location.ContainsNaN() || Look.Scale.ContainsNaN() || !Body.IsValid() || !StaticEnum<EMythicNpcRig>()->IsValidEnumValue(Rig)
         || Look.Outfit.Parts.Num() > MythicAppearanceLimits::Parts) {
         Ar.SetError();
         return;
@@ -161,7 +166,7 @@ bool UMythicCorpses::Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandl
     Look.ContactHalfHeight = 0;
     if (Look.Rig == EMythicNpcRig::Modular) {
         const uint32 Seed = HashCombineFast(GetTypeHash(Identity.DeathIncidentId), GetTypeHash(Identity.SourceEntityId)) | 1u;
-        const float Mass = FMythicCorpseConfig::Get().Throw.ReferenceMassKg * FMath::Cube(Look.Scale.Z);
+        const float Mass = FMythicCorpseConfig::Get().Throw.MassOf(Look.Scale.Z, Look.Outfit.Body.BodyMassIndex);
         Look.Fall = FMythicCorpseMotion::Resolve(Impact, Velocity, Pose.GetRotation().GetForwardVector(), Mass, Seed, FMythicCorpseConfig::Get().Throw);
     }
 

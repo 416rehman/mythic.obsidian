@@ -27,6 +27,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "Settings/MythicPopulationSettings.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Interaction/MythicActionStudy.h"
@@ -100,6 +101,12 @@ bool ExerciseBodyImpact(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     if (!Fixture.SpawnPlayer()) return false;
     auto &Player = *Fixture.Player->GetCombatComponent();
     TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+    // Heavy people fly less far, so both victims need the same size and weight.
+    auto &Bodies = GetMutableDefault<UMythicPopulationSettings>()->BodyShapes;
+    auto SameBody = Bodies;
+    SameBody.WeightRange = FVector2f(Bodies.TypicalWeight);
+    SameBody.HeightSpread = SameBody.LegSpread = 0.f;
+    TGuardValue<FMythicBodyTuning> SameBodies(Bodies, SameBody);
     auto *Sword = NewObject<UItemDefinition>(Fixture.Controller);
     Sword->ItemType = ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD;
     auto *Item = NewObject<UMythicItemInstance>(Fixture.Controller);

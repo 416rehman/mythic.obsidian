@@ -97,6 +97,12 @@ void Outfit(FJsonObject& Out, const FMythicAppearancePublicState& State) {
                 *Color.Channel.ToString(), *Color.Palette.ToString())));
         }
     }
+    const auto Body = MakeShared<FJsonObject>();
+    const auto& Shape = State.Body;
+    for (TFieldIterator<FFloatProperty> Slider(FMythicBodyShape::StaticStruct()); Slider; ++Slider) {
+        Body->SetNumberField(Slider->GetName(), Slider->GetPropertyValue_InContainer(&Shape));
+    }
+    Out.SetObjectField(TEXT("body"), Body);
     Out.SetArrayField(TEXT("outfit"), Parts);
     Out.SetArrayField(TEXT("colors"), Colors);
 }

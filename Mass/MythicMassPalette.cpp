@@ -43,7 +43,7 @@ bool GetSlotMasks(const UMythicAppearanceCatalog& Catalog, const FMythicAppearan
 }
 
 bool Encode(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePart& Part, const FMythicAppearancePartState& Row,
-    const TMap<FName, uint16>& SlotMasks, TArray<float>& Data) {
+    const FMythicBodyShape& Body, const TMap<FName, uint16>& SlotMasks, TArray<float>& Data) {
     Data.Init(0.f, NumFloats);
     uint16 Present = 0;
     TMap<FName, uint16, TInlineSetAllocator<MythicAppearanceLimits::MaterialSlots>> Applied;
@@ -52,7 +52,7 @@ bool Encode(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePart
         const auto* Palette = Color ? Catalog.FindPalette(Color->Palette, Binding.PaletteDomain) : nullptr;
         if (!Palette) continue;
         uint16& Mask = Applied.FindOrAdd(Binding.Slot);
-        if (!ForEachParameter(*Palette, [&](uint16 Bit, int32 Offset, TConstArrayView<float> Values) {
+        if (!ForEachParameter(Palette->Toned(Body), [&](uint16 Bit, int32 Offset, TConstArrayView<float> Values) {
             for (int32 I = 0; I < Values.Num(); ++I) {
                 if (!FMath::IsFinite(Values[I]) || ((Present & Bit) && Data[Offset + I] != Values[I])) return false;
                 Data[Offset + I] = Values[I];

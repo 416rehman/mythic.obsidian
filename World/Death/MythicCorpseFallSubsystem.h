@@ -6,8 +6,9 @@
 #include "MythicCorpseFallSubsystem.generated.h"
 
 class UPoseableMeshComponent;
+class USkeletalMesh;
+class UMythicAppearanceMeshComponent;
 class USkeletalMeshComponent;
-class USkinnedMeshComponent;
 struct FMythicNpcFrame;
 struct FMythicNpcView;
 
@@ -30,6 +31,16 @@ struct FMythicTopple {
     TArray<FMythicFallJoint> Joints;
 };
 
+/** What makes one bone of a fallen person as long, wide and turned as it was in the crowd. */
+struct FMythicFallFit {
+    int32 Bone = INDEX_NONE;
+    FQuat Turn = FQuat::Identity;
+    FVector Size = FVector::OneVector;
+
+    /** Reads leg length and arm clearance from the layer that gives them to the crowd. */
+    static TArray<FMythicFallFit> For(const FMythicNpcFrame& Frame, USkeletalMesh& Mesh);
+};
+
 /** One person's body on this machine, from the lethal hit until the player walks away from it. */
 USTRUCT()
 struct FMythicCorpseFall {
@@ -39,18 +50,21 @@ struct FMythicCorpseFall {
     UPROPERTY(Transient)
     TObjectPtr<USkeletalMeshComponent> Rig;
 
-    /** Holds the pose the rig ended in. */
+    /** Shows the pose of the rig with the proportions of this person, and keeps it once the body lies still. */
     UPROPERTY(Transient)
     TObjectPtr<UPoseableMeshComponent> Pose;
 
     UPROPERTY(Transient)
-    TArray<TObjectPtr<USkeletalMeshComponent>> Parts;
+    TArray<TObjectPtr<UMythicAppearanceMeshComponent>> Parts;
 
     FMythicCorpseMotion Motion;
     TOptional<FMythicTopple> Topple;
+    TArray<FMythicFallFit> Fits;
     FVector Start = FVector::ZeroVector;
     double StartedAt = 0.;
     float Simulated = 0.f;
+    /** Thickness of the body next to the mesh of its rig. */
+    float Girth = 1.f;
     bool bBraked = false;
 
     bool IsMoving() const { return Rig || Topple; }
@@ -84,7 +98,7 @@ private:
     bool Begin(const FMythicNpcView& View, FMythicCorpseFall& Fall) const;
     bool Dress(const FMythicNpcFrame& Frame, FMythicCorpseFall& Fall) const;
     void Simulate(const FMythicEntityPresentationInstance& Body, FMythicCorpseFall& Fall, float DeltaSeconds) const;
-    void HoldPose(FMythicCorpseFall& Fall) const;
+    void FollowRig(FMythicCorpseFall& Fall) const;
     bool BeginTopple(FMythicCorpseFall& Fall) const;
     void MoveTopple(const FMythicEntityPresentationInstance& Body, FMythicCorpseFall& Fall, float DeltaSeconds) const;
     /** Puts the prompt over the place where the body came to rest on this machine. */

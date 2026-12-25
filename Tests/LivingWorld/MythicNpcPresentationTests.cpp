@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Animation/AnimSequenceTransformProviderData.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -29,6 +30,7 @@ bool FMythicNpcGroundPlaybackTest::RunTest(const FString&) {
         if (!TestTrue(TEXT("Two positive movement rates are usable in Mass"), MythicNpcPlayback::ConfigureGait(*Provider, Clips))) return false;
         TestNearlyEqual(TEXT("The walking stride uses the authored speed"), Clips.WalkInput, Row.WalkSpeed);
         TestNearlyEqual(TEXT("The running stride uses the authored speed"), Clips.RunInput, Row.RunSpeed);
+        TestEqual(TEXT("Only outfits have a layer that fits clips to the body"), Clips.BodyLayer, INDEX_NONE);
     }
     return true;
 }
@@ -140,7 +142,7 @@ bool FMythicNpcLayeredGaitTest::RunTest(const FString&) {
         FMythicMassPresentationMotion Motion;
         FMythicMassRowEventEval Events;
         const auto Advance = [&] {
-            return MythicNpcPlayback::FAnimation(Events, Frame, Gait, Motion, Settings.Presentation, 1.f);
+            return MythicNpcPlayback::FAnimation(Events, Frame, Gait, {}, Motion, Settings.Presentation, 1.f);
         };
         TestTrue(TEXT("An idle body contributes no gait layer"), Advance().Locomotion.BlendSpaceLayers.IsEmpty());
         Frame.Motion.Speed = Frame.Walk;
@@ -187,6 +189,91 @@ bool FMythicNpcLayeredGaitTest::RunTest(const FString&) {
         if (Definition->Rig() != EMythicNpcRig::SingleMesh) continue;
         CheckRig(Definition->Presentation.Provider.LoadSynchronous(), Definition->Rig());
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcArmClearanceTest, "Mythic.Mass.Presentation.ArmClearance",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNpcArmClearanceTest::RunTest(const FString&) {
+    const auto& Settings = UMythicPopulationSettings::Get();
+    const auto* Catalog = UMythicAppearanceCatalog::Get();
+    if (!TestNotNull(TEXT("Configured appearance catalog"), Catalog) || !TestFalse(TEXT("Outfit providers are authored"), Settings.PartProviders.IsEmpty())) return false;
+    auto Tuning = Settings.Presentation;
+    TSet<FName> Frames;
+    for (const auto& Part : Catalog->Parts) Frames.Add(Part.Frame);
+    for (const FName Frame : Frames) {
+        const FString Name = Frame.ToString() + TEXT(" ");
+        const auto* Curves = Tuning.ArmClearance.Find(Frame);
+        if (!TestNotNull(Name + TEXT("arm clearance is authored"), Curves)) continue;
+        const auto& Bodies = Settings.BodyShapes;
+        const float Heaviest = Bodies.ArmWeight({.BodyMassIndex = Bodies.WeightRange.Y, .Muscle = Bodies.MuscleRange.Y});
+        for (const auto* Curve : {&Curves->Standing, &Curves->Moving}) {
+            float First, Last;
+            Curve->GetRichCurveConst()->GetTimeRange(First, Last);
+            TestTrue(Name + TEXT("covers the heaviest and strongest people"), Heaviest <= Last);
+        }
+        const auto Heavy = Tuning.ArmClearanceFor(Frame, Heaviest), Typical = Tuning.ArmClearanceFor(Frame, Bodies.TypicalWeight);
+        TestTrue(Name + TEXT("heaviest body holds its arms further out"), Heavy.Standing > Typical.Standing && Heavy.Moving > Typical.Moving);
+    }
+    const auto Unknown = Tuning.ArmClearanceFor(NAME_None, Settings.BodyShapes.TypicalWeight);
+    TestTrue(TEXT("A frame without curves keeps its arms as animated"), Unknown.Standing == 0.f && Unknown.Moving == 0.f);
+
+    const auto* Provider = Settings.PartProviders.CreateConstIterator().Value().LoadSynchronous();
+    FMythicNpcGait Gait;
+    if (!TestTrue(TEXT("Outfit parts have a layer that fits clips to the body"), Provider && MythicNpcPlayback::ConfigureGait(*Provider, Gait)
+        && Gait.BodyLayer != INDEX_NONE && Gait.BodyLength > 0.f)) return false;
+    const auto& Layers = Settings.LayersFor(EMythicNpcRig::Modular);
+    const auto Clearance = Tuning.ArmClearanceFor(TEXT("Female"), Settings.BodyShapes.TypicalWeight);
+    FMythicNpcFrame Frame;
+    Frame.Walk = 100;
+    Frame.Run = 200;
+    FMythicMassPresentationMotion Motion;
+    const auto Play = [&](EMythicMassRowEventKind Kind) {
+        const uint32 Sequence = Frame.Events.LatestSequence() + 1;
+        Frame.Events.Push({Sequence, float(Sequence), 0.f, Kind, 0}, Layers.MaxEventsPerRow);
+        Motion.RowEventPlayback.Ingest(Frame.Events, Sequence, Layers);
+    };
+    const auto Settle = [&] {
+        const auto Events = Motion.RowEventPlayback.Evaluate(Provider->GetNumLayers(), Provider->GetSequences(), Layers);
+        const float Start = Motion.ArmWeight.Get(Clearance.Standing);
+        const float First = MythicNpcPlayback::FAnimation(Events, Frame, Gait, Clearance, Motion, Tuning, .01f).ArmWeight;
+        const float Last = MythicNpcPlayback::FAnimation(Events, Frame, Gait, Clearance, Motion, Tuning, 1.f).ArmWeight;
+        TestTrue(TEXT("The arms ease into their new clearance"), Start == *Motion.ArmWeight || (First > FMath::Min(Start, Last) && First < FMath::Max(Start, Last)));
+        return Last;
+    };
+    constexpr float HalfFloat = .0005f;
+    TestTrue(TEXT("The shipped woman's walk needs more clearance than her idle"), Clearance.Standing > 0.f && Clearance.Moving > Clearance.Standing);
+    TestNearlyEqual(TEXT("A calm body keeps its whole clearance"), Settle(), Clearance.Standing, HalfFloat);
+    for (const float Legs : {-1.f, -.4f, 0.f, .4f, 1.f}) {
+        Frame.Outfit.Body.Legs = Legs;
+        const auto Events = Motion.RowEventPlayback.Evaluate(Provider->GetNumLayers(), Provider->GetSequences(), Layers);
+        const MythicNpcPlayback::FAnimation Pose(Events, Frame, Gait, Clearance, Motion, Tuning, 1.f);
+        const float ArmShare = Pose.BodyPose.Position / Gait.BodyLength;
+        TestNearlyEqual(TEXT("One pose holds the arms as far out as their clearance"), Pose.BodyWeight * ArmShare, Clearance.Standing, HalfFloat);
+        TestNearlyEqual(TEXT("One pose also sets the length of the legs"), Pose.BodyWeight * (1.f - ArmShare),
+            FMath::Min(FMath::Abs(Legs), 1.f - Clearance.Standing), HalfFloat);
+        TestEqual(TEXT("Long and short legs use their own clip"), Pose.BodyPose.SequenceIndex, Legs < 0.f ? Gait.ShortLegsSequence : Gait.LongLegsSequence);
+        TestEqual(TEXT("The pose stands still"), Pose.BodyPose.PlayRate, 0.f);
+    }
+    Frame.Outfit.Body.Legs = 0.f;
+    Frame.Motion.Speed = Frame.Walk;
+    Settle();
+    TestNearlyEqual(TEXT("A walking body moves its arms clear of its hips"), Settle(), Clearance.Moving, HalfFloat);
+    Frame.Motion.Speed = 0.f;
+    Settle();
+    Settle();
+    Play(EMythicMassRowEventKind::Swing);
+    TestNearlyEqual(TEXT("A swing keeps the authored share"), Settle(), Clearance.Moving * Layers.Swing.ArmClearance, HalfFloat);
+    TestTrue(TEXT("A swing follows its own path more closely than a walk"), Layers.Swing.ArmClearance < 1.f);
+    Motion.RowEventPlayback.Advance(Layers.Swing.LengthSeconds, Layers);
+    TestNearlyEqual(TEXT("The clearance returns after the swing"), Settle(), Clearance.Standing, HalfFloat);
+    Play(EMythicMassRowEventKind::Death);
+    TestEqual(TEXT("A falling body meets its corpse in the same pose"), Settle(), 0.f);
+    Motion.ArmWeight.Reset();
+    const auto Lying = Motion.RowEventPlayback.Evaluate(Provider->GetNumLayers(), Provider->GetSequences(), Layers);
+    TestEqual(TEXT("A body that comes into view dead does not move its arms"),
+        MythicNpcPlayback::FAnimation(Lying, Frame, Gait, Clearance, Motion, Tuning, .01f).ArmWeight, 0.f);
     return true;
 }
 

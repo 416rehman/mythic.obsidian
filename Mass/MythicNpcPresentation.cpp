@@ -117,8 +117,18 @@ bool MythicNpcPlayback::ConfigureGait(const UAnimSequenceTransformProviderData& 
     const auto* Space = Provider.GetBlendSpaces()[0].BlendSpace.Get();
     if (!Space) return false;
     const auto& Layers = Provider.GetLayers();
+    const auto IsAdditive = [](const auto& Entry) { return Entry.Sequence && Entry.Sequence->IsValidAdditive(); };
+    const int32 LongLegs = Provider.GetSequences().IndexOfByPredicate(IsAdditive);
+    const int32 ShortLegs = Provider.GetSequences().FindLastByPredicate(IsAdditive);
     for (int32 Index = 1; Index < Layers.Num(); ++Index) {
         const auto& Layer = Layers[Index];
+        if (Layer.BlendMode == EAnimSequenceTransformProviderLayerBlendMode::Additive
+            && !Layer.BoneMaskProfileName.IsNone() && LongLegs != ShortLegs) {
+            Gait.BodyLayer = Index;
+            Gait.LongLegsSequence = LongLegs;
+            Gait.ShortLegsSequence = ShortLegs;
+            Gait.BodyLength = Provider.GetSequencePlayLength(LongLegs);
+        }
         if (Layer.BlendMode != EAnimSequenceTransformProviderLayerBlendMode::Override
             || !Layer.BoneMaskProfileName.IsNone() || Layer.Weight != 1.f) continue;
         if (Gait.Layer != INDEX_NONE) return false;
@@ -455,6 +465,17 @@ const UMythicNpcPresentationSubsystem::FPartResource* UMythicNpcPresentationSubs
         Part.MaterialOverrides[Slot] = Material;
         Resource.Materials.Emplace(Material);
     }
+    if (const auto* Shape = UMythicBodyShapeData::Find(Mesh)) {
+        for (auto& Override : Part.MaterialOverrides) {
+            auto* Material = Cast<UMaterialInstanceDynamic>(Override);
+            if (!Material && Override) {
+                Material = UMaterialInstanceDynamic::Create(Override, this);
+                Override = Material;
+                Resource.Materials.Emplace(Material);
+            }
+            if (Material) Shape->Bind(*Material);
+        }
+    }
     --Budget.Batches;
     Resource.Mesh = Representation->FindOrAddSkinnedMeshVisualizationDesc(Desc);
     if (!Resource.Mesh.IsValid()) return nullptr;
@@ -480,6 +501,7 @@ bool UMythicNpcPresentationSubsystem::ResolveAppearance(const FMythicNpcFrame& F
     }
 
     const auto* Catalog = UMythicAppearanceCatalog::Get();
+    const auto& Settings = UMythicPopulationSettings::Get();
     const auto& Outfit = Frame.Outfit.Parts;
     if (!Catalog || Outfit.IsEmpty() || Outfit.Num() > MythicAppearanceLimits::Parts) return false;
     const UAnimSequence* Idle = nullptr;
@@ -496,18 +518,24 @@ bool UMythicNpcPresentationSubsystem::ResolveAppearance(const FMythicNpcFrame& F
             Idle = Provider->GetSequences()[0].Sequence.Get();
             Gait = Provider->GetBlendSpaces()[0].BlendSpace.Get();
             Visual.Gait = Resource->Gait;
+            Visual.ArmClearance = Settings.Presentation.ArmClearanceFor(Part->Frame, Settings.BodyShapes.ArmWeight(Frame.Outfit.Body));
         }
         if (!Idle || Idle != Provider->GetSequences()[0].Sequence.Get() || Gait != Provider->GetBlendSpaces()[0].BlendSpace.Get()
-            || Visual.Gait.Layer != Resource->Gait.Layer) return false;
+            || !Visual.Gait.SharesLayers(Resource->Gait)) return false;
         Definitions.Add(Part);
         Visual.Meshes.Add(Resource->Mesh);
     }
     // Finish resolving all parts before reading slot masks. The resource map can grow during resolution.
     if (Definitions.Num() != Outfit.Num()) return false;
+    TArray<const USkinnedAsset*, TInlineAllocator<MythicAppearanceLimits::Parts>> Worn;
+    for (const auto* Part : Definitions) Worn.Add(Part->Mesh.Get());
     Visual.Palettes.Reserve(Definitions.Num());
     for (int32 Index = 0; Index < Definitions.Num(); ++Index) {
         const auto& Part = *Definitions[Index];
-        if (!MythicMassPalette::Encode(*Catalog, Part, Outfit[Index], Parts.FindChecked(Part.Id).SlotMasks, EncodedPalette)) return false;
+        if (!MythicMassPalette::Encode(*Catalog, Part, Outfit[Index], Frame.Outfit.Body, Parts.FindChecked(Part.Id).SlotMasks, EncodedPalette)) return false;
+        if (const auto* Shape = UMythicBodyShapeData::Find(Worn[Index])) {
+            Shape->Encode(Frame.Outfit.Body, Shape->FindCovers(Worn), MakeArrayView(EncodedPalette).RightChop(MythicMassPalette::BodyOffset));
+        }
         Visual.Palettes.Emplace(EncodedPalette);
     }
     return true;
@@ -602,9 +630,9 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     }
 }
 
-MythicNpcPlayback::FAnimation::FAnimation(const FMythicMassRowEventEval& InEvents, const FMythicNpcFrame& Frame, const FMythicNpcGait& Gait,
-    FMythicMassPresentationMotion& Motion, const FMythicNpcPresentationTuning& Tuning, float Delta)
-    : Events(InEvents) {
+MythicNpcPlayback::FAnimation::FAnimation(const FMythicMassRowEventEval& InEvents, const FMythicNpcFrame& Frame, const FMythicNpcGait& InGait,
+    FMythicArmWeights ArmClearance, FMythicMassPresentationMotion& Motion, const FMythicNpcPresentationTuning& Tuning, float Delta)
+    : Events(InEvents), Gait(InGait) {
     auto& Base = Animation.AnimData;
     const int32 Pose = Frame.bSeated && Tuning.SeatedSequence < Gait.Sequences ? Tuning.SeatedSequence : 0;
     Base.SequenceIndex = Events.bOverrideBaseLayer ? Events.BaseSequenceIndex : Pose;
@@ -627,9 +655,20 @@ MythicNpcPlayback::FAnimation::FAnimation(const FMythicMassRowEventEval& InEvent
     const float RunBlend = FMath::SmoothStep(Walk, FMath::Lerp(Walk, Run, Tuning.RunFull), Speed);
     Motion.WalkWeight = FMath::FInterpTo(Motion.WalkWeight, WalkBlend, Delta, Tuning.WalkResponse);
     Motion.RunWeight = FMath::FInterpTo(Motion.RunWeight, RunBlend, Delta, Tuning.RunResponse);
+    const float MovingWeight = FMath::Lerp(Motion.WalkWeight, 1.f, Motion.RunWeight);
+    const float ArmTarget = Events.ArmClearance * FMath::Lerp(ArmClearance.Standing, ArmClearance.Moving, Events.bSuppressLocomotion ? 1.f : MovingWeight);
+    Motion.ArmWeight = FMath::FInterpTo(Motion.ArmWeight.Get(ArmTarget), ArmTarget, Delta, Tuning.ArmResponse);
+    ArmWeight = *Motion.ArmWeight;
+    const FMythicBodyLayer Body(Frame.Outfit.Body.Legs, ArmWeight);
+    // Tracks store half floats. Round here so a settled weight compares equal and uploads nothing.
+    BodyWeight = FFloat16(Body.Weight).GetFloat();
+    BodyPose.SequenceIndex = Body.bShortLegs ? Gait.ShortLegsSequence : Gait.LongLegsSequence;
+    BodyPose.Position = Gait.BodyLength * Body.Progress;
+    BodyPose.PlayRate = 0.f;
+    BodyPose.LoopMode = EAnimSequenceTrackLoopMode::Clamp;
     if (Frame.bSeated || Events.bSuppressLocomotion || Events.ClaimsLayer(Gait.Layer)) return;
 
-    GaitWeight = FMath::Lerp(Motion.WalkWeight, 1.f, Motion.RunWeight);
+    GaitWeight = MovingWeight;
     if (GaitWeight <= ZERO_ANIMWEIGHT_THRESH) return;
     const float RunShare = Motion.RunWeight / GaitWeight;
     const float Cycle = FMath::Lerp(Gait.WalkLength, Gait.RunLength, RunShare);
@@ -668,6 +707,21 @@ bool MythicNpcPlayback::FAnimation::Apply(const FMythicMassPlaybackPass::FTrack&
     for (const auto& Event : Events.ManualLayers) {
         Player.SetLayerWeight(Track, Event.LayerIndex, Event.Weight);
     }
+    return ApplyBody(Binding);
+}
+
+bool MythicNpcPlayback::FAnimation::ApplyBody(const FMythicMassPlaybackPass::FTrack& Binding) const {
+    if (Gait.BodyLayer == INDEX_NONE) return true;
+    auto& Player = *Binding.Player;
+    const int32 Track = Binding.Index;
+    // Mass clears any manual layer it did not submit and leaves autoplay alone, so a settled pose is set once per track.
+    const int32 Playing = Player.GetSequenceIndex(Track, Gait.BodyLayer);
+    const bool bPosed = Playing == BodyPose.SequenceIndex
+        && FMath::IsNearlyEqual(Player.GetPosition(Track, Gait.BodyLayer).TargetPosition, BodyPose.Position);
+    if (bPosed ? Player.GetLayerWeight(Track, Gait.BodyLayer) == BodyWeight : Playing == INDEX_NONE && BodyWeight <= ZERO_ANIMWEIGHT_THRESH) return true;
+    if (!bPosed && !Player.SetAutoPlayData(Track, Gait.BodyLayer, BodyPose)) return false;
+    Player.SetLayerWeight(Track, Gait.BodyLayer, BodyWeight);
+    Player.DirtyTrackLayer(Track, 0);
     return true;
 }
 
@@ -742,7 +796,9 @@ void UMythicNpcPresentationProcessor::Execute(FMassEntityManager& EntityManager,
             const auto Events = First.Player
                 ? Motion.RowEventPlayback.Evaluate(First.Player->GetNumLayers(), First.Player->GetSequences(), Tuning)
                 : FMythicMassRowEventEval{};
-            MythicNpcPlayback::FAnimation Playback(Events, Row->Frame, Visual.Gait, Motion, Settings.Presentation, Delta);
+            MythicNpcPlayback::FAnimation Playback(Events, Row->Frame, Visual.Gait, Visual.ArmClearance, Motion, Settings.Presentation, Delta);
+            // Nobody saw the arms move, so a body that comes into view starts in its current pose instead of easing into it.
+            if (!First.bDrawable) Motion.ArmWeight.Reset();
 
             bool bReady = true;
             for (int32 Part = 0; Part < Visual.Meshes.Num(); ++Part) {

@@ -2,6 +2,8 @@
 
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "Algo/AllOf.h"
+#include "Algo/AnyOf.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -10,9 +12,12 @@
 #include "Animation/BlendProfile.h"
 #include "Animation/BlendSpace.h"
 #include "Animation/Skeleton.h"
+#include "AnimationRuntime.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/DataTable.h"
+#include "Mass/MythicMassPlayback.h"
+#include "Mass/MythicNpcPresentation.h"
 #include "Materials/Material.h"
 #include "Rendering/SkeletalMeshRenderData.h"
 #include "Engine/SkeletalMesh.h"
@@ -51,13 +56,72 @@ bool MatchesSwing(FAutomationTestBase& Test, const FAnimSegment& Segment, const 
     return true;
 }
 
-void CheckLocomotion(FAutomationTestBase& Test, const UAnimSequenceTransformProviderData& Provider,
+constexpr const TCHAR* BodyBones[] = {TEXT("spine_01"), TEXT("neck_01"), TEXT("upperarm_l"), TEXT("upperarm_r")};
+
+void CheckBodyLayer(FAutomationTestBase& Test, const UAnimSequenceTransformProviderData& Provider, const UAnimSequence& LongLegs, const UAnimSequence& ShortLegs) {
+    const FString Name = Provider.GetName() + TEXT(" ");
+    FMythicNpcGait Gait;
+    if (!Test.TestTrue(Name + TEXT("has a layer that fits clips to the body"), MythicNpcPlayback::ConfigureGait(Provider, Gait) && Gait.BodyLayer != INDEX_NONE)) return;
+    const auto& Layer = Provider.GetLayers()[Gait.BodyLayer];
+    Test.TestTrue(Name + TEXT("body layer uses the shared clips without root motion"), Provider.GetSequences()[Gait.LongLegsSequence].Sequence == &LongLegs
+        && Provider.GetSequences()[Gait.ShortLegsSequence].Sequence == &ShortLegs && Layer.Weight == 1.f && Layer.RootMotionWeight == 0.f);
+    auto* Rig = Provider.GetSkinnedAsset()->GetSkeleton();
+    const auto* Mask = Rig ? Rig->GetBlendProfile(Layer.BoneMaskProfileName) : nullptr;
+    if (!Test.TestTrue(Name + TEXT("body layer has a bone mask"), Mask && Mask->IsBlendMask())) return;
+    // An unmasked bone would add its bind length a second time and stretch the body.
+    const auto& Bones = Rig->GetReferenceSkeleton();
+    for (int32 Bone = 0; Bone < Bones.GetNum(); ++Bone) {
+        const FName BoneName = Bones.GetBoneName(Bone);
+        const bool bMoves = Algo::AnyOf(BodyBones, [&](const TCHAR* Moved) { return BoneName == Moved; });
+        if (Mask->GetBoneBlendScale(Bone) != (bMoves ? 1.f : 0.f)) {
+            Test.AddError(Name + TEXT("body mask should only cover the back, neck and upper arms, check ") + BoneName.ToString());
+        }
+    }
+    // The clips' own skeleton has to set the bone lengths. Otherwise the layer adds the bind length of the masked bones too.
+    for (const auto* Clip : {&LongLegs, &ShortLegs}) {
+        const auto* ClipRig = Clip->GetSkeleton();
+        if (!Test.TestNotNull(Name + TEXT("body clip has a skeleton"), ClipRig)) return;
+        for (const TCHAR* Bone : BodyBones) {
+            const auto Length = FAnimationRuntime::GetBoneTranslationRetargetingMode(Rig->GetUseRetargetModesFromCompatibleSkeleton(),
+                ClipRig->GetReferenceSkeleton().FindBoneIndex(Bone), Bones.FindBoneIndex(Bone), ClipRig, Rig, false);
+            Test.TestTrue(Name + Clip->GetName() + TEXT(" keeps the length of ") + Bone, Length == EBoneTranslationRetargetingMode::Animation);
+        }
+    }
+}
+
+/** Size that the crowd shader gives each body bone. The engine stores an additive size as one less than its key. */
+bool CheckBodyClip(FAutomationTestBase& Test, const UAnimSequence* Clip, float& OutBack) {
+    const FString Name = GetNameSafe(Clip) + TEXT(" ");
+    if (!Test.TestTrue(Name + TEXT("is additive"), Clip && Clip->IsValidAdditive())) return false;
+    const auto* Model = Clip->GetDataModel();
+    TArray<FName> Tracks;
+    Model->GetBoneTrackNames(Tracks);
+    if (!Test.TestEqual(Name + TEXT("only moves the back, neck and upper arms"), Tracks.Num(), int32(UE_ARRAY_COUNT(BodyBones)))) return false;
+    for (const TCHAR* Bone : BodyBones) {
+        TArray<FTransform> Keys;
+        Model->GetBoneTrackTransforms(Bone, Keys);
+        if (!Test.TestTrue(Name + TEXT("has keys for ") + Bone, Keys.Num() > 1)) return false;
+        const auto& Rest = Clip->GetSkeleton()->GetReferenceSkeleton();
+        const auto Bind = Rest.GetRefBonePose()[Rest.FindBoneIndex(Bone)].GetTranslation();
+        Test.TestTrue(Name + TEXT("never moves ") + Bone, Algo::AllOf(Keys, [&](const FTransform& Key) { return Key.GetTranslation().Equals(Bind, .001); }));
+        const float First = Keys[0].GetScale3D().X - 1., Last = Keys.Last().GetScale3D().X - 1.;
+        if (FName(Bone) == BodyBones[0]) OutBack = First;
+        else Test.TestEqual(Name + TEXT("keeps the size beyond the back for ") + Bone, First * OutBack, 1.f, .001f);
+        Test.TestEqual(Name + TEXT("ends at the normal size for ") + Bone, Last, 1.f, .001f);
+        const bool bArm = FName(Bone) == TEXT("upperarm_l") || FName(Bone) == TEXT("upperarm_r");
+        Test.TestEqual(Name + TEXT("ends with only the arms turned, check ") + Bone,
+            Keys[0].GetRotation().AngularDistance(Keys.Last().GetRotation()) > FMath::DegreesToRadians(10.), bArm);
+    }
+    return true;
+}
+
+void CheckLocomotion(FAutomationTestBase& Test, const UAnimSequenceTransformProviderData& Provider, int32 NumLayers,
                      int32 LayerIndex, TConstArrayView<int32> SequenceIndices, float Walk, float Run) {
     const FString Name = Provider.GetName() + TEXT(" ");
     const auto& Layers = Provider.GetLayers();
     const auto& Sequences = Provider.GetSequences();
     const auto& Spaces = Provider.GetBlendSpaces();
-    if (!Test.TestEqual(Name + TEXT("layers"), Layers.Num(), 3)
+    if (!Test.TestEqual(Name + TEXT("layers"), Layers.Num(), NumLayers)
         || !Test.TestEqual(Name + TEXT("locomotion blend spaces"), Spaces.Num(), 1)
         || !Test.TestNotNull(Name + TEXT("locomotion blend space"), Spaces[0].BlendSpace.Get())) return;
 
@@ -71,8 +135,9 @@ void CheckLocomotion(FAutomationTestBase& Test, const UAnimSequenceTransformProv
     Test.TestTrue(Name + TEXT("uses the speed axis only"), Space.GetDimensionIndices() == TArray<int32>{0});
 
     for (const auto& Entry : Sequences) {
-        Test.TestTrue(Name + TEXT("sequence uses the mesh rig and locks its root"), Entry.Sequence
-            && Entry.Sequence->GetSkeleton() == Space.GetSkeleton() && Entry.RootMotionMode == EAnimSequenceRootMotionMode::RefPose);
+        const auto* Rig = Entry.Sequence ? Entry.Sequence->GetSkeleton() : nullptr;
+        const bool bFits = Rig && (Rig == Space.GetSkeleton() || (Entry.Sequence->IsValidAdditive() && Space.GetSkeleton()->IsCompatibleForEditor(Rig)));
+        Test.TestTrue(Name + TEXT("sequence fits the mesh rig and locks its root"), bFits && Entry.RootMotionMode == EAnimSequenceRootMotionMode::RefPose);
     }
     const float Speeds[] = {0.f, Walk, Run};
     const auto& Samples = Space.GetBlendSamples();
@@ -112,7 +177,14 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
         TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/AS_HumanoidMassLanding.AS_HumanoidMassLanding"));
     const auto* Locomotion = LoadObject<UBlendSpace>(nullptr,
         TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/BS_HumanoidMassLocomotion.BS_HumanoidMassLocomotion"));
-    if (!TestNotNull(TEXT("Shared landing"), Landing) || !TestNotNull(TEXT("Shared locomotion"), Locomotion)) return false;
+    const auto* LongLegs = LoadObject<UAnimSequence>(nullptr,
+        TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/AS_HumanoidMassLongLegs.AS_HumanoidMassLongLegs"));
+    const auto* ShortLegs = LoadObject<UAnimSequence>(nullptr,
+        TEXT("/Game/Mythic/LivingWorld/Mass/Humanoids/AS_HumanoidMassShortLegs.AS_HumanoidMassShortLegs"));
+    float ShortBack = 1.f, LongBack = 1.f;
+    if (!TestNotNull(TEXT("Shared landing"), Landing) || !TestNotNull(TEXT("Shared locomotion"), Locomotion)
+        || !CheckBodyClip(*this, LongLegs, ShortBack) || !CheckBodyClip(*this, ShortLegs, LongBack)) return false;
+    TestTrue(TEXT("Long legs come with a short back and short legs with a long one"), ShortBack < 1.f && FMath::IsNearlyEqual(ShortBack + LongBack, 2.f, .001f));
     TestFalse(TEXT("Landing can override the masked bones"), Landing->IsValidAdditive());
     const auto* Model = Landing->GetDataModel();
     if (!TestTrue(TEXT("Landing has a right upper-arm track"), Model && Model->IsValidBoneTrackName(TEXT("upperarm_r")))) return false;
@@ -135,10 +207,19 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
         if (!TestNotNull(Name + TEXT("catalog mesh"), Mesh) || !TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
         Meshes.Add(Mesh);
         TestTrue(Name + TEXT("provider owns the exact fitted mesh"), Mesh == Provider->GetSkinnedAsset());
-        CheckLocomotion(*this, *Provider, 1, GaitSequences, 230.f, 500.f);
+        CheckLocomotion(*this, *Provider, 4, 1, GaitSequences, 230.f, 500.f);
+        CheckBodyLayer(*this, *Provider, *LongLegs, *ShortLegs);
+        if (Part.Region == TEXT("Head")) {
+            TArray<FTransform> Pose;
+            FAnimationRuntime::FillUpComponentSpaceTransforms(Mesh->GetRefSkeleton(), Mesh->GetRefSkeleton().GetRefBonePose(), Pose);
+            const auto HeightOf = [&](const TCHAR* Bone) { return Pose[Mesh->GetRefSkeleton().FindBoneIndex(Bone)].GetLocation().Z; };
+            const auto Bounds = Mesh->GetImportedBounds();
+            const float Change = (1.f - ShortBack) * (HeightOf(BodyBones[1]) - HeightOf(BodyBones[0])) / (Bounds.Origin.Z + Bounds.BoxExtent.Z);
+            TestEqual(Name + TEXT("leg reach matches the clips, so everybody keeps their height"), UMythicPopulationSettings::Get().BodyShapes.LegReach, Change, .004f);
+        }
         const auto& Sequences = Provider->GetSequences();
         if (!TestTrue(Name + TEXT("combat clips"), Sequences.IsValidIndex(Events.Death.SequenceIndex)
-            && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(3)) || Provider->GetNumLayers() != 3) continue;
+            && Sequences.IsValidIndex(Events.Flinch.SequenceIndex) && Sequences.IsValidIndex(3)) || Provider->GetNumLayers() != 4) continue;
         for (int32 Index = 0; Index < Montage->GetNumSections(); ++Index) {
             float Start, End;
             Montage->GetSectionStartAndEndTime(Index, Start, End);
@@ -166,8 +247,8 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
         TestTrue(Name + TEXT("frame-specific idle"), Sequences[0].Sequence
             && Sequences[0].Sequence->GetFName() == (Part.Frame == TEXT("Female") ? TEXT("MF_Idle") : TEXT("MM_Idle")));
         TestTrue(Name + TEXT("shared locomotion"), Provider->GetBlendSpaces().Num() == 1 && Provider->GetBlendSpaces()[0].BlendSpace == Locomotion);
-        TestTrue(Name + TEXT("manual landing uses shared motion and per-sequence bounds"),
-            Sequences[3].Sequence == Landing && Provider->GetBoundsQuality() == EAnimSequenceBoundsQuality::PerSequence);
+        TestTrue(Name + TEXT("manual landing uses shared motion"), Sequences[3].Sequence == Landing);
+        TestTrue(Name + TEXT("bounds allow for the additive arms"), Provider->GetBoundsQuality() != EAnimSequenceBoundsQuality::PerSequence);
         const auto& Brace = Layers[2];
         TestTrue(Name + TEXT("upper-body override has no root motion"), Brace.BoneMaskProfileName == TEXT("UpperBodyMask")
             && Brace.BlendMode == EAnimSequenceTransformProviderLayerBlendMode::Override && Brace.Weight == 1.f && Brace.RootMotionWeight == 0.f);
@@ -254,7 +335,7 @@ bool FMythicNpcRigAnimationTest::RunTest(const FString& Parameters) {
         const FString Name = Definition->Profile.KindTag.ToString() + TEXT(" ");
         const auto* Provider = Row->Provider.LoadSynchronous();
         if (!TestNotNull(Name + TEXT("configured provider"), Provider)) continue;
-        CheckLocomotion(*this, *Provider, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
+        CheckLocomotion(*this, *Provider, 3, 2, GaitSequences, Row->WalkSpeed, Row->RunSpeed);
         const auto& Sequences = Provider->GetSequences();
         const auto& Events = UMythicPopulationSettings::Get().LayersFor(EMythicNpcRig::SingleMesh);
         if (!TestTrue(Name + TEXT("movement and combat sequences"), Provider->GetSkinnedAsset() == Body.Rig.Get() && Sequences.IsValidIndex(3)

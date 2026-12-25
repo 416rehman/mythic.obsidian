@@ -20,14 +20,15 @@ bool FMythicItemAppearanceData::NormalizeColors(TArray<FMythicAppearanceColor>& 
 
 bool FMythicAppearanceRecipe::operator==(const FMythicAppearanceRecipe& Other) const {
     return Frame==Other.Frame && Head==Other.Head && Hair==Other.Hair && SkinPalette==Other.SkinPalette
-        && HairPalette==Other.HairPalette && EyePalette==Other.EyePalette;
+        && HairPalette==Other.HairPalette && EyePalette==Other.EyePalette && Body==Other.Body;
 }
 
 bool FMythicAppearanceEditRequest::IsBounded() const {
     const auto ValidId=[](FName Id) { return Id.ToString().Len()<=MythicAppearanceLimits::IdLength; };
     if (!RequestId.IsValid() || !Session.IsValid() || Items.Num()>MythicAppearanceLimits::ItemEdits) return false;
     if (!ValidId(Personal.Frame) || !ValidId(Personal.Head) || !ValidId(Personal.Hair)
-        || !ValidId(Personal.SkinPalette) || !ValidId(Personal.HairPalette) || !ValidId(Personal.EyePalette)) return false;
+        || !ValidId(Personal.SkinPalette) || !ValidId(Personal.HairPalette) || !ValidId(Personal.EyePalette)
+        || !Personal.Body.IsValid()) return false;
     TSet<FGuid> Seen;
     for (const auto& Item:Items) {
         if (!Item.ItemGuid.IsValid() || Seen.Contains(Item.ItemGuid) || Item.Changes.Num()>MythicAppearanceLimits::Channels) return false;

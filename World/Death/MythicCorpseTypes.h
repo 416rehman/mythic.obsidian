@@ -43,6 +43,10 @@ struct FMythicCorpseMotionSettings {
     UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "kg"))
     float ReferenceMassKg = 0.f;
 
+    /** Body mass index of a person of that weight, above 0. Raise it to throw everybody a little further. */
+    UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "10", ClampMax = "50"))
+    float ReferenceBodyMassIndex = 0.f;
+
     /** Highest speed in centimeters per second a victim brings into the fall, above 0. Lower it when runners slide too far. */
     UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "1", Units = "cm/s"))
     float MaxCarriedSpeed = 0.f;
@@ -68,6 +72,11 @@ struct FMythicCorpseMotionSettings {
     /** Share of the outward speed that braking takes away, from 0 to 1. Raise it so bodies stop sooner. */
     UPROPERTY(EditAnywhere, Category = "Death Motion", meta = (ClampMin = "0", ClampMax = "1"))
     float BrakeStrength = 0.f;
+
+    /** Weight in kilograms of a person of this size. Without a body mass index the person has a normal build. */
+    float MassOf(float Scale, float BodyMassIndex) const {
+        return ReferenceMassKg * FMath::Cube(Scale) * (BodyMassIndex > 0.f ? BodyMassIndex / ReferenceBodyMassIndex : 1.f);
+    }
 };
 
 struct FMythicCorpsePresentation {

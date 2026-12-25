@@ -1,6 +1,13 @@
 #include "Misc/AutomationTest.h"
 
+#include "Animation/AnimSequenceTransformProviderData.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Engine/SkeletalMesh.h"
+#include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicPopulationSettings.h"
+#include "UObject/StrongObjectPtr.h"
 #include "World/Death/MythicCorpseConfig.h"
+#include "World/Death/MythicCorpseFallSubsystem.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseMotionTest, "Mythic.Combat.CorpseMotion.DirectionalLethalImpact",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -52,5 +59,51 @@ bool FMythicCorpseMotionTest::RunTest(const FString& Parameters) {
     const FMythicCorpseMotion Unattributed = Resolve(85.f, 13);
     TestTrue(TEXT("an unattributed death inherits no strike impulse"), Unattributed.ImpactVelocity.IsNearlyZero());
     TestFalse(TEXT("unattributed stationary falls vary with the authority seed"), Unattributed.FallDirection.Equals(Resolve(85.f, 22).FallDirection));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCorpseBuildTest, "Mythic.Combat.CorpseMotion.KeepsTheBuild",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicCorpseBuildTest::RunTest(const FString& Parameters) {
+    const auto& Config = FMythicCorpseConfig::Get();
+    const auto& Throw = Config.Throw;
+    TestEqual(TEXT("a person without a weight of their own counts as normal"), Throw.MassOf(1.f, 0.f), Throw.ReferenceMassKg);
+    TestTrue(TEXT("heavy people weigh more"), Throw.MassOf(1.f, 40.f) > Throw.MassOf(1.f, 20.f) && Throw.MassOf(1.1f, 20.f) > Throw.MassOf(1.f, 20.f));
+
+    const auto* Catalog = UMythicAppearanceCatalog::Get();
+    const auto& Settings = UMythicPopulationSettings::Get();
+    if (!TestNotNull(TEXT("appearance catalog"), Catalog)) return false;
+    for (const auto& [FrameName, Model] : Config.Rigs) {
+        const FString Name = FrameName.ToString() + TEXT(": ");
+        TestTrue(Name + TEXT("the rig has a build"), Model.BodyMassIndex > 0.f);
+        auto* Mesh = Model.Mesh.LoadSynchronous();
+        const auto* Part = Catalog->Parts.FindByPredicate([&](const auto& Entry) { return Entry.Frame == FrameName && Settings.PartProviders.Contains(Entry.Mesh); });
+        if (!TestTrue(Name + TEXT("has a rig and a crowd part"), Mesh && Part)) return false;
+        TStrongObjectPtr<UObject> Provider(Settings.PartProviders.FindChecked(Part->Mesh).LoadSynchronous());
+
+        const auto SizeOf = [&](const FMythicBodyShape& Body, FName Bone, double* Turn = nullptr) {
+            FMythicNpcFrame Frame;
+            Frame.Outfit.Frame = FrameName;
+            Frame.Outfit.Parts.AddDefaulted_GetRef().Part = Part->Id;
+            Frame.Outfit.Body = Body;
+            const auto Fits = FMythicFallFit::For(Frame, *Mesh);
+            const auto* Fit = Fits.FindByPredicate([&](const auto& Entry) { return Entry.Bone == Mesh->GetRefSkeleton().FindBoneIndex(Bone); });
+            for (const auto& Entry : Fits) TestNearlyEqual(Name + Mesh->GetRefSkeleton().GetBoneName(Entry.Bone).ToString() + TEXT(" does not shrink away"), Entry.Size.X, 1., .2);
+            if (Turn) *Turn = Fit ? Fit->Turn.GetAngle() : 0.;
+            return Fit ? Fit->Size.X : 1.;
+        };
+        TestTrue(Name + TEXT("the rig has the bones of the layer"), SizeOf({.BodyMassIndex = 20.f, .Legs = 1.f}, TEXT("upperarm_r")) > 1.05);
+        const FName Back = TEXT("spine_01"), Neck = TEXT("neck_01");
+        const FMythicBodyShape Long{.BodyMassIndex = 20.f, .Legs = 1.f}, Half{.BodyMassIndex = 20.f, .Legs = .5f}, Short{.BodyMassIndex = 20.f, .Legs = -1.f};
+        TestTrue(Name + TEXT("long legs go with a short back"), SizeOf(Long, Back) < .95 && SizeOf(Short, Back) > 1.05);
+        TestTrue(Name + TEXT("half the legs change half as much"), FMath::IsNearlyEqual(1. - SizeOf(Half, Back), (1. - SizeOf(Long, Back)) / 2., .02));
+        TestTrue(Name + TEXT("the head keeps its size"), FMath::IsNearlyEqual(SizeOf(Long, Back) * SizeOf(Long, Neck), 1., .02));
+        TestTrue(Name + TEXT("average legs change nothing"), FMath::IsNearlyEqual(SizeOf({.BodyMassIndex = 20.f}, Back), 1., .02));
+        double Slim = 0., Heavy = 0.;
+        SizeOf({.BodyMassIndex = Settings.BodyShapes.TypicalWeight}, TEXT("upperarm_l"), &Slim);
+        SizeOf({.BodyMassIndex = Settings.BodyShapes.WeightRange.Y}, TEXT("upperarm_l"), &Heavy);
+        TestTrue(Name + TEXT("heavy people keep their arms clear of the body"), Heavy > Slim + .05);
+    }
     return true;
 }

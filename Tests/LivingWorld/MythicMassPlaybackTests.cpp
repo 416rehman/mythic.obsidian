@@ -45,7 +45,7 @@ bool FMythicMassPlaybackTest::RunTest(const FString&) {
         TMap<FName, uint16> Masks;
         TArray<float> Encoded;
         if (!MythicMassPalette::GetSlotMasks(*Catalog, Definition, Masks)
-            || !MythicMassPalette::Encode(*Catalog, Definition, Row, Masks, Encoded)) continue;
+            || !MythicMassPalette::Encode(*Catalog, Definition, Row, {}, Masks, Encoded)) continue;
         if (Parts.IsEmpty() && Encoded[0] == 0.f) continue;
         FSkinnedMeshInstanceVisualizationDesc Desc;
         auto& Part = Desc.Meshes.AddDefaulted_GetRef();

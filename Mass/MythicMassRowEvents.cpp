@@ -152,6 +152,7 @@ FMythicMassRowEventEval FMythicMassRowEventPlaybackState::Evaluate(
         const float PlayRate = (Clip->GetPlayLength() - Spec->StartSeconds) / Item.DurationSeconds;
         const float Position = Spec->StartSeconds + Item.ElapsedSeconds * PlayRate;
         Out.bSuppressLocomotion |= Spec->bSuppressLocomotion;
+        Out.ArmClearance = FMath::Min(Out.ArmClearance, Spec->ArmClearance);
         if (LayerIndex == 0) {
             if (!Out.bOverrideBaseLayer || Spec->Priority > BestBasePriority
                 || (Spec->Priority == BestBasePriority && Item.Sequence > BestBaseSequence)) {

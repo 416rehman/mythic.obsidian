@@ -23,6 +23,9 @@ void FMythicCorpseConfig::FindProblems(TArray<FText>& Problems) const {
             Problems.Add(FText::Format(LOCTEXT("StageAges", "Bodies: entry {0} of Stage Ages must be later than the one before it."), Index));
         }
     }
+    if (Throw.ReferenceBodyMassIndex <= 0.f) {
+        Problems.Add(LOCTEXT("NoReferenceBuild", "Bodies: set Reference Body Mass Index in Throw above 0, or heavy people fly as far as slim ones."));
+    }
     for (const auto& [Frame, Rig] : Rigs) {
         const auto* Mesh = Rig.Mesh.LoadSynchronous();
         const auto* Stance = Rig.Stance.LoadSynchronous();
@@ -33,6 +36,9 @@ void FMythicCorpseConfig::FindProblems(TArray<FText>& Problems) const {
         }
         if (!Stance || Stance->GetSkeleton() != Mesh->GetSkeleton()) {
             Problems.Add(FText::Format(LOCTEXT("WrongStance", "Bodies: rig {0} needs a Stance made for the skeleton of its mesh."), Name));
+        }
+        if (Rig.BodyMassIndex <= 0.f) {
+            Problems.Add(FText::Format(LOCTEXT("NoBuild", "Bodies: set the Body Mass Index of rig {0} above 0, or heavy people sink into the ground."), Name));
         }
         for (const FName Bone : {Bones.Pelvis, Bones.Chest, Bones.Head, Bones.LeftUpperArm, Bones.RightUpperArm, Bones.LeftForearm,
             Bones.RightForearm, Bones.LeftCalf, Bones.RightCalf, Bones.LeftFoot, Bones.RightFoot}) {

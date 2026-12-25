@@ -308,28 +308,15 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
 }
 
 void UMythicAppearanceRenderer::ApplyColors(const FMythicAppearancePublicState& State,const TMap<FName,TObjectPtr<USkeletalMeshComponent>>& Parts) {
+    TArray<UMythicAppearanceMeshComponent*,TInlineAllocator<MythicAppearanceLimits::Parts>> Worn;
     for (const auto& Row:State.Parts) {
-        const auto* Found=Parts.Find(Row.Part); const auto* Definition=Catalog->FindPart(Row.Part);
-        if (!Found || !Definition || !IsValid(Found->Get())) continue;
-        auto* Component=Cast<UMythicAppearanceMeshComponent>(Found->Get());
+        const auto* Found=Parts.Find(Row.Part);
+        auto* Component=Found && IsValid(Found->Get())?Cast<UMythicAppearanceMeshComponent>(Found->Get()):nullptr;
         if (!Component) continue;
-        TMap<int32,UMaterialInstanceDynamic*> MIDs;
-        for (const auto& Binding:Definition->Materials) {
-            const int32 Slot=Component->GetMaterialIndex(Binding.Slot);
-            if (Slot==INDEX_NONE) continue;
-            UMaterialInstanceDynamic* MID=MIDs.FindRef(Slot);
-            if (!MID) {
-                UMaterialInterface* Base=Binding.Material.IsNull()?Component->GetSkeletalMeshAsset()->GetMaterials()[Slot].MaterialInterface.Get():Binding.Material.Get();
-                if (!Base) continue;
-                MID=Component->GetPaletteMaterial(Slot,Base);
-                if (!MID) continue;
-                MID->ClearParameterValues(); MIDs.Add(Slot,MID);
-            }
-            const auto* Color=Row.Colors.FindByPredicate([&](const auto& C){return C.Channel==Binding.Channel;});
-            const auto* Palette=Color?Catalog->FindPalette(Color->Palette,Binding.PaletteDomain):nullptr;
-            if (Palette) Palette->Apply(*MID);
-        }
+        Component->Paint(*Catalog,Row,State.Body);
+        Worn.Add(Component);
     }
+    State.Body.ApplyTo(Worn);
 }
 
 void UMythicAppearanceRenderer::TickComponent(float Delta,ELevelTick Type,FActorComponentTickFunction* Function) {

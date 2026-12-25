@@ -25,7 +25,7 @@ bool FMythicMassPaletteTest::RunTest(const FString& Parameters) {
     TMap<FName, uint16> Masks;
     TArray<float> Data;
     if (!TestTrue(TEXT("Compatible fitted slot"), GetSlotMasks(*Catalog, Part, Masks))
-        || !TestTrue(TEXT("Encodes a signed, unbounded palette"), Encode(*Catalog, Part, Row, Masks, Data))) return false;
+        || !TestTrue(TEXT("Encodes a signed, unbounded palette"), Encode(*Catalog, Part, Row, {}, Masks, Data))) return false;
     TestEqual(TEXT("Skinned instance custom-data stride"), Data.Num(), NumFloats);
     TestEqual(TEXT("Vector zero and scalar six present"), Data[0], 32769.f);
     TestEqual(TEXT("Linear HDR red"), Data[VectorOffset], 2.f);
@@ -36,11 +36,11 @@ bool FMythicMassPaletteTest::RunTest(const FString& Parameters) {
     Second.Channel = TEXT("Secondary");
     Part.Materials.Add(Second);
     TestTrue(TEXT("Two compatible slot masks"), GetSlotMasks(*Catalog, Part, Masks));
-    TestFalse(TEXT("Original arms and dyed face need independent values"), Encode(*Catalog, Part, Row, Masks, Data));
+    TestFalse(TEXT("Original arms and dyed face need independent values"), Encode(*Catalog, Part, Row, {}, Masks, Data));
     Row.Colors.Add({Second.Channel, Dye.Id});
-    TestTrue(TEXT("The same dye on both slots shares the payload"), Encode(*Catalog, Part, Row, Masks, Data));
+    TestTrue(TEXT("The same dye on both slots shares the payload"), Encode(*Catalog, Part, Row, {}, Masks, Data));
     Row.Colors.Reset();
-    TestTrue(TEXT("Original material on every slot"), Encode(*Catalog, Part, Row, Masks, Data));
+    TestTrue(TEXT("Original material on every slot"), Encode(*Catalog, Part, Row, {}, Masks, Data));
     TestEqual(TEXT("Original does not select any payload"), Data[0], 0.f);
     Dye.Scalars.Add({TEXT("Future authored parameter"), 1.f});
     TestFalse(TEXT("A new unsupported material parameter keeps the rich outfit"), GetSlotMasks(*Catalog, Part, Masks));

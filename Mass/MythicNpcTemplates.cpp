@@ -158,6 +158,11 @@ uint32 BodySeed(const FMassEntityManager& Manager, FMassEntityHandle Entity, con
         bSeeded ? TOptional<uint32>(Identity.GetNameSeed()) : TOptional<uint32>());
 }
 
+float PersonScale(const FMythicIdentityFragment& Identity, const UMythicNpcKindDefinition& Kind) {
+    if (Kind.Rig() != EMythicNpcRig::Modular) return 1.f;
+    return UMythicPopulationSettings::Get().BodyShapes.SampleStature(Identity.GetNameSeed()).Scale;
+}
+
 float RoamRadius(const UMythicTerritoryGrid& Grid) {
     return UMythicPopulationSettings::Get().Agents.RoamCells * Grid.GetCellSize();
 }
@@ -216,14 +221,15 @@ bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSub
     FMythicPlacementParams Params(Policy);
     Params.bRequireConcealment = !Identity.bHasEnteredWorld;
     Kind->Body.SetDimensions(Params);
+    float Scale = PersonScale(Identity, *Kind);
     if (Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity)) {
         // Leave room for a full patrol before a new arrival can notice the player.
         if (!Identity.bHasEnteredWorld &&
             FMythicMassViewers::Read(*World).WithinRange(Feet, Kind->Body.Sight + RoamRadius(*Grid))) return false;
-        const auto Scale = Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, Kind->Profile)).BodyScale;
-        Params.CapsuleRadius *= Scale;
-        Params.CapsuleHalfHeight *= Scale;
+        Scale *= Kind->Presentation.Variation.Roll(BodySeed(Manager, Entity, Identity, Kind->Profile)).BodyScale;
     }
+    Params.CapsuleRadius *= Scale;
+    Params.CapsuleHalfHeight *= Scale;
     const auto Center = Feet + FVector::UpVector * (Params.CapsuleHalfHeight + Policy.GroundClearance);
     return MythicPlacement::CheckSpawn(World, Params, Center) == EMythicSpawnPlacementResult::Ready;
 }
@@ -232,12 +238,12 @@ FBuild ResolveBuild(const FMassEntityManager& Manager, FMassEntityHandle Entity,
     const UMythicNpcKindDefinition& Kind) {
     FBuild Result;
     Result.Seed = Identity.GetNameSeed();
-    Result.Scale = Kind.Body.Scale;
+    Result.Scale = Kind.Body.Scale * PersonScale(Identity, Kind);
     if (!Manager.DoesEntityHaveElement<FMythicHabitatFragment>(Entity)) return Result;
     Result.Seed = BodySeed(Manager, Entity, Identity, Kind.Profile);
     Result.Individual = Kind.Presentation.Variation.Roll(Result.Seed);
     const bool bMount = Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity);
-    Result.Scale = bMount ? Kind.Riding.Scale : Kind.Body.Scale * Result.Individual.BodyScale;
+    Result.Scale = bMount ? Kind.Riding.Scale : Result.Scale * Result.Individual.BodyScale;
     Result.Coat = bMount ? Kind.Riding.Coat : Result.Individual.CoatIndex;
     return Result;
 }

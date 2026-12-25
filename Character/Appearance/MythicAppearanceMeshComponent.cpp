@@ -1,5 +1,6 @@
 #include "MythicAppearanceMeshComponent.h"
 #include "Algo/Unique.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/SkeletalMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -20,6 +21,26 @@ UMaterialInstanceDynamic* UMythicAppearanceMeshComponent::GetPaletteMaterial(int
     PaletteMaterials.Add(Slot,Material);
     SetMaterial(Slot,Material);
     return Material;
+}
+
+void UMythicAppearanceMeshComponent::Paint(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePartState& Look, const FMythicBodyShape& Body) {
+    const auto* Part = Catalog.FindPart(Look.Part);
+    if (!Part || !GetSkeletalMeshAsset()) return;
+    TMap<int32, UMaterialInstanceDynamic*, TInlineSetAllocator<MythicAppearanceLimits::Channels>> Painted;
+    for (const auto& Binding : Part->Materials) {
+        const int32 Slot = GetMaterialIndex(Binding.Slot);
+        if (Slot == INDEX_NONE) continue;
+        auto* Material = Painted.FindRef(Slot);
+        if (!Material) {
+            Material = GetPaletteMaterial(Slot, Binding.Material.IsNull() ? GetSkeletalMeshAsset()->GetMaterials()[Slot].MaterialInterface.Get() : Binding.Material.Get());
+            if (!Material) continue;
+            Material->ClearParameterValues();
+            Painted.Add(Slot, Material);
+        }
+        const auto* Color = Look.Colors.FindByPredicate([&Binding](const auto& Entry) { return Entry.Channel == Binding.Channel; });
+        const auto* Palette = Color ? Catalog.FindPalette(Color->Palette, Binding.PaletteDomain) : nullptr;
+        if (Palette) Palette->Apply(*Material, Body);
+    }
 }
 
 bool UMythicAppearanceMeshComponent::ShareAmbientPoseWith(USkeletalMeshComponent& Leader) {

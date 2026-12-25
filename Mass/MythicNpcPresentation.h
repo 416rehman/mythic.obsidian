@@ -54,6 +54,17 @@ struct FMythicNpcGait {
     float WalkLength = 0.f;
     float RunLength = 0.f;
     int32 Layer = INDEX_NONE;
+    /** The additive layer that fits every clip to one person: leg length and arms held clear of the body. */
+    int32 BodyLayer = INDEX_NONE;
+    /** Each clip starts with full legs at rest and ends with the arms out. */
+    int32 LongLegsSequence = INDEX_NONE;
+    int32 ShortLegsSequence = INDEX_NONE;
+    float BodyLength = 0.f;
+
+    bool SharesLayers(const FMythicNpcGait& Other) const {
+        return Layer == Other.Layer && BodyLayer == Other.BodyLayer
+            && LongLegsSequence == Other.LongLegsSequence && ShortLegsSequence == Other.ShortLegsSequence;
+    }
 };
 
 USTRUCT()
@@ -65,6 +76,8 @@ struct FMythicMassPresentationMotion : public FMassFragment {
     float Phase = 0.f;
     float WalkWeight = 0.f;
     float RunWeight = 0.f;
+    /** Weight of the arms-out pose. Unset until the body is drawn. */
+    TOptional<float> ArmWeight;
 };
 template<> struct TMassFragmentTraits<FMythicMassPresentationMotion> {
     enum { AuthorAcceptsItsNotTriviallyCopyable = true };
@@ -81,6 +94,7 @@ struct FMythicNpcVisual : public FMassFragment {
     TArray<FMythicMassPaletteData> Palettes;
     FMythicNpcGait Gait;
     FGuid OutfitIncarnation;
+    FMythicArmWeights ArmClearance;
     int32 Revision = 0;
     FMythicKindId Kind;
     uint8 Coat = 0;

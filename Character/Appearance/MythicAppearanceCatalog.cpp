@@ -1,7 +1,9 @@
 #include "MythicAppearanceCatalog.h"
+#include "Algo/BinarySearch.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Misc/DataValidation.h"
+#include "Settings/MythicPopulationSettings.h"
 
 namespace {
 const FName Skin(TEXT("Skin")), Hair(TEXT("Hair")), Eyes(TEXT("Eyes")), Head(TEXT("Head"));
@@ -33,9 +35,18 @@ const FMythicAppearanceGear* UMythicAppearanceCatalog::FindGear(const UItemDefin
     if (!Item) return nullptr;
     Index(); const int32* I=GearIndex.Find(FSoftObjectPath(Item)); return I?&Gear[*I]:nullptr;
 }
-void FMythicAppearancePalette::Apply(UMaterialInstanceDynamic& Material) const {
-    for (const auto& Row : Scalars) Material.SetScalarParameterValue(Row.Parameter, Row.Value);
-    for (const auto& Row : Vectors) Material.SetVectorParameterValue(Row.Parameter, Row.Value);
+FMythicAppearancePalette FMythicAppearancePalette::Toned(const FMythicBodyShape& Body) const {
+    const auto& Tuning = UMythicPopulationSettings::Get().BodyShapes;
+    auto Result = *this;
+    for (auto& Row : Result.Scalars) Row.Value *= Tuning.Brightness(Body, Row.Parameter);
+    for (auto& Row : Result.Vectors) Row.Value.B *= Tuning.Brightness(Body, Row.Parameter);
+    return Result;
+}
+
+void FMythicAppearancePalette::Apply(UMaterialInstanceDynamic& Material, const FMythicBodyShape& Body) const {
+    const auto Shown = Toned(Body);
+    for (const auto& Row : Shown.Scalars) Material.SetScalarParameterValue(Row.Parameter, Row.Value);
+    for (const auto& Row : Shown.Vectors) Material.SetVectorParameterValue(Row.Parameter, Row.Value);
 }
 
 const FMythicAppearancePalette* UMythicAppearanceCatalog::FindPalette(FName Id,FName Domain) const {
@@ -86,6 +97,7 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
     if (!Frame) { Frame=FindFrame(DefaultRecipe.Frame); Warn(TEXT("A saved body style is unavailable. Showing the default body.")); }
     if (!Frame) return false;
     Out.Frame=Frame->Id;
+    Out.Body=Recipe.Body;
     TMap<FName,FMythicAppearancePartState> ByRegion;
     TSet<FName> EquippedRegions;
     bool bHideHair=false;
@@ -153,12 +165,19 @@ bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
         return false;
     }
 
-    const auto PickPalette = [this](FName Domain, uint32 Selection) -> FName {
+    const auto PickPalette = [this](FName Domain, uint32 Selection, float Darkness) -> FName {
         TArray<FName, TInlineAllocator<16>> Choices;
+        TArray<float, TInlineAllocator<16>> Reached;
+        float Total = 0.f;
         for (const FMythicAppearancePalette& Palette : Palettes) {
             if (Palette.Domain == Domain) {
                 Choices.Add(Palette.Id);
+                Total += FMath::Lerp(Palette.NaturalShare.X, Palette.NaturalShare.Y, Darkness);
+                Reached.Add(Total);
             }
+        }
+        if (Total > 0.f) {
+            return Choices[Algo::UpperBound(Reached, FRandomStream(static_cast<int32>(Selection)).FRand() * Total)];
         }
         return Choices.IsEmpty() ? NAME_None : Choices[Selection % Choices.Num()];
     };
@@ -166,9 +185,12 @@ bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
     FMythicAppearanceRecipe Recipe = DefaultRecipe;
     Recipe.Frame = Frame->Id;
     Recipe.Head = Frame->HeadId;
-    Recipe.HairPalette = PickPalette(Hair, HashCombineFast(Seed, 1));
-    Recipe.SkinPalette = PickPalette(Skin, HashCombineFast(Seed, 2));
-    Recipe.EyePalette = PickPalette(Eyes, HashCombineFast(Seed, 3));
+    Recipe.SkinPalette = PickPalette(Skin, HashCombineFast(Seed, 2), 0.f);
+    const FMythicAppearancePalette* SkinPalette = FindPalette(Recipe.SkinPalette, Skin);
+    const float Darkness = SkinPalette ? SkinPalette->Darkness : 0.f;
+    Recipe.HairPalette = PickPalette(Hair, HashCombineFast(Seed, 1), Darkness);
+    Recipe.EyePalette = PickPalette(Eyes, HashCombineFast(Seed, 3), Darkness);
+    Recipe.Body = UMythicPopulationSettings::Get().BodyShapes.Sample(Seed);
     const bool bWearHood = bUniformed || HashCombineFast(Seed, 4) % 5 == 0;
 
     TArray<FMythicAppearanceEquippedItem> Outfit(Equipped);
@@ -206,7 +228,7 @@ bool UMythicAppearanceCatalog::ResolveAmbientOutfit(
                     continue;
                 }
                 const uint32 Selection = HashCombineFast(Seed, GetTypeHash(static_cast<uint8>(Slot)));
-                const FName Palette = PickPalette(Binding.PaletteDomain, Selection);
+                const FName Palette = PickPalette(Binding.PaletteDomain, Selection, 0.f);
                 if (!Palette.IsNone()) {
                     Fitted.Appearance.Colors.Add({Channel, Palette});
                 }
@@ -232,6 +254,7 @@ bool UMythicAppearanceCatalog::ValidateCatalog(TArray<FText>& Errors) const {
     if (!FindPalette(DefaultRecipe.SkinPalette,Skin) || !FindPalette(DefaultRecipe.HairPalette,Hair) || !FindPalette(DefaultRecipe.EyePalette,Eyes)) Error(TEXT("Missing complete personal default palettes."));
     for (const auto& Palette:Palettes) {
         if (Palette.Domain.IsNone() || (Palette.Scalars.IsEmpty() && Palette.Vectors.IsEmpty())) Error(TEXT("Palette has no domain or material recipe: ")+Palette.Id.ToString());
+        if (Palette.NaturalShare.ContainsNaN() || Palette.NaturalShare.GetMin()<0.f || !(Palette.Darkness>=0.f && Palette.Darkness<=1.f)) Error(TEXT("Shares need zero or more, and darkness zero to one: ")+Palette.Id.ToString());
         for (const auto& P:Palette.Scalars) if (!ValidId(P.Parameter) || !FMath::IsFinite(P.Value)) Error(TEXT("Invalid scalar in ")+Palette.Id.ToString());
         for (const auto& P:Palette.Vectors) if (!ValidId(P.Parameter) || !FMath::IsFinite(P.Value.R) || !FMath::IsFinite(P.Value.G) || !FMath::IsFinite(P.Value.B) || !FMath::IsFinite(P.Value.A)) Error(TEXT("Invalid vector in ")+Palette.Id.ToString());
     }

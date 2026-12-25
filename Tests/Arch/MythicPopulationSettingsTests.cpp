@@ -3,7 +3,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Animation/AnimSequenceTransformProviderData.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/SkeletalMesh.h"
+#include "Materials/MaterialInstance.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -56,6 +58,19 @@ bool FMythicPopulationSettingsTest::RunTest(const FString &) {
     }
     for (const auto &[Base, Variant] : Population.PaletteMaterials) {
         TestTrue(*Base.ToString(), Base.LoadSynchronous() && Variant.LoadSynchronous() && Base != Variant);
+    }
+
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    if (!TestNotNull(TEXT("The character catalog loads"), Catalog)) return false;
+    for (const auto &Part : Catalog->Parts) {
+        if (!Population.PartProviders.Contains(Part.Mesh)) continue;
+        for (const auto &Binding : Part.Materials) {
+            if (Binding.Channel.IsNone() || Binding.Material.IsNull()) continue;
+            const auto *Variant = Population.PaletteMaterials.Find(Binding.Material);
+            const auto *Crowd = Variant ? Cast<UMaterialInstance>(Variant->LoadSynchronous()) : nullptr;
+            TestTrue(*FString::Printf(TEXT("%s %s has a crowd material made from its own"), *Part.Id.ToString(), *Binding.Slot.ToString()),
+                Crowd && Crowd->Parent == Binding.Material.LoadSynchronous());
+        }
     }
     return true;
 }

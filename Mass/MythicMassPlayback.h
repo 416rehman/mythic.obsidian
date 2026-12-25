@@ -86,6 +86,7 @@ public:
     int32 ActiveBatches = 0;
 };
 
+struct FMythicArmWeights;
 struct FMythicMassPresentationMotion;
 struct FMythicMassRowEventEval;
 struct FMythicNpcFrame;
@@ -101,10 +102,17 @@ struct FAnimation {
     FMassRepresentationAnimationBlendSpaceLayersFragment Locomotion;
     FMassRepresentationAnimationManualLayersFragment Gestures;
     const FMythicMassRowEventEval& Events;
+    const FMythicNpcGait& Gait;
     float GaitWeight = 0.f;
+    float ArmWeight = 0.f;
+    FAnimSequenceTrackAutoPlayData BodyPose;
+    float BodyWeight = 0.f;
 
-    FAnimation(const FMythicMassRowEventEval& InEvents, const FMythicNpcFrame& Frame, const FMythicNpcGait& Gait,
+    FAnimation(const FMythicMassRowEventEval& InEvents, const FMythicNpcFrame& Frame, const FMythicNpcGait& InGait, FMythicArmWeights ArmClearance,
         FMythicMassPresentationMotion& Motion, const FMythicNpcPresentationTuning& Tuning, float Delta);
     bool Apply(const FMythicMassPlaybackPass::FTrack& Binding, uint32 PreviousBase) const;
+
+private:
+    bool ApplyBody(const FMythicMassPlaybackPass::FTrack& Binding) const;
 };
 }

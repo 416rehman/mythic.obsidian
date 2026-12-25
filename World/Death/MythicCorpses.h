@@ -19,7 +19,7 @@ class MYTHIC_API UMythicCorpses final : public UObject, public IMythicWorldActio
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 2;
+    static constexpr int32 SaveVersion = 3;
 
     struct FRecord {
         /** Tells this death from any other. Its goods carry the same one. */

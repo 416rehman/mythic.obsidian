@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Character/Appearance/MythicBodyShape.h"
 #include "CoreMinimal.h"
 #include "MythicAppearanceTypes.generated.h"
 
@@ -41,6 +42,8 @@ struct MYTHIC_API FMythicAppearanceRecipe {
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FName SkinPalette;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FName HairPalette;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) FName EyePalette;
+    /** Build and face of the person. Skin, clothes and armor all follow it. Zero everywhere keeps the sculpted body. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) FMythicBodyShape Body;
     bool operator==(const FMythicAppearanceRecipe& Other) const;
     bool operator!=(const FMythicAppearanceRecipe& Other) const { return !(*this==Other); }
 };
@@ -62,8 +65,9 @@ struct MYTHIC_API FMythicAppearancePublicState {
     UPROPERTY(BlueprintReadOnly) int32 Revision = 0;
     /** Stable offset into the ambient animation cycle when this person is represented at distance. */
     UPROPERTY(BlueprintReadOnly) uint8 AmbientAnimationPhase = 0;
+    UPROPERTY(BlueprintReadOnly) FMythicBodyShape Body;
     UPROPERTY(BlueprintReadOnly) TArray<FMythicAppearancePartState> Parts;
-    bool SameLook(const FMythicAppearancePublicState& Other) const { return Frame==Other.Frame && Parts==Other.Parts; }
+    bool SameLook(const FMythicAppearancePublicState& Other) const { return Frame==Other.Frame && Body==Other.Body && Parts==Other.Parts; }
 };
 
 USTRUCT(BlueprintType)

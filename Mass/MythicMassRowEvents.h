@@ -89,6 +89,23 @@ struct MYTHIC_API FMythicMassRowEventChannel {
     bool operator==(const FMythicMassRowEventChannel &Other) const = default;
 };
 
+/** Weights of the arms-out pose for one body: while it stands and while it walks, runs or strikes. */
+struct FMythicArmWeights {
+    float Standing = 0.f;
+    float Moving = 0.f;
+};
+
+/** Where the layer that fits every clip to one person stands. Its clips start with full legs and end with the arms held out. */
+struct FMythicBodyLayer {
+    float Weight = 0.f;
+    /** Share of the clip that has played. */
+    float Progress = 0.f;
+    bool bShortLegs = false;
+
+    FMythicBodyLayer(float Legs, float Arms)
+        : Weight(Arms + FMath::Min(FMath::Abs(Legs), 1.f - Arms)), Progress(Weight > 0.f ? Arms / Weight : 0.f), bShortLegs(Legs < 0.f) {}
+};
+
 /** Evaluated manual and base animation overrides emitted by active Mass row events on one client frame. */
 struct MYTHIC_API FMythicMassRowEventEval {
     struct FLayer {
@@ -107,6 +124,7 @@ struct MYTHIC_API FMythicMassRowEventEval {
     float BasePosition = 0.f;
     uint32 BaseEventSequence = 0;
     float BasePlayRate = 1.f;
+    float ArmClearance = 1.f;
     TArray<FLayer, TInlineAllocator<4>> ManualLayers;
 
     bool ClaimsLayer(int32 LayerIndex) const {

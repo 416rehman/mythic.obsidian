@@ -36,7 +36,16 @@ struct FMythicAppearancePalette {
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FMythicAppearanceScalar> Scalars;
     UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FMythicAppearanceVector> Vectors;
 
-    void Apply(UMaterialInstanceDynamic& Material) const;
+    /** How often people have this color, next to the other colors of its kind: X among the palest people and Y among the darkest, zero or more.
+     * Leave both at zero for a color that only players pick. When no color of a kind has a share, all are equally common. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite) FVector2f NaturalShare = FVector2f::ZeroVector;
+
+    /** Darkness of a skin from zero to one. It decides which hair and eye colors are common with it. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0", ClampMax = "1")) float Darkness = 0.f;
+
+    /** This color with one person's own tone. */
+    FMythicAppearancePalette Toned(const FMythicBodyShape& Body) const;
+    void Apply(UMaterialInstanceDynamic& Material, const FMythicBodyShape& Body) const;
 };
 USTRUCT(BlueprintType)
 struct FMythicAppearanceMaterial {

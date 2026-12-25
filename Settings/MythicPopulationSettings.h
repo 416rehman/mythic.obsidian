@@ -1,10 +1,12 @@
 #pragma once
 
+#include "Character/Appearance/MythicBodyShape.h"
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/DeveloperSettings.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "Mass/MythicNpcTemplates.h"
+#include "Curves/CurveFloat.h"
 #include "GameplayTagContainer.h"
 #include "UObject/SoftObjectPtr.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
@@ -32,6 +34,23 @@ struct FMythicPopulationPreparation {
         const double Lead = Speed > 0. && FMath::IsFinite(Speed) ? Speed * LookaheadSeconds : 0.;
         return static_cast<float>(FMath::Min<double>(Minimum + Lead, Maximum));
     }
+};
+
+/** How far the people of one catalog body frame hold their arms from their clothes.
+ * Time is the body mass index and value is the weight of the arms-out pose, from zero to one. A weight of 0.06 holds the arms about 5 degrees further out and 0.17 about 16 degrees. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicArmClearance {
+    GENERATED_BODY()
+
+    /** Clearance of a standing person. Raise where hands press into the hips, lower where the arms stick out. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FRuntimeFloatCurve Standing;
+
+    /** Clearance of a person who walks, runs or strikes. Raise where swinging arms pass through the belly or the hips. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FRuntimeFloatCurve Moving;
+
+    bool IsValid() const;
 };
 
 USTRUCT(BlueprintType)
@@ -91,6 +110,17 @@ struct MYTHIC_API FMythicNpcPresentationTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
     float RunResponse = 0.f;
 
+    /** Arm clearance for each catalog body frame, standing and moving. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    TMap<FName, FMythicArmClearance> ArmClearance;
+
+    /** Mass arm clearance response in inverse seconds, above zero. Raise to clear a swing sooner or lower for a softer change. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    float ArmResponse = 0.f;
+
+    /** A frame without curves keeps its arms as animated. */
+    FMythicArmWeights ArmClearanceFor(FName Frame, float BodyMassIndex) const;
+
     bool IsValid() const {
         return FMath::IsFinite(RefreshIntervalSeconds) && RefreshIntervalSeconds > 0.f
             && FMath::IsFinite(TeleportDistanceCm) && TeleportDistanceCm > 0.
@@ -101,8 +131,176 @@ struct MYTHIC_API FMythicNpcPresentationTuning {
             && WalkStart >= 0.f && WalkFull > WalkStart && WalkFull <= 1.f
             && RunFull > 0.f && RunFull <= 1.f
             && FMath::IsFinite(WalkResponse) && WalkResponse > 0.f
-            && FMath::IsFinite(RunResponse) && RunResponse > 0.f;
+            && FMath::IsFinite(RunResponse) && RunResponse > 0.f
+            && FMath::IsFinite(ArmResponse) && ArmResponse > 0.f
+            && HasValidArmClearance();
     }
+
+private:
+    bool HasValidArmClearance() const;
+};
+
+/** Where the character material reads a body. The names match parameters of M_CharacterAdvanced. */
+USTRUCT(BlueprintType)
+struct FMythicBodyMaterialParameters {
+    GENERATED_BODY()
+
+    /** Texture parameter that receives the shape texture of each mesh. Change it only together with the character material. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Material")
+    FName Shapes;
+
+    /** Vector parameter that tells the material how the shape texture is divided. Change it only together with the character material. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Material")
+    FName Layout;
+
+    /** Vector parameters for one person's values in order: weight and build, then the packed covers, figure and face. Change them only together with the character material. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Material")
+    TArray<FName> Values;
+
+    bool IsValid() const;
+};
+
+/** How one person's height divides over legs, back and head. */
+struct FMythicStature {
+    /** Size of the whole body next to the average of its kind. */
+    float Scale = 1.f;
+    /** Leg and head sliders that belong to this height. */
+    float Legs = 0.f;
+    float HeadSize = 0.f;
+};
+
+/** How far a person's own tone lightens or darkens the color they were given. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicToneTuning {
+    GENERATED_BODY()
+
+    /** Material parameter that holds the brightness: a number, or the blue channel of a color. A wrong name gives everybody the plain color. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone")
+    FName Parameter;
+
+    /** Change at the limit of the tone slider, as a share from zero to one. At 0.15 a color gets up to 15 percent lighter or darker. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone", meta = (ClampMin = "0", ClampMax = "1"))
+    float Reach = 0.f;
+};
+
+/** How builds spread over a population, and how far each slider may go at a given weight. Every person draws their own values from their seed. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicBodyTuning {
+    GENERATED_BODY()
+
+    /** Body mass index in the middle of a population, inside Weight Range. Raise for heavier crowds. Gear and arm poses follow each weight. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weight", meta = (ClampMin = "15", ClampMax = "50"))
+    float TypicalWeight = 0.f;
+
+    /** How far weights spread around Typical Weight, as a share of it, zero or more. At 0.17 two in three people are within 17 percent. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weight", meta = (ClampMin = "0", ClampMax = "1"))
+    float WeightSpread = 0.f;
+
+    /** Share of people drawn evenly from the whole Weight Range, from zero to one. Raise to meet more starved and very heavy people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weight", meta = (ClampMin = "0", ClampMax = "1"))
+    float UnusualShare = 0.f;
+
+    /** Lightest and heaviest body mass index in the world. The fitted shapes cover 15, starved, to 50, extremely heavy. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Weight")
+    FVector2f WeightRange = FVector2f::ZeroVector;
+
+    /** Parameter names that hand each body to the character material. A wrong name leaves everybody with the sculpted body. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Material")
+    FMythicBodyMaterialParameters Material;
+
+    /** Muscle in the middle of a population, from minus one to one. Raise for a stronger people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build", meta = (ClampMin = "-1", ClampMax = "1"))
+    float TypicalMuscle = 0.f;
+
+    /** How far muscle spreads around Typical Muscle, zero or more. Raise for more very weak and very strong people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build", meta = (ClampMin = "0", ClampMax = "1"))
+    float MuscleSpread = 0.f;
+
+    /** Weakest and strongest build in the world, within minus one to one. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build")
+    FVector2f MuscleRange = FVector2f::ZeroVector;
+
+    /** How far belly, hips, chest, waist, shoulders and seat spread around the average figure, zero or more. Raise for more distinct builds. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build", meta = (ClampMin = "0", ClampMax = "1"))
+    float FigureSpread = 0.f;
+
+    /** How far every face and hair slider spreads around the average face, zero or more. Raise for more distinct faces. Above 0.6 many sliders sit at their limit. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build", meta = (ClampMin = "0", ClampMax = "1"))
+    float FaceSpread = 0.f;
+
+    /** How far height spreads, as a share of the average, zero or more. At 0.045 two in three people are within 8 cm. Reach, stride and collision follow it. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Build", meta = (ClampMin = "0", ClampMax = "0.1"))
+    float HeightSpread = 0.f;
+
+    /** How far leg length spreads among people of the same height, zero or more. Raise for more people with clearly long or short legs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0", ClampMax = "1"))
+    float LegSpread = 0.f;
+
+    /** Leg slider that a difference in height adds, zero or more. At 6.3 a person 10 cm taller has legs about 6 cm longer. Raise to put more of the height into the legs. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0"))
+    float LegsByHeight = 0.f;
+
+    /** Share of the body height that full legs take from the back. The whole body grows by the same share, so the height stays right. Match it to the leg clips. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0", ClampMax = "0.2"))
+    float LegReach = 0.f;
+
+    /** How far head size spreads among people of the same height, zero or more. Raise for more large and small heads. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0", ClampMax = "1"))
+    float HeadSpread = 0.f;
+
+    /** Share of a height difference that the head follows, from zero to one. Lower it to keep heads the same size on short and tall people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0", ClampMax = "1"))
+    float HeadByHeight = 0.f;
+
+    /** Change in head size at the limit of the head slider, as a share above zero. Match it to the fitted head shape. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stature", meta = (ClampMin = "0.01", ClampMax = "0.5"))
+    float HeadReach = 0.f;
+
+    /** How far the brightness of skin, hair and eyes spreads around the given color, zero or more. Raise for more people between the named colors. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone", meta = (ClampMin = "0", ClampMax = "1"))
+    float ToneSpread = 0.f;
+
+    /** Where the skin slider of a person goes and how far it reaches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone")
+    FMythicToneTuning SkinTone;
+
+    /** Where the hair slider of a person goes and how far it reaches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone")
+    FMythicToneTuning HairTone;
+
+    /** Where the eye slider of a person goes and how far it reaches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone")
+    FMythicToneTuning EyeTone;
+
+    /** How many spreads a value may lie from the middle, above zero. At 2.2 about one value in forty is drawn again. Raise for rarer, more extreme people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limits", meta = (ClampMin = "0.5", ClampMax = "4"))
+    float SpreadLimit = 0.f;
+
+    /** Share of the muscle, chest, waist, shoulder and seat sliders that shows at each body mass index. Time is the index and value is the share. Keep it low for starved people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limits")
+    FRuntimeFloatCurve MuscleByWeight;
+
+    /** Share of the belly and hips sliders that shows at each body mass index. Time is the index and value is the share. Keep it low for thin people. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limits")
+    FRuntimeFloatCurve FigureByWeight;
+
+    /** Body mass index that full muscle adds when the arms are held clear of the body, zero or more. Raise where strong arms sink into the chest. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Limits", meta = (ClampMin = "0"))
+    float MuscleArmWeight = 0.f;
+
+    /** A person always gets the same build. */
+    FMythicBodyShape Sample(uint32 Person) const;
+    /** The size of the whole body and the sliders that Sample gives this person for it. */
+    FMythicStature SampleStature(uint32 Person) const;
+    /** Factor for a material parameter that a person's own tone changes. One for all others. */
+    float Brightness(const FMythicBodyShape& Body, FName Parameter) const;
+    float ShareAt(const FRuntimeFloatCurve& Curve, float BodyMassIndex) const;
+    /** The weight that decides how far this person holds their arms out. */
+    float ArmWeight(const FMythicBodyShape& Body) const;
+    bool IsValid() const;
+
+private:
+    float Draw(FRandomStream& Random, float Spread) const;
 };
 
 /** Layer, sequence, timing, and blending configuration for a single Mass row event playback clip. */
@@ -150,12 +348,17 @@ struct MYTHIC_API FMythicMassRowEventClipTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     bool bHoldEndPose = false;
 
+    /** Share of the body's arm clearance kept while this event plays, from zero to one. Lower where the path of the hands matters or raise to keep them out of wide bodies. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float ArmClearance = 1.f;
+
     bool IsValid() const {
         return LayerIndex >= 0 && SequenceIndex >= 0 && VariantCount > 0 && VariantCount <= MAX_uint8 + 1
             && FMath::IsFinite(StartSeconds) && StartSeconds >= 0.f
             && FMath::IsFinite(LengthSeconds) && LengthSeconds > 0.f
             && FMath::IsFinite(BlendOutSeconds) && BlendOutSeconds >= 0.f
             && FMath::IsFinite(PeakWeight) && PeakWeight >= 0.f && PeakWeight <= 1.f
+            && ArmClearance >= 0.f && ArmClearance <= 1.f
             && Priority >= 0;
     }
 };
@@ -555,6 +758,10 @@ public:
     /** Shared client visibility, streaming and gait settings for all NPCs. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicNpcPresentationTuning Presentation;
+
+    /** How the builds of people vary. Each person keeps their own build, and their clothes follow it. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicBodyTuning BodyShapes;
 
     /** Animation channels by rig layout. Each layout maps the same actions to its provider's clips and layers. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
