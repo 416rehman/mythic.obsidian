@@ -548,7 +548,7 @@ void UMythicNpcPresentationSubsystem::Refresh(float) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPresentation_Views);
     const auto& Settings = UMythicPopulationSettings::Get();
     NextRefreshTime = Now + Settings.Presentation.RefreshIntervalSeconds;
-    if (!FApp::CanEverRender() || !IsGPUSkinSceneExtensionEnabled() || World.GetFeatureLevel() < ERHIFeatureLevel::SM6) return;
+    if (!FApp::CanEverRender() || !IsGPUSkinSceneExtensionEnabled() || World.GetFeatureLevel() < ERHIFeatureLevel::SM5) return;
 
     auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     auto* Representation = World.GetSubsystem<UMassRepresentationSubsystem>();
