@@ -1,7 +1,7 @@
 #pragma once
 
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Farming/MythicLivestockGenome.h"
 #include "World/Gathering/MythicYieldQuality.h"
@@ -56,7 +56,7 @@ struct MYTHIC_API FMythicPen {
 };
 
 UCLASS()
-class MYTHIC_API UMythicDomesticPopulation final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicDomesticPopulation final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -99,12 +99,15 @@ public:
     void RefreshPen(const FMythicEntityId& Site);
     void ReleaseSites();
 
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
+    /** Seats a player on a mount that AvailableMount allowed. */
+    bool Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind);
+    /** Seats an NPC on a mount that AvailableMount allowed. The NPC finds the way as before, at the mount's speed. */
+    bool Ride(FMassEntityHandle Rider, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind);
+    /** Lets an NPC get down. The mount goes back to where it lives. Nothing happens when the NPC does not ride. */
+    void Dismount(FMassEntityManager& Manager, FMassEntityHandle Rider);
+    bool IsRiding(FMassEntityHandle Rider) const { return Riders.ContainsByPredicate([Rider](const FRider& Row) { return Row.Rider == Rider; }); }
+    /** Keeps every mount under its NPC. Call before poses are published. */
+    void FollowRiders(FMassEntityManager& Manager);
 
     bool CaptureCheckpoint(FCheckpoint& Pending) const;
     static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
@@ -113,18 +116,39 @@ public:
     bool Restore();
 
 private:
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     struct FSite {
         FMythicPen Pen;
         TArray<FMassEntityHandle> Herd;
         uint32 Revision = 1;
     };
 
-    bool Ride(AMythicPlayerController& Controller, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind);
+    struct FRider {
+        FMassEntityHandle Rider;
+        FMassEntityHandle Mount;
+        /** Centimeters from the ground to the feet of the rider. */
+        float Height = 0.f;
+        /** World time from which a rider without a way to go gets down. */
+        double LeavesAt = 0.;
+        /** How the rider moves on foot. */
+        float Speed = 0.f;
+        float RunSpeed = 0.f;
+        float StrideScale = 1.f;
+        float JumpHeight = 0.f;
+        float Radius = 0.f;
+    };
+
+    void EndRide(FMassEntityManager& Manager, const FRider& Row);
+
     struct FVisit;
-    bool ResolveVisit(AController* Viewer, FMythicEntityPresentationInstance Subject, FVisit& Visit) const;
+    bool ResolveVisit(const FMythicParticipant& User, const FMythicEntityId& Subject, FVisit& Visit) const;
     void AddPen(const FMythicPen& Pen);
     void RemovePen(const FMythicEntityId& Id);
-    bool Collect(AMythicPlayerController& Controller, const FMythicPen& Pen);
+    bool Collect(FMythicParticipant& User, const FMythicPen& Pen);
     void Bind(FMassEntityManager& Manager, FMassEntityHandle Entity, const FEntry& Entry);
     void OnDeath(FName Signal, TConstArrayView<FMassEntityHandle> Dead);
 
@@ -134,6 +158,8 @@ private:
     TMultiMap<FMythicEntityId, FMythicEntityId> Mounts;
     TMap<FMythicEntityId, FSite> Pens;
     TMap<FMythicEntityId, int32> OwnerCounts;
+    /** NPCs on a mount. Nobody else can use it meanwhile, and nothing of this is saved. */
+    TArray<FRider> Riders;
     bool bTending = false;
     FCheckpoint Restoring;
 };

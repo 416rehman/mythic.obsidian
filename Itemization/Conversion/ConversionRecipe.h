@@ -11,7 +11,7 @@ class UItemDefinition;
 class UMythicItemInstance;
 class UTexture2D;
 class UProficiencyDefinition;
-class AController;
+class FMythicParticipant;
 
 /** What an order started with. It decides how good each piece of it turns out. */
 struct FMythicConversionProductContext {
@@ -23,7 +23,7 @@ struct FMythicConversionProductContext {
 
     float SnapshotMinFreshnessFraction = 1.0f;
 
-    AController *InstigatorController = nullptr;
+    FMythicParticipant *Crafter = nullptr;
 
     /** Decides every chance of one piece, so loading a save cannot change how it turns out. */
     FRandomStream Rolls;
@@ -64,6 +64,8 @@ struct MYTHIC_API FConversionIngredient {
     FString DisplayLabel;
 
     bool MatchesInstance(const UMythicItemInstance *Inst) const;
+    /** True when goods of this kind can do, whatever the level and marks of one item are. */
+    bool MatchesKind(const UItemDefinition &Definition, const FGameplayTagContainer &Types) const;
 };
 
 USTRUCT(BlueprintType)
@@ -234,10 +236,10 @@ public:
 
     bool MatchesStation(const FGameplayTagContainer &StationOwnedTags) const;
 
-    bool MatchesInputs(const TArray<UMythicItemInstance *> &InInputs) const;
+    bool MatchesInputs(TConstArrayView<UMythicItemInstance *> InInputs) const;
 
-    /** True when this player may make it at a station with these tags. Why says what they lack. It ignores their materials. */
-    bool IsAvailableTo(AController &Crafter, const FGameplayTagContainer &StationTags, FText &Why) const;
+    /** True when somebody who knows these things may make it at a station with these tags. Why says what they lack. It ignores their materials. */
+    bool IsAvailableTo(const FGameplayTagContainer &Known, const UWorld &World, const FGameplayTagContainer &StationTags, FText &Why) const;
 
     /** The input that each product changes, or no index for a product that is made new. */
     TArray<int32, TInlineAllocator<4>> FindTransformedInputs() const;
@@ -251,7 +253,7 @@ public:
 
     virtual bool IsVisibleTo(const FGameplayTagContainer &InstigatorOwnedTags) const { return true; }
 
-    virtual bool PassesDynamicGates(AController *Instigator, FText &OutReason) const { return true; }
+    virtual bool PassesDynamicGates(const UWorld &World, FText &OutReason) const { return true; }
 
 #if WITH_EDITOR
     virtual void PostLoad() override;

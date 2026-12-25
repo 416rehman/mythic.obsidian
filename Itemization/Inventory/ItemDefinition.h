@@ -85,7 +85,7 @@ public:
     static UItemDefinition *FindLoaded(FName Name);
 
     template <typename T>
-    static const T *GetFragment(UItemDefinition *ItemDef) {
+    static const T *GetFragment(const UItemDefinition *ItemDef) {
         for (auto frag : ItemDef->Fragments) {
             if (auto talent = Cast<T>(frag)) {
                 return talent;

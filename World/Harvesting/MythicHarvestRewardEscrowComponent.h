@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowTypes.h"
 
 #include "MythicHarvestRewardEscrowComponent.generated.h"
@@ -43,7 +43,7 @@ public:
  */
 UCLASS()
 class MYTHIC_API UMythicHarvestRewardEscrowComponent final
-    : public UActorComponent, public IMythicContextActionProvider {
+    : public UActorComponent, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -51,14 +51,8 @@ public:
 
     bool ReserveDeathStake(const FTransform &Site, FMythicEntityId *Receipt = nullptr);
     void MoveDeathStake(const FMythicEntityId &Receipt, const FVector &Location);
-    bool TryRecoverStake(const FMythicEntityId &Receipt, AMythicPlayerController &Opener);
-
-    virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer> &Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag &Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag &Failure) override;
+    /** Pays the owner back. User is whoever opened the grave: the owner, their party or their companion. */
+    bool TryRecoverStake(const FMythicEntityId &Receipt, const FMythicEntityId &User);
 
     void SetStakesOnline(bool bOnline);
     bool HasPendingStakes() const { return !Stakes.IsEmpty(); }
@@ -122,8 +116,12 @@ private:
     };
 
     AMythicPlayerController *ReadyRecipient() const;
-    /** The owner and their party. */
-    bool CanRecover(const AMythicPlayerController *Opener) const;
+    /** True for the owner, their party and their companions. */
+    bool CanRecover(const FMythicEntityId &User) const;
+    virtual void GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+        TArray<FMythicWorldActionOffer> &Offers) const override;
+    virtual bool Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+        FGameplayTag &Failure) override;
     bool PlaceStone(const FMythicReservedCurrency &Stake);
     void RemoveStone(const FMythicEntityId &Receipt);
     void WriteStakes();

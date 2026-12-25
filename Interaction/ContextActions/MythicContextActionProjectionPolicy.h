@@ -4,7 +4,6 @@
 #include "Engine/DataAsset.h"
 #include "Engine/EngineTypes.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 
 #include "MythicContextActionProjectionPolicy.generated.h"
@@ -26,7 +25,7 @@ public:
 
     /**
      * Absolute server-side discovery radius in centimeters measured from the viewer pawn to the presentation anchor.
-     * Providers are never queried outside this radius, even when an action definition has no range requirement.
+     * Nothing outside this radius is offered, even when an action definition has no range requirement.
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action Projection|Discovery",
               meta = (ClampMin = "1.0", ClampMax = "10000.0", Units = "cm"))
@@ -64,16 +63,6 @@ public:
               meta = (ClampMin = "0.1", ClampMax = "30.0", Units = "s"))
     float OfferLeaseDurationSeconds = 1.0f;
 
-    /** Maximum provider components inspected on the resolved subject, excluding the actor provider itself. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action Projection|Budgets",
-              meta = (ClampMin = "1", ClampMax = "32"))
-    int32 MaximumProviderComponents = 24;
-
-    /** Maximum rows consumed from any one authority provider response before excess rows are ignored. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action Projection|Budgets",
-              meta = (ClampMin = "1", ClampMax = "32"))
-    int32 MaximumOffersPerProvider = 16;
-
     /**
      * Maximum unique actions retained for the focused subject after deterministic priority selection. This cannot
      * exceed the owner-only grant component's fixed per-subject transport bound.
@@ -95,8 +84,6 @@ struct MYTHIC_API FMythicContextActionProjectionRuntimePolicy {
     float MinimumClientRequestIntervalSeconds = 0.0f;
     float AuthorityRefreshIntervalSeconds = 0.0f;
     float OfferLeaseDurationSeconds = 0.0f;
-    int32 MaximumProviderComponents = 0;
-    int32 MaximumOffersPerProvider = 0;
     int32 MaximumProjectedOffers = 0;
     ECollisionChannel DiscoveryTraceChannel = ECC_Visibility;
     bool bTraceComplex = false;
@@ -114,8 +101,6 @@ struct MYTHIC_API FMythicContextActionProjectionRules {
     static constexpr float HardMaximumHoldDurationSeconds = 10.0f;
     static constexpr double HoldCompletionEarlyToleranceSeconds = 0.025;
     static constexpr double HoldCompletionGraceSeconds = 2.0;
-    static constexpr int32 HardMaximumProviderComponents = 32;
-    static constexpr int32 HardMaximumOffersPerProvider = 32;
     static constexpr int32 HardMaximumProjectedOffers =
         UMythicEntityActionGrantComponent::MaximumReplicatedGrantsPerSubject;
 
@@ -128,7 +113,7 @@ struct MYTHIC_API FMythicContextActionProjectionRules {
         const FMythicEntityPresentationInstance &Requested,
         const FMythicEntityPresentationInstance &Resolved);
 
-    /** Returns seconds remaining in the request throttle, or zero when the next bounded provider pass may begin. */
+    /** Returns seconds remaining in the request throttle, or zero when the next refresh may begin. */
     static double GetRequestThrottleDelaySeconds(
         double NowSeconds, double LastAcceptedSeconds,
         float MinimumIntervalSeconds);
@@ -143,13 +128,4 @@ struct MYTHIC_API FMythicContextActionProjectionRules {
     static bool IsHoldCompletionTimingValid(double AuthorityStartSeconds,
                                             double AuthorityCompletionSeconds,
                                             float RequiredHoldDurationSeconds);
-
-    /**
-     * Sanitizes and inserts one authority offer into a deterministic fixed-size top-K set. Duplicate action tags are
-     * merged fail-closed; Hidden, malformed, unexplainable unavailable, and lower-ranked overflow rows are discarded.
-     */
-    static bool TryInsertBoundedOffer(
-        const FMythicContextActionOffer &Candidate,
-        int32 MaximumOffers,
-        TArray<FMythicContextActionOffer> &InOutOffers);
 };

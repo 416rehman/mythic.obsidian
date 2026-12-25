@@ -7,6 +7,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
@@ -98,6 +99,7 @@ bool UMythicLivingWorldSubsystem::SettleNpcPossessions(FMythicEntityId Id, FGuid
     auto *Resident = Registry->FindMutableNpcInventory(Id);
     if (!Resident) return false;
     Resident->Gear.Reset();
+    Resident->Carried.Reset();
     auto Snapshot = MoveTemp(Resident->InventorySnapshot);
     auto AuthoredItems = MoveTemp(Resident->Possessions);
     if (!Snapshot.IsEmpty()) {
@@ -158,17 +160,16 @@ bool UMythicLivingWorldSubsystem::DeliverNpcPossessions(const FMythicEntityId &I
 }
 
 bool UMythicLivingWorldSubsystem::CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item,
-        UMythicInventoryComponent &Destination) {
+        FMythicParticipant &User) {
     check(IsInGameThread());
     const auto *Record = WorldItems->Find(Drop);
     const FMythicEntityId Id = Record ? Record->Victim : FMythicEntityId();
     auto *Registry = PersistentNPCRegistry.Get();
     auto *Pending = Registry ? Registry->FindPossessions(Id) : nullptr;
-    if (!Pending || Pending->Drop != Drop || Destination.GetWorld() != GetWorld() || Registry->DeliveringPossessions.Contains(Id)) return false;
+    if (!Pending || Pending->Drop != Drop || Registry->DeliveringPossessions.Contains(Id)) return false;
     Registry->DeliveringPossessions.Add(Id);
     ON_SCOPE_EXIT { Registry->DeliveringPossessions.Remove(Id); };
-    UMythicItemInstance *Batch[] = {&Item};
-    if (!Destination.TryInsertItemsIntoEmptyCarriedSlots(Batch)) return false;
+    if (!User.Keep(Item, true)) return false;
     Pending->Drop.Reset();
     Pending->Lines.Pop(EAllowShrinking::No);
     if (Pending->Lines.IsEmpty()) Registry->CompletePossessions(Id);

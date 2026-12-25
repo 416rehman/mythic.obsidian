@@ -41,6 +41,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
@@ -73,17 +74,6 @@ bool QuoteStamina(const UMythicLifeComponent &Life, const UMythicCombatComponent
     return true;
 }
 
-float ReadActorHealth(const AActor &Actor, const float Fallback) {
-    if (const UMythicLifeComponent *Life = UMythicLifeComponent::FindHealthComponent(&Actor)) {
-        return Life->GetHealth();
-    }
-    if (const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(&Actor)) {
-        if (const UMythicAttributeSet_Life *LifeSet = ASC->GetSet<UMythicAttributeSet_Life>()) {
-            return LifeSet->GetHealth();
-        }
-    }
-    return Fallback;
-}
 }
 
 UMythicLifeComponent::UMythicLifeComponent(const FObjectInitializer &ObjectInitializer)
@@ -371,10 +361,6 @@ AActor *UMythicLifeComponent::ResolveDownedKiller() const {
     return Actor && MythicCombat::FIncidents::Identify(*Actor) == LifeState.DownedBy ? Actor : nullptr;
 }
 
-bool UMythicLifeComponent::CanReviveTarget(const bool bTargetDowned, const bool bReviverDowned) {
-    return FMythicLifeRules::CanReviveTarget(bTargetDowned, bReviverDowned);
-}
-
 void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     if (!AbilitySystemComponent) {
         return;
@@ -484,7 +470,7 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
     if (!AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || !IsDowned()) {
         return;
     }
-    AActor *Reviver = ActiveReviver.Get();
+    const FMythicEntityId ReviverId = LifeState.ReviverId;
     const bool bPayReviver = LifeState.bPayReviverOnNextRevive;
     LifeState.bPayReviverOnNextRevive = false;
     LeaveDownedState();
@@ -498,47 +484,32 @@ void UMythicLifeComponent::ServerReviveFromDowned() {
     CancelReviveChannel();
     UE_LOG(Myth, Log, TEXT("LifeComponent: %s REVIVED from downed."), *GetNameSafe(GetOwner()));
 
-    const APawn *ReviverPawn = Cast<APawn>(Reviver);
-    AMythicPlayerController *ReviverPC = (bPayReviver && ReviverPawn && Reviver != GetOwner())
-        ? Cast<AMythicPlayerController>(ReviverPawn->GetController())
-        : nullptr;
-    const float ReviveReward = ComputeReviveReward(ReviverPC != nullptr, ReviveXPReward);
-    if (ReviveReward > 0.0f && ReviverPC) {
-        if (UProficiencyComponent *ProfComp = const_cast<UProficiencyComponent *>(ReviverPC->GetProficiencyComponent())) {
-            if (ReviveRewardProficiency) {
-                ProfComp->GrantProficiencyXP(ReviveRewardProficiency, ReviveReward);
-            }
-            else {
-                ProfComp->GrantCombatXP(ReviveReward);
-            }
-        }
-    }
-
-    if (bPayReviver && Reviver && Reviver != GetOwner()) {
-        const FMythicMoralAction MercyVector = FMythicMoralSignature::MakeMercyActionMoralVector();
-
-        if (UMythicActionEventSubsystem *ActionSub = GetWorld() ? GetWorld()->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
-            FMythicActionEvent MercyAction;
-            MercyAction.Perpetrator = Reviver;
-            MercyAction.Victim = GetOwner();
-            MercyAction.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
-            MercyAction.CategoryFlags = EMythicEventCategory::Social;
-            ActionSub->SubmitAction(MercyAction);
-        }
-
-        FString ReviverKey;
-        if (const AMythicPlayerState *ReviverPS = ReviverPawn ? ReviverPawn->GetPlayerState<AMythicPlayerState>() : Cast<AMythicPlayerState>(Reviver)) {
-            ReviverKey = ReviverPS->GetCanonicalPlayerKey();
-        }
-        if (!ReviverKey.IsEmpty()) {
-            if (UMythicPartySubsystem *PartySub = GetWorld() ? GetWorld()->GetSubsystem<UMythicPartySubsystem>() : nullptr) {
-                PartySub->OnPlayerAction(ReviverKey, TAG_LIVINGWORLD_ACTION_MERCY_TEND, MercyVector);
-            }
-        }
-    }
-
+    if (bPayReviver) ThankReviver(ReviverId);
     OnRevivedNative.Broadcast(GetOwner());
     OnRevived.Broadcast(GetOwner());
+}
+
+void UMythicLifeComponent::ThankReviver(const FMythicEntityId &ReviverId) {
+    auto &World = *GetWorld();
+    if (const auto Reviver = FMythicParticipant::Find(World, ReviverId)) {
+        Reviver->Learn(ReviveRewardProficiency, ComputeReviveReward(true, ReviveXPReward));
+    }
+    auto *Body = MythicCurrency::ResolveActorForEntity(&World, ReviverId);
+    if (auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>()) {
+        FMythicActionEvent Mercy;
+        Mercy.Perpetrator = Body;
+        Mercy.PerpetratorId = ReviverId;
+        Mercy.Victim = GetOwner();
+        Mercy.ActionTag = TAG_LIVINGWORLD_ACTION_MERCY_TEND;
+        Mercy.CategoryFlags = EMythicEventCategory::Social;
+        Actions->SubmitAction(Mercy);
+    }
+    const auto *Pawn = Cast<APawn>(Body);
+    const auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (auto *Party = Player ? World.GetSubsystem<UMythicPartySubsystem>() : nullptr) {
+        Party->OnPlayerAction(Player->GetCanonicalPlayerKey(), TAG_LIVINGWORLD_ACTION_MERCY_TEND,
+            FMythicMoralSignature::MakeMercyActionMoralVector());
+    }
 }
 
 float UMythicLifeComponent::ComputeReviveReward(bool bReviverIsEligiblePlayer, float ConfiguredReward) {
@@ -574,34 +545,34 @@ float UMythicLifeComponent::GetReviveProgress01() const {
     return FMath::Clamp(ReviveProgressSeconds / ChannelSeconds, 0.0f, 1.0f);
 }
 
-void UMythicLifeComponent::ServerBeginReviveChannel(AActor *Reviver) {
-    if (!AbilitySystemComponent || !IsDowned() || !Reviver || Reviver == GetOwner() || !GetOwner() || !GetOwner()->HasAuthority()) {
-        return;
+bool UMythicLifeComponent::ServerBeginReviveChannel(const FMythicParticipant &Reviver) {
+    if (!AbilitySystemComponent || !IsDowned() || !GetOwner() || !GetOwner()->HasAuthority()
+        || Reviver.GetId() == MythicCurrency::ResolveEntityId(GetOwner())) {
+        return false;
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
     if (ChannelSeconds <= 0.0f) {
-        ActiveReviver = Reviver;
-        LifeState.ReviverId = MythicCurrency::ResolveEntityId(Reviver);
+        LifeState.ReviverId = Reviver.GetId();
         LifeState.bPayReviverOnNextRevive = true;
         ServerReviveFromDowned();
-        return;
+        return true;
     }
     UWorld *W = GetWorld();
     UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
     if (!W || !Clock || ReviveChannelCadenceHandle != 0) {
-        return;
+        return false;
     }
-    ActiveReviver = Reviver;
-    LifeState.ReviverId = MythicCurrency::ResolveEntityId(Reviver);
+    LifeState.ReviverId = Reviver.GetId();
     LifeState.ReviveLastSampleAt = Clock->GetWorldTime();
     LifeState.ReviveProgressSeconds = 0.0f;
     ReviveProgressSeconds = 0.0f;
-    LifeState.ReviverHealthAtLastTick = ReadActorHealth(*Reviver, 0.0f);
+    LifeState.ReviverHealthAtLastTick = Reviver.GetHealth();
     const FName CadenceId = GetDefault<UMythicClockSettings>()->ReviveChannelCadenceId;
     ReviveChannelCadenceHandle = Clock->RegisterCadence(
         CadenceId, TOptional<uint32>(), FSimpleDelegate::CreateUObject(this, &ThisClass::ReviveChannelTick));
     SyncLifeState();
+    return true;
 }
 
 void UMythicLifeComponent::ReviveChannelTick() {
@@ -611,33 +582,17 @@ void UMythicLifeComponent::ReviveChannelTick() {
     UWorld *W = GetWorld();
     const UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
 
-    const AActor *Reviver = ActiveReviver.Get();
-    const bool bReviverValid = IsValid(Reviver);
-    bool bReviverIncapacitated = false;
-    bool bReviverInRange = false;
-    float ReviverHealthNow = LifeState.ReviverHealthAtLastTick;
-    if (bReviverValid) {
-        if (const UMythicLifeComponent *ReviverLife = FindHealthComponent(Reviver)) {
-            bReviverIncapacitated = ReviverLife->IsDowned() || ReviverLife->IsDead();
-        } else if (const UMythicActionEventSubsystem *Actions = W ? W->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
-            if (const FMythicEntityLifeState *ReviverState = Actions->GetCombatLifeStates().FindState(LifeState.ReviverId)) {
-                bReviverIncapacitated = ReviverState->IsDowned() || ReviverState->IsDead();
-            }
-        }
-        ReviverHealthNow = ReadActorHealth(*Reviver, ReviverHealthNow);
-        FVector TargetLocation = FVector::ZeroVector;
-        FVector ReviverLocation = FVector::ZeroVector;
-        const FMassEntityHandle ReviverMass = FMythicLifeRules::ResolveMassEntity(W, Reviver);
-        if (FMythicLifeRules::ResolveEntityLocation(W, GetMassEntity(), GetOwner(), TargetLocation)
-            && FMythicLifeRules::ResolveEntityLocation(W, ReviverMass, Reviver, ReviverLocation)) {
-            bReviverInRange = FVector::DistSquared(TargetLocation, ReviverLocation) <= RangeSq;
-        }
-    }
+    // Nobody is found for a reviver who died, went down or left.
+    const auto Reviver = W ? FMythicParticipant::Find(*W, LifeState.ReviverId) : nullptr;
+    const float ReviverHealthNow = Reviver ? Reviver->GetHealth() : 0.0f;
+    FVector Place = FVector::ZeroVector;
+    const bool bReviverInRange = Reviver && FMythicLifeRules::ResolveEntityLocation(W, GetMassEntity(), GetOwner(), Place)
+        && FVector::DistSquared(Place, Reviver->GetLocation()) <= RangeSq;
 
     const bool bDamageInterrupt = Settings && Settings->bReviveInterruptOnReviverDamage
         && ShouldInterruptReviveOnDamage(ReviverHealthNow, LifeState.ReviverHealthAtLastTick);
 
-    if (bDamageInterrupt || !ShouldContinueReviveChannel(IsDowned(), bReviverValid, bReviverIncapacitated, bReviverInRange)) {
+    if (bDamageInterrupt || !ShouldContinueReviveChannel(IsDowned(), Reviver.IsValid(), false, bReviverInRange)) {
         CancelReviveChannel();
         return;
     }
@@ -657,7 +612,6 @@ void UMythicLifeComponent::ReviveChannelTick() {
 
 void UMythicLifeComponent::CancelReviveChannel() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), ReviveChannelCadenceHandle);
-    ActiveReviver = nullptr;
     LifeState.ReviverId.Reset();
     LifeState.ReviveLastSampleAt = 0.0;
     LifeState.ReviveProgressSeconds = 0.0f;

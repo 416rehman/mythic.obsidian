@@ -1,16 +1,23 @@
 #pragma once
 
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Itemization/Storage/MythicContainerStock.h"
-#include "World/Ownership/MythicOwnership.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Sites/MythicSiteComponent.h"
 #include "MythicContainerComponent.generated.h"
 
 class UInventoryProfile;
 class UMythicContainerInventory;
 class UMythicContextActionDefinition;
-struct FMythicEntityId;
 
-/** A prop with goods in it that players open, such as a chest or a market stall. */
+/** The goods that everybody can see in a container. */
+struct FMythicShelf {
+    TArray<FMythicOfferedGoods> Goods;
+    /** What they cost, as a multiple of their Value, where the owner sets it. */
+    float AskingPrice = 1.f;
+};
+
+/** A prop with goods in it that players and NPCs open, such as a chest or a market stall. */
 UCLASS(Abstract)
 class MYTHIC_API UMythicContainerComponent : public UMythicSiteComponent {
     GENERATED_BODY()
@@ -37,6 +44,17 @@ public:
 
     /** Whose property the goods are. */
     virtual FMythicOwnership GetOwnership() const { return {}; }
+
+    /** What opening it does for the one who opens it. Inside is what they can expect to find. */
+    virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods> Inside) const
+        PURE_VIRTUAL(UMythicContainerComponent::DescribeUse, return FMythicActionEffect::ChangesNothing(););
+
+    /** What a visitor can do in it besides moving goods, such as the recipes of a workbench. Call it only while it is open. */
+    virtual void GatherChoices(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, const FMythicParticipant &User,
+        const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const {}
+
+    /** True when the goods are on display, so that everybody who has been here knows them. */
+    virtual bool ShowsGoods() const { return false; }
 
     /** False while nobody can open it. The prompt stays and says so. */
     virtual bool IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const { return true; }

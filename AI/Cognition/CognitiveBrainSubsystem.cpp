@@ -1,5 +1,6 @@
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
+#include "AI/Cognition/MythicErrands.h"
 #include "Replication/MythicMassViewers.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -36,7 +37,7 @@
 #include "Mass/MythicNpcAgent.h"
 #include "Player/MythicPlayerController.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
-#include "Replication/MythicNpcReplication.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -363,6 +364,8 @@ void UMythicCognitiveBrainSubsystem::OnWorldEndPlay(UWorld &World) {
         Simulation->GetOnProcessingPhaseStarted(EMassProcessingPhase::PrePhysics).RemoveAll(this);
     }
     Conversations.Reset();
+    Errands.Reset();
+    DoorsMet.Reset();
     Super::OnWorldEndPlay(World);
 }
 
@@ -444,6 +447,20 @@ FMythicNpcMemory *FindMemory(UMythicPersistentNPCRegistry &People, UMythicPartyS
 }
 }
 
+TConstArrayView<FMythicWant> UMythicCognitiveBrainSubsystem::FindWants(const FMythicEntityId &Id) const {
+    return Errands ? Errands->FindWants(Id) : TConstArrayView<FMythicWant>();
+}
+
+FString UMythicCognitiveBrainSubsystem::DescribeErrand(const FMythicEntityId &Id) const {
+    return Errands ? Errands->Describe(Id) : FString();
+}
+
+TArray<FString> UMythicCognitiveBrainSubsystem::ExplainErrands(const FMythicEntityId &Id) const {
+    const auto *Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    if (!Errands || !Mass) return {};
+    return Errands->Explain(Mass->GetEntityManager(), MythicCurrency::ResolveNpc(*GetWorld(), Id).GetEntity(), Id, UMythicClockSubsystem::Now(*GetWorld()));
+}
+
 void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     check(IsInGameThread());
     UWorld *World = GetWorld();
@@ -472,6 +489,11 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     }
 
     auto &Manager = Mass->GetMutableEntityManager();
+    if (!Errands) Errands = MakePimpl<FMythicErrands>(*Living);
+    if (bRewind) Errands->Reset(Manager);
+    for (const auto &[Id, Door] : DoorsMet) Errands->TryDoor(Manager, Id, Door, Now);
+    DoorsMet.Reset();
+    Errands->Advance(Manager, Now);
     if (!Batch) Batch = MakePimpl<FMythicBrainBatch>(Manager);
     auto &Work = *Batch;
     Work.Rows.Reset();
@@ -503,6 +525,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
             const auto &Id = Identities[i];
             if (bRewind) {
                 Mind.NextDecision = Now;
+                Mind.NextSearch = 0.;
                 Mind.Intention = {};
             }
             if (Mind.NextDecision > Now || !Conditions[i].Values.Life.IsAlive()) continue;
@@ -577,6 +600,8 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         Mind.Emotions = Row.Emotions;
         Row.Beliefs = {};
     }
+    // Using something can move Mass rows, so every intention is written first.
+    for (const auto &Recipient : Work.Recipients) Errands->Consider(Manager, Recipient.Entity, Recipient.Id, Now);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -697,20 +722,16 @@ struct FNpcConversation {
     FMythicEntityId Id;
     uint32 Revision = 0;
 
-    bool Resolve(UWorld *World, AController *Viewer, FMythicEntityPresentationInstance Subject) {
-        if (!World || !IsValid(Viewer) || !Viewer->IsA<AMythicPlayerController>() || Viewer->GetWorld() != World || !Viewer->GetPawn()) return false;
-        const auto *Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
-        const auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-        const auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
-        Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        if (!Registry || !Views || !Mass || !Living || !Registry->ResolveAuthorityEntity(Subject, Id)) return false;
-        Row = FMassEntityView::TryMakeView(Mass->GetEntityManager(), Views->Resolve(Subject));
-        if (!Living->CanRespond(Row, Id, UMythicClockSubsystem::Now(*World))) return false;
+    bool Resolve(UWorld &World, const FMythicEntityId &Speaker) {
+        Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+        Row = MythicCurrency::ResolveNpc(World, Speaker);
+        Id = Speaker;
+        if (!Living || !Living->CanRespond(Row, Id, UMythicClockSubsystem::Now(World))) return false;
         const auto *Agent = Row.GetFragmentDataPtr<FMythicNpcAgentFragment>();
         const auto *Identity = Row.GetFragmentDataPtr<FMythicIdentityFragment>();
         if (!Agent || !Agent->CanPauseForTalk() || !Identity || Identity->GetEntityId() != Id) return false;
         Post = Living->GetRoleCatalog().FindAssignment(Identity->GetAssignment());
-        if (Post && Post->bPracticeTarget) {
+        if (IsPracticeTarget()) {
             if (Post->PracticeInstructions.IsEmpty()) return false;
             Action = Post->ReadAction;
         } else {
@@ -719,33 +740,13 @@ struct FNpcConversation {
             Action = Kind->TalkAction;
         }
         if (!IsValid(Action) || !Action->ActionTag.IsValid()) return false;
-        Revision = FMath::Max(1u, HashCombineFast(GetTypeHash(Subject), GetTypeHash(Action->ActionTag)));
+        Revision = FMath::Max(1u, HashCombineFast(GetTypeHash(Id), GetTypeHash(Action->ActionTag)));
         return true;
     }
 
-    bool Validate(UWorld *World, AController *Viewer, FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
-                  int64 ObservedRevision, FGameplayTag &Failure) {
-        if (!Resolve(World, Viewer, Subject) || Action->ActionTag != ActionTag) {
-            Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-            return false;
-        }
-        if (ObservedRevision != Revision) {
-            Failure = CONTEXT_ACTION_REASON_STALE;
-            return false;
-        }
-        Failure = {};
-        return true;
-    }
+    bool IsPracticeTarget() const { return Post && Post->bPracticeTarget; }
 
-    bool Speak(AMythicPlayerController &Viewer, FMythicEntityPresentationInstance Subject) const {
-        FMythicHudNotice Notice;
-        Notice.Kind = EMythicNoticeKind::Dialogue;
-        if (Post && Post->bPracticeTarget) {
-            Notice.Text = Post->PracticeInstructions;
-            Viewer.ClientRaiseHudNotice(Notice);
-            return true;
-        }
-
+    bool Speak(AMythicPlayerController &Viewer) const {
         const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
         const auto Faction = Identity.GetFaction();
         const auto Role = Identity.GetRoleTag();
@@ -765,7 +766,10 @@ struct FNpcConversation {
                 Mind ? Mind->Pressure : nullptr, Memory ? TConstArrayView<FMythicBelief>(Memory->Beliefs) : TConstArrayView<FMythicBelief>(),
                 Name, &Viewer);
         })) return false;
-        if (auto *Knowledge = Player->GetEntityViewerKnowledgeComponent()) {
+        const auto *Registry = Viewer.GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
+        FMythicEntityPresentationInstance Subject;
+        auto *Knowledge = Player->GetEntityViewerKnowledgeComponent();
+        if (Knowledge && Registry && Registry->FindAuthorityInstance(Id, Subject)) {
             FMythicEntityKnowledgeView Introduction;
             Introduction.bNameKnown = !Name.IsEmpty();
             Introduction.RecognizedName = IntroductionName;
@@ -785,7 +789,7 @@ bool UMythicCognitiveBrainSubsystem::CanConverse(const AMythicPlayerState *Playe
     FMythicEntityPresentationInstance Subject;
     FNpcConversation Talk;
     return Registry && Registry->FindAuthorityInstance(Speaker, Subject)
-        && Talk.Resolve(World, Viewer, Subject) && Talk.Id == Speaker && !(Talk.Post && Talk.Post->bPracticeTarget)
+        && Talk.Resolve(*World, Speaker) && !Talk.IsPracticeTarget()
         && Viewer->CanContinueContextAction(Subject, *Talk.Action, RefreshSeconds);
 }
 
@@ -839,32 +843,64 @@ void UMythicCognitiveBrainSubsystem::ShareReaction(AMythicPlayerController &View
     if (!Notice.Text.IsEmpty()) Viewer.ClientRaiseHudNotice(Notice);
 }
 
-void UMythicCognitiveBrainSubsystem::GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer> &OutOffers) const {
+void UMythicCognitiveBrainSubsystem::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
     FNpcConversation Speaker;
-    if (!Speaker.Resolve(GetWorld(), Viewer, Subject)) return;
-    auto &Offer = OutOffers.AddDefaulted_GetRef();
-    Offer.Definition = Speaker.Action;
-    Offer.Availability = EMythicContextActionAvailability::Available;
-    Offer.SourceRevision = Speaker.Revision;
+    if (!Speaker.Resolve(*GetWorld(), Subject)) return;
+    const auto Effect = Speaker.IsPracticeTarget() ? FMythicActionEffect::ChangesNothing() : FMythicActionEffect::TellsNews();
+    Offers.Emplace(*Speaker.Action, Effect, Speaker.Revision);
 }
 
-bool UMythicCognitiveBrainSubsystem::CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) const {
-    return FNpcConversation().Validate(GetWorld(), Viewer, Subject, ActionTag, Revision, Failure);
-}
-
-bool UMythicCognitiveBrainSubsystem::ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) {
+bool UMythicCognitiveBrainSubsystem::Perform(FMythicParticipant &User, const FMythicEntityId &Subject,
+    const FMythicWorldActionOffer &Offer, FGameplayTag &Failure) {
     FNpcConversation Speaker;
-    if (!Speaker.Validate(GetWorld(), Viewer, Subject, ActionTag, Revision, Failure)) return false;
-    auto &Controller = *CastChecked<AMythicPlayerController>(Viewer);
-    if (!Speaker.Speak(Controller, Subject)) {
-        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return false;
+    if (Speaker.Resolve(*GetWorld(), Subject)) {
+        if (Speaker.IsPracticeTarget()) {
+            User.Tell(Speaker.Post->PracticeInstructions, EMythicNews::Reading);
+            return true;
+        }
+        if (User.TalkTo(Subject)) return true;
     }
-    if (Speaker.Post && Speaker.Post->bPracticeTarget) return true;
+    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+    return false;
+}
 
+bool UMythicCognitiveBrainSubsystem::ShareNews(const FMythicEntityId &First, const FMythicEntityId &Second) {
+    auto &World = *GetWorld();
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *People = Living ? Living->GetPersistentNPCRegistry() : nullptr;
+    if (!People || First == Second) return false;
+    auto *Party = World.GetSubsystem<UMythicPartySubsystem>();
+    const auto &Knowledge = UMythicKnowledgeSettings::Get();
+    const auto Collect = [&](const FMythicEntityId &Speaker) {
+        TArray<FMythicBelief> News;
+        if (const auto *Memory = FindMemory(*People, Party, Speaker)) {
+            for (const auto &Belief : Memory->Beliefs) {
+                if (!UMythicPartySubsystem::ShouldShareBelief(Belief, Knowledge.MaxBeliefPropagationHops)) continue;
+                auto &Told = News.Add_GetRef(Belief);
+                Told.Confidence *= 1.f - Knowledge.BeliefPropagationDecay;
+                ++Told.PropagationHops;
+            }
+        }
+        return News;
+    };
+    const auto Hear = [&](const FMythicEntityId &Listener, TConstArrayView<FMythicBelief> News) {
+        if (News.IsEmpty()) return;
+        auto *Memory = FindMemory(*People, Party, Listener);
+        if (!Memory) Memory = &People->EditMemory(Listener);
+        for (const auto &Belief : News) Remember(Memory->Beliefs, Belief);
+    };
+    // Both sides are read first, so nobody is told their own news back.
+    const auto FromFirst = Collect(First);
+    const auto FromSecond = Collect(Second);
+    Hear(Second, FromFirst);
+    Hear(First, FromSecond);
+    return true;
+}
+
+bool UMythicCognitiveBrainSubsystem::TalkToPlayer(AMythicPlayerController &Viewer, const FMythicEntityId &Subject) {
+    FNpcConversation Speaker;
+    if (!Speaker.Resolve(*GetWorld(), Subject) || Speaker.IsPracticeTarget() || !Speaker.Speak(Viewer)) return false;
     auto &Agent = Speaker.Row.GetFragmentData<FMythicNpcAgentFragment>();
     if (!Agent.bConversing) {
         Agent.bConversing = true;
@@ -872,7 +908,7 @@ bool UMythicCognitiveBrainSubsystem::ExecuteContextAction_Implementation(AContro
     }
     auto &Talk = Conversations.FindOrAdd(Speaker.Row.GetEntity());
     Talk.Speaker = Speaker.Id;
-    auto *Player = Controller.GetPlayerState<AMythicPlayerState>();
+    auto *Player = Viewer.GetPlayerState<AMythicPlayerState>();
     if (!Talk.Listeners.ContainsByPredicate([Player](const FListener &Listener) { return Listener.Player == Player; })) {
         Talk.Listeners.Add({Player});
     }

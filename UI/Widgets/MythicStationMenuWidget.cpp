@@ -6,6 +6,7 @@
 #include "Components/TextBlock.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
+#include "GAS/MythicTagComponent.h"
 #include "Itemization/Conversion/ConversionRecipe.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Conversion/MythicCraftingOrder.h"
@@ -144,7 +145,8 @@ void UMythicStationMenuWidget::ListRecipes() {
 
 void UMythicStationMenuWidget::CountPieces(UMythicStationLine &Line, TConstArrayView<UMythicItemInstance *> Pack) const {
     Line.Lock = FText::GetEmpty();
-    const bool bAvailable = Line.Recipe->IsAvailableTo(*GetPatron(), GetStation().GetStationTags(), Line.Lock);
+    const bool bAvailable = Line.Recipe->IsAvailableTo(
+        UMythicTagComponent::Read(GetPatron()->GetSchematicsASC()), *GetWorld(), GetStation().GetStationTags(), Line.Lock);
     Line.Affordable = bAvailable ? FMythicCraftingOrder::CountAffordable(*Line.Recipe, Pack) : 0;
     const auto &Style = FMythicUIStyle::Get();
     Line.Row.NameColor = Line.Affordable ? Style.Ink : Style.InkLabel;

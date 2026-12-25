@@ -84,7 +84,7 @@ public:
 
     virtual void PostProcessProduct(UMythicItemInstance *ProductInstance, const FMythicConversionProductContext &Context) const override;
     virtual bool IsVisibleTo(const FGameplayTagContainer &InstigatorOwnedTags) const override;
-    virtual bool PassesDynamicGates(AController *Instigator, FText &OutReason) const override;
+    virtual bool PassesDynamicGates(const UWorld &World, FText &OutReason) const override;
 
     float ComputePotencyForContext(const FMythicConversionProductContext &Context) const;
 
@@ -94,7 +94,7 @@ public:
 
     static UMythicCookingRecipe *PickExperimentMatch(const TArray<TObjectPtr<UConversionRecipe>> &AllRecipes,
                                                      const FGameplayTagContainer &StationTags,
-                                                     const TArray<UMythicItemInstance *> &Inputs);
+                                                     TConstArrayView<UMythicItemInstance *> Inputs);
 
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(class FDataValidationContext &Context) const override;

@@ -693,7 +693,7 @@ bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximit
     return bConcealed;
 }
 
-UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
+UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*this), Mounts(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
     ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
     bRequiresGameThreadExecution = true;
     QueryBasedPruning = EMassQueryBasedPruning::Never;
@@ -703,6 +703,10 @@ UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*th
 
 void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
     UMythicNpcReplicationSubsystem::ConfigureMotion(Motion);
+    Mounts.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::All);
+    Mounts.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
+    Mounts.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
+    Mounts.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
@@ -725,7 +729,10 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     if (!Living || !Brain || !Living->IsSystemActive()) return;
     auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     // Publish this decision before the bubble samples the rank, including newly engaged agents.
-    ON_SCOPE_EXIT { if (Views) Views->Update(Motion, Context); };
+    ON_SCOPE_EXIT {
+        Living->GetDomesticPopulation()->FollowRiders(Manager);
+        if (Views) Views->Update(Motion, Context);
+    };
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
@@ -820,7 +827,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
                 auto& Fight = Fights[i];
                 auto& Agent = Routes[i];
-                if (Fight.SightIndex == INDEX_NONE && !Agent.bEngaged && !Agent.bEscaping) continue;
+                if (Agent.bUrgent || (Fight.SightIndex == INDEX_NONE && !Agent.bEngaged && !Agent.bEscaping)) continue;
                 Fight.bAssessed = true;
                 const auto Entity = Chunk.GetEntity(i);
                 const auto& Identity = Identities[i];
@@ -847,7 +854,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                         Combat.Cancel(Entity);
                         Brain->ReleaseStrike(Attacker);
                     }
-                    if (Response.Retreats() && Agent.RoamRadius > 0.f) {
+                    if (Response.Retreats() && Agent.GaitSpeed() > 0.f) {
                         Retreat(Agent, Fight, Kind, Targets.Rows[Fight.SightIndex], Targets.Rows[Selected], Response.Mood, Now);
                     } else if (Agent.bEscaping && (Now >= Fight.RetreatUntil || Fight.SightIndex == INDEX_NONE
                         || FVector::DistSquaredXY(Center, Agent.CombatGoal) <= FMath::Square(Shape.Radius))) {

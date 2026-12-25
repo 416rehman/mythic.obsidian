@@ -1,11 +1,12 @@
 #include "Itemization/Vendor/MythicVendorInventory.h"
 
 #include "Engine/World.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -15,16 +16,13 @@
 #include "GAS/MythicCombatComponent.h"
 #include "Net/UnrealNetwork.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
-#include "Progression/MythicStatLedgerComponent.h"
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicTradeContractTypes.h"
-#include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
 #include "GAS/MythicEventComponent.h"
@@ -35,14 +33,17 @@ namespace {
     int32 SumPlayerCurrency(AMythicPlayerController *Player) {
         return Player ? Player->GetCarriedCurrency() : 0;
     }
-}
 
-UItemDefinition *UMythicVendorInventory::ResolveCurrencyItemDefinition() const {
-    if (Terms.CurrencyItemDefinition) {
-        return Terms.CurrencyItemDefinition;
+    /** What a player carries in one slot, as a trade sees it. */
+    TOptional<FMythicCarriedStack> FindStack(const FMythicParticipant &User, const AMythicPlayerController &Player,
+        const UMythicInventoryComponent *Pack, int32 Slot) {
+        if (!Pack || Slot < 0 || Slot >= Pack->GetNumSlots()) return {};
+        for (const auto *Inventory : Player.GetInventoryView()) {
+            if (Inventory == Pack) return User.FindCarried([Slot](const FMythicCarriedStack &Stack) { return Stack.Index == Slot; });
+            if (Inventory) Slot += Inventory->GetNumSlots();
+        }
+        return {};
     }
-    const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
-    return Settings ? Settings->GetCurrencyItemDefinition() : nullptr;
 }
 
 void UMythicVendorInventory::Staff(const FMythicVendorTerms &InTerms, const FMythicEntityId &InKeeper, const FMythicFactionId &InFaction) {
@@ -63,7 +64,11 @@ void UMythicVendorInventory::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 }
 
 bool UMythicVendorInventory::IsTrading(const AMythicPlayerController *Player) const {
-    return Player && Player->CanUseOpenContainer(this);
+    return Player && Player->CanUseOpenContainer(this) && MythicCurrency::ResolveEntityId(Player) != Keeper;
+}
+
+TUniquePtr<FMythicParticipant> UMythicVendorInventory::Serve(const AMythicPlayerController *Player) const {
+    return IsTrading(Player) ? FMythicParticipant::Find(*GetWorld(), MythicCurrency::ResolveEntityId(Player)) : nullptr;
 }
 
 float UMythicVendorInventory::ComputeReputationAdjustedMultiplier(float BaseMultiplier, EMythicStandingTier Tier, float HostileMult, float NeutralMult, float FriendlyMult) {
@@ -101,34 +106,12 @@ float UMythicVendorInventory::ComputeTradingXpReward(float XpPerCoin, int32 Coin
     return XpPerCoin * (float)Coins;
 }
 
-int32 UMythicVendorInventory::ResolveTraderLevel(AMythicPlayerController *Trader) const {
-    const auto *Proficiencies = Trader ? Trader->GetProficiencyComponent() : nullptr;
-    int32 Level = 0;
-    if (Proficiencies) Proficiencies->TryGetLevelForDefinition(Terms.TradingProficiency, Level);
-    return Level;
-}
-
-void UMythicVendorInventory::RecordTrade(AMythicPlayerController *Trader, int32 Coins) {
-    auto *State = Trader->GetPlayerState<AMythicPlayerState>();
-    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
-    FMythicFactionData Allegiance;
-    if (auto *Relations = State ? State->GetAcquaintanceComponent() : nullptr;
-        Relations && Factions && Factions->GetFaction(Faction, Allegiance)) {
-        Relations->ServerRecordInteraction(Keeper, Allegiance.FactionTag, EMythicNpcInteraction::Traded);
-    }
-    if (!Terms.TradingProficiency || Coins <= 0) {
-        return;
-    }
-    UProficiencyComponent *Prof = Trader->GetProficiencyComponent();
-    if (!Prof) {
-        return;
-    }
-    const int32 TraderLevel = ResolveTraderLevel(Trader);
-    const float Xp = ComputeTradingXpReward(Terms.TradingXpPerCoin, Coins, TraderLevel, Terms.TradingXpNoGainAtOrAboveLevel);
-    if (Xp > 0.0f) {
-        Prof->GrantProficiencyXP(Terms.TradingProficiency, Xp);
-    }
+void UMythicVendorInventory::RecordTrade(FMythicParticipant &Trader, int32 Coins) {
+    Trader.RememberTrade(Keeper, Faction);
+    if (!Terms.TradingProficiency) return;
+    const float Experience = ComputeTradingXpReward(Terms.TradingXpPerCoin, Coins, Trader.GetLevel(Terms.TradingProficiency),
+        Terms.TradingXpNoGainAtOrAboveLevel);
+    if (Experience > 0.f) Trader.Learn(Terms.TradingProficiency, Experience);
 }
 
 float UMythicVendorInventory::ComputeHagglingBuyMultiplier(int32 TraderLevel, float DiscountPerLevel, float MinMultiplier) {
@@ -147,13 +130,6 @@ float UMythicVendorInventory::ComputeHagglingSellMultiplier(int32 TraderLevel, f
     return FMath::Clamp(1.0f + static_cast<float>(TraderLevel) * BonusPerLevel, 1.0f, Ceiling);
 }
 
-bool UMythicVendorInventory::IsContrabandItem(const UItemDefinition *Def) const {
-    if (!Def || Terms.BannedItemTags.IsEmpty()) {
-        return false;
-    }
-    return Def->ItemType.MatchesAny(Terms.BannedItemTags);
-}
-
 int32 UMythicVendorInventory::ApplyContrabandPremium(int32 Payout, float Premium) {
     if (Payout <= 0) {
         return FMath::Max(Payout, 0);
@@ -161,35 +137,23 @@ int32 UMythicVendorInventory::ApplyContrabandPremium(int32 Payout, float Premium
     return FMath::Max(FMath::RoundToInt(static_cast<float>(Payout) * FMath::Max(Premium, 1.0f)), 0);
 }
 
-void UMythicVendorInventory::RecordContrabandSale(AMythicPlayerController *Seller, int32 Units) {
-    if (!Seller || Units <= 0) {
-        return;
-    }
-    AMythicPlayerState *PS = Seller->GetPlayerState<AMythicPlayerState>();
-
-    if (PS) {
-        if (UMythicStatLedgerComponent *Ledger = PS->GetStatLedgerComponent()) {
-            Ledger->RecordStat(STAT_TRADE_CONTRABAND_SOLD, Units);
-        }
-    }
-
-    UWorld *World = GetWorld();
-    UMythicActionEventSubsystem *ActionSub = World ? World->GetSubsystem<UMythicActionEventSubsystem>() : nullptr;
-    if (!ActionSub) {
-        return;
-    }
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
+void UMythicVendorInventory::RecordContrabandSale(FMythicParticipant &Seller, int32 Units) {
+    Seller.Record(STAT_TRADE_CONTRABAND_SOLD, Units);
+    auto *Actions = GetWorld()->GetSubsystem<UMythicActionEventSubsystem>();
+    if (!Actions) return;
     FMythicActionEvent Sale;
-    Sale.Perpetrator = Seller->GetPawn();
+    Sale.Perpetrator = MythicCurrency::ResolveActorForEntity(GetWorld(), Seller.GetId());
+    Sale.PerpetratorId = Seller.GetId();
+    Sale.IncidentLocation = Seller.GetLocation();
     Sale.ActionTag = TAG_TRADING_ACTION_CONTRABAND;
     Sale.CategoryFlags = EMythicEventCategory::Crime | EMythicEventCategory::Trade;
-    Sale.Significance = Sim ? Sim->Trading.ContrabandCrimeSignificance : 0.4f;
+    Sale.Significance = GetDefault<UMythicWorldSimulationSettings>()->Trading.ContrabandCrimeSignificance;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Authority)] = -0.5f;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Loyalty)] = -0.2f;
-    if (PS) {
-        Sale.PerpPlayerKey = PS->GetCanonicalPlayerKey();
-    }
-    ActionSub->SubmitAction(Sale);
+    const auto *Pawn = Cast<APawn>(Sale.Perpetrator);
+    const auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (Player) Sale.PerpPlayerKey = Player->GetCanonicalPlayerKey();
+    Actions->SubmitAction(Sale);
 }
 
 bool UMythicVendorInventory::HasReputationPricing() const {
@@ -201,40 +165,15 @@ bool UMythicVendorInventory::HasReputationPricing() const {
         || P.HostileSellMultiplier != 1.0f || P.FriendlySellMultiplier != 1.0f;
 }
 
-EMythicStandingTier UMythicVendorInventory::ResolvePatronTier(AMythicPlayerController *Patron) const {
-    if (!Patron || !Faction.IsValid()) {
-        return EMythicStandingTier::Neutral;
+FMythicPatron UMythicVendorInventory::FindPatron(const AMythicPlayerController *Player) const {
+    FMythicPatron Patron;
+    const auto *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
+    const auto *Standing = State && Faction.IsValid() ? State->GetFactionStanding() : nullptr;
+    if (Standing) Patron.Tier = Standing->TierForStanding(Standing->GetStanding(Faction));
+    if (const auto *Skills = Player ? Player->GetProficiencyComponent() : nullptr) {
+        Skills->TryGetLevelForDefinition(Terms.TradingProficiency, Patron.TradingLevel);
     }
-    const AMythicPlayerState *PS = Patron->GetPlayerState<AMythicPlayerState>();
-    const UMythicFactionStandingComponent *Standing = PS ? PS->GetFactionStanding() : nullptr;
-    if (!Standing) {
-        return EMythicStandingTier::Neutral;
-    }
-    return Standing->TierForStanding(Standing->GetStanding(Faction));
-}
-
-float UMythicVendorInventory::ResolveScarcityMultiplier(const UItemDefinition *Def) const {
-    if (!Def || Terms.EconomyParams.Elasticity <= 0.0f || Terms.ItemAxisMap.Num() == 0 || !Faction.IsValid()) {
-        return 1.0f;
-    }
-    FGameplayTagContainer TypeTags;
-    TypeTags.AddTag(Def->ItemType);
-    const TOptional<EMythicResourceType> Resource = FMythicEconomyPricing::ResourceForItem(TypeTags, Terms.ItemAxisMap);
-    if (!Resource.IsSet()) {
-        return 1.0f;
-    }
-
-    const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld());
-    const UMythicFactionDatabase *FDB = LWS ? LWS->GetFactionDatabase() : nullptr;
-    if (!FDB) {
-        return 1.0f;
-    }
-    FMythicFactionData FData;
-    if (!FDB->GetFaction(Faction, FData) || !FData.bHasEconomy) {
-        return 1.0f;
-    }
-    return FMythicEconomyPricing::ComputeScarcityMultiplier(
-        FData.Reserves.GetResource(*Resource), FData.Demand.GetResource(*Resource), FData.Prices.GetResource(*Resource), *Resource, Terms.EconomyParams);
+    return Patron;
 }
 
 float UMythicVendorInventory::CountSold(const FGameplayTag &Type) const {
@@ -264,222 +203,145 @@ void UMythicVendorInventory::OnRep_Prices() {
     OnSlotUpdated.Broadcast(INDEX_NONE);
 }
 
-float UMythicVendorInventory::ResolveEffectiveBuyMultiplier(AMythicPlayerController *Buyer, const UItemDefinition *Def) const {
-    const EMythicStandingTier Tier = ResolvePatronTier(Buyer);
-    const float Scarcity = ResolveScarcityMultiplier(Def);
-    const int32 TraderLevel = (Terms.HagglingBuyDiscountPerLevel > 0.0f || Terms.HagglingSellBonusPerLevel > 0.0f) ? ResolveTraderLevel(Buyer) : 0;
-    const float HaggleBuy = ComputeHagglingBuyMultiplier(TraderLevel, Terms.HagglingBuyDiscountPerLevel);
-    const float HaggleSell = ComputeHagglingSellMultiplier(TraderLevel, Terms.HagglingSellBonusPerLevel);
-    const float EffBuy = ComputeReputationAdjustedMultiplier(Terms.BuyPriceMultiplier, Tier,
-        Terms.ReputationPricing.HostileBuyMultiplier, Terms.ReputationPricing.NeutralBuyMultiplier, Terms.ReputationPricing.FriendlyBuyMultiplier) * Scarcity * HaggleBuy;
-    const float EffSell = ComputeReputationAdjustedMultiplier(Terms.SellRate, Tier,
-        Terms.ReputationPricing.HostileSellMultiplier, Terms.ReputationPricing.NeutralSellMultiplier, Terms.ReputationPricing.FriendlySellMultiplier) * Scarcity * HaggleSell;
-    return EnforceBuyAboveSellRate(EffBuy, EffSell);
-}
-
-float UMythicVendorInventory::ResolveEffectiveSellRate(AMythicPlayerController *Seller, const UItemDefinition *Def) const {
-    float EffSell = ComputeReputationAdjustedMultiplier(Terms.SellRate, ResolvePatronTier(Seller),
-        Terms.ReputationPricing.HostileSellMultiplier, Terms.ReputationPricing.NeutralSellMultiplier, Terms.ReputationPricing.FriendlySellMultiplier);
-    EffSell *= ResolveScarcityMultiplier(Def);
-    if (Terms.HagglingSellBonusPerLevel > 0.0f) {
-        EffSell *= ComputeHagglingSellMultiplier(ResolveTraderLevel(Seller), Terms.HagglingSellBonusPerLevel);
-    }
-    if (Def) {
-        const float DumpedUnits = CountSold(Def->ItemType);
-        EffSell = FMythicEconomyPricing::ApplyLocalSellPressure(EffSell, DumpedUnits, Terms.SellPressurePerUnit, Terms.SellPressureFloorMult);
-    }
-    return EffSell;
-}
-
-int32 UMythicVendorInventory::GetBuyPriceForSlot(int32 StockSlotIndex, int32 Quantity, AMythicPlayerController *Buyer) const {
+int32 UMythicVendorInventory::GetBuyPriceForSlot(int32 StockSlotIndex, int32 Quantity, const FMythicPatron &Patron) const {
     const auto &Shelf = GetAllSlots();
-    return GetBuyPriceForItem(Shelf.IsValidIndex(StockSlotIndex) ? Shelf[StockSlotIndex].SlottedItemInstance.Get() : nullptr, Quantity, Buyer);
+    return GetBuyPriceForItem(Shelf.IsValidIndex(StockSlotIndex) ? Shelf[StockSlotIndex].SlottedItemInstance.Get() : nullptr, Quantity, Patron);
 }
 
-int32 UMythicVendorInventory::GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Buyer) const {
+int32 UMythicVendorInventory::GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const {
     const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
     // Nobody pays coins for coins.
     if (!Def || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) return 0;
-    return MythicCurrency::ComputeBuyPrice(Def->Value, Quantity, ResolveEffectiveBuyMultiplier(Buyer, Def));
+    return MythicCurrency::ComputeBuyPrice(Def->Value, Quantity, GetPricing().FindBuyMultiplier(Patron, Def));
 }
 
-int32 UMythicVendorInventory::GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Seller) const {
-    if (!ResolveCurrencyItemDefinition() || !Item) {
-        return 0;
-    }
-    if (const UItemDefinition *Def = Item->GetItemDefinition()) {
-        return MythicCurrency::ComputeSalePrice(Def->Value, Quantity, ResolveEffectiveSellRate(Seller, Def));
-    }
-    return 0;
+int32 UMythicVendorInventory::GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const {
+    const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
+    if (!Def || !ResolveCurrencyItemDefinition()) return 0;
+    return MythicCurrency::ComputeSalePrice(Def->Value, Quantity, GetPricing().FindSellRate(Patron, Def, CountSold(Def->ItemType)));
 }
 
-FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity) {
+bool UMythicVendorInventory::Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) {
+    if (User.GetId() == Keeper) return false;
+    if (Choice.Way == TAG_TRADING_CHOICE_BUY) {
+        const int32 Slot = GetAllSlots().IndexOfByPredicate([&Choice](const FMythicInventorySlotEntry &Row) {
+            return Row.SlottedItemInstance && Row.SlottedItemInstance->GetItemDefinition()->GetFName() == Choice.Goods;
+        });
+        const auto *Item = Slot == INDEX_NONE ? nullptr : GetItem(Slot);
+        return Item && Buy(User, Slot, User.CountWanted(*Item->GetItemDefinition(), Item->GetStacks())).Quantity > 0;
+    }
+    const bool bSells = Choice.Way == TAG_TRADING_CHOICE_SELL;
+    TArray<FMythicCarriedStack> Stacks;
+    User.VisitCarried([&](const FMythicCarriedStack &Stack) {
+        if (Stack.Definition->GetFName() == Choice.Goods && !(bSells && Stack.bWorn)) Stacks.Add(Stack);
+        return true;
+    });
+    bool bTraded = false;
+    for (const auto &Stack : Stacks) bTraded |= (bSells ? Sell(User, Stack, Stack.Quantity) : Repair(User, Stack)).Quantity > 0;
+    return bTraded;
+}
+
+FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity) {
     FMythicTradePlan Reject;
-    if (!IsTrading(Buyer) || Quantity <= 0) {
-        return Reject;
-    }
-
-    UMythicItemInstance *StockItem = GetItem(StockSlotIndex);
-    if (!StockItem) {
+    auto *StockItem = GetItem(StockSlotIndex);
+    const auto Pricing = GetPricing();
+    const auto *Coin = Pricing.FindCoin();
+    if (!StockItem || !Coin) {
         Reject.Result = EMythicTradeResult::OutOfStock;
         return Reject;
     }
-    UItemDefinition *Def = StockItem->GetItemDefinition();
-    if (!Def) {
-        return Reject;
-    }
+    const auto &Def = *StockItem->GetItemDefinition();
+    const auto Plan = MythicTrade::PlanBuy(Quantity, Def.Value, Pricing.FindBuyMultiplier(Pricing.FindPatron(Buyer), &Def), StockItem->GetStacks(),
+        FMythicVendorPricing::CountCoins(Buyer, *Coin), Buyer.HasRoom(Def));
+    if (Plan.Quantity <= 0) return Plan;
 
-    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
-    if (!Loot) {
-        return Reject;
-    }
-
-    UMythicInventoryComponent *Target = nullptr;
-    for (UMythicInventoryComponent *Inv : Buyer->GetInventoryView()) {
-        if (Inv && Inv->CanAcceptItemType(Def->ItemType)) {
-            Target = Inv;
-            break;
-        }
-    }
-
-    const float EffBuyMult = ResolveEffectiveBuyMultiplier(Buyer, Def);
-
-    const FMythicTradePlan Plan = MythicTrade::PlanBuy(Quantity, Def->Value, EffBuyMult, StockItem->GetStacks(),
-                                                       SumPlayerCurrency(Buyer), Target != nullptr);
-    if (Plan.Quantity <= 0) {
-        return Plan;
-    }
-
-    if (TradeConsumesWholeStack(Plan.Quantity, StockItem->GetStacks())) {
-        UMythicItemInstance *Carried = ReleaseFromSlot(StockSlotIndex);
-        if (!Carried) {
-            return Reject;
-        }
-        if (!Buyer->TryChargeCurrency(Plan.TotalPrice)) {
-            SetItemInSlot(StockSlotIndex, Carried);
-            Reject.Result = EMythicTradeResult::InsufficientFunds;
-            return Reject;
-        }
-        Target->AddItem(Carried, Buyer);
-        RecordTrade(Buyer, Plan.TotalPrice);
-        return Plan;
-    }
-
-    const int32 GoodsLevel = StockItem->GetItemLevel();
-    const int32 StackCap = FMath::Max(1, Def->StackSizeMax);
-    TArray<UMythicItemInstance *, TInlineAllocator<8>> Goods;
-    auto DestroyGoods = [&Goods]() {
-        for (UMythicItemInstance *Made : Goods) {
-            if (Made) {
-                Made->Destroy();
-            }
-        }
-    };
-    for (int32 ToMake = Plan.Quantity; ToMake > 0;) {
-        const int32 Chunk = FMath::Min(ToMake, StackCap);
-        UMythicItemInstance *G = Loot->Create(Def, Chunk, Buyer, GoodsLevel);
-        if (!G) {
-            DestroyGoods();
-            return Reject;
-        }
-        Goods.Add(G);
-        ToMake -= Chunk;
-    }
-
-    if (!Buyer->TryChargeCurrency(Plan.TotalPrice)) {
-        DestroyGoods();
+    const bool bWhole = TradeConsumesWholeStack(Plan.Quantity, StockItem->GetStacks());
+    auto *Goods = bWhole ? ReleaseFromSlot(StockSlotIndex) : StockItem->CloneForStackSplit(&Buyer.GetItemOwner(), Plan.Quantity);
+    if (!Goods) return Reject;
+    if (!Buyer.Pay(*Coin, Plan.TotalPrice)) {
+        if (bWhole) SetItemInSlot(StockSlotIndex, Goods);
+        else Goods->Destroy();
         Reject.Result = EMythicTradeResult::InsufficientFunds;
         return Reject;
     }
-
-    ServerRemoveItem(StockItem, Plan.Quantity);
-    for (UMythicItemInstance *G : Goods) {
-        Target->AddItem(G, Buyer);
-    }
+    if (!bWhole) ServerRemoveItem(StockItem, Plan.Quantity);
+    Buyer.Accept(*Goods);
     RecordTrade(Buyer, Plan.TotalPrice);
     return Plan;
+}
+
+FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity) {
+    FMythicTradePlan Reject;
+    const auto &Def = *Stack.Definition;
+    const auto Pricing = GetPricing();
+    const bool bContraband = Pricing.IsContraband(Def);
+    if (bContraband && !Terms.bBlackMarket) {
+        Reject.Result = EMythicTradeResult::NotSellable;
+        return Reject;
+    }
+    auto *Coin = Pricing.FindCoin();
+    auto Plan = MythicTrade::PlanSell(Quantity, Stack.Quantity, Def.Value,
+        Pricing.FindSellRate(Pricing.FindPatron(Seller), &Def, CountSold(Def.ItemType)), Coin != nullptr, true,
+        Def.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY));
+    if (Plan.Quantity <= 0) return Plan;
+    if (bContraband) Plan.TotalPrice = ApplyContrabandPremium(Plan.TotalPrice, Terms.ContrabandPremium);
+
+    auto *Goods = Seller.GiveUp(Stack, Plan.Quantity);
+    if (!Goods) return Reject;
+    Goods->SetOwner(this);
+    if (Terms.bAbsorbSoldItems && CanAcceptItemType(Def.ItemType)) AddToAnySlot(Goods);
+    // Goods that joined a stack on the shelf are gone by now.
+    if (IsValid(Goods)) {
+        if (Goods->GetInventoryComponent() == this) RecordBuyback(*Goods, Plan.TotalPrice);
+        else Goods->Destroy();
+    }
+    Seller.Earn(*Coin, Plan.TotalPrice);
+    RecordTrade(Seller, Plan.TotalPrice);
+    RecordSold(Def.ItemType, Plan.Quantity);
+    if (bContraband) RecordContrabandSale(Seller, Plan.Quantity);
+    return Plan;
+}
+
+FMythicTradePlan UMythicVendorInventory::Repair(FMythicParticipant &Payer, const FMythicCarriedStack &Gear) {
+    FMythicTradePlan Reject;
+    const auto *Coin = ResolveCurrencyItemDefinition();
+    if (!Coin || !Terms.bCanRepair || Gear.MaxCondition <= 0) {
+        Reject.Result = EMythicTradeResult::NothingToRepair;
+        return Reject;
+    }
+    const auto Plan = MythicTrade::PlanRepair(Gear.Condition, Gear.MaxCondition, Gear.Definition->Value, Terms.RepairCostFraction,
+        FMythicVendorPricing::CountCoins(Payer, *Coin));
+    if (Plan.Result != EMythicTradeResult::Success) return Plan;
+    if (!Payer.Pay(*Coin, Plan.TotalPrice)) {
+        Reject.Result = EMythicTradeResult::InsufficientFunds;
+        return Reject;
+    }
+    Payer.Mend(Gear, Plan.Quantity);
+    return Plan;
+}
+
+FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity) {
+    const auto User = Serve(Buyer);
+    return User ? Buy(*User, StockSlotIndex, Quantity) : FMythicTradePlan();
 }
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory,
                                                    int32 PlayerSlotIndex, int32 Quantity) {
     FMythicTradePlan Reject;
-    if (!IsTrading(Seller) || !PlayerInventory || Quantity <= 0) {
-        return Reject;
-    }
-
-    UMythicItemInstance *Item = PlayerInventory->GetItem(PlayerSlotIndex);
-    if (!Item) {
-        Reject.Result = EMythicTradeResult::OutOfStock;
-        return Reject;
-    }
-    UItemDefinition *Def = Item->GetItemDefinition();
-    if (!Def) {
-        return Reject;
-    }
-
-    const bool bContraband = IsContrabandItem(Def);
-    if (bContraband && !Terms.bBlackMarket) {
-        Reject.Result = EMythicTradeResult::NotSellable;
-        return Reject;
-    }
-
-    const float EffSellRate = ResolveEffectiveSellRate(Seller, Def);
-
-    UItemDefinition *CurrencyDef = ResolveCurrencyItemDefinition();
-    const bool bIsCurrency = Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY);
-    FMythicTradePlan Plan = MythicTrade::PlanSell(Quantity, Item->GetStacks(), Def->Value, EffSellRate,
-                                                  CurrencyDef != nullptr,
-                                                  PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex), bIsCurrency);
-    if (Plan.Quantity <= 0) {
-        return Plan;
-    }
-
-    if (bContraband) {
-        Plan.TotalPrice = ApplyContrabandPremium(Plan.TotalPrice, Terms.ContrabandPremium);
-    }
-
-    UMythicLootManagerSubsystem *Loot = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld());
-    if (!Loot) {
-        return Reject;
-    }
-
-    const bool bWholeStack = TradeConsumesWholeStack(Plan.Quantity, Item->GetStacks());
-    const bool bAbsorbToStock = Terms.bAbsorbSoldItems && CanAcceptItemType(Def->ItemType);
-
-    if (bWholeStack && bAbsorbToStock) {
-        if (UMythicItemInstance *Goods = PlayerInventory->ReleaseFromSlot(PlayerSlotIndex)) {
-            const int32 Added = AddToAnySlot(Goods);
-            if (Added > 0 && IsValid(Goods) && Goods->GetInventoryComponent() == this) {
-                RecordBuyback(*Goods, Plan.TotalPrice);
-            }
-            else if (Added <= 0 && IsValid(Goods)) {
-                Goods->Destroy();
-            }
-        }
-    }
-    else {
-        PlayerInventory->ServerRemoveItem(Item, Plan.Quantity);
-        if (!bWholeStack && bAbsorbToStock) {
-            if (UMythicItemInstance *StockGoods = Loot->Create(Def, Plan.Quantity, nullptr, 0)) {
-                AddToAnySlot(StockGoods);
-            }
-        }
-    }
-
-    Seller->GrantCurrencyOfDefinition(CurrencyDef, Plan.TotalPrice);
-    RecordTrade(Seller, Plan.TotalPrice);
-    RecordSold(Def->ItemType, Plan.Quantity);
-    if (bContraband) {
-        RecordContrabandSale(Seller, Plan.Quantity);
-    }
-    return Plan;
+    const auto User = Serve(Seller);
+    if (!User || !PlayerInventory) return Reject;
+    const auto Stack = FindStack(*User, *Seller, PlayerInventory, PlayerSlotIndex);
+    if (Stack && PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex)) return Sell(*User, *Stack, Quantity);
+    Reject.Result = Stack ? EMythicTradeResult::NotSellable : EMythicTradeResult::OutOfStock;
+    return Reject;
 }
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteDelivery(AMythicPlayerController *Deliverer, UMythicInventoryComponent *PlayerInventory,
                                                        int32 PlayerSlotIndex, int32 Quantity, const FGameplayTag &ContractItemTag,
                                                        EMythicResourceType ReserveAxis) {
     FMythicTradePlan Reject;
-    if (!Terms.bAcceptsDeliveries || !IsTrading(Deliverer) || !PlayerInventory || Quantity <= 0 || !ContractItemTag.IsValid()) {
+    const auto User = Serve(Deliverer);
+    if (!Terms.bAcceptsDeliveries || !User || !PlayerInventory || Quantity <= 0 || !ContractItemTag.IsValid()) {
         return Reject;
     }
 
@@ -508,20 +370,21 @@ FMythicTradePlan UMythicVendorInventory::Server_ExecuteDelivery(AMythicPlayerCon
         return Reject;
     }
 
-    const float Scarcity = ResolveScarcityMultiplier(Def);
+    const auto Pricing = GetPricing();
+    const float Scarcity = Pricing.FindScarcity(Def);
     const int32 RawPayout = MythicTradeContracts::ComputeDeliveryPayout(Def->Value, Units, Scarcity);
 
-    const int32 EffectiveBuyCost = MythicCurrency::ComputeBuyPrice(Def->Value, Units, ResolveEffectiveBuyMultiplier(Deliverer, Def));
+    const int32 EffectiveBuyCost = MythicCurrency::ComputeBuyPrice(Def->Value, Units, Pricing.FindBuyMultiplier(Pricing.FindPatron(*User), Def));
     const int32 Payout = FMath::Min(RawPayout, EffectiveBuyCost);
 
     PlayerInventory->ServerRemoveItem(Item, Units);
     Deliverer->GrantCurrencyOfDefinition(CurrencyDef, Payout);
-    RecordTrade(Deliverer, Payout);
+    RecordTrade(*User, Payout);
 
     if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
         const float PerUnit = Sim ? Sim->Trading.DeliveryUnitsToReservePerUnit : 1.0f;
-        LWS->EnqueuePlayerResourceDelta(Faction, ReserveAxis, PerUnit * static_cast<float>(Units));
+        LWS->EnqueueResourceDelta(Faction, ReserveAxis, PerUnit * static_cast<float>(Units));
     }
 
     if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Deliverer)) {
@@ -557,38 +420,12 @@ int32 UMythicVendorInventory::GetRepairCostForItem(UMythicItemInstance *Item) co
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteRepair(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex) {
     FMythicTradePlan Reject;
-    if (!IsTrading(Payer) || !PlayerInventory || !Terms.bCanRepair) {
-        return Reject;
-    }
-
-    UMythicItemInstance *Item = PlayerInventory->GetItem(PlayerSlotIndex);
-    if (!Item) {
-        Reject.Result = EMythicTradeResult::NothingToRepair;
-        return Reject;
-    }
-    const UItemDefinition *Def = Item->GetItemDefinition();
-    const UDurabilityFragment *Dura = Item->GetFragment<UDurabilityFragment>();
-    if (!Def || !Dura) {
-        Reject.Result = EMythicTradeResult::NothingToRepair;
-        return Reject;
-    }
-    if (Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) {
-        Reject.Result = EMythicTradeResult::NothingToRepair;
-        return Reject;
-    }
-
-    const FMythicTradePlan Plan = MythicTrade::PlanRepair(Dura->GetCurrentDurability(), Dura->GetMaxDurability(),
-                                                          Def->Value, Terms.RepairCostFraction, SumPlayerCurrency(Payer));
-    if (Plan.Result != EMythicTradeResult::Success) {
-        return Plan;
-    }
-
-    if (!Payer->TryChargeCurrency(Plan.TotalPrice)) {
-        Reject.Result = EMythicTradeResult::InsufficientFunds;
-        return Reject;
-    }
-    const_cast<UDurabilityFragment *>(Dura)->ServerRepair(Plan.Quantity);
-    return Plan;
+    const auto User = Serve(Payer);
+    if (!User) return Reject;
+    const auto Gear = FindStack(*User, *Payer, PlayerInventory, PlayerSlotIndex);
+    if (Gear) return Repair(*User, *Gear);
+    Reject.Result = EMythicTradeResult::NothingToRepair;
+    return Reject;
 }
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteRepairAll(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory) {

@@ -16,7 +16,6 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "Mythic/Mythic.h"
 #include "Itemization/Loot/MythicWorldItems.h"
 #include "ViewModels/InventoryVM.h"
@@ -910,6 +909,11 @@ int32 GetStackMergeCapacity(const UMythicItemInstance &Incoming, const UMythicIt
     }
     return FMath::Max(0, Definition->StackSizeMax - Existing->GetStacks());
 }
+
+/** An item on its way from another pack belongs to nobody until the next pack takes it in. */
+void TakeOver(UMythicInventoryComponent &Pack, UMythicItemInstance &Item) {
+    if (!Item.GetOwningActor()) Item.SetOwner(&Pack);
+}
 }
 
 int32 UMythicInventoryComponent::CountCarriedCurrency(const AMythicPlayerController &Player, const UItemDefinition &Definition) {
@@ -1058,6 +1062,7 @@ int32 UMythicInventoryComponent::AddToAnySlot(UMythicItemInstance *ItemInstance,
     checkf(lOwner != nullptr, TEXT("GetItem:: Invalid Inventory Owner"));
     checkf(lOwner->HasAuthority(), TEXT("AddToAnySlot:: Called without Authority!"));
     checkf(ItemInstance != nullptr, TEXT("AddToAnySlot:: Invalid ItemInstance!"));
+    TakeOver(*this, *ItemInstance);
 
     const int32 original_qty = ItemInstance->GetStacks();
 
@@ -1129,6 +1134,7 @@ int32 UMythicInventoryComponent::AddToSlot(UMythicItemInstance *ItemInstance, in
         UE_LOG(Myth, Verbose, TEXT("AddToSlot: ItemInstance is null"));
         return 0;
     }
+    TakeOver(*this, *ItemInstance);
     const int32 OriginalQty = ItemInstance->GetStacks();
     if (Slots.IsValidIndex(SlotIndex)) {
         if (bFromPlayer && !Slots.Items[SlotIndex].bCanPlayerPut) {

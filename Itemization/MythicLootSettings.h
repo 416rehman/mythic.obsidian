@@ -209,6 +209,19 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Claims", meta = (ClampMin = "0.001", Units = "s"))
     float SoftClaimDurationSeconds;
 
+    /** Action with which NPCs work a tree, rock or other resource, preloaded at startup. Its range is how far from the middle of the
+     * resource they can stand. Players use their tools directly and never see it as a prompt. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work")
+    TSoftObjectPtr<UMythicContextActionDefinition> GatherAction;
+
+    /** World seconds between two strokes of an NPC with an axe, pickaxe or sickle. Raise it to slow down what settlements gather. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "0.1", Units = "s"))
+    float StrokeSeconds = 1.f;
+
+    /** Side of the squares in which trees and rocks are looked up, in centimeters. Lower it where resources stand close together. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "100", Units = "cm"))
+    double SearchSquareSize = 1000.;
+
     /** Share of total work needed for credit, from 0 to 1. Raise to exclude small contributions or lower to reward
      * more helpers. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Claims", meta = (ClampMin = "0.0", ClampMax = "1.0"))

@@ -1,22 +1,14 @@
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
-#include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
-#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
-#include "Replication/MythicNpcReplication.h"
-#include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Inventory/MythicItemFactorySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/MythicHusbandryProcessor.h"
 #include "MassEntitySubsystem.h"
-#include "AI/Mounts/MythicRiddenPawn.h"
-#include "Player/MythicCharacter_Player.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerState.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
-#include "Progression/MythicStatLedgerComponent.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -30,59 +22,38 @@ struct UMythicDomesticPopulation::FVisit {
     const FSite* Site = nullptr;
     FMassEntityHandle Mount;
     uint32 Revision = 0;
-    UMythicItemInstance* Stock = nullptr;
-    UMythicItemInstance* Serving = nullptr;
+    TOptional<FMythicCarriedStack> Stock;
+    TOptional<FMythicCarriedStack> Serving;
     const UMythicNpcKindDefinition* Kind = nullptr;
     const FMythicHusbandryProfile* Diet = nullptr;
     FMassEntityHandle Hungry;
     double Deadline = 0.;
+    /** Set once feed of another grade no longer mixes with what is in the trough. */
+    TOptional<EMythicYieldQuality> FeedGrade;
     bool bPair = false;
     bool bReady = false;
 
-    bool Check(FGameplayTag Action, int64 Observed, FGameplayTag& Failure) const {
-        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        if ((!Site && !Mount.IsSet()) || !Action.IsValid()) return false;
-        if (Observed != Revision) {
-            Failure = CONTEXT_ACTION_REASON_STALE;
-            return false;
-        }
-        const auto& Policy = UMythicPopulationSettings::Get();
-        if ((Mount.IsSet() && Kind->Riding.Action->ActionTag == Action)
-            || (Stock && Policy.StockAction.IsValid() && Policy.StockAction->ActionTag == Action)
-            || (Serving && Policy.FeedAction.IsValid() && Policy.FeedAction->ActionTag == Action)
-            || (bPair && Policy.BreedAction.IsValid() && Policy.BreedAction->ActionTag == Action)
-            || (bReady && Policy.CollectAction.IsValid() && Policy.CollectAction->ActionTag == Action)) {
-            Failure = {};
-            return true;
-        }
-        return false;
+    bool IsFeed(const FMythicCarriedStack& Stack) const {
+        return Stack.Types.HasTag(TAG_Item_Feed) && (!FeedGrade || Stack.Grade == *FeedGrade);
     }
 };
 
-bool UMythicDomesticPopulation::ResolveVisit(AController* Viewer, FMythicEntityPresentationInstance Subject, FVisit& Visit) const {
-    auto* Controller = Cast<AMythicPlayerController>(Viewer);
-    auto* World = GetWorld();
-    if (bTending || !World || !Controller || !Controller->HasAuthority() || !Controller->GetPawn()
-        || Controller->GetWorld() != World || UMythicInventoryComponent::IsOwnerMutationFrozen(Controller)) return false;
-    const auto* Player = Controller->GetPlayerState<AMythicPlayerState>();
-    const auto* Registry = World->GetSubsystem<UMythicEntityPresentationRegistry>();
-    const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    FMythicEntityId Id;
-    if (!Registry || !Views || !Player || !Registry->ResolveAuthorityEntity(Subject, Id)) return false;
-    if (Id.GetDomain() == EMythicEntityDomain::LivingWorld) {
-        auto* Rider = Controller->GetPawn<AMythicCharacter_Player>();
-        const auto Entity = Find(Id);
-        if (!Rider || !Entity.IsSet() || Entity != Views->Resolve(Subject) || !AMythicRiddenPawn::CanRide(*Rider)) return false;
-        Visit.Kind = AvailableMount(Entity, Player->GetPersistentEntityId(), Rider->GetActorLocation(), false);
+bool UMythicDomesticPopulation::ResolveVisit(const FMythicParticipant& User, const FMythicEntityId& Subject, FVisit& Visit) const {
+    const auto* World = GetWorld();
+    if (bTending || !World) return false;
+    if (Subject.GetDomain() == EMythicEntityDomain::LivingWorld) {
+        const auto Entity = Find(Subject);
+        if (!Entity.IsSet() || !User.CanRide()) return false;
+        Visit.Kind = AvailableMount(Entity, User.GetId(), User.GetLocation(), false);
         if (!Visit.Kind) return false;
         Visit.Mount = Entity;
         const auto& Mass = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
         Visit.Revision = Mass.GetFragmentDataChecked<FMythicSaddleFragment>(Entity).Revision;
         return true;
     }
-    const auto* Site = Pens.Find(Id);
-    const auto View = WorldOwner->GetSites()->FindView(Id);
-    if (!Site || !View.IsSet() || View != Views->Resolve(Subject) || Site->Pen.Owner != Player->GetPersistentEntityId()) return false;
+    const auto* Site = Pens.Find(Subject);
+    const auto View = WorldOwner->GetSites()->FindView(Subject);
+    if (!Site || !View.IsSet() || Site->Pen.Owner != User.GetId() || !User.HasHands()) return false;
     const auto& Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     if (!Manager.IsEntityActive(View)) return false;
     Visit.Site = Site;
@@ -105,112 +76,103 @@ bool UMythicDomesticPopulation::ResolveVisit(AController* Viewer, FMythicEntityP
     FMassEntityHandle First, Second;
     Visit.bPair = UMythicHusbandryProcessor::FindParents(Manager, Site->Herd, Now, First, Second);
     const bool bRoom = Site->Herd.Num() < UMythicPopulationSettings::Get().PenCapacity;
-    for (const auto* Inventory : Controller->GetInventoryView()) {
-        if (!Inventory) continue;
-        for (const auto& Slot : Inventory->GetAllSlots()) {
-            if ((!bRoom || Visit.Stock) && (!Visit.Diet || Visit.Serving)) return true;
-            auto* Item = Slot.SlottedItemInstance.Get();
-            if (!Item || !Slot.bCanPlayerTake || Item->GetStacks() <= 0 || !Item->GetItemDefinition()
-                || UMythicInventoryComponent::IsItemMutationFrozen(Item)) continue;
-            if (Visit.Diet && !Visit.Serving && Item->HasTypeTag(TAG_Item_Feed)) {
-                const auto& Feed = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Visit.Hungry);
-                if (Feed.FedUntilTime <= Now || Feed.FeedTier == UYieldQualityFragment::GetTierOfInstance(Item)) Visit.Serving = Item;
-            }
-            if (!bRoom || Visit.Stock) continue;
-            for (const auto* Profile : WorldOwner->GetDomesticKinds()) {
-                const auto* Kind = WorldOwner->FindKind(Profile->KindTag);
-                if (Kind && Kind->Husbandry.StockItem.Get() == Item->GetItemDefinition()) {
-                    Visit.Kind = Kind;
-                    Visit.Stock = Item;
-                    break;
-                }
-            }
+    const auto* Trough = Visit.Diet ? &Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Visit.Hungry) : nullptr;
+    if (Trough && Trough->FedUntilTime > Now) Visit.FeedGrade = Trough->FeedTier;
+    User.VisitCarried([&](const FMythicCarriedStack& Stack) {
+        if (Visit.Diet && !Visit.Serving && Visit.IsFeed(Stack)) Visit.Serving = Stack;
+        for (const auto* Profile : WorldOwner->GetDomesticKinds()) {
+            if (!bRoom || Visit.Stock) break;
+            const auto* Kind = WorldOwner->FindKind(Profile->KindTag);
+            if (!Kind || Kind->Husbandry.StockItem.Get() != Stack.Definition) continue;
+            Visit.Kind = Kind;
+            Visit.Stock = Stack;
         }
-    }
+        return (bRoom && !Visit.Stock) || (Visit.Diet && !Visit.Serving);
+    });
     return true;
 }
 
-void UMythicDomesticPopulation::GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
+void UMythicDomesticPopulation::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
     FVisit Visit;
-    if (!ResolveVisit(Viewer, Subject, Visit)) return;
-    const auto& Policy = UMythicPopulationSettings::Get();
-    auto Offer = [&](UMythicContextActionDefinition* Action, bool bAvailable) {
-        if (!Action || (!bAvailable && !Action->bExplainWhenUnavailable)) return;
-        auto& Row = Offers.AddDefaulted_GetRef();
-        Row.Definition = Action;
-        Row.SourceRevision = Visit.Revision;
-        Row.Availability = bAvailable ? EMythicContextActionAvailability::Available : EMythicContextActionAvailability::UnavailableWithReason;
-        if (!bAvailable) Row.UnavailableReasonTag = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    };
+    if (!ResolveVisit(User, Subject, Visit)) return;
     if (Visit.Mount.IsSet()) {
-        Offer(Visit.Kind->Riding.Action, true);
+        const auto& Mass = GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+        Offers.Emplace(*Visit.Kind->Riding.Action,
+            FMythicActionEffect::CarriesUser(Mass.GetFragmentDataChecked<FMythicNpcAgentFragment>(Visit.Mount).TopSpeed()), Visit.Revision);
         return;
     }
-    if (Visit.bReady) Offer(Policy.CollectAction.Get(), true);
-    if (Visit.bPair) Offer(Policy.BreedAction.Get(), true);
-    if (Visit.Diet) Offer(Policy.FeedAction.Get(), Visit.Serving != nullptr);
-    if (Visit.Site->Herd.Num() < Policy.PenCapacity) Offer(Policy.StockAction.Get(), Visit.Stock != nullptr);
-}
-
-bool UMythicDomesticPopulation::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
-    FVisit Visit;
-    ResolveVisit(Viewer, Subject, Visit);
-    return Visit.Check(Action, Revision, Failure);
-}
-
-bool UMythicDomesticPopulation::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    FVisit Visit;
-    ResolveVisit(Viewer, Subject, Visit);
-    if (!Visit.Check(Action, Revision, Failure)) return false;
-    auto& Controller = *CastChecked<AMythicPlayerController>(Viewer);
-    if (Visit.Mount.IsSet()) {
-        if (Ride(Controller, Visit.Mount, *Visit.Kind)) return true;
-        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return false;
+    const auto& Policy = UMythicPopulationSettings::Get();
+    const auto Offer = [&](UMythicContextActionDefinition* Action, const FMythicActionEffect& Effect) {
+        return Action ? &Offers.Emplace_GetRef(*Action, Effect, Visit.Revision) : nullptr;
+    };
+    TArray<FMythicOfferedGoods> Produce, Ready;
+    const auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    for (const auto Member : Visit.Site->Herd) {
+        const auto Kind = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member).GetKindTag();
+        const auto* Item = WorldOwner->FindKind(Kind)->Husbandry.Produce.Get();
+        if (!Item) continue;
+        Produce.Add({Item});
+        if (const int32 Units = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Member).Total()) Ready.Add({Item, 1.f, Units});
     }
+    const auto Growth = FMythicActionEffect::Grows(FMythicActionEffect::Gives(Produce));
+    if (Visit.bReady) Offer(Policy.CollectAction.Get(), FMythicActionEffect::Gives(Ready));
+    if (Visit.bPair) Offer(Policy.BreedAction.Get(), Growth);
+    if (auto* Feed = Visit.Diet ? Offer(Policy.FeedAction.Get(), Growth) : nullptr) {
+        Feed->Require(User, [Visit](const FMythicCarriedStack& Stack) { return Visit.IsFeed(Stack); }, 1, CONTEXT_ACTION_REASON_NO_ITEM);
+    }
+    if (auto* Stock = Visit.Site->Herd.Num() < Policy.PenCapacity ? Offer(Policy.StockAction.Get(), Growth) : nullptr) {
+        Stock->Require(User, [this](const FMythicCarriedStack& Stack) {
+            return WorldOwner->GetDomesticKinds().ContainsByPredicate([&](const auto* Profile) {
+                const auto* Kind = WorldOwner->FindKind(Profile->KindTag);
+                return Kind && Kind->Husbandry.StockItem.Get() == Stack.Definition;
+            });
+        }, 1, CONTEXT_ACTION_REASON_NO_ITEM);
+    }
+}
+
+bool UMythicDomesticPopulation::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+    FGameplayTag& Failure) {
+    FVisit Visit;
+    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+    if (!ResolveVisit(User, Subject, Visit)) return false;
+    if (Visit.Mount.IsSet()) return User.Ride(Visit.Mount, *Visit.Kind);
     const auto& Pen = Visit.Site->Pen;
     TGuardValue<bool> Tending(bTending, true);
     const auto& Policy = UMythicPopulationSettings::Get();
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Progression;
-    if (Policy.CollectAction.IsValid() && Policy.CollectAction->ActionTag == Action) {
-        if (Collect(Controller, Pen)) return true;
-        Notice.Text = NSLOCTEXT("Husbandry", "Full", "Make room in your pack. Your produce will keep.");
-    } else if (Policy.FeedAction.IsValid() && Policy.FeedAction->ActionTag == Action) {
+    FText News;
+    if (Offer.Definition == Policy.CollectAction.Get()) {
+        if (Collect(User, Pen)) return true;
+        News = NSLOCTEXT("Husbandry", "Full", "Make room in your pack. Your produce will keep.");
+    } else if (Offer.Definition == Policy.FeedAction.Get()) {
+        if (!Visit.Serving || !User.Consume(*Visit.Serving, 1)) return false;
         auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
         auto& Feed = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Visit.Hungry);
         const double Now = UMythicClockSubsystem::Now(*GetWorld());
         UMythicHusbandryProcessor::Accrue(Feed, *Visit.Diet, Now, GetDefault<UMythicWorldSimulationSettings>()->Breeding);
-        Feed.FeedTier = UYieldQualityFragment::GetTierOfInstance(Visit.Serving);
+        Feed.FeedTier = Visit.Serving->Grade;
         Feed.LastSampleTime = Now;
         Feed.FedUntilTime = Visit.Deadline;
         RefreshPen(Pen.Id);
-        Visit.Serving->ConsumeItem(1);
-        Notice.Text = NSLOCTEXT("Husbandry", "Fed", "Fed one member of the flock.");
+        News = NSLOCTEXT("Husbandry", "Fed", "Fed one member of the flock.");
     } else {
-        const bool bBreed = Policy.BreedAction.IsValid() && Policy.BreedAction->ActionTag == Action;
+        const bool bBreed = Offer.Definition == Policy.BreedAction.Get();
         const bool bAdded = bBreed ? UMythicHusbandryProcessor::Breed(*this, Pen)
             : UMythicHusbandryProcessor::Admit(*this, Pen, *Visit.Kind).IsSet();
         if (bAdded) {
-            if (!bBreed) Visit.Stock->ConsumeItem(1);
-            Notice.Text = FText::Format(NSLOCTEXT("Husbandry", "Grew", "Flock grew to {0} of {1}."),
-                Members(Pen.Id).Num(), Policy.PenCapacity);
+            if (!bBreed) User.Consume(*Visit.Stock, 1);
+            News = FText::Format(NSLOCTEXT("Husbandry", "Grew", "Flock grew to {0} of {1}."), Members(Pen.Id).Num(), Policy.PenCapacity);
         } else {
-            Notice.Text = NSLOCTEXT("Husbandry", "Blocked", "No clear ground in the paddock. Nothing spent.");
+            News = NSLOCTEXT("Husbandry", "Blocked", "No clear ground in the paddock. Nothing spent.");
         }
     }
-    if (Visit.Site->Revision == Revision) {
-        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        Notice.Kind = EMythicNoticeKind::Warning;
-    }
-    Controller.ClientRaiseHudNotice(Notice);
-    return !Failure.IsValid();
+    const bool bDone = Visit.Site->Revision != Offer.Revision;
+    if (bDone) Failure = {};
+    User.Tell(News, bDone ? EMythicNews::Progress : EMythicNews::Trouble);
+    return bDone;
 }
 
-bool UMythicDomesticPopulation::Collect(AMythicPlayerController& Controller, const FMythicPen& Pen) {
+bool UMythicDomesticPopulation::Collect(FMythicParticipant& User, const FMythicPen& Pen) {
     auto* Factory = GetWorld()->GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
     if (!Factory) return false;
     auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
@@ -224,8 +186,6 @@ bool UMythicDomesticPopulation::Collect(AMythicPlayerController& Controller, con
         const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Member);
         const auto& Kind = WorldOwner->FindKind(Identity.GetKindTag())->Husbandry;
         if (!Kind.Produce) continue;
-        auto* Inventory = Controller.GetInventoryForItemDefinition(Kind.Produce);
-        if (!Inventory) continue;
         auto& Feed = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Member);
         UMythicHusbandryProcessor::Accrue(Feed, Kind, Now, Breeding);
         int32 Collected = 0;
@@ -234,32 +194,25 @@ bool UMythicDomesticPopulation::Collect(AMythicPlayerController& Controller, con
             const int32 Units = Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Member).Stored[i];
             if (!Units) continue;
             FMythicCreateItemRequest Request;
-            Request.OwningActor = Inventory->GetOwner();
+            Request.OwningActor = &User.GetItemOwner();
             Request.ItemDefinition = Kind.Produce;
             Request.Quantity = Units;
             Request.YieldQualityOverride = FMythicYieldQuality::TierFromIndex(i + 1);
             const auto Result = Factory->CreateItemReady(Request);
             if (!Result.IsSuccess()) continue;
-            const int32 Granted = Inventory->AddToAnySlot(Result.Item);
+            const int32 Granted = User.Keep(*Result.Item);
             if (Granted < Units) Result.Item->Destroy();
             if (!Granted) continue;
             if (Manager.IsEntityActive(Member)) Manager.GetFragmentDataChecked<FMythicHusbandryFragment>(Member).Stored[i] -= Granted;
             Collected += Granted;
-            Inventory->NotifyOwnerItemAcquired(Kind.Produce, Granted);
         }
         if (!Collected) continue;
-        if (Kind.Farming && Kind.FarmingXPPerUnit > 0.f && (Kind.XpNoGainAtOrAboveLevel <= 0
-            || UProficiencyComponent::FindLevel(Controller, Kind.Farming) < Kind.XpNoGainAtOrAboveLevel)) {
-            if (auto* Tracks = const_cast<UProficiencyComponent*>(Controller.GetProficiencyComponent())) {
-                Tracks->GrantProficiencyXP(Kind.Farming, Kind.FarmingXPPerUnit * Collected);
-            }
-        }
+        const bool bTeaches = Kind.XpNoGainAtOrAboveLevel <= 0 || User.GetLevel(Kind.Farming) < Kind.XpNoGainAtOrAboveLevel;
+        if (Kind.Farming && Kind.FarmingXPPerUnit > 0.f && bTeaches) User.Learn(Kind.Farming, Kind.FarmingXPPerUnit * Collected);
         Total += Collected;
     }
     if (!Total) return false;
     RefreshPen(Pen.Id);
-    if (auto* Player = Controller.GetPlayerState<AMythicPlayerState>()) {
-        if (auto* Ledger = Player->GetStatLedgerComponent()) Ledger->RecordStat(TAG_Stat_Husbandry_ProduceCollected, Total);
-    }
+    User.Record(TAG_Stat_Husbandry_ProduceCollected, Total);
     return true;
 }

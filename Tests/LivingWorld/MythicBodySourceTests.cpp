@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_SERVER
 #include "Misc/AutomationTest.h"
 
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "ICommonInputModule.h"
@@ -132,15 +133,8 @@ protected:
 
     /** Uses a place's prompt, as a player beside it does. */
     static bool Use(const UMythicLivingWorldSubsystem& Living, AMythicPlayerController& Visitor, const FMythicEntityId& Site) {
-        const auto* View = Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Site));
-        if (!View) return false;
-        auto* Storage = Living.GetStorage();
-        TArray<FMythicContextActionOffer> Offers;
-        IMythicContextActionProvider::Execute_GatherContextActions(Storage, &Visitor, View->Frame.Instance, Offers);
-        FGameplayTag Failure;
-        return Offers.Num() == 1 && Offers[0].Availability == EMythicContextActionAvailability::Available
-            && IMythicContextActionProvider::Execute_ExecuteContextAction(Storage, &Visitor, View->Frame.Instance,
-                Offers[0].Definition->ActionTag, Offers[0].SourceRevision, Failure);
+        return Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Site))
+            && FMythicActionStudy(Visitor).DoOnly(Site);
     }
 
     static UMythicVendorInventory* GetOpenStall(const AMythicPlayerController& Visitor) {
@@ -253,7 +247,7 @@ private:
             const int32 Shown = Stock->GetAllSlots().IndexOfByPredicate([](const auto& Slot) { return Slot.SlottedItemInstance != nullptr; });
             auto* First = Stock->GetItem(Shown)->GetItemDefinition();
             const int32 Held = Bag.GetItemCount(First);
-            const int32 Left = Keeper.GetCarriedCurrency() - Stock->GetBuyPriceForSlot(Shown, 1, &Keeper);
+            const int32 Left = Keeper.GetCarriedCurrency() - Stock->GetBuyPriceForSlot(Shown, 1, Stock->FindPatron(&Keeper));
             if (!Test.TestTrue(TEXT("Accept buys one of the goods the window opens on"),
                 PressAccept(*Window) && Bag.GetItemCount(First) == Held + 1 && Keeper.GetCarriedCurrency() == Left)) return true;
             auto* Menu = UVendorMenuVM::CreateVendorMenuVM(&Keeper);
@@ -265,7 +259,7 @@ private:
                     auto* Definition = Item ? Item->GetItemDefinition() : nullptr;
                     if (!Definition || Definition->GetFName() != Name) continue;
                     const int32 Before = Bag.GetItemCount(Definition);
-                    const int32 Cost = Stock->GetBuyPriceForSlot(Line->GetSlotIndex(), Count, &Keeper);
+                    const int32 Cost = Stock->GetBuyPriceForSlot(Line->GetSlotIndex(), Count, Stock->FindPatron(&Keeper));
                     const int32 Wallet = Keeper.GetCarriedCurrency();
                     if (Line->GetQuantity() == Count && Line->GetCanBuyAll()) Line->RequestBuyAll();
                     else for (int32 Unit = 0; Unit < Count; ++Unit) Line->RequestBuy(1);
@@ -299,7 +293,7 @@ private:
             FGameplayTag::RequestGameplayTag(TEXT("Itemization.Recipe.Sheepfold")));
         FText Why;
         if (!Test.TestTrue(TEXT("A new keeper can craft the kit without an unlock"), Station && Recipe
-            && Recipe->IsAvailableTo(Keeper, Station->GetStationTags(), Why)
+            && Recipe->IsAvailableTo(UMythicTagComponent::Read(Keeper.GetSchematicsASC()), World, Station->GetStationTags(), Why)
             && FMythicCraftingOrder::CountAffordable(*Recipe, FMythicCraftingOrder::FindStacks(Keeper)) == 1)) return true;
         Keeper.ServerStartCrafting(Recipe->RecipeId, 1);
         if (!Test.TestEqual(TEXT("The bench takes the order"), Station->GetJobs().Num(), 1)) return true;
@@ -373,18 +367,12 @@ private:
         const auto* View = Views->Find(World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetSites()->FindView(Site.Id));
         if (!Test.TestTrue(TEXT("The keeper owns the visible gate at the preview pose"),
             Site.Owner == Owner && Site.Gate.GetLocation().Equals(Ground.ImpactPoint, 2.) && View && View->Frame.IsSite())) return true;
-        const auto Subject = View->Frame.Instance;
+        FMythicActionStudy Farmer(Keeper);
         const auto Act = [&](const UMythicContextActionDefinition* Action) {
-            TArray<FMythicContextActionOffer> Offers;
-            IMythicContextActionProvider::Execute_GatherContextActions(Stock, &Keeper, Subject, Offers);
-            const auto* Row = Offers.FindByPredicate([Action](const auto& Offer) {
-                return Offer.Definition == Action && Offer.Availability == EMythicContextActionAvailability::Available;
-            });
+            const auto Offer = Farmer.Find(Site.Id, Action->ActionTag);
+            if (!Offer || !Offer->IsAvailable() || !Farmer.Do(Site.Id, Action->ActionTag)) return false;
             FGameplayTag Failure;
-            if (!Row || !IMythicContextActionProvider::Execute_ExecuteContextAction(Stock, &Keeper, Subject,
-                Action->ActionTag, Row->SourceRevision, Failure)) return false;
-            return !IMythicContextActionProvider::Execute_CanExecuteContextAction(Stock, &Keeper, Subject,
-                Action->ActionTag, Row->SourceRevision, Failure);
+            return !Farmer.Actions.Perform(Farmer.User, Site.Id, Action->ActionTag, Offer->Revision, Failure);
         };
         if (!Test.TestTrue(TEXT("Two writs admit two sheep on real navigation"),
             Act(Policy.StockAction.Get()) && Act(Policy.StockAction.Get()) && Stock->Members(Site.Id).Num() == 2)) return true;
@@ -448,11 +436,8 @@ private:
         }
         if (Stage == EStage::Night) {
             if (bOpen) return false;
-            const auto* View = World.GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Stall));
-            TArray<FMythicContextActionOffer> Offers;
-            if (View) IMythicContextActionProvider::Execute_GatherContextActions(Living.GetStorage(), &Visitor, View->Frame.Instance, Offers);
-            Test.TestTrue(TEXT("The prompt says why the stall is closed"), Offers.Num() == 1
-                && Offers[0].Availability == EMythicContextActionAvailability::UnavailableWithReason
+            const auto Offers = FMythicActionStudy(Visitor).Gather(Stall);
+            Test.TestTrue(TEXT("The prompt says why the stall is closed"), Offers.Num() == 1 && !Offers[0].IsAvailable()
                 && Offers[0].Definition->bExplainWhenUnavailable && !Offers[0].Definition->UnavailableReasonFallback.IsEmpty());
             Test.TestNull(TEXT("The night shift closes the menu"), ActiveTradeMenu(Visitor));
             Test.TestTrue(TEXT("Nobody trades after hours"), !Visitor.GetOpenContainer() && Storage.CountOpen() == 0

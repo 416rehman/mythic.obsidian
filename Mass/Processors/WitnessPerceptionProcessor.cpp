@@ -35,20 +35,32 @@ EMythicMoralSeverity JudgeAct(const FMythicMoralAction& Act, const FMythicFactio
         Profile.DisapproveThreshold, Profile.CondemnThreshold, Profile.HostileThreshold);
 }
 
+/** Where a witness must look to know who did it. Unset for somebody out of the world or out of sight. */
+TOptional<FVector> FindCulpritFace(const UWorld& World, const FMythicPendingActionEvent& Pending) {
+    if (const auto* Body = Cast<APawn>(Pending.Perpetrator.Get())) {
+        const auto* State = Body->GetPlayerState<AMythicPlayerState>();
+        const bool bKnown = State && !Body->IsHidden() && !Pending.PerpPlayerKey.IsEmpty()
+            && State->GetCanonicalPlayerKey() == Pending.PerpPlayerKey;
+        return bKnown ? Body->GetPawnViewLocation() : TOptional<FVector>();
+    }
+    const auto Row = MythicCurrency::ResolveNpc(World, Pending.WorldEvent.PerpEntityId);
+    const auto* Shape = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr;
+    const auto* Pose = Shape ? Row.GetFragmentDataPtr<FTransformFragment>() : nullptr;
+    return Pose ? Shape->EyesAt(Pose->GetTransform().GetLocation()) : TOptional<FVector>();
+}
+
 int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living,
     const FMythicPendingActionEvent& Pending, float Range, const FMythicMoralAction& Act,
     FMythicCrimeRecord& Crime, TArray<FMythicCombatQueryHit>& Nearby) {
-    const auto* Participant = Cast<APawn>(Pending.Perpetrator.Get());
-    const auto* State = Participant ? Participant->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (!State || Participant->IsHidden() || Pending.PerpPlayerKey.IsEmpty()
-        || State->GetCanonicalPlayerKey() != Pending.PerpPlayerKey || Range <= 0.f) return 0;
-
     auto& World = *Living.GetWorld();
+    const auto Culprit = FindCulpritFace(World, Pending);
+    if (!Culprit || Range <= 0.f) return 0;
+    const auto* Body = Pending.Perpetrator.Get();
     const double Now = UMythicClockSubsystem::Now(World);
     const bool bDefense = Pending.DefenseFaction.IsValid();
     const bool bAssault = Pending.CrimeKind == EMythicCrimeKind::Assault;
-    const FVector Face = Participant->GetPawnViewLocation();
-    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicWitnessCrime), false, Participant);
+    const FVector Face = *Culprit;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicWitnessCrime), false, Body);
     Query.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(World));
     const auto* Victim = Pending.Victim.Get();
     if (Victim && MythicCurrency::ResolveEntityId(Victim) == Pending.SubjectEntityId) Query.AddIgnoredActor(Victim);
@@ -56,9 +68,11 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
     FMythicCombatQueryFilter Filter;
     Filter.bIncludeActors = false;
     Filter.bExcludeDowned = true;
-    Filter.SourceActor = Participant;
+    Filter.SourceActor = Body;
+    Filter.SourceEntityId = Pending.WorldEvent.PerpEntityId;
     FMythicCombatQueryResolver::QuerySphere(World, Pending.IncidentLocation, Range, Filter, Nearby);
     for (const auto& Hit : Nearby) {
+        if (Hit.EntityId == Pending.WorldEvent.PerpEntityId) continue;
         const bool bVictim = Hit.EntityId == Pending.SubjectEntityId;
         if (bVictim && (!bAssault || bDefense)) continue;
         const auto Row = FMassEntityView::TryMakeView(Manager, Hit.MassEntity);
@@ -75,8 +89,7 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
         if (!Traits.HasTag(TAG_NPC_WITNESS) || !Living.CanRespond(Row, Hit.EntityId, Now)) continue;
 
         const auto& Pose = Row.GetFragmentData<FTransformFragment>().GetTransform();
-        const auto& Body = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
-        const auto Eye = Body.CenterAt(Pose.GetLocation()) + FVector::UpVector * (Body.HalfHeight - Body.Radius);
+        const auto Eye = Row.GetFragmentData<FMythicCombatCapsuleFragment>().EyesAt(Pose.GetLocation());
         const auto Reach = FMath::Min(Range, Fight->Awareness);
         const double Cosine = Job ? FMath::Cos(FMath::DegreesToRadians(Job->PeripheralVisionAngleDegrees)) : -1.;
         const auto Sees = [&](const FVector& Point) {
@@ -196,13 +209,14 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         Crime.Kind = PendingEvent.CrimeKind;
         Crime.PerpFaction = Act.PrimaryFaction;
         Crime.PerpPlayerKey = PendingEvent.PerpPlayerKey;
+        Crime.PerpEntityId = Act.PerpEntityId;
         Crime.ViolatedFaction = PendingEvent.Jurisdiction;
         Crime.Severity = EMythicMoralSeverity::Ignore;
         Crime.ActionMoralVector = Act.MoralVector;
         Crime.Cell = Act.Cell;
         Crime.WorldTime = Act.WorldTime;
         const bool bCrimeCandidate = Crime.Kind != EMythicCrimeKind::None && Crime.ViolatedFaction.IsValid()
-            && !Crime.PerpPlayerKey.IsEmpty();
+            && HasCulprit(Crime.PerpPlayerKey, Crime.PerpEntityId);
         const bool bDefense = PendingEvent.DefenseFaction.IsValid();
         if (bCrimeCandidate || bDefense) {
             const auto Range = ComputeStealthPerceptionRange(PendingEvent.WitnessRadius * PerceptionMul, PendingEvent.StealthPerceptionScale);

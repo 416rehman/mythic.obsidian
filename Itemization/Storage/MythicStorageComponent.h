@@ -17,4 +17,9 @@ public:
     FMythicOwnership Ownership;
 
     virtual FMythicOwnership GetOwnership() const override { return Ownership; }
+    virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods> Inside) const override {
+        auto Effect = FMythicActionEffect::Gives(Inside).Against(Ownership);
+        Effect.bStored = true;
+        return Effect;
+    }
 };

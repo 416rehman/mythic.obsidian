@@ -46,6 +46,8 @@ private:
 
     FMassEntityQuery Agents;
     FMassEntityQuery Motion;
+    /** Declares what moves with a rider, so that no other processor reads it at the same time. */
+    FMassEntityQuery Mounts;
     TSharedPtr<struct FMythicNpcNeighbourhood> Neighbours;
     TArray<FContender> Contenders;
     double LastDecision = -1.;

@@ -20,7 +20,7 @@ FMythicNameplateRules::ResolveDesiredDisclosure(
         return EMythicNameplateDisclosureTier::Silent;
     }
 
-    if (Evidence.bHardTarget || Evidence.bInteractionTarget || Evidence.bFocusAttention) {
+    if (Evidence.bHardTarget || Evidence.bFocusAttention) {
         return EMythicNameplateDisclosureTier::Focus;
     }
     if (Evidence.bContextSignal) {

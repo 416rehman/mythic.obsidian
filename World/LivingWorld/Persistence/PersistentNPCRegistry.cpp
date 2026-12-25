@@ -245,6 +245,7 @@ void UMythicPersistentNPCRegistry::CompletePossessions(const FMythicEntityId &Id
     }
     if (auto *Resident = Residents.Find(Id)) {
         Resident->Gear.Reset();
+        Resident->Carried.Reset();
         Resident->InventorySnapshot.Empty();
         Resident->Possessions.Empty();
         Resident->bPossessionsClaimed = true;

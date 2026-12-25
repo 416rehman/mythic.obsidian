@@ -36,9 +36,6 @@ public:
     UMythicControlsSettings();
     UPROPERTY(Config, EditAnywhere, Category="Controls") TArray<FMythicControlBinding> Bindings;
     UPROPERTY(Config, EditAnywhere, Category="Controls") TSoftObjectPtr<UInputAction> InteractAction;
-    /** Width and height in pixels, at least one per axis. A larger prompt leaves room for longer actions but covers more of the scene. */
-    UPROPERTY(Config, EditAnywhere, Category="Controls", meta=(ClampMin="1"))
-    FVector2D InteractionPromptSize = FVector2D::ZeroVector;
     UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0.15",ClampMax="0.6")) float WheelHoldSeconds = 0.30f;
     /** Horizontal travel in cm, at least MinimumDashDistance. Longer moves reach farther and cost more sweep work. */
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(Units="cm"))

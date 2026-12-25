@@ -21,6 +21,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -57,6 +58,8 @@ namespace {
 /** The look of a grave stands in for a door, because a switch takes any identity. */
 const TSoftObjectPtr<UMythicEntityIdentityDefinition> TestDoor(FSoftObjectPath(TEXT("/Game/Mythic/World/Entity/Identity/DA_Identity_Grave.DA_Identity_Grave")));
 const FTransform DoorPlace(FVector(1000., 0., 0.));
+/** Within reach of the switch and clear of what it moves. */
+const FVector Beside(850., 0., 0.);
 
 UMythicContextActionDefinition* LoadSwitchAction(const TCHAR* Name) {
     return LoadObject<UMythicContextActionDefinition>(nullptr,
@@ -78,30 +81,22 @@ struct FSwitchStudy {
     }
 
     bool Place() {
+        Fixture.Pawn->SetActorLocation(Beside);
         auto& Sites = *Fixture.Living->GetSites();
         return Sites.Add(*Switch, Spot) && Sites.Show(*Fixture.Manager, Id);
     }
 
-    FMythicEntityPresentationInstance GetSubject() const {
-        const auto* Views = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-        return Views->Find(Fixture.Living->GetSites()->FindView(Id))->Frame.Instance;
-    }
-
-    TArray<FMythicContextActionOffer> GetOffers() const {
-        TArray<FMythicContextActionOffer> Offers;
-        IMythicContextActionProvider::Execute_GatherContextActions(Fixture.Living->GetSwitches(), Fixture.Controller, GetSubject(), Offers);
-        return Offers;
-    }
+    TArray<FMythicWorldActionOffer> GetOffers() const { return FMythicActionStudy(*Fixture.Controller).Gather(Id); }
 
     bool Offers(const TStrongObjectPtr<UMythicContextActionDefinition>& Action) const {
-        return GetOffers().ContainsByPredicate([&Action](const FMythicContextActionOffer& Offer) {
-            return Offer.Definition == Action.Get() && Offer.Availability == EMythicContextActionAvailability::Available;
-        });
+        return FMythicActionStudy(*Fixture.Controller).Offers(Id, Action.Get());
     }
 
     bool Use(const TStrongObjectPtr<UMythicContextActionDefinition>& Action) {
-        return IMythicContextActionProvider::Execute_ExecuteContextAction(
-            Fixture.Living->GetSwitches(), Fixture.Controller, GetSubject(), Action->ActionTag, 0, Failure);
+        FMythicActionStudy User(*Fixture.Controller);
+        const bool bDone = User.Do(Id, Action->ActionTag);
+        Failure = User.Failure;
+        return bDone;
     }
 
     FMythicNpcTestWorld& Fixture;
@@ -141,10 +136,10 @@ bool ExerciseDoor(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Fixture.Pawn->SetActorLocation(Moved.GetLocation());
     Test.TestTrue(TEXT("A gate does not close on somebody"), !Lever.Use(Lever.Open)
         && Lever.Failure == CONTEXT_ACTION_REASON_OBSTRUCTED && !Switches.Find(Key));
-    Fixture.Pawn->SetActorLocation(FVector::ZeroVector);
+    Fixture.Pawn->SetActorLocation(Beside);
     auto* Trigger = NewObject<USphereComponent>(Fixture.Pawn);
     Trigger->SetCollisionProfileName(TEXT("CharacterMesh"));
-    Trigger->SetSphereRadius(Moved.GetLocation().Size());
+    Trigger->SetSphereRadius(FVector::Dist(Beside, Moved.GetLocation()));
     Trigger->SetupAttachment(Fixture.Pawn->GetRootComponent());
     Trigger->RegisterComponent();
     Test.TestTrue(TEXT("The lever can be pulled, though the player's trigger reaches the gate"), Lever.Use(Lever.Open));
@@ -185,8 +180,7 @@ bool ExerciseLock(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     if (!Door.Place()) return false;
     const auto Offers = Door.GetOffers();
     Test.TestTrue(TEXT("A player without the key reads that it is locked"), Offers.Num() == 1
-        && Offers[0].Availability == EMythicContextActionAvailability::UnavailableWithReason
-        && Offers[0].UnavailableReasonTag == CONTEXT_ACTION_REASON_LOCKED && !Door.Use(Door.Open));
+        && Offers[0].Refusal == CONTEXT_ACTION_REASON_LOCKED && Offers[0].NeedsOnlyGoods() && !Door.Use(Door.Open));
     Fixture.World->GetSubsystem<UMythicLootManagerSubsystem>()->CreateAndGive(Apple, 1, Fixture.Controller, Fixture.Controller);
     auto* Pack = Fixture.Controller->GetInventoryForItemDefinition(Apple);
     if (!Test.TestTrue(TEXT("The player carries one key"), Pack && Pack->GetItemCount(Apple) == 1)) return false;
@@ -202,7 +196,7 @@ bool ExerciseLock(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     int32 Tries = 0;
     while (Tries < Enough && Gate.Use(Gate.Pick)) ++Tries;
     const auto* Record = Switches.Find(Gate.Spot.Id);
-    Test.TestTrue(TEXT("Trying long enough opens it"), Record && Record->bUnlocked && Record->Tries == Tries && Tries < Enough);
+    if (!Test.TestTrue(TEXT("Trying long enough opens it"), Record && Record->bUnlocked && Record->Tries == Tries && Tries < Enough)) return false;
     return Test.TestTrue(TEXT("Picking does not open the door itself"), !Record->bUsed && Gate.Offers(Gate.Open));
 }
 

@@ -60,7 +60,8 @@ bool ReviewMatchesAction(const FMythicFactionLawDecision &Decision, const FMythi
 }
 
 bool IsReportable(const FMythicPendingActionEvent &Event) {
-    return Event.CrimeKind != EMythicCrimeKind::None && Event.Jurisdiction.IsValid() && !Event.PerpPlayerKey.IsEmpty();
+    return Event.CrimeKind != EMythicCrimeKind::None && Event.Jurisdiction.IsValid()
+        && HasCulprit(Event.PerpPlayerKey, Event.WorldEvent.PerpEntityId);
 }
 }
 
@@ -102,6 +103,8 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     const AActor *PerpActor = Action.Perpetrator.Get();
     const AActor *VictimActor = Action.Victim.Get();
 
+    const FMythicEntityId PerpId = Action.PerpetratorId.IsValid() ? Action.PerpetratorId : MythicCurrency::ResolveEntityId(PerpActor);
+    const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid();
     const AActor *IncidentActor = VictimActor ? VictimActor : PerpActor;
     FMythicCellCoord EventCell;
     if (Action.OverrideCell.X >= 0) {
@@ -110,14 +113,17 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     else if (IncidentActor) {
         EventCell = ResolveActorCell(IncidentActor);
     }
+    else if (Grid && Action.IncidentLocation) {
+        EventCell = Grid->WorldToCell(*Action.IncidentLocation);
+    }
     else {
-        UE_LOG(LogMythActionEvent, Warning, TEXT("SubmitAction called with no perpetrator and no override cell — event discarded"));
+        UE_LOG(LogMythActionEvent, Warning, TEXT("Dropped an action that names neither an actor, a cell nor a location"));
         return;
     }
 
     const FMythicFactionId PerpFaction = Action.PerpFactionOverride.IsValid()
         ? Action.PerpFactionOverride
-        : (PerpActor ? ResolveActorFaction(PerpActor) : FMythicFactionId());
+        : (PerpActor ? ResolveActorFaction(PerpActor) : MythicCurrency::ResolveNpcFaction(*World, PerpId));
     const FMythicFactionId VictimFaction = Action.VictimFactionOverride.IsValid()
         ? Action.VictimFactionOverride
         : (VictimActor ? ResolveActorFaction(VictimActor) : FMythicFactionId());
@@ -149,6 +155,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     PendingEvent.IncidentId = Action.IncidentId.IsValid() ? Action.IncidentId : FGuid::NewGuid();
     PendingEvent.SubjectEntityId = Action.SubjectEntityId.IsValid()
         ? Action.SubjectEntityId : MythicCurrency::ResolveEntityId(VictimActor);
+    WorldEvent.PerpEntityId = PerpId;
     WorldEvent.VictimEntityId = PendingEvent.SubjectEntityId;
     WorldEvent.IncidentId = PendingEvent.IncidentId;
     PendingEvent.Perpetrator = Action.Perpetrator;
@@ -157,7 +164,6 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
     PendingEvent.CrimeKind = ResolveDefaultCrimeKind(Action);
     PendingEvent.ViolenceDisposition = Action.ViolenceDisposition;
     PendingEvent.DefenseFaction = DefenseFaction;
-    const UMythicTerritoryGrid *Grid = LW->GetTerritoryGrid();
     const FMythicFactionId TerritorialFaction = Action.CrimeJurisdictionOverride.IsValid()
         ? Action.CrimeJurisdictionOverride : (Grid ? Grid->GetDominantFaction(EventCell) : FMythicFactionId{});
     const FMythicFactionId DefaultJurisdiction = TerritorialFaction.IsValid() ? TerritorialFaction : VictimFaction;
@@ -208,7 +214,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Actio
         }
         for (const FMythicFactionLawRuling &Ruling : {LawDecision.Territory, LawDecision.Command}) {
             if (Ruling.Verdict != EMythicFactionLawVerdict::Crime || Ruling.CrimeKind == EMythicCrimeKind::None
-                || !Ruling.Faction.IsValid() || PendingEvent.PerpPlayerKey.IsEmpty()
+                || !Ruling.Faction.IsValid() || !HasCulprit(PendingEvent.PerpPlayerKey, PerpId)
                 || Reports.ContainsByPredicate([&Ruling](const FMythicPendingActionEvent &Report) {
                        return Report.Jurisdiction == Ruling.Faction;
                    })) {
@@ -408,7 +414,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client) {
         return;
     }
-    if (!Crime.IncidentId.IsValid() || Crime.Kind == EMythicCrimeKind::None || Crime.PerpPlayerKey.IsEmpty()
+    if (!Crime.IncidentId.IsValid() || Crime.Kind == EMythicCrimeKind::None || !HasCulprit(Crime.PerpPlayerKey, Crime.PerpEntityId)
         || !Crime.ViolatedFaction.IsValid() || Crime.DirectWitnessCount == 0) {
         ResolveCrimeReport(Crime, EMythicViolenceReportOutcome::Rejected);
         return;
@@ -418,7 +424,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
     FConfirmedCrime *Previous = ConfirmedCrimes.Find(Key);
     const EMythicCrimeKind PreviousKind = Previous ? Previous->Kind : EMythicCrimeKind::None;
     if (Previous) {
-        if (Previous->PerpPlayerKey != Crime.PerpPlayerKey || Previous->SubjectEntityId != Crime.SubjectEntityId) {
+        if (!FindCase(Crime)) {
             ResolveCrimeReport(Crime, EMythicViolenceReportOutcome::Rejected);
             return;
         }
@@ -428,7 +434,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
         }
         Previous->Kind = Crime.Kind;
     } else {
-        ConfirmedCrimes.Add(Key, {Crime.Kind, Crime.SubjectEntityId, Crime.PerpPlayerKey});
+        ConfirmedCrimes.Add(Key, {Crime.Kind, Crime.SubjectEntityId, Crime.PerpPlayerKey, Crime.PerpEntityId});
     }
 
     const auto IsSameOffense = [&Crime](const FMythicCrimeRecord &Existing) {
@@ -468,6 +474,7 @@ void UMythicActionEventSubsystem::ConfirmCrime(FMythicCrimeRecord Crime, const F
         }
         Event.PrimaryFaction = Crime.ViolatedFaction;
         Event.SecondaryFaction = Crime.PerpFaction;
+        Event.PerpEntityId = Crime.PerpEntityId;
         Event.VictimEntityId = Crime.SubjectEntityId;
         Event.Significance = 1.0f;
         Event.MoralVector = Crime.ActionMoralVector;
@@ -491,10 +498,15 @@ void UMythicActionEventSubsystem::RetireCrimeReports() {
     }
 }
 
+UMythicActionEventSubsystem::FConfirmedCrime *UMythicActionEventSubsystem::FindCase(const FMythicCrimeRecord &Crime) {
+    FConfirmedCrime *Case = ConfirmedCrimes.Find({Crime.IncidentId, Crime.ViolatedFaction.Index});
+    return Case && Case->PerpPlayerKey == Crime.PerpPlayerKey && Case->PerpEntityId == Crime.PerpEntityId
+        && Case->SubjectEntityId == Crime.SubjectEntityId ? Case : nullptr;
+}
+
 float UMythicActionEventSubsystem::ConsumeAdditionalCrimePenalty(const FMythicCrimeRecord &Crime, float TotalPenalty) {
-    FConfirmedCrime *Confirmation = ConfirmedCrimes.Find({Crime.IncidentId, Crime.ViolatedFaction.Index});
+    FConfirmedCrime *Confirmation = FindCase(Crime);
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client || !Confirmation || Confirmation->Kind != Crime.Kind
-        || Confirmation->PerpPlayerKey != Crime.PerpPlayerKey || Confirmation->SubjectEntityId != Crime.SubjectEntityId
         || !FMath::IsFinite(TotalPenalty) || TotalPenalty <= Confirmation->AppliedPenalty) {
         return 0.0f;
     }
@@ -505,10 +517,9 @@ float UMythicActionEventSubsystem::ConsumeAdditionalCrimePenalty(const FMythicCr
 }
 
 bool UMythicActionEventSubsystem::ClaimGuardDispatch(const FMythicCrimeRecord &Crime) {
-    FConfirmedCrime *Confirmation = ConfirmedCrimes.Find({Crime.IncidentId, Crime.ViolatedFaction.Index});
+    FConfirmedCrime *Confirmation = FindCase(Crime);
     if (!GetWorld() || GetWorld()->GetNetMode() == NM_Client || !Confirmation || Confirmation->bGuardDispatchClaimed
-        || Confirmation->Kind != Crime.Kind || Confirmation->AppliedPenalty <= 0.0f
-        || Confirmation->PerpPlayerKey != Crime.PerpPlayerKey || Confirmation->SubjectEntityId != Crime.SubjectEntityId) {
+        || Confirmation->Kind != Crime.Kind || Confirmation->AppliedPenalty <= 0.0f) {
         return false;
     }
     Confirmation->bGuardDispatchClaimed = true;
@@ -540,7 +551,7 @@ void UMythicActionEventSubsystem::RebindWitnessClaims() {
     for (int32 Index = 0; Index < FMath::Min(PendingEvents.Num(), UnboundClaims); ++Index) {
         auto &Event = PendingEvents[Index];
         if (Players) Event.Perpetrator = Players->GetPawnForKey(Event.PerpPlayerKey);
-        Event.bAwaitingPawn = IsViolentCrime(Event.CrimeKind) && !Event.Perpetrator.IsValid();
+        Event.bAwaitingPawn = IsViolentCrime(Event.CrimeKind) && !Event.PerpPlayerKey.IsEmpty() && !Event.Perpetrator.IsValid();
         if (Event.bAwaitingPawn) ++WaitingForPawn;
         FMythicEntityPresentationInstance Instance;
         if (Presentations && Presentations->FindAuthorityInstance(Event.SubjectEntityId, Instance)) {

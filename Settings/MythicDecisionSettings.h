@@ -343,6 +343,127 @@ struct MYTHIC_API FMythicNpcScheduleConfig {
 };
 
 USTRUCT()
+struct FMythicErrandTuning {
+    GENERATED_BODY()
+
+    /** NPCs that may look around for something to use in one frame. Raise it to let crowds react sooner or lower it to save time on the game thread. */
+    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0"))
+    int32 SearchesPerFrame = 0;
+
+    /** World seconds before an NPC that found nothing looks again. Raise it to save time or lower it for more attentive NPCs. */
+    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0", Units = "s"))
+    float SearchSeconds = 0.f;
+
+    /** World seconds that an NPC leaves alone what refused it or could not be reached. Raise it to stop repeated tries at a locked chest. */
+    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0", Units = "s"))
+    float AvoidSeconds = 0.f;
+
+    /** What a thing must be worth before anybody sets out for it, from 0 to 1. Raise it to keep NPCs from walking off for trifles. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float MinUtility = 0.f;
+
+    /** Centimeters around an NPC in which it knows the trees, workbenches and stores of its own side without seeing them. Raise it to let
+     * residents work farther from home. Goods on the ground, bodies and other people always have to be in sight. */
+    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0", Units = "cm"))
+    float FamiliarRange = 0.f;
+
+    /** How many errands an NPC thinks ahead, at least one. With two it fetches an axe to fell a tree, with three it first makes that axe. Raise
+     * it for longer plans, which cost more time on the game thread. */
+    UPROPERTY(EditAnywhere, Category = "Plan", meta = (ClampMin = "1"))
+    int32 MaxSteps = 1;
+
+    /** How much of a goal's worth is left for each errand that has to come first, from 0 to 1. Lower it to make NPCs prefer what they can do at once. */
+    UPROPERTY(EditAnywhere, Category = "Plan", meta = (ClampMin = "0", ClampMax = "1"))
+    float StepShare = 0.f;
+
+    /** How much of a goal's worth is left for each part that nothing around yields, from 0 to 1. People collect the parts they can find and
+     * keep them for the day the others turn up. Raise it for more hopeful collectors. At 0 nobody starts what they cannot finish. */
+    UPROPERTY(EditAnywhere, Category = "Plan", meta = (ClampMin = "0", ClampMax = "1"))
+    float UnknownShare = 0.f;
+
+    /** Seconds that a ride has to save before an NPC goes to a free mount first, from zero. Raise it to see fewer riders on short trips. */
+    UPROPERTY(EditAnywhere, Category = "Plan", meta = (ClampMin = "0", Units = "s"))
+    float RideSaving = 0.f;
+
+    /** Seconds an NPC stays in the saddle without a way to go, above zero. Raise it if riders get down while they still choose where to go. */
+    UPROPERTY(EditAnywhere, Category = "Plan", meta = (ClampMin = "0.1", Units = "s"))
+    float DismountSeconds = 1.f;
+
+    /** Worth lost by a walk as long as the Familiar Range, from 0 to 1. Time spent working counts as the walk it would allow. Raise it to make
+     * NPCs prefer what is close by and quickly done. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float TravelCost = 0.f;
+
+    /** Worth lost by hunting prey as strong as the NPC itself, from 0 to 1. Raise it for hunters that leave dangerous prey alone. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float RiskAversion = 0.f;
+
+    /** How much of a full meal's worth the smallest snack or cure has, from 0 to 1. Raise it to make hungry or hurt NPCs take whatever there is. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float SnackShare = 0.f;
+
+    /** Coins at which goods to sell or wear reach half of their full worth. Raise it to make NPCs ignore cheap things. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "1"))
+    float TemptingCoins = 1.f;
+
+    /** Full worth of better gear, from 0 to 1. Raise it to make NPCs arm and dress themselves more readily. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float WearWeight = 0.f;
+
+    /** How much more gear is worth to somebody who faces a hopeless fight, from zero. At 2 it is worth three times as much. Raise it to make
+     * people run for a weapon more often before they flee. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0"))
+    float DangerWeight = 0.f;
+
+    /** Worth of helping a party leader, from 0 to 1. A stranger of the same faction gets the part that the NPC's Tend weight allows. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float HelpWeight = 0.f;
+
+    /** Worth of hearing somebody's news in leisure hours, from 0 to 1. The NPC's Tend weight scales it. Raise it to spread rumors faster. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float ChatWeight = 0.f;
+
+    /** Hunger or thirst from 0 to 1 at which somebody off work has a meal where they live, or where they camp on the road. Lower it for better fed
+     * people. A famine stops these meals. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float MealHunger = 1.f;
+
+    /** Worth lost by taking what belongs to others, from 0 to 1. A high Exploit weight lowers it. Raise it for more honest towns, where only the starving steal. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float TheftAversion = 0.f;
+
+    /** Worth of a workbench or another place of work beyond walking about at work, from 0 to 1. Raise it to keep workers at their places. */
+    UPROPERTY(EditAnywhere, Category = "Work", meta = (ClampMin = "0", ClampMax = "1"))
+    float WorkplaceAppeal = 0.f;
+
+    /** Worth of gathering or making goods that the settlement has none of, beyond walking about at work, from 0 to 1. It falls as the reserve
+     * fills. Raise it to send more people out to work when a settlement runs short. */
+    UPROPERTY(EditAnywhere, Category = "Work", meta = (ClampMin = "0", ClampMax = "1"))
+    float ShortageWeight = 0.f;
+
+    /** Units of each resource that people want their settlement to hold in reserve. Below it they go out for more during working hours, and
+     * the emptier the reserve, the more it matters. Raise it to keep people gathering for longer. */
+    UPROPERTY(EditAnywhere, Category = "Work", meta = (ClampMin = "1"))
+    float ReserveTarget = 1.f;
+
+    /** World seconds that an NPC keeps a place before others can have it. Raise it for longer shifts at a workbench. */
+    UPROPERTY(EditAnywhere, Category = "Work", meta = (ClampMin = "0", Units = "s"))
+    float PlaceSeconds = 0.f;
+
+    /** Share of an action's range at which an NPC stops and acts, from 0 to 1. Lower it to make NPCs step closer. */
+    UPROPERTY(EditAnywhere, Category = "Travel", meta = (ClampMin = "0.1", ClampMax = "1"))
+    float ReachShare = 1.f;
+
+    /** World seconds of waiting that an NPC accepts on the way, such as at a door. Raise it to give up less often. */
+    UPROPERTY(EditAnywhere, Category = "Travel", meta = (ClampMin = "0", Units = "s"))
+    float Patience = 0.f;
+
+    /** How many times the direct walking time an errand may take. Raise it in places with winding streets. */
+    UPROPERTY(EditAnywhere, Category = "Travel", meta = (ClampMin = "1"))
+    float Detour = 1.f;
+};
+
+USTRUCT()
 struct FMythicEncounterInfluence {
     GENERATED_BODY()
 
@@ -440,6 +561,10 @@ public:
     /** Decision weights, time limits and memory thresholds for NPCs. Higher scores win once they clear the current intention's margin. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision", meta = (ShowOnlyInnerProperties))
     FMythicDecisionUtility Utility;
+
+    /** What makes NPCs set out to use things in the world, such as goods, chests, workbenches and doors. It covers every action that players have. */
+    UPROPERTY(Config, EditAnywhere, Category = "Decision")
+    FMythicErrandTuning Errands;
 
     /** Active tags that signal exposed fire. A match increases perceived danger for observers with a fire response. */
     UPROPERTY(Config, EditAnywhere, Category = "Decision")

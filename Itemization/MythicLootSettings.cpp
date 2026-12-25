@@ -31,6 +31,7 @@ void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths
     if (!DigSiteRegistry.IsNull()) OutPaths.Add(DigSiteRegistry.ToSoftObjectPath());
     if (!WorldItemPickupAction.IsNull()) OutPaths.Add(WorldItemPickupAction.ToSoftObjectPath());
     if (!WorldItemDismantleAction.IsNull()) OutPaths.Add(WorldItemDismantleAction.ToSoftObjectPath());
+    if (!GatherAction.IsNull()) OutPaths.Add(GatherAction.ToSoftObjectPath());
     const auto Add = [&OutPaths](const FSoftObjectPath &Path) {
         if (!Path.IsNull()) OutPaths.Add(Path);
     };
@@ -248,6 +249,9 @@ bool UMythicLootSettings::ValidateWorldItems(TArray<FText> &OutErrors) const {
     if (GetDefault<UMythicClockSettings>()->CadenceInterval(WorldItems.WalkOverCadence) <= 0.) {
         OutErrors.Add(FText::Format(LOCTEXT("BadItemCadence", "World Items uses the cadence {0}, which is not in the Clock settings."),
             FText::FromName(WorldItems.WalkOverCadence)));
+    }
+    if (!GatherAction.LoadSynchronous()) {
+        OutErrors.Add(LOCTEXT("MissingGather", "Choose a Gather Action, or NPCs cannot fell trees and mine rocks."));
     }
     if (!WorldItemPickupAction.LoadSynchronous()) {
         OutErrors.Add(LOCTEXT("MissingPickup", "Choose a World Item Pickup Action, or players cannot pick up items that wait for the key."));

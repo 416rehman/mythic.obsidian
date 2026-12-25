@@ -148,7 +148,7 @@ bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *>
         if (!Reserve(Helper->GetPawn()->GetActorLocation())) return Finish(false);
         if (!HasStone()) return Finish(false);
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 1.f, nullptr);
-        if (Escrow->TryRecoverStake(Receipt, *Helper) || !HasStone() || Balance() != Initial - Reserved) return Finish(false);
+        if (Escrow->TryRecoverStake(Receipt, Helper->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId()) || !HasStone() || Balance() != Initial - Reserved) return Finish(false);
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 0.f, nullptr);
         State->AuthoritySetSessionRule(SESSION_RULE_SHAREDPARTY, 1.f, nullptr);
         const int32 Before = Balance();
@@ -157,7 +157,7 @@ bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *>
         }
         if (Reserved <= 1 || Balance() == Before || !Change(-1)) return Finish(false);
         const int32 Full = Balance();
-        if (Escrow->TryRecoverStake(Receipt, *Helper) || !HasStone() || Balance() != Full || !Change(Before - Full) || Balance() != Before) return Finish(false);
+        if (Escrow->TryRecoverStake(Receipt, Helper->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId()) || !HasStone() || Balance() != Full || !Change(Before - Full) || Balance() != Before) return Finish(false);
         UE_LOG(Myth, Display, TEXT("MythicStakeQA denied stranger and partial credit"));
         Phase = EPhase::Saved;
         return false;

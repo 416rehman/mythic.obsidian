@@ -22,7 +22,7 @@ public:
 
     FGameplayTag GetQualityTag() const;
 
-    static EMythicYieldQuality GetTierOfInstance(UMythicItemInstance *Instance);
+    static EMythicYieldQuality GetTierOfInstance(const UMythicItemInstance *Instance);
 
     virtual void OnInstanced(UMythicItemInstance *Instance) override;
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;

@@ -16,6 +16,7 @@
 #include "World/Trading/MythicTradingConfig.h"
 #include "MythicWorldSimulationSettings.generated.h"
 
+class UItemDefinition;
 class UMythicFactionDatabaseSettings;
 class UMythicSettlementSettings;
 class UMythicTerritoryGridSettings;
@@ -347,6 +348,13 @@ public:
     /** Faction production, military rating, raiding, and inter-faction trade parameters read by world simulation. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy")
     FMythicEconomyTuning Economy;
+
+    /** The faction reserve that goods of each type fill and draw from. It moves vendor prices, what a stall sale adds, and what residents
+     * gather when their settlement runs short. A type also covers the types below it. Goods without a row change no reserve. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ForceInlineRow, Categories = "Itemization.Type"))
+    TMap<FGameplayTag, EMythicResourceType> GoodsReserves;
+
+    TOptional<EMythicResourceType> FindReserve(const UItemDefinition& Goods) const;
 
     /** Faction civilian birth, death, emigration, and permanent kill attrition rates read on the world simulation thread. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population")

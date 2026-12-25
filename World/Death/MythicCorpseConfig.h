@@ -6,6 +6,7 @@
 class UAnimSequence;
 class UInventoryProfile;
 class UMythicContextActionDefinition;
+class UProficiencyDefinition;
 class USkeletalMesh;
 
 /** The body that physics moves for people of one body type. The clothes follow it. */
@@ -99,18 +100,22 @@ struct FMythicCorpseConfig {
     UPROPERTY(EditAnywhere, Category = "Bodies")
     TSoftObjectPtr<UMythicContextActionDefinition> SkinAction;
 
+    /** The skill that skinning uses. A higher level gives more and better hides. Without it everybody skins like a beginner. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UProficiencyDefinition> HuntingSkill;
+
     /** Slots in the window of a body. What does not fit follows once the first goods are taken. Let players take from the
      * slots and not put anything in. */
     UPROPERTY(EditAnywhere, Category = "Bodies")
     TSoftObjectPtr<UInventoryProfile> Slots;
 
-    /** Centimeters a player can move away before the window closes. Keep it above the range of both actions, so searching
-     * at arm's length does not close it again. */
+    /** Centimeters a player or an NPC can move away before the search ends. Keep it above the range of both actions, so
+     * searching at arm's length does not end at once. */
     UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "cm"))
     float Reach = 0.f;
 
     /** Centimeters between the top of a lying body and its prompt, from 1 up. Raise it when prompts sink into bodies.
-     * Players must see this point to search the body. */
+     * Whoever searches the body, player or NPC, must see this point. */
     UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "1.0", Units = "cm"))
     float PromptClearance = 0.f;
 

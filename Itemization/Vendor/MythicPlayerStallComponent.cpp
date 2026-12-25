@@ -1,7 +1,9 @@
 #include "Itemization/Vendor/MythicPlayerStallComponent.h"
 
 #include "GameFramework/Actor.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/InventoryProfile.h"
+#include "Itemization/Vendor/MythicVendorPricing.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Props/MythicPlacedProps.h"
@@ -15,15 +17,26 @@ bool UMythicPlayerStallComponent::IsOpen(const UMythicLivingWorldSubsystem &Livi
     return Living.GetPlacedProps()->Find(Id) != nullptr;
 }
 
-UMythicContainerInventory *UMythicPlayerStallComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,
-    const FMythicEntityId &Id) const {
+FMythicVendorTerms UMythicPlayerStallComponent::MakeTerms(float AskingPrice) const {
     FMythicVendorTerms Terms;
-    Terms.BuyPriceMultiplier = 1.f;
+    Terms.BuyPriceMultiplier = AskingPrice;
     Terms.SellRate = 0.f;
     Terms.EconomyParams = EconomyParams;
-    Terms.ItemAxisMap = ItemAxisMap;
+    return Terms;
+}
+
+void UMythicPlayerStallComponent::GatherChoices(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id,
+    const FMythicParticipant &User, const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const {
+    if (Living.GetPlacedProps()->Find(Id)->Owner == User.GetId()) return;
+    const auto Terms = MakeTerms(Shelf.AskingPrice);
+    FMythicVendorPricing(*Living.GetWorld(), Terms, MythicCurrency::ResolveLocationFaction(Living.GetWorld(), Living.GetSites()->Find(Id)->Anchor))
+        .Offer(User, *OpenAction, Shelf.Goods, Offers);
+}
+
+UMythicContainerInventory *UMythicPlayerStallComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,
+    const FMythicEntityId &Id) const {
     auto *Goods = NewObject<UMythicPlayerStallInventory>(&Host);
-    Goods->Staff(Terms, Living.GetPlacedProps()->Find(Id)->Owner,
+    Goods->Staff(MakeTerms(FMythicShelf().AskingPrice), Living.GetPlacedProps()->Find(Id)->Owner,
         MythicCurrency::ResolveLocationFaction(Living.GetWorld(), Living.GetSites()->Find(Id)->Anchor));
     Goods->SetPriceRange(Prices);
     return Goods;

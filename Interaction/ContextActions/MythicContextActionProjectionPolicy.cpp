@@ -10,76 +10,6 @@
 const FPrimaryAssetType UMythicContextActionProjectionPolicy::PrimaryAssetType(
     TEXT("MythicContextActionProjectionPolicy"));
 
-namespace {
-bool IsSafeActionTag(const FGameplayTag Tag) {
-    return Tag.IsValid() && Tag.MatchesTag(CONTEXT_ACTION_ROOT)
-           && !Tag.MatchesTagExact(CONTEXT_ACTION_ROOT)
-           && !Tag.MatchesTag(CONTEXT_ACTION_REASON_ROOT);
-}
-
-bool IsSafeReasonTag(const FGameplayTag Tag) {
-    return Tag.IsValid() && Tag.MatchesTag(CONTEXT_ACTION_REASON_ROOT)
-           && !Tag.MatchesTagExact(CONTEXT_ACTION_REASON_ROOT);
-}
-
-bool IsOfferEnumValid(const EMythicContextActionAvailability Availability) {
-    return Availability >= EMythicContextActionAvailability::Hidden
-           && Availability <= EMythicContextActionAvailability::UnavailableWithReason;
-}
-
-bool IsStructurallySafeOffer(const FMythicContextActionOffer &Offer) {
-    if (!IsValid(Offer.Definition) || !IsSafeActionTag(Offer.GetActionTag())
-        || !IsOfferEnumValid(Offer.Availability) || Offer.SourceRevision < 0
-        || Offer.SourceRevision > static_cast<int64>(MAX_uint32)) {
-        return false;
-    }
-
-    const UMythicContextActionDefinition &Definition = *Offer.Definition;
-    if (Definition.FocusPolicy < EMythicContextActionFocusPolicy::NotRequired
-        || Definition.FocusPolicy > EMythicContextActionFocusPolicy::LockedSubject
-        || Definition.RangePolicy < EMythicContextActionRangePolicy::NotRequired
-        || Definition.RangePolicy > EMythicContextActionRangePolicy::DefinitionRange
-        || Definition.LineOfSightPolicy
-               < EMythicContextActionLineOfSightPolicy::NotRequired
-        || Definition.LineOfSightPolicy
-               > EMythicContextActionLineOfSightPolicy::ViewerInteractionOriginToSubject
-        || !FMath::IsFinite(Definition.MaximumFocusAngleDegrees)
-        || Definition.MaximumFocusAngleDegrees <= 0.0f
-        || Definition.MaximumFocusAngleDegrees > 90.0f
-        || !FMath::IsFinite(Definition.MaximumRangeCentimeters)
-        || Definition.MaximumRangeCentimeters < 0.0f
-        || !FMythicContextActionProjectionRules::IsHoldDurationValid(
-            Definition.HoldDurationSeconds)
-        || (Definition.RangePolicy == EMythicContextActionRangePolicy::DefinitionRange
-            && Definition.MaximumRangeCentimeters <= 0.0f)) {
-        return false;
-    }
-    return true;
-}
-
-bool IsPreferredForCapacity(const FMythicContextActionOffer &Left,
-                            const FMythicContextActionOffer &Right) {
-    const int32 LeftPriority = Left.Definition ? Left.Definition->PresentationPriority : MIN_int32;
-    const int32 RightPriority = Right.Definition ? Right.Definition->PresentationPriority : MIN_int32;
-    if (LeftPriority != RightPriority) {
-        return LeftPriority > RightPriority;
-    }
-    return Left.GetActionTag().GetTagName().LexicalLess(
-        Right.GetActionTag().GetTagName());
-}
-
-bool IsPreferredDuplicate(const FMythicContextActionOffer &Candidate,
-                          const FMythicContextActionOffer &Existing) {
-    const bool bCandidateFailClosed =
-        Candidate.Availability == EMythicContextActionAvailability::UnavailableWithReason
-        && Existing.Availability == EMythicContextActionAvailability::Available;
-    const bool bSameStateAndNewer =
-        Candidate.Availability == Existing.Availability
-        && Candidate.SourceRevision > Existing.SourceRevision;
-    return bCandidateFailClosed || bSameStateAndNewer;
-}
-} // namespace
-
 FPrimaryAssetId UMythicContextActionProjectionPolicy::GetPrimaryAssetId() const {
     return FPrimaryAssetId(PrimaryAssetType, GetFName());
 }
@@ -125,16 +55,6 @@ EDataValidationResult UMythicContextActionProjectionPolicy::IsDataValid(
         AddError(LOCTEXT("InvalidLeaseDuration",
                          "Offer Lease Duration must be finite, greater than the refresh interval, and at most 30 seconds."));
     }
-    if (MaximumProviderComponents < 1
-        || MaximumProviderComponents
-               > FMythicContextActionProjectionRules::HardMaximumProviderComponents) {
-        AddError(LOCTEXT("InvalidProviderCap", "Maximum Provider Components must be in the range 1..32."));
-    }
-    if (MaximumOffersPerProvider < 1
-        || MaximumOffersPerProvider
-               > FMythicContextActionProjectionRules::HardMaximumOffersPerProvider) {
-        AddError(LOCTEXT("InvalidProviderOfferCap", "Maximum Offers Per Provider must be in the range 1..32."));
-    }
     if (MaximumProjectedOffers < 1
         || MaximumProjectedOffers
                > FMythicContextActionProjectionRules::HardMaximumProjectedOffers) {
@@ -161,10 +81,6 @@ FMythicContextActionProjectionRules::BuildRuntimePolicy(
         || !FMath::IsFinite(Policy->OfferLeaseDurationSeconds)
         || Policy->OfferLeaseDurationSeconds <= Policy->AuthorityRefreshIntervalSeconds
         || Policy->OfferLeaseDurationSeconds > HardMaximumLeaseDurationSeconds
-        || Policy->MaximumProviderComponents < 1
-        || Policy->MaximumProviderComponents > HardMaximumProviderComponents
-        || Policy->MaximumOffersPerProvider < 1
-        || Policy->MaximumOffersPerProvider > HardMaximumOffersPerProvider
         || Policy->MaximumProjectedOffers < 1
         || Policy->MaximumProjectedOffers > HardMaximumProjectedOffers) {
         return Result;
@@ -174,8 +90,6 @@ FMythicContextActionProjectionRules::BuildRuntimePolicy(
     Result.MinimumClientRequestIntervalSeconds = Policy->MinimumClientRequestIntervalSeconds;
     Result.AuthorityRefreshIntervalSeconds = Policy->AuthorityRefreshIntervalSeconds;
     Result.OfferLeaseDurationSeconds = Policy->OfferLeaseDurationSeconds;
-    Result.MaximumProviderComponents = Policy->MaximumProviderComponents;
-    Result.MaximumOffersPerProvider = Policy->MaximumOffersPerProvider;
     Result.MaximumProjectedOffers = Policy->MaximumProjectedOffers;
     Result.DiscoveryTraceChannel = Policy->DiscoveryTraceChannel;
     Result.bTraceComplex = Policy->bTraceComplex;
@@ -238,52 +152,6 @@ bool FMythicContextActionProjectionRules::IsHoldCompletionTimingValid(
                >= RequiredSeconds
         && ElapsedSeconds
                <= RequiredSeconds + HoldCompletionGraceSeconds;
-}
-
-bool FMythicContextActionProjectionRules::TryInsertBoundedOffer(
-    const FMythicContextActionOffer &Candidate, const int32 MaximumOffers,
-    TArray<FMythicContextActionOffer> &InOutOffers) {
-    const int32 SafeMaximum = FMath::Clamp(MaximumOffers, 0, HardMaximumProjectedOffers);
-    if (SafeMaximum <= 0 || !IsStructurallySafeOffer(Candidate)
-        || Candidate.Availability == EMythicContextActionAvailability::Hidden
-        || (Candidate.Availability == EMythicContextActionAvailability::UnavailableWithReason
-            && !Candidate.Definition->bExplainWhenUnavailable)) {
-        return false;
-    }
-
-    FMythicContextActionOffer SafeCandidate = Candidate;
-    if (SafeCandidate.Availability == EMythicContextActionAvailability::Available
-        || !IsSafeReasonTag(SafeCandidate.UnavailableReasonTag)) {
-        SafeCandidate.UnavailableReasonTag = FGameplayTag();
-    }
-
-    if (FMythicContextActionOffer *Existing = InOutOffers.FindByPredicate(
-            [&SafeCandidate](const FMythicContextActionOffer &Offer) {
-                return Offer.GetActionTag() == SafeCandidate.GetActionTag();
-            })) {
-        if (!IsPreferredDuplicate(SafeCandidate, *Existing)) {
-            return false;
-        }
-        *Existing = MoveTemp(SafeCandidate);
-        return true;
-    }
-
-    if (InOutOffers.Num() < SafeMaximum) {
-        InOutOffers.Add(MoveTemp(SafeCandidate));
-        return true;
-    }
-
-    int32 WorstIndex = 0;
-    for (int32 Index = 1; Index < InOutOffers.Num(); ++Index) {
-        if (IsPreferredForCapacity(InOutOffers[WorstIndex], InOutOffers[Index])) {
-            WorstIndex = Index;
-        }
-    }
-    if (!IsPreferredForCapacity(SafeCandidate, InOutOffers[WorstIndex])) {
-        return false;
-    }
-    InOutOffers[WorstIndex] = MoveTemp(SafeCandidate);
-    return true;
 }
 
 #undef LOCTEXT_NAMESPACE

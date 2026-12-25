@@ -82,6 +82,9 @@ public:
     bool IsFor(FMythicEntityPresentationInstance Subject, const AController* Viewer) const;
     bool IsEmpty() const { return Sites.IsEmpty(); }
 
+    void VisitAll(TFunctionRef<void(const FMythicEntityId&, const FMythicWorldSite&)> Visit) const {
+        for (const auto& [Id, Site] : Sites) Visit(Id, Site);
+    }
     /** Visits the sites within Reach centimeters on the ground until Visit returns false. */
     void VisitNear(const FVector& Location, double Reach, TFunctionRef<bool(const FMythicEntityId&, const FMythicWorldSite&)> Visit) const;
 

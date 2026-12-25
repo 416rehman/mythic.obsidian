@@ -3,6 +3,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 
+#include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -40,6 +41,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
 namespace {
 void RunMassProcessor(UWorld &World, FMassEntityManager &Manager, UMassProcessor *Processor) {
@@ -515,6 +517,10 @@ bool FCheckContactProxiesLatent::Update() {
     }
 
     Manager.AddTagToEntity(Hydrated, FMythicRiddenTag::StaticStruct());
+    Manager.AddFragmentToEntity(Hydrated, FMythicSaddleFragment::StaticStruct());
+    RunMassProcessor(*World, Manager, Processor);
+    Test->TestTrue(TEXT("A mount under an NPC keeps its body"), ProxySub->HasProxyForEntity(Hydrated));
+    Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Hydrated).Seat = GetMutableDefault<AMythicRiddenPawn>();
     RunMassProcessor(*World, Manager, Processor);
     Test->TestFalse(TEXT("The occupied seat owns the only body"), ProxySub->HasProxyForEntity(Hydrated));
 

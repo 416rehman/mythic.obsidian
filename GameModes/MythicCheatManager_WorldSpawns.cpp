@@ -1,5 +1,6 @@
 #include "GameModes/MythicCheatManager.h"
 
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Algo/AnyOf.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -39,6 +40,7 @@ void PrintNpcSpawnHelp() {
     UE_LOG(Myth, Display, TEXT("MythSpawnNpc compare reports moving server/client position differences in single-process PIE."));
 #endif
     UE_LOG(Myth, Display, TEXT("MythSpawnNpc inspect checks drawn agents against the ground and combat queries."));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc why [count] lists what the nearest people could go and do, what each thing is worth to them and what it costs."));
     UE_LOG(Myth, Display, TEXT("Cheat spawns can appear in view. LivingWorld still checks navigation and clearance."));
 }
 
@@ -75,10 +77,35 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     }
 }
 
+void ExplainErrands(const UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count) {
+    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    const auto* Minds = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (!Mass || !Live || !Minds) return;
+    struct FPerson {
+        FMassEntityHandle Entity;
+        double Distance;
+    };
+    TArray<FPerson> People;
+    for (const auto& [Entity, View] : Live->GetViews()) {
+        const auto* Kind = View.Frame.IsCharacter() ? Living.FindKind(View.Frame.KindId) : nullptr;
+        if (Kind && Kind->HasHands()) People.Add({Entity, FVector::Dist(Viewer.GetActorLocation(), View.Frame.Motion.Location)});
+    }
+    People.Sort([](const FPerson& A, const FPerson& B) { return A.Distance < B.Distance; });
+    for (int32 I = 0; I < FMath::Min(Count, People.Num()); ++I) {
+        const auto Row = FMassEntityView::TryMakeView(Mass->GetEntityManager(), People[I].Entity);
+        const auto* Identity = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
+        if (!Identity) continue;
+        UE_LOG(Myth, Display, TEXT("Why %s %s at %.0f m"), *Identity->GetEntityId().ToDebugString(), *Identity->GetRoleTag().ToString(), People[I].Distance / 100.);
+        for (const auto& Line : Minds->ExplainErrands(Identity->GetEntityId())) UE_LOG(Myth, Display, TEXT("Why   %s"), *Line);
+    }
+}
+
 void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer) {
     const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
     const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     const auto* Presentation = World.GetSubsystem<UMythicNpcPresentationSubsystem>();
+    const auto* Minds = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (!Mass || !Live) return;
     const auto& Manager = Mass->GetEntityManager();
     FMythicCombatQueryFilter Filter;
@@ -111,7 +138,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
             FCollisionQueryParams(SCENE_QUERY_STAT(MythicInspectFloor), true));
         UE_LOG(Myth, Display, TEXT("Agent id=%s kind=%s role=%s position=%.1f,%.1f,%.1f distance=%.1f radius=%.1f ")
             TEXT("clearance=%.1f floor=%d normal=%.3f offset=%.1f grid=%d hit=%d speed=%d gait=%.1f ")
-            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s turn=%.3f hp=%d"),
+            TEXT("moving=%d queue=%d escape=%d hold=%d mood=%d opponent=%s turn=%.3f hp=%d errand=%s"),
             *Identity.GetEntityId().ToDebugString(), *Identity.GetKindTag().ToString(), *Identity.GetRoleTag().ToString(),
             Feet.X, Feet.Y, Feet.Z, FVector::Distance(Center, Viewer.GetActorLocation()), Shape.Radius,
             bFloor ? Feet.Z - Floor.ImpactPoint.Z : 0., bFloor, Agent.Floor.Normal.Z,
@@ -119,7 +146,7 @@ void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, con
             Row.HasTag<FMassInNavigationObstacleGridTag>(), bContact, Frame.Motion.Speed, Agent.TopSpeed(),
             Row.GetFragmentData<FMythicNpcAnimationFragment>().bMoving, Agent.bQueued || Agent.Request != 0,
             Agent.bEscaping, Agent.bHold, static_cast<int32>(Fight->Reaction), *Fight->Opponent.ToDebugString(), Fight->LastStrikeTurn,
-            Frame.Vitality);
+            Frame.Vitality, Minds ? *Minds->DescribeErrand(Identity.GetEntityId()) : TEXT(""));
     }
 }
 
@@ -314,6 +341,11 @@ void UMythicCheatManager::MythSpawnNpc(const FString &Options) {
 #endif
     if (Text.Equals(TEXT("inspect"), ESearchCase::IgnoreCase)) {
         InspectAgents(*World, *LivingWorld, *Pawn);
+        return;
+    }
+    if (FString Count; Text.StartsWith(TEXT("why"), ESearchCase::IgnoreCase)) {
+        Text.Split(TEXT(" "), nullptr, &Count);
+        ExplainErrands(*World, *LivingWorld, *Pawn, FMath::Max(1, FCString::Atoi(*Count)));
         return;
     }
 

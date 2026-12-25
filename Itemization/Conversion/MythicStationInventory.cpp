@@ -2,9 +2,9 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GameFramework/Pawn.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Conversion/MythicCraftingOrder.h"
 #include "Itemization/Cooking/MythicCookingRecipe.h"
@@ -15,13 +15,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Net/UnrealNetwork.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerRegistrySubsystem.h"
-#include "Player/MythicPlayerState.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
-#include "Progression/MythicStatLedgerComponent.h"
 #include "Progression/MythicTags_MetaProgression.h"
-#include "UI/HUD/MythicHudNotice.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Gathering/MythicYieldQuality.h"
@@ -35,22 +29,15 @@ const UConversionSubsystem &GetRecipes(const UWorld &World) {
     return *World.GetGameInstance()->GetSubsystem<UConversionSubsystem>();
 }
 
-int32 GetCraftingLevel(const AMythicPlayerController &Crafter, const UConversionRecipe &Recipe) {
-    const auto *Skills = Crafter.GetProficiencyComponent();
-    int32 Level = 0;
-    if (Skills && Recipe.CraftingProficiency) Skills->TryGetLevelForDefinition(Recipe.CraftingProficiency, Level);
-    return Level;
-}
-
-void TrainCrafter(const AMythicPlayerController &Crafter, const UConversionRecipe &Recipe, const FGameplayTagContainer &StationTags,
+void TrainCrafter(FMythicParticipant &Crafter, const UConversionRecipe &Recipe, const FGameplayTagContainer &StationTags,
     float InputQuality) {
-    const float Xp = UConversionRecipe::ComputeCraftingXpReward(Recipe.CraftingXpReward, 1, GetCraftingLevel(Crafter, Recipe), Recipe.XpNoGainAtOrAboveLevel);
-    auto *Skills = Crafter.GetProficiencyComponent();
-    if (Xp <= 0.f || !Skills || !Recipe.CraftingProficiency) return;
+    const int32 Level = Crafter.GetLevel(Recipe.CraftingProficiency);
+    const float Xp = UConversionRecipe::ComputeCraftingXpReward(Recipe.CraftingXpReward, 1, Level, Recipe.XpNoGainAtOrAboveLevel);
+    if (Xp <= 0.f || !Recipe.CraftingProficiency) return;
     auto Context = StationTags;
     const auto Quality = FMythicYieldQuality::TierFromIndex(FMath::RoundToInt(InputQuality));
     Context.AddTag(FGameplayTag::RequestGameplayTag(FMythicYieldQuality::QualityTagName(Quality)));
-    Skills->GrantProficiencyXPWithContext(Recipe.CraftingProficiency, Xp, Context);
+    Crafter.Learn(Recipe.CraftingProficiency, Xp, Context);
 }
 }
 
@@ -82,58 +69,67 @@ void UMythicStationInventory::OnRep_Jobs() {
     OnJobsChanged.Broadcast();
 }
 
-AMythicPlayerController *UMythicStationInventory::FindCrafter() const {
-    return GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>()->GetPlayerControllerForEntity(Holder);
+TUniquePtr<FMythicParticipant> UMythicStationInventory::FindCrafter() const {
+    return FMythicParticipant::Find(*GetWorld(), Holder);
 }
 
-AMythicPlayerController *UMythicStationInventory::FindReceiver() const {
-    auto *Crafter = FindCrafter();
-    const APawn *Body = Crafter ? Crafter->GetPawn() : nullptr;
-    const auto *Life = UMythicLifeComponent::FindHealthComponent(Body);
-    return IsInReach(Body) && (!Life || !Life->IsDead()) ? Crafter : nullptr;
+TUniquePtr<FMythicParticipant> UMythicStationInventory::FindReceiver() const {
+    auto Crafter = FindCrafter();
+    return Crafter && IsInReach(Crafter->GetLocation()) ? MoveTemp(Crafter) : nullptr;
 }
 
 bool UMythicStationInventory::HasRoomFor(const FGameplayTag &RecipeId) const {
     return Jobs.Num() < MaxOrders || (!Jobs.IsEmpty() && Jobs.Last().Recipe == RecipeId);
 }
 
-bool UMythicStationInventory::Start(AMythicPlayerController &Crafter, const FGameplayTag &RecipeId, int32 Pieces) {
-    const auto &Recipes = GetRecipes(*GetWorld());
+bool UMythicStationInventory::Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) {
+    return Start(User, Choice.Way, 1);
+}
+
+bool UMythicStationInventory::Start(FMythicParticipant &Crafter, const FGameplayTag &RecipeId, int32 Pieces) {
+    const auto &World = *GetWorld();
+    const auto &Recipes = GetRecipes(World);
     const UConversionRecipe *Recipe = Recipes.GetRecipeById(RecipeId);
-    if (!Recipe || Pieces < 1 || IsOwnerMutationFrozen(&Crafter)) return false;
+    if (!Recipe || Pieces < 1) return false;
 
-    const auto Pack = FMythicCraftingOrder::FindStacks(Crafter);
-    FText Why;
-    if (const auto *Experiment = Cast<UMythicCookingRecipe>(Recipe); Experiment && Experiment->bExperimentFallback) {
-        const auto *Dish = UMythicCookingRecipe::PickExperimentMatch(Recipes.GetAllRecipes(), StationTags, Pack);
-        if (Dish && Dish->PassesDynamicGates(&Crafter, Why) && FMythicCraftingOrder(*Dish, Pack, Pieces).IsCovered()) {
-            Dish->GrantDiscovery(&Crafter);
-            Recipe = Dish;
-        }
-    }
-    if (!Recipe->IsAvailableTo(Crafter, StationTags, Why) || Pieces > FMythicCraftingOrder::CountAffordable(*Recipe, Pack)) return false;
-
-    const FMythicCraftingOrder Order(*Recipe, Pack, Pieces);
-    FMythicCraftingJob Job;
-    Job.Recipe = Recipe->RecipeId;
-    Job.Ordered = Job.Left = Pieces;
-    Job.Seconds = Recipe->Process.Duration;
-    Job.BurnSeconds = Order.BurnSeconds;
-    Job.Inputs.SnapshotCrafterProficiencyLevel = GetCraftingLevel(Crafter, *Recipe);
+    const auto Known = Crafter.GetTraits();
+    const auto *Experiment = Cast<UMythicCookingRecipe>(Recipe);
+    const UMythicCookingRecipe *Discovery = nullptr;
     auto *Last = Jobs.IsEmpty() ? nullptr : &Jobs.Last();
-    const bool bJoins = Last && Last->Recipe == Job.Recipe && Last->Seconds == Job.Seconds && Last->BurnSeconds == Job.BurnSeconds;
-    if ((!bJoins && Jobs.Num() >= MaxOrders) || !TakeInputs(Order, Job)) return false;
+    bool bJoins = false;
+    FMythicCraftingJob Job;
+    const bool bPaid = Crafter.Spend([&](TConstArrayView<UMythicItemInstance *> Pack, TArray<FMythicSpentItem> &Spent) {
+        FText Why;
+        if (Experiment && Experiment->bExperimentFallback) {
+            const auto *Dish = UMythicCookingRecipe::PickExperimentMatch(Recipes.GetAllRecipes(), StationTags, Pack);
+            if (Dish && Dish->PassesDynamicGates(World, Why) && FMythicCraftingOrder(*Dish, Pack, Pieces).IsCovered()) Recipe = Discovery = Dish;
+        }
+        // Whoever finds a dish by trying does not have to know it first.
+        if (!Discovery && !Recipe->IsAvailableTo(Known, World, StationTags, Why)) return false;
+        if (Pieces > FMythicCraftingOrder::CountAffordable(*Recipe, Pack)) return false;
+        const FMythicCraftingOrder Order(*Recipe, Pack, Pieces);
+        Job.Recipe = Recipe->RecipeId;
+        Job.Ordered = Job.Left = Pieces;
+        Job.Seconds = Recipe->Process.Duration;
+        Job.BurnSeconds = Order.BurnSeconds;
+        Job.Inputs.SnapshotCrafterProficiencyLevel = Crafter.GetLevel(Recipe->CraftingProficiency);
+        bJoins = Last && Last->Recipe == Job.Recipe && Last->Seconds == Job.Seconds && Last->BurnSeconds == Job.BurnSeconds;
+        return (bJoins || Jobs.Num() < MaxOrders) && TakeInputs(Order, Job, Spent);
+    });
+    if (!bPaid) return false;
+    if (Discovery) Crafter.LearnRecipe(*Discovery);
     if (bJoins) {
         Join(*Last, MoveTemp(Job));
     } else {
         Job.Number = ++LastNumber;
         Jobs.Add(MoveTemp(Job));
     }
-    Settle(FindReceiver());
+    Settle(FindReceiver().Get());
     return true;
 }
 
-bool UMythicStationInventory::TakeInputs(const FMythicCraftingOrder &Order, FMythicCraftingJob &Job) const {
+bool UMythicStationInventory::TakeInputs(const FMythicCraftingOrder &Order, FMythicCraftingJob &Job,
+    TArray<FMythicSpentItem> &Spent) const {
     const double Now = UPerishableFragment::UtcNowSeconds();
     double Quality = 0.;
     int64 Units = 0;
@@ -144,6 +140,7 @@ bool UMythicStationInventory::TakeInputs(const FMythicCraftingOrder &Order, FMyt
         Held.Ingredient = Take.Ingredient;
         Held.Count = Take.Count;
         if (!Held.Item.CapturePart(*Take.Item, Take.Count)) return false;
+        Spent.Add({Take.Item, Take.Count});
         if (Take.Ingredient == FMythicCraftingOrder::Fuel) continue;
 
         LowestLevel = FMath::Min(LowestLevel, Take.Item->GetItemLevel());
@@ -157,8 +154,6 @@ bool UMythicStationInventory::TakeInputs(const FMythicCraftingOrder &Order, FMyt
         Job.Inputs.SnapshotInputLevel = LowestLevel;
         Job.Inputs.SnapshotAvgQualityTierValue = static_cast<float>(Quality / Units);
     }
-    // Every stack is safe in the order, so nothing can be lost from here on.
-    for (const auto &Take : Order.Takes) Take.Item->GetInventoryComponent()->ServerRemoveItem(Take.Item, Take.Count);
     return true;
 }
 
@@ -185,7 +180,7 @@ void UMythicStationInventory::SpendHeld(FMythicCraftingJob &Job, int32 Ingredien
     }
 }
 
-void UMythicStationInventory::ReturnHeld(FMythicCraftingJob &Job, AMythicPlayerController *Receiver) {
+void UMythicStationInventory::ReturnHeld(FMythicCraftingJob &Job, FMythicParticipant *Receiver) {
     for (const auto &Held : Job.Held) {
         if (auto *Item = Unpack(Held.Item)) {
             Item->SetStackSize(Held.Count);
@@ -196,8 +191,8 @@ void UMythicStationInventory::ReturnHeld(FMythicCraftingJob &Job, AMythicPlayerC
 }
 
 void UMythicStationInventory::Cancel(int32 Number) {
-    auto *Receiver = FindReceiver();
-    Settle(Receiver);
+    const auto Receiver = FindReceiver();
+    Settle(Receiver.Get());
     const int32 Index = Jobs.IndexOfByPredicate([Number](const auto &Job) { return Job.Number == Number; });
     if (Index == INDEX_NONE) return;
     auto Job = MoveTemp(Jobs[Index]);
@@ -206,12 +201,12 @@ void UMythicStationInventory::Cancel(int32 Number) {
     const double InHand = Job.Started < 0. ? 0. : UMythicClockSubsystem::Now(*GetWorld()) - Job.Started;
     SpendHeld(Job, FMythicCraftingOrder::Fuel,
         FMythicCraftingOrder::CountBurned(Finished + InHand, Job.BurnSeconds) - FMythicCraftingOrder::CountBurned(Finished, Job.BurnSeconds));
-    ReturnHeld(Job, Receiver);
-    Settle(Receiver);
+    ReturnHeld(Job, Receiver.Get());
+    Settle(Receiver.Get());
 }
 
-const UConversionRecipe *UMythicStationInventory::Settle(AMythicPlayerController *Receiver) {
-    auto *Crafter = FindCrafter();
+const UConversionRecipe *UMythicStationInventory::Settle(FMythicParticipant *Receiver) {
+    const auto Crafter = FindCrafter();
     if (!Crafter) return nullptr;
     const auto &Recipes = GetRecipes(*GetWorld());
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
@@ -258,9 +253,9 @@ const UConversionRecipe *UMythicStationInventory::Settle(AMythicPlayerController
 }
 
 TArray<UMythicItemInstance *> UMythicStationInventory::FinishPiece(FMythicCraftingJob &Job, const UConversionRecipe &Recipe, double Time,
-    AMythicPlayerController &Crafter) const {
+    FMythicParticipant &Crafter) const {
     auto Inputs = Job.Inputs;
-    Inputs.InstigatorController = &Crafter;
+    Inputs.Crafter = &Crafter;
     Inputs.Rolls = FRandomStream(HashCombine(HashCombine(GetTypeHash(Holder), GetTypeHash(Time)), HashCombine(Job.Number, Job.Left)));
 
     TArray<UMythicItemInstance *> Made;
@@ -294,16 +289,14 @@ TArray<UMythicItemInstance *> UMythicStationInventory::FinishPiece(FMythicCrafti
     SpendHeld(Job, FMythicCraftingOrder::Fuel,
         FMythicCraftingOrder::CountBurned(Before + Job.Seconds, Job.BurnSeconds) - FMythicCraftingOrder::CountBurned(Before, Job.BurnSeconds));
 
-    const auto *State = Crafter.GetPlayerState<AMythicPlayerState>();
-    auto *Ledger = State ? State->GetStatLedgerComponent() : nullptr;
     // Changing an item that already existed is not a craft.
-    if (Ledger && Created) Ledger->RecordStat(STAT_ITEM_CRAFTED, Created);
+    if (Created) Crafter.Record(STAT_ITEM_CRAFTED, Created);
     TrainCrafter(Crafter, Recipe, StationTags, Inputs.SnapshotAvgQualityTierValue);
     return Made;
 }
 
 UMythicItemInstance *UMythicStationInventory::TransformHeld(FMythicCraftingJob &Job, int32 Ingredient, int32 Units,
-    const FConversionProduct &Product, AMythicPlayerController &Crafter) const {
+    const FConversionProduct &Product, FMythicParticipant &Crafter) const {
     const auto *Held = Job.Held.FindByPredicate([Ingredient](const auto &Row) { return Row.Ingredient == Ingredient; });
     auto *Item = Held ? Unpack(Held->Item) : nullptr;
     if (!Item) return nullptr;
@@ -323,7 +316,7 @@ UMythicItemInstance *UMythicStationInventory::TransformHeld(FMythicCraftingJob &
     if (Product.bRepairToFull && Durability) {
         const bool bWasBroken = Durability->IsBroken();
         Durability->ServerRepairFull();
-        if (bWasBroken) Crafter.ClientNotifyItemDurability(Item->GetItemDefinition()->Name, EMythicItemDurabilityBeat::Repaired);
+        if (bWasBroken) Crafter.Tell(FText::Format(LOCTEXT("Repaired", "{0} repaired"), Item->GetItemDefinition()->Name), EMythicNews::Progress);
     }
     return Item;
 }
@@ -335,14 +328,9 @@ UMythicItemInstance *UMythicStationInventory::Unpack(const FSerializedItemData &
     return Item.Get();
 }
 
-bool UMythicStationInventory::Deliver(UMythicItemInstance &Item, AMythicPlayerController *Receiver) {
-    const auto *Definition = Item.GetItemDefinition();
+bool UMythicStationInventory::Deliver(UMythicItemInstance &Item, FMythicParticipant *Receiver) {
     const int32 Count = Item.GetStacks();
-    int32 Placed = 0;
-    if (auto *Pack = Receiver ? Receiver->GetInventoryForItemInstance(&Item) : nullptr) {
-        Placed = Pack->AddToAnySlot(&Item);
-        Pack->NotifyOwnerItemAcquired(Definition, Placed);
-    }
+    const int32 Placed = Receiver ? Receiver->Keep(Item) : 0;
     if (Placed == Count) return true;
     if (Placed + AddToAnySlot(&Item) < Count) {
         Waiting.AddDefaulted_GetRef().Capture(Item);
@@ -359,19 +347,15 @@ void UMythicStationInventory::SetAlarm(double WorldTime) {
 void UMythicStationInventory::HandleAlarm() {
     Alarm = 0;
     const bool bWasFull = bTrayFull;
-    const auto *Completed = Settle(FindReceiver());
-    if (auto *Crafter = FindCrafter(); Crafter && !IsOpen()) {
-        FMythicHudNotice Notice;
-        Notice.Kind = EMythicNoticeKind::Status;
+    const auto *Completed = Settle(FindReceiver().Get());
+    if (const auto Crafter = FindCrafter(); Crafter && !IsOpen()) {
         if (bTrayFull && !bWasFull) {
-            Notice.Text = LOCTEXT("TrayFull", "Your tray is full");
-            Notice.Detail = FText::Format(LOCTEXT("TrayFullDetail", "Work at the {0} has stopped until you make room."), GetPlaceName());
-            Crafter->ClientRaiseHudNotice(Notice);
+            Crafter->Tell(LOCTEXT("TrayFull", "Your tray is full"), EMythicNews::Report,
+                FText::Format(LOCTEXT("TrayFullDetail", "Work at the {0} has stopped until you make room."), GetPlaceName()));
         } else if (Completed) {
             const auto *Product = Completed->Products.IsEmpty() ? nullptr : Completed->Products[0].GetDefinition();
-            Notice.Text = FText::Format(LOCTEXT("Finished", "Finished: {0}"), Product ? Product->Name : Completed->DisplayName);
-            Notice.Detail = FText::Format(LOCTEXT("FinishedDetail", "It is in your tray at the {0}."), GetPlaceName());
-            Crafter->ClientRaiseHudNotice(Notice);
+            Crafter->Tell(FText::Format(LOCTEXT("Finished", "Finished: {0}"), Product ? Product->Name : Completed->DisplayName), EMythicNews::Report,
+                FText::Format(LOCTEXT("FinishedDetail", "It is in your tray at the {0}."), GetPlaceName()));
         }
     }
     PutAwayIfUnused();

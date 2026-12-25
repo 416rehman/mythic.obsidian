@@ -91,6 +91,11 @@ struct MYTHIC_API FMythicEntityAttentionConfig {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Range", meta = (ClampMin = "0.0", Units = "cm"))
     float AmbientPersonalSpaceDistanceCentimeters = 400.0f;
 
+    /** Centimeters from the character within which goods on the ground and bodies can take the focus. Raise it to label them from farther
+     * away. What each of them offers still has its own range. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Range", meta = (ClampMin = "0.0", Units = "cm"))
+    float GroundFocusRangeCentimeters = 200.0f;
+
     /** Radius of the camera-forward collision sweep that discovers deliberate gaze targets without a world census. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Range", meta = (ClampMin = "1.0", ClampMax = "300.0", Units = "cm"))
     float GazeProbeRadiusCentimeters = 90.0f;
@@ -187,10 +192,6 @@ struct MYTHIC_API FMythicEntityAttentionConfig {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Scoring", meta = (ClampMin = "0.0"))
     float SafetyPriorityBonus = 6000.0f;
 
-    /** Dominant score bonus for a validated interaction-target override. */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Scoring", meta = (ClampMin = "0.0"))
-    float InteractionOverrideBonus = 8000.0f;
-
     /** Dominant score bonus for a current hard-combat-target override. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attention|Scoring", meta = (ClampMin = "0.0"))
     float HardTargetOverrideBonus = 10000.0f;
@@ -256,10 +257,6 @@ struct MYTHIC_API FMythicEntityAttentionObservation {
     /** Whether distance is inside the configured personal-space radius. */
     UPROPERTY(BlueprintReadOnly, Category = "Attention")
     bool bWithinAmbientRange = false;
-
-    /** Whether the legacy/shared interaction selector explicitly owns this subject. */
-    UPROPERTY(BlueprintReadOnly, Category = "Attention")
-    bool bInteractionTarget = false;
 
     /** Whether the combat targeting layer explicitly owns this subject. */
     UPROPERTY(BlueprintReadOnly, Category = "Attention")

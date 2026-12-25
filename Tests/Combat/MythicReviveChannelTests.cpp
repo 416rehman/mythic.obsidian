@@ -1,6 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/AttributeSets/Shared/MythicLifeState.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicReviveChannelTest,
@@ -31,9 +32,9 @@ bool FMythicReviveChannelTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("sub-epsilon jitter does not spuriously interrupt"), R::ShouldInterruptReviveOnDamage(100.0f - 1e-5f, 100.0f));
     TestTrue(TEXT("even a 1-point hit interrupts"), R::ShouldInterruptReviveOnDamage(99.0f, 100.0f));
 
-    TestTrue(TEXT("a downed target + an upright reviver is revivable"), R::CanReviveTarget(true, false));
-    TestFalse(TEXT("a healthy target is not revivable"), R::CanReviveTarget(false, false));
-    TestFalse(TEXT("a downed reviver cannot revive"), R::CanReviveTarget(true, true));
+    TestTrue(TEXT("a downed target + an upright reviver is revivable"), FMythicLifeRules::CanReviveTarget(true, false));
+    TestFalse(TEXT("a healthy target is not revivable"), FMythicLifeRules::CanReviveTarget(false, false));
+    TestFalse(TEXT("a downed reviver cannot revive"), FMythicLifeRules::CanReviveTarget(true, true));
 
     float Progress = 0.0f;
     for (int32 i = 0; i < 10; ++i) {

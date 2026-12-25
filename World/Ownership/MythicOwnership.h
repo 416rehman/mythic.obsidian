@@ -31,8 +31,8 @@ namespace MythicTheftCrime {
     MYTHIC_API bool ShouldSubmitTheft(const FMythicOwnership &Ownership, const FGameplayTag &ThiefFactionTag, bool bEnabled);
 
     /** SERVER: submits the crime of taking from a place. Witnesses must see Place, so keep it clear of the ground. */
-    MYTHIC_API bool TrySubmitTheft(AActor *Instigator, const FMythicOwnership &Ownership, const FVector &Place,
-                                   const FMythicEntityId &OwnedId, AActor *OwnedActor = nullptr);
+    MYTHIC_API bool TrySubmitTheft(UWorld &World, const FMythicEntityId &Thief, const FMythicOwnership &Ownership,
+                                   const FVector &Place, const FMythicEntityId &OwnedId, AActor *OwnedActor = nullptr);
 }
 
 

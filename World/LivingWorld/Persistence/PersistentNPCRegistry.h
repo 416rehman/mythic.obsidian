@@ -100,6 +100,7 @@ struct FMythicPendingPossessions {
     int32 OrderIndex = INDEX_NONE;
 };
 
+struct FMythicCarriedStack;
 struct FMythicResidentGear;
 
 struct MYTHIC_API FMythicResidentRecord {
@@ -112,6 +113,8 @@ struct MYTHIC_API FMythicResidentRecord {
     TArray<FMythicResidentPossession> Possessions;
     TArray<uint8> InventorySnapshot;
     TSharedPtr<FMythicResidentGear> Gear;
+    /** What the belongings are, listed when somebody first asks. FMythicResidentPack keeps it in step. */
+    TSharedPtr<TArray<FMythicCarriedStack>> Carried;
     uint8 VisualArchetype = 0;
     uint8 DemographicFlags = 0;
     bool bPossessionsClaimed = false;
@@ -282,7 +285,5 @@ private:
     friend class UMythicCorpses;
     friend class UMythicLivingWorldSubsystem;
     friend struct FMythicResidentGear;
-#if WITH_DEV_AUTOMATION_TESTS
-    friend struct FMythicResidentInventoryEdit;
-#endif
+    friend struct FMythicResidentPack;
 };

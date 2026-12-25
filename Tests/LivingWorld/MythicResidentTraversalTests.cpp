@@ -25,7 +25,6 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
-#include "GameFramework/Character.h"
 #include "Mass/Processors/TravelerRouteProcessor.h"
 #include "Mass/Fragments/MythicTravelerFragment.h"
 #include "Mass/MythicMassSignals.h"
@@ -40,6 +39,7 @@
 #include "Serialization/MemoryWriter.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
@@ -85,8 +85,10 @@ struct FResidentViewWorld {
 
     static AMythicPlayerController* Observer(UWorld& World, const FVector& At, const FVector& Facing) {
         auto* Viewer = World.SpawnActor<AMythicPlayerController>(World.GetAuthGameMode()->PlayerControllerClass);
-        auto* Pawn = World.SpawnActor<ACharacter>(At, (Facing - At).Rotation());
+        auto* Pawn = World.SpawnActor<AMythicCharacter_Player>(At, (Facing - At).Rotation());
         if (!Viewer || !Pawn) return nullptr;
+        Viewer->GetPlayerState<AMythicPlayerState>()->AuthoritySetPersistentEntityId(
+            FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
         Viewer->Possess(Pawn);
         Viewer->SetControlRotation((Facing - Pawn->GetPawnViewLocation()).Rotation());
         Viewer->SetViewTarget(Pawn);
@@ -498,7 +500,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     const FMythicEntityPresentationView GateView(World, Initial);
     TestTrue(TEXT("The gate has a public label and no health or owner exposure"), GateView.GetPublicIdentitySnapshot().IsActive()
         && !GateView.GetPublicVitalitySnapshot().bValid && !GateView.GetOwner()
-        && UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial) == Stock);
+        && UMythicEntityActionGrantComponent::ResolveSubject(*World, Initial) == Site);
     const auto Center = Stock->FindPen(Site)->Center();
     FMythicNpcSpawnRequest Request;
     Request.Purpose = EMythicNpcPurpose::Pen;
@@ -540,7 +542,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
     Manager.GetFragmentDataChecked<FTransformFragment>(Sheep).GetMutableTransform().SetLocation(Moved);
     Sites->Update(Manager, {});
     TestTrue(TEXT("Leaving retires views and grants while the herd survives"), !Views->Resolve(Initial).IsSet()
-        && !Sites->FindView(Site).IsSet() && !UMythicEntityActionGrantComponent::ResolveSubjectOwner(World, Initial)
+        && !Sites->FindView(Site).IsSet() && !UMythicEntityActionGrantComponent::ResolveSubject(*World, Initial).IsValid()
         && Stock->Find(Id) == Sheep);
     const FVector Near[] = {Center, Center};
     Sites->Update(Manager, Near);
@@ -552,7 +554,7 @@ bool FMythicPenRestoreTest::RunTest(const FString&) {
 
     UMythicDomesticPopulation::FCheckpoint Broken;
     if (!Stock->CaptureCheckpoint(Broken)) return false;
-    Broken.Sites[0].Owner = Id;
+    Broken.Sites[0].Owner = Site;
     TestTrue(TEXT("A malformed keeper cannot replace a live site"), !Stock->Prepare(Broken, *Identities, Now)
         && Sites->FindView(Site) == Visible && Manager.IsEntityActive(Sheep));
     Broken.Sites[0].Owner = Keeper;
@@ -783,7 +785,9 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         Test.TestFalse(TEXT("Travel cannot extend pursuit across the map"),
             Route.WithinPursuitRange(Start + FVector::RightVector * (Range + HunterFight.Awareness), Territory, HunterFight.Pursuit));
         Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup);
-        const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
+        auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
+        // A fixed post keeps nobody from running.
+        Escape.RoamRadius = 0.f;
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::ForwardVector * Escape.TopSpeed();
     }
     Decide();
@@ -798,11 +802,15 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         const auto& Escape = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Prey);
         const auto& Reaction = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Prey);
         Test.TestTrue(TEXT("Wild predation needs no pen"), Living->GetSites()->IsEmpty());
-        Test.TestTrue(TEXT("The prey can move"), Escape.RoamRadius > 0.f);
+        Test.TestTrue(TEXT("The prey can move"), Escape.TopSpeed() > 0.f);
         Test.TestTrue(TEXT("The prey can perceive its surroundings"), Reaction.SightIndex != INDEX_NONE);
-        Test.TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s, roam %.1f)"),
-            int(Reaction.Reaction), *Escape.CombatGoal.ToString(), Escape.RoamRadius),
-            Escape.bEscaping && Escape.CombatGoal.X > Center.X);
+        Test.TestTrue(*FString::Printf(TEXT("The prey flees the approaching predator (reaction %d, route %s)"),
+            int(Reaction.Reaction), *Escape.CombatGoal.ToString()), Escape.bEscaping && Escape.CombatGoal.X > Center.X);
+        FMythicNpcAgentFragment Safe = Escape;
+        const FVector Away = Safe.Anchor + FVector::ForwardVector * Escape.TopSpeed();
+        Test.TestFalse(TEXT("It keeps running while it is in danger"), Safe.IsAwayFromPost(Away, 1.f));
+        Safe.bEscaping = false;
+        Test.TestTrue(TEXT("Then it goes back to its post"), Safe.IsAwayFromPost(Away, 1.f) && !Safe.IsAwayFromPost(Safe.Anchor, 1.f));
         const auto& Pursuit = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf);
         const FVector Committed = Pursuit.CombatGoal;
         Test.TestTrue(TEXT("The hunter carries its stride into the windup"), !Pursuit.bHold && Committed.X > Center.X);
@@ -890,6 +898,7 @@ static bool CheckPracticeTarget(FAutomationTestBase& Test, UGameInstance& Game) 
         && Spawned && Spawned->Origin.Assignment == Post->Assignment
         && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Practice.Entity).GetAssignment() == Post->Assignment);
     MythicNpcSpawner::ActivateAgents(Manager, *Living, {{Practice.Entity, Practice.Placement.GetLocation()}});
+    Test.TestEqual(TEXT("A training dummy never walks"), Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Practice.Entity).GaitSpeed(), 0.f);
     const auto* Shown = Views->Find(Practice.Entity);
     if (!Test.TestTrue(TEXT("A mounted post needs no outfit or skeletal draw"), Shown && Shown->Frame.IsStationary()
         && Shown->Frame.Outfit.Parts.IsEmpty() && Shown->Frame.Cover().IsValid())) return false;

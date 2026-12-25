@@ -24,6 +24,8 @@ class UMythicCorpseSettings final : public UMythicContainerComponent {
     GENERATED_BODY()
 
 public:
+    virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const override;
+    virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods> Inside) const override { return FMythicActionEffect::Gives(Inside); }
     virtual FText GetPlaceName(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id) const override;
     virtual UMythicContainerInventory* MakeGoods(AActor& Host, const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id) const override;
 

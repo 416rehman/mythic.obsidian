@@ -6,9 +6,11 @@
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "MythicStationInventory.generated.h"
 
+class FMythicParticipant;
 struct FMythicCraftingOrder;
+struct FMythicSpentItem;
 
-/** A stack an order took from the player's pack. */
+/** A stack an order took from the crafter's pack. */
 struct FMythicHeldInput {
     /** Its place among the recipe's inputs, or FMythicCraftingOrder::Fuel. */
     int32 Ingredient = INDEX_NONE;
@@ -17,12 +19,12 @@ struct FMythicHeldInput {
     FSerializedItemData Item;
 };
 
-/** Something a player ordered at a station. */
+/** Something that was ordered at a station. */
 USTRUCT()
 struct FMythicCraftingJob {
     GENERATED_BODY()
 
-    /** Tells an order from the player's other ones here. */
+    /** Tells an order from the crafter's other ones here. */
     UPROPERTY()
     int32 Number = 0;
 
@@ -50,7 +52,7 @@ struct FMythicCraftingJob {
     FMythicConversionProductContext Inputs;
 };
 
-/** One player's orders at a crafting station, and the tray that holds what they have not collected. */
+/** One crafter's orders at a crafting station, and the tray that holds what they have not collected. */
 UCLASS()
 class MYTHIC_API UMythicStationInventory final : public UMythicContainerInventory {
     GENERATED_BODY()
@@ -67,11 +69,14 @@ public:
     /** True while work waits for room in the tray. */
     bool IsTrayFull() const { return bTrayFull; }
 
+    virtual bool IsWorkplace() const override { return true; }
+    virtual bool Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) override;
+
     /** Raised when an order starts, advances or leaves. */
     FSimpleMulticastDelegate OnJobsChanged;
 
-    /** SERVER: takes the materials from the player's pack and queues the work. */
-    bool Start(AMythicPlayerController &Crafter, const FGameplayTag &RecipeId, int32 Pieces);
+    /** SERVER: takes the materials from the crafter's pack and queues the work. */
+    bool Start(FMythicParticipant &Crafter, const FGameplayTag &RecipeId, int32 Pieces);
     /** SERVER: gives back what the order has not used up. Burned fuel is spent. */
     void Cancel(int32 Number);
 
@@ -85,28 +90,29 @@ protected:
     virtual bool IsBusy() const override { return Alarm != 0; }
 
 private:
-    AMythicPlayerController *FindCrafter() const;
-    /** The crafter, or null when they are too far away or dead to be handed anything. */
-    AMythicPlayerController *FindReceiver() const;
+    /** Null while the crafter is away or dead. The work then waits, and is made up for on the next visit. */
+    TUniquePtr<FMythicParticipant> FindCrafter() const;
+    /** The crafter, or null when they are too far away to be handed anything. */
+    TUniquePtr<FMythicParticipant> FindReceiver() const;
 
-    /** Moves the materials into the order. False, with nothing taken, when a stack cannot be kept. */
-    bool TakeInputs(const FMythicCraftingOrder &Order, FMythicCraftingJob &Job) const;
-    /** Adds a further order for the same recipe to one the player already has. */
+    /** Copies the materials into the order and lists what to use up. False when a stack cannot be kept. */
+    bool TakeInputs(const FMythicCraftingOrder &Order, FMythicCraftingJob &Job, TArray<FMythicSpentItem> &Spent) const;
+    /** Adds a further order for the same recipe to one the crafter already has. */
     static void Join(FMythicCraftingJob &Job, FMythicCraftingJob &&More);
     static void SpendHeld(FMythicCraftingJob &Job, int32 Ingredient, int64 Units);
-    void ReturnHeld(FMythicCraftingJob &Job, AMythicPlayerController *Receiver);
+    void ReturnHeld(FMythicCraftingJob &Job, FMythicParticipant *Receiver);
 
     /**
      * Finishes every piece that is due and hands it to Receiver, or to the tray when that is null. Returns the last order it
      * completed, if that one's last piece went to the tray.
      */
-    const UConversionRecipe *Settle(AMythicPlayerController *Receiver);
-    TArray<UMythicItemInstance *> FinishPiece(FMythicCraftingJob &Job, const UConversionRecipe &Recipe, double Time, AMythicPlayerController &Crafter) const;
+    const UConversionRecipe *Settle(FMythicParticipant *Receiver);
+    TArray<UMythicItemInstance *> FinishPiece(FMythicCraftingJob &Job, const UConversionRecipe &Recipe, double Time, FMythicParticipant &Crafter) const;
     /** Takes one piece's share of an ingredient and changes the first stack of it. */
-    UMythicItemInstance *TransformHeld(FMythicCraftingJob &Job, int32 Ingredient, int32 Units, const FConversionProduct &Product, AMythicPlayerController &Crafter) const;
+    UMythicItemInstance *TransformHeld(FMythicCraftingJob &Job, int32 Ingredient, int32 Units, const FConversionProduct &Product, FMythicParticipant &Crafter) const;
     UMythicItemInstance *Unpack(const FSerializedItemData &Saved) const;
     /** Tries the receiver's pack, then the tray. What fits in neither waits for room. False when some of it is not in the pack. */
-    bool Deliver(UMythicItemInstance &Item, AMythicPlayerController *Receiver);
+    bool Deliver(UMythicItemInstance &Item, FMythicParticipant *Receiver);
 
     void SetAlarm(double WorldTime);
     void HandleAlarm();

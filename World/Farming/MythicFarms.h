@@ -1,20 +1,21 @@
 #pragma once
 
 #include "GameplayTagContainer.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicFarms.generated.h"
 
-class AMythicPlayerController;
 class UMythicBeehiveComponent;
 class UMythicContextActionDefinition;
-class UMythicItemInstance;
+class UMythicCropDefinition;
 class UMythicLivingWorldSubsystem;
+struct FMythicCarriedStack;
 struct FMythicWorldSite;
+struct FRewardsToGive;
 
 /** What grows on every farm plot and what every beehive holds. A bare plot and a full hive have no record. */
 UCLASS()
-class MYTHIC_API UMythicFarms final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicFarms final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -66,18 +67,18 @@ public:
     /** Sets the crops at the places that IsHit accepts back by some stages. Returns how many. */
     int32 Trample(int32 Stages, TFunctionRef<bool(const FVector&)> IsHit);
 
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
-
     bool CaptureCheckpoint(FCheckpoint& Pending) const;
     static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
     void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual void GatherChoices(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     void OnSiteArrived(const FMythicEntityId& Id);
     void Update();
     void Grow(FPlot& Plot, float Seconds, bool bRaining) const;
@@ -85,18 +86,19 @@ private:
     /** Shows what stands on the plot. */
     void ShowCrop(const FMythicEntityId& Id) const;
 
-    void OfferPlot(const AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site,
-        TArray<FMythicContextActionOffer>& Offers) const;
-    /** A carried seed that can be planted now, or null with the reason. */
-    UMythicItemInstance* FindSeed(const AMythicPlayerController& Player, FGameplayTag& Reason) const;
-    static UMythicItemInstance* FindFertilizer(const AMythicPlayerController& Player);
+    void OfferPlot(const FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site,
+        TArray<FMythicWorldActionOffer>& Offers) const;
+    /** Null for goods that are no seed. Reason says why a seed cannot be sown here and now. */
+    const UMythicCropDefinition* CheckSeed(const FMythicParticipant& User, const FMythicCarriedStack& Stack, FGameplayTag& Reason) const;
+    const FRewardsToGive* FindHoney(const FVector& Place, const UMythicBeehiveComponent& Settings) const;
     FMythicEntityId FindBody(const FVector& Place) const;
     int32 CountUnits(const FMythicEntityId& Id, const UMythicBeehiveComponent& Settings) const;
 
-    void Plant(AMythicPlayerController& Player, FPlot& Plot) const;
-    void Harvest(AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site);
-    void Bury(AMythicPlayerController& Player, FPlot& Plot) const;
-    void Collect(AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site, const UMythicBeehiveComponent& Settings);
+    /** Sows Chosen, or the first seed in the pack that can grow now. */
+    void Plant(FMythicParticipant& User, FPlot& Plot, FName Chosen) const;
+    void Harvest(FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site);
+    void Bury(FMythicParticipant& User, FPlot& Plot) const;
+    void Collect(FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site, const UMythicBeehiveComponent& Settings);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> Living;

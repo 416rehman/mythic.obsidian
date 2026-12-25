@@ -58,13 +58,6 @@ public:
     FMythicEntityAttentionConfig GetAttentionConfiguration() const { return Config; }
 
     /**
-     * Sets the interaction-owned subject and requests an immediate bounded pass. Passing an invalid or stale instance
-     * clears the override; the service never converts this public handle into a persistent identity.
-     */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Entity Attention")
-    void SetInteractionTarget(FMythicEntityPresentationInstance Instance);
-
-    /**
      * Sets the hard-combat-target subject and requests an immediate bounded pass. Passing an invalid or stale instance
      * clears the override; hard targets acquire stable attention without ordinary gaze dwell.
      */
@@ -143,7 +136,6 @@ private:
         bool bGazeCandidate = false;
         bool bRecentGazeResident = false;
         bool bWithinAmbientRange = false;
-        bool bInteractionTarget = false;
         bool bHardTarget = false;
         bool bInspectTarget = false;
         bool bSafetySignal = false;
@@ -285,7 +277,6 @@ private:
     TMap<FMythicEntityPresentationInstance, double> RevisionCandidatesUntil;
     TMap<FGameplayTag, bool> SafetyCriticalStatusCache;
 
-    FMythicEntityPresentationInstance InteractionTarget;
     FMythicEntityPresentationInstance HardTarget;
     FMythicEntityPresentationInstance InspectTarget;
     FMythicEntityPresentationInstance FocusedInstance;

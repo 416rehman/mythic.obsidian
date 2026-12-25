@@ -169,6 +169,9 @@ public:
 
     virtual FPrimaryAssetId GetPrimaryAssetId() const override;
 
+    /** False for an asset whose numbers would let an action skip its checks. Such an action is never offered. */
+    bool IsUsable() const;
+
     /** What the prompt and the notice after a refused press tell the player. Definition is null when its asset isn't loaded. */
     static FText DescribeRefusal(const UMythicContextActionDefinition *Definition, FGameplayTag Reason);
 

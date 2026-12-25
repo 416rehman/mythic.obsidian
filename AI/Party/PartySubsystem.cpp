@@ -502,6 +502,7 @@ void UMythicPartySubsystem::UpdateRoutes(FMassEntityManager &Manager) {
             const bool bMove = FVector::DistSquaredXY(Member.Position, Goal) > FMath::Square(Radius);
             const bool bChanged = !Agent->bInParty || Agent->bTravel != bMove;
             Agent->bInParty = true;
+            if (Agent->bErrand) continue;
             Agent->bTravel = bMove;
             if (bChanged) {
                 Agent->Destination = Goal;

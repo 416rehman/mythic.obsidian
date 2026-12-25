@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicWorldItems.generated.h"
@@ -13,18 +13,20 @@ enum class EMythicInventoryActionResult : uint8;
 
 /** Items lying on the ground. Each one is a saved record with a site and no actor. */
 UCLASS()
-class MYTHIC_API UMythicWorldItems final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicWorldItems final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 1;
+    static constexpr int32 SaveVersion = 2;
 
     struct FRecord {
         FTransform Pose;
         /** Name of the item definition. */
         FName Kind;
+        /** Units in the stack. */
+        int32 Count = 1;
         FSerializedItemData Item;
-        /** The only player who can see and take it until PublicAt. Invalid when it is everyone's. */
+        /** The only one who can see and take it until PublicAt. Invalid when it is everyone's. */
         FMythicEntityId Recipient;
         /** World time in seconds. */
         double PublicAt = 0.;
@@ -52,30 +54,27 @@ public:
     FMythicEntityId Drop(UMythicItemInstance& Item, const FVector& From, const AController* Recipient,
         bool bWalkOver = true, const FMythicEntityId& Victim = {});
 
-    /** Moves as much of the item as fits into the player's pack. The rest stays on the ground. */
-    EMythicInventoryActionResult Take(const FMythicEntityId& Id, AMythicPlayerController& Player, bool bTellWhenFull);
+    /** Moves as much of the item as fits into the pack of the one who takes it. The rest stays on the ground. */
+    EMythicInventoryActionResult Take(const FMythicEntityId& Id, FMythicParticipant& User, bool bTellWhenFull);
     void Remove(const FMythicEntityId& Id);
 
     const FRecord* Find(const FMythicEntityId& Id) const { return Records.Find(Id); }
     const TMap<FMythicEntityId, FRecord>& GetRecords() const { return Records; }
-
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
 
     bool CaptureCheckpoint(FCheckpoint& Pending) const;
     static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
     void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     /** Where an item from this point comes to rest, lying along the slope. */
     FTransform FindRest(const FVector& From, float Distance, const FMythicEntityId& Id) const;
     bool AddSite(const FMythicEntityId& Id, const FVector* ThrownFrom = nullptr);
-    const FRecord* Resolve(const AController* Viewer, FMythicEntityPresentationInstance Subject, FMythicEntityId& Id) const;
-    void Dismantle(const FMythicEntityId& Id, AMythicPlayerController& Player);
+    void Dismantle(const FMythicEntityId& Id, FMythicParticipant& User);
 
     void TrackWalkOver(const FMythicEntityId& Id, const FRecord& Record);
     void TakeUnderfoot();

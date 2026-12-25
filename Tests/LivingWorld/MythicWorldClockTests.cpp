@@ -412,7 +412,7 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     Server.PublishFrame();
     auto *Engine = Server.Living->GetSchemeEngine();
-    const auto Resident = MythicTestIdentity::SpawnThinkingGuard(*Server.Living, Server.Target);
+    const auto Resident = MythicTestIdentity::SpawnThinker(*Server.Living, MythicTestIdentity::GuardRole(), Server.Target);
     if (!TestTrue(TEXT("the world has a scheme engine and a Mass guard"), Engine && Resident.IsSet())) {
         return false;
     }
@@ -975,8 +975,8 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
             if (Faction.bHasEconomy) Faction.Reserves.Materials = Faction.Reserves.Arms = Shortage;
         });
         Server.Factions->CommitWrites();
-        Server.Living->EnqueuePlayerResourceDelta(Governor, EMythicResourceType::Materials, Delivery);
-        Server.Living->EnqueuePlayerResourceDelta(Governor, EMythicResourceType::Arms, Delivery);
+        Server.Living->EnqueueResourceDelta(Governor, EMythicResourceType::Materials, Delivery);
+        Server.Living->EnqueueResourceDelta(Governor, EMythicResourceType::Arms, Delivery);
         const double First = Worker.GetNextTickTime();
         const double Last = First + (Steps - 1) * Row->IntervalSeconds;
         Server.Clock->Restore(Last);

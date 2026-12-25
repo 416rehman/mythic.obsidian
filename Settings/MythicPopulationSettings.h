@@ -62,6 +62,11 @@ struct MYTHIC_API FMythicNpcPresentationTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.0", Units = "s"))
     float LocomotionBlendSeconds = 0.f;
 
+    /** Position of the seated clip in the animation provider of every outfit part, counted from zero. NPCs on a mount play it. A part
+     * without that clip keeps standing. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0"))
+    int32 SeatedSequence = 0;
+
     /** Seconds to wait before retrying a failed animation provider, above zero. Raise to reduce repeated loading attempts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Presentation", meta = (ClampMin = "0.1", Units = "s"))
     double ProviderRetrySeconds = 0.;

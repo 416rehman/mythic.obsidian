@@ -129,6 +129,7 @@ public:
     FSimpleMulticastDelegate OnLocalGameplayOwnerChanged;
     void ReleaseHeldGameplayInput();
     friend class UMythicControlsComponent;
+    friend struct FMythicControlsInteractionTestAccess;
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Input") TObjectPtr<UMythicControlsComponent> ControlsComponent;
 
     AMythicPlayerController();
@@ -479,9 +480,6 @@ public:
     UFUNCTION(Client, Reliable, Category = "Placeable")
     void ClientNotifyDeployRejected(const FText &Reason);
 
-    UFUNCTION(Server, Reliable, Category = "Interaction")
-    void ServerInteractPrimary(AActor *Interactable);
-
     void RetireSeat(AMythicRiddenPawn& Seat);
     virtual void ServerAcknowledgePossession_Implementation(APawn* Confirmed) override;
     virtual void PawnLeavingGame() override;
@@ -734,10 +732,9 @@ private:
         const FMythicEntityPresentationInstance &Subject,
         FGameplayTag ActionTag, uint32 ObservedOfferRevision,
         UMythicEntityActionGrantComponent *&OutGrantComponent,
-        UObject *&OutProvider,
         UMythicContextActionDefinition *&OutDefinition,
-        UObject *&OutSubjectOwner,
-        uint32 &OutProviderSourceRevision,
+        FMythicEntityId &OutTarget,
+        uint32 &OutSourceRevision,
         FGameplayTag &OutFailureReason);
     void ResetPendingContextActionHold();
     void EnterContextActionAuthorityBarrier();

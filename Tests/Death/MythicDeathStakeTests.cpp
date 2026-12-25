@@ -4,12 +4,10 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "GameFramework/Character.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -17,6 +15,7 @@
 #include "Itemization/ItemizationSubsystem.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicSessionPartySubsystem.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
@@ -26,6 +25,7 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UObject/StrongObjectPtr.h"
@@ -138,11 +138,11 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         }
         FActorSpawnParameters Params;
         Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-        ACharacter *Pawn = World.SpawnActor<ACharacter>(ACharacter::StaticClass(), FTransform::Identity, Params);
+        auto *Pawn = World.SpawnActor<AMythicCharacter_Player>(AMythicCharacter_Player::StaticClass(), FTransform::Identity, Params);
         if (!Pawn) return nullptr;
-        Controller->Possess(Pawn);
         Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
         Player->SetPersistentCharacterId(FGuid::NewGuid().ToString(EGuidFormats::Digits));
+        Controller->Possess(Pawn);
         auto *Inventory = Controller->GetInventoryComponent();
         if (!Inventory || !Inventory->InventoryProfile) return nullptr;
         Inventory->InitializeSlots();
@@ -207,15 +207,13 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         if (!Test.TestTrue(TEXT("the stone covers exactly the debit"), HasStone(Receipt) && Amount > 0 && Amount < Gold->StackSizeMax)) return;
 
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 1.f, nullptr);
-        if (!Test.TestTrue(TEXT("strangers cannot redeem a visible marker"), !Escrow->TryRecoverStake(Receipt, *Guest)
+        if (!Test.TestTrue(TEXT("strangers cannot redeem a visible marker"), !Escrow->TryRecoverStake(Receipt, FMythicActionStudy(*Guest).User)
                 && HasStone(Receipt) && Balance() == Initial - Amount)) return;
         auto &Sites = *World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetSites();
         if (!Test.TestTrue(TEXT("the stone stands in the world"),
             Sites.Show(World.GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager(), Receipt))) return;
-        const auto Subject = World.GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Receipt))->Frame.Instance;
-        const auto Offers = [&](AMythicPlayerController *Viewer, const UMythicContextActionDefinition *Action) {
-            TArray<FMythicContextActionOffer> Found;
-            IMythicContextActionProvider::Execute_GatherContextActions(Escrow, Viewer, Subject, Found);
+        const auto Offers = [&](const AMythicPlayerController *Viewer, const UMythicContextActionDefinition *Action) {
+            const auto Found = FMythicActionStudy(*Viewer).Gather(Receipt);
             return Found.Num() == 1 && Found[0].Definition == Action;
         };
         const auto *Recover = Items->DeathStake.RecoverAction.Get();
@@ -224,9 +222,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         Owner->PlayerState->SetPlayerName(TEXT("Wren"));
         const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Game.Get()));
         Notices->Bind(Guest);
-        FGameplayTag Failure;
-        Test.TestTrue(TEXT("the epitaph names the owner"),
-            IMythicContextActionProvider::Execute_ExecuteContextAction(Escrow, Guest, Subject, Read->ActionTag, 0, Failure)
+        Test.TestTrue(TEXT("the epitaph names the owner"), FMythicActionStudy(*Guest).Do(Receipt, Read->ActionTag)
             && Notices->LastNotice.Text.ToString().Contains(TEXT("Wren")));
 
         State->AuthoritySetSessionRule(SESSION_RULE_PVP, 0.f, nullptr);
@@ -243,7 +239,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         }
         const int32 Full = Balance();
         if (!Test.TestTrue(TEXT("one free coin of capacity cannot accept a partial stake"),
-                           !Escrow->TryRecoverStake(Receipt, *Guest) && HasStone(Receipt) && Balance() == Full && Guest->GetCarriedCurrency() == GuestBefore)) return;
+                           !Escrow->TryRecoverStake(Receipt, FMythicActionStudy(*Guest).User) && HasStone(Receipt) && Balance() == Full && Guest->GetCarriedCurrency() == GuestBefore)) return;
         if (!Test.TestTrue(TEXT("room becomes available"), Change(BeforeFill - Full))) return;
 
         Clock->Restore(Lifetime / 2., true);
@@ -285,13 +281,13 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
                            FSerializedCharacterData::Deserialize(Owner, Loaded->CharacterData) && !HasStone(Receipt))) return;
         Party->RegisterController(Owner);
         if (!Test.TestTrue(TEXT("the owner presents the saved stake on rejoin"), HasStone(Receipt))) return;
-        Test.TestTrue(TEXT("an ally completes the return"), Escrow->TryRecoverStake(Receipt, *Guest) && !HasStone(Receipt));
-        Test.TestFalse(TEXT("a simultaneous request cannot redeem the same stone"), Escrow->TryRecoverStake(Receipt, *Owner));
+        Test.TestTrue(TEXT("an ally completes the return"), Escrow->TryRecoverStake(Receipt, FMythicActionStudy(*Guest).User) && !HasStone(Receipt));
+        Test.TestFalse(TEXT("a simultaneous request cannot redeem the same stone"), Escrow->TryRecoverStake(Receipt, FMythicActionStudy(*Owner).User));
         Test.TestEqual(TEXT("the original recipient is paid once"), Balance(), Initial);
         Test.TestEqual(TEXT("the opener is never paid"), Guest->GetCarriedCurrency(), GuestBefore);
         if (!Test.TestTrue(TEXT("the next death has its own receipt"), Escrow->ReserveDeathStake(FTransform::Identity, &Receipt)
                 && HasStone(Receipt))) return;
-        Test.TestTrue(TEXT("the owner recovers alone"), Escrow->TryRecoverStake(Receipt, *Owner));
+        Test.TestTrue(TEXT("the owner recovers alone"), Escrow->TryRecoverStake(Receipt, FMythicActionStudy(*Owner).User));
         Test.TestEqual(TEXT("owner recovery restores the same purse"), Balance(), Initial);
         if (!Test.TestTrue(TEXT("another stake can expire independently"), Escrow->ReserveDeathStake(FTransform::Identity, &Expiring))) return;
         OwnerEscrow = Escrow;

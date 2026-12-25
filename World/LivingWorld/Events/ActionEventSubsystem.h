@@ -79,6 +79,7 @@ private:
         EMythicCrimeKind Kind = EMythicCrimeKind::None;
         FMythicEntityId SubjectEntityId;
         FString PerpPlayerKey;
+        FMythicEntityId PerpEntityId;
         float AppliedPenalty = 0.0f;
         bool bGuardDispatchClaimed = false;
     };
@@ -108,6 +109,8 @@ private:
     void AddViolenceDecision(const FMythicPendingActionEvent &Event, bool bQueuedForWitnessReview);
     void AddFactionLawReview(const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
                             TConstArrayView<FMythicPendingActionEvent> Reports);
+    /** The open case for this offence, or null when Crime names somebody or something else. */
+    FConfirmedCrime *FindCase(const FMythicCrimeRecord &Crime);
     void ResolveCrimeReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
 
     float PerceptionMultiplier = 1.0f;

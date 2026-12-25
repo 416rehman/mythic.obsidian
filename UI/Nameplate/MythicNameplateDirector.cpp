@@ -23,8 +23,6 @@
 #include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
-#include "Interaction/IMythicInteractable.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "Interaction/MythicInteractionFocusRules.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -99,12 +97,9 @@ EMythicNameplateAttentionState ResolveAttentionState(
     if (Observation.bHardTarget) {
         return EMythicNameplateAttentionState::HardCombatTarget;
     }
-    if (Observation.bInteractionTarget) {
-        return EMythicNameplateAttentionState::InteractionTarget;
-    }
     // Ordinary camera focus is admission evidence, not a player-facing target
     // semantic. This prevents Blueprint skins from drawing the old gaze
-    // crosshair while retaining explicit interaction and hard-target states.
+    // crosshair while retaining the hard-target state.
     return EMythicNameplateAttentionState::Observed;
 }
 
@@ -805,7 +800,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     if (!Identity.IsActive() || Identity.Instance != Observation.Instance) {
         return false;
     }
-    if (Subject.GetLooseItem() && !Observation.bFocused && !Observation.bInteractionTarget) return false;
+    if (Subject.GetLooseItem() && !Observation.bFocused) return false;
 
     FMythicEntityKnowledgeView Knowledge;
     const bool bHasKnowledge = ViewerKnowledge.IsValid()
@@ -842,14 +837,12 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     const bool bObservedDead =
         PrimaryCue == EMythicNameplatePrimaryCue::Dead || Subject.IsBody();
     OutEntry.bObservedDead = bObservedDead;
-    const bool bDeliberateCorpseAttention = Observation.bFocused
-        || Observation.bInteractionTarget;
     if (bObservedDead) {
         const FProjectionEntry *Existing = ActiveEntries.FindByPredicate(
             [&Observation](const FProjectionEntry &Entry) {
                 return Entry.Projection.Instance == Observation.Instance;
             });
-        if (!bDeliberateCorpseAttention || !AvailableCorpseAction
+        if (!Observation.bFocused || !AvailableCorpseAction
             || (Existing && !Existing->bActionContextOnly)) {
             // The previous live plate must leave as one retained 0.14 second
             // unit. A corpse action can acquire only after that live surface
@@ -877,13 +870,12 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
         || (Observation.bPublicSafetyEvidence && !bObservedDead)
         || bSafetyCriticalStatus;
     const bool bValidatedActionContext = AvailableCorpseAction
-        && (Observation.bInteractionTarget
-            || Observation.bRecentActionSignal
+        && (Observation.bRecentActionSignal
             || Observation.bOpportunitySignal);
     const bool bBossException = CombatRead
         && IsBossRank(CombatRead->PresentedCombatRank);
     const bool bSemanticDistanceException = Observation.bHardTarget
-        || Observation.bInteractionTarget || bIncomingCombatException
+        || bIncomingCombatException
         || bSafetyException || bValidatedActionContext || bBossException;
 
     const bool bFactPromotesContext =
@@ -901,7 +893,6 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     Evidence.bPresentationPermitted = true;
     Evidence.bHasLineOfSight = Observation.bHasLineOfSight;
     Evidence.bHardTarget = Observation.bHardTarget;
-    Evidence.bInteractionTarget = Observation.bInteractionTarget;
     Evidence.bFocusAttention = Observation.bFocused;
     Evidence.bContextSignal = Observation.bSafetySignal
         || Observation.bOpportunitySignal || Observation.bAwarenessSignal
@@ -1624,21 +1615,11 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         return Score >= 0.0f && bIncumbent ? Score + MythicInteractionFocusRules::IncumbentBonus : Score;
     };
 
-    enum class EInteractionPrompt { None, Actor, Harvest, Context };
+    enum class EInteractionPrompt { None, Harvest, Context };
     EInteractionPrompt SelectedPrompt = EInteractionPrompt::None;
     float SelectedRank = -1.0f;
-    AActor *SelectedContextActor = nullptr;
-    UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>();
     UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>();
     FVector InteractionAnchor;
-    const AActor *PromptActor = bWorldInteract && Interaction ? Interaction->GetActorPromptCandidate(InteractionAnchor) : nullptr;
-    if (PromptActor) {
-        const float Rank = RankInteraction(InteractionAnchor, Interaction->GetDisplayedInteractable() == PromptActor);
-        if (Rank > SelectedRank) {
-            SelectedRank = Rank;
-            SelectedPrompt = EInteractionPrompt::Actor;
-        }
-    }
     const bool bHasHarvestCandidate = bWorldInteract && Harvest && Harvest->GetHarvestInteractionPromptCandidate(InteractionAnchor);
     if (bHasHarvestCandidate) {
         const float Rank = RankInteraction(InteractionAnchor, Harvest->GetDisplayedHarvestNode().IsValid());
@@ -1829,7 +1810,6 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             } else if (bContextPreferred) {
                 SelectedRank = ContextRank;
                 SelectedPrompt = EInteractionPrompt::Context;
-                SelectedContextActor = Subject.GetOwner();
             }
         }
         if (Entry.bReleasing
@@ -1842,9 +1822,6 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     }
     if (!bHasExpandedRail) {
         ExpandingActionRailInstance.Reset();
-    }
-    if (Interaction) {
-        Interaction->SetWorldInteractionPromptSelection(SelectedPrompt == EInteractionPrompt::Actor, SelectedContextActor);
     }
     if (Harvest) {
         Harvest->SetHarvestInteractionPromptSuppressed(!bWorldInteract || (SelectedPrompt != EInteractionPrompt::Harvest
@@ -1863,9 +1840,6 @@ void UMythicNameplateDirector::RestoreWorldInteractionPrompts() const {
     const APlayerController *Controller = LocalPlayer && World ? LocalPlayer->GetPlayerController(World) : nullptr;
     if (!Controller) {
         return;
-    }
-    if (UMythicInteractionComponent *Interaction = Controller->FindComponentByClass<UMythicInteractionComponent>()) {
-        Interaction->SetWorldInteractionPromptSelection(true, nullptr);
     }
     if (UMythicHarvestFocusComponent *Harvest = Controller->FindComponentByClass<UMythicHarvestFocusComponent>()) {
         Harvest->SetHarvestInteractionPromptSuppressed(false);
@@ -1928,39 +1902,16 @@ void UMythicNameplateDirector::ScanInteractableMarkers(APlayerController &Contro
         UMythicEntityPresentationComponent *Presentation = Actor->FindComponentByClass<UMythicEntityPresentationComponent>();
         const FMythicEntityPresentationInstance Instance = Presentation
             ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
-        USceneComponent *Attachment = Actor->GetRootComponent();
-        bool bUsePresentationAnchor = false;
-        if (Instance.IsValid() && ActionGrants.IsValid()
-            && !ActionGrants->GetActionGrantsForSubject(Instance).IsEmpty()) {
-            bUsePresentationAnchor = true;
-        } else if (Actor->Implements<UMythicInteractable>() && !Actor->Implements<UMythicContextActionProvider>()) {
-            FMythicInteractionData Data;
-            if (!IMythicInteractable::Execute_GetInteractionData(Actor, &Controller, Data)
-                || !Data.PrimaryAction.IsOffered()) {
-                continue;
-            }
-            if (USceneComponent *PromptAnchor = IMythicInteractable::Execute_GetWidgetAttachmentComponent(Actor)) {
-                Attachment = PromptAnchor;
-            }
-        } else {
+        if (!Instance.IsValid() || !ActionGrants.IsValid() || ActionGrants->GetActionGrantsForSubject(Instance).IsEmpty()) {
             continue;
         }
-        if (!bUsePresentationAnchor && !IsValid(Attachment)) {
-            continue;
-        }
-        const FVector Anchor = bUsePresentationAnchor ? Presentation->GetPresentationAnchorWorldLocation()
-            : UMythicInteractionComponent::ResolveActorPromptAnchor(*Actor, *Attachment);
+        const FVector Anchor = Presentation->GetPresentationAnchorWorldLocation();
         const double DistanceSquared = FVector::DistSquared(Origin, Actor->GetActorLocation());
         if (!Anchor.ContainsNaN() && DistanceSquared <= MarkerRangeSquared) {
             FInteractableMarkerSource &Marker = InteractableMarkerSources.AddDefaulted_GetRef();
             Marker.Key.Object = Actor;
             Marker.Key.Instance = Instance;
-            if (bUsePresentationAnchor) {
-                Marker.Presentation = Presentation;
-            } else {
-                Marker.ActorAnchor = Attachment;
-                Marker.ActorAnchorOffset = Attachment->GetComponentTransform().InverseTransformPosition(Anchor);
-            }
+            Marker.Presentation = Presentation;
             Marker.WorldAnchor = Anchor;
             Marker.DistanceSquared = DistanceSquared;
         }
@@ -2073,8 +2024,6 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
         ScanInteractableMarkers(Controller, *Pawn, CameraLocation, NowSeconds, MarkerRange);
     }
 
-    const UMythicInteractionComponent *Interaction = Controller.FindComponentByClass<UMythicInteractionComponent>();
-    const AActor *PromptTarget = Interaction ? Interaction->GetDisplayedInteractable() : nullptr;
     const UMythicHarvestFocusComponent *Harvest = Controller.FindComponentByClass<UMythicHarvestFocusComponent>();
     const FGuid HarvestTarget = Harvest ? Harvest->GetDisplayedHarvestNode().GetGuid() : FGuid();
     const UMythicLootSettings &HarvestSettings = *GetDefault<UMythicLootSettings>();
@@ -2103,22 +2052,15 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(UMythicNameplateLayer &
             DistancePoint = Anchor;
         } else {
             const AActor *Actor = Cast<AActor>(Marker.Key.Object.Get());
-            if (!Actor || Actor->IsHidden() || Actor == PromptTarget
+            if (!Actor || Actor->IsHidden()
                 || (ContextTarget.IsValid() && Marker.Key.Instance == ContextTarget)) {
                 continue;
             }
-            if (const UMythicEntityPresentationComponent *Presentation = Marker.Presentation.Get()) {
-                if (!Presentation->RepresentsInstance(Marker.Key.Instance)) {
-                    continue;
-                }
-                Anchor = Presentation->GetPresentationAnchorWorldLocation();
-            } else {
-                const USceneComponent *Attachment = Marker.ActorAnchor.Get();
-                if (!Attachment) {
-                    continue;
-                }
-                Anchor = Attachment->GetComponentTransform().TransformPosition(Marker.ActorAnchorOffset);
+            const UMythicEntityPresentationComponent *Presentation = Marker.Presentation.Get();
+            if (!Presentation || !Presentation->RepresentsInstance(Marker.Key.Instance)) {
+                continue;
             }
+            Anchor = Presentation->GetPresentationAnchorWorldLocation();
             DistancePoint = Actor->GetActorLocation();
         }
         if (Anchor.ContainsNaN() || DistancePoint.ContainsNaN()
@@ -2843,8 +2785,7 @@ void UMythicNameplateDirector::GatherCueCandidates(
     }
 
     const bool bDeliberateAttention = Observation.bFocused
-        || Observation.bInteractionTarget || Observation.bHardTarget
-        || Observation.bInspectTarget;
+        || Observation.bHardTarget || Observation.bInspectTarget;
     for (const FActionCandidate &Action : Actions) {
         if (!Action.Definition || !Action.bAvailable) {
             continue;

@@ -9,6 +9,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
+#include "Mass/MythicNpcAgent.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -16,6 +17,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Interaction/MythicLocalViewer.h"
@@ -83,10 +85,10 @@ bool ExerciseSearch(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     if (!Test.TestTrue(TEXT("The player kills a guard"), Guard.Slay(Fixture))) return false;
     auto &Bodies = *Fixture.Living->GetCorpses();
     auto &Player = *Fixture.Controller;
+    FMythicActionStudy Visitor(Player);
     const auto Offered = [&] {
-        TArray<FMythicContextActionOffer> Offers;
-        IMythicContextActionProvider::Execute_GatherContextActions(&Bodies, &Player, Guard.Instance, Offers);
-        return Offers.IsEmpty() ? FGameplayTag() : Offers[0].GetActionTag();
+        const auto Offers = Visitor.Gather(Guard.Id);
+        return Offers.IsEmpty() ? FGameplayTag() : Offers[0].Definition->ActionTag;
     };
     const auto Incident = Bodies.Find(Guard.Id)->Incident;
     const auto Search = Offered();
@@ -94,8 +96,7 @@ bool ExerciseSearch(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     Test.TestTrue(TEXT("Goods stay lines in the record until somebody looks"),
         Fixture.Living->GetPersistentNPCRegistry()->HasPendingPossessions(Guard.Id, Incident));
 
-    FGameplayTag Failure;
-    const bool bOpened = IMythicContextActionProvider::Execute_ExecuteContextAction(&Bodies, &Player, Guard.Instance, Search, 0, Failure);
+    const bool bOpened = Visitor.Do(Guard.Id, Search);
     auto *Goods = Player.GetOpenContainer();
     if (!Test.TestTrue(TEXT("Searching shows the goods"), bOpened && Goods && !Goods->IsEmpty())) return false;
 
@@ -180,7 +181,9 @@ bool ExerciseSkinning(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     Fixture.Manager->DestroyEntity(Group[0]);
 
     // One more unit than the window can hold, so the last one needs a second batch.
-    const int32 Slots = Living.GetStorage()->Open(Id)->GetNumSlots();
+    auto *Hide = Living.GetStorage()->Open(Id);
+    const int32 Slots = Hide->GetNumSlots();
+    Hide->PutAwayIfUnused();
     auto &Shipped = const_cast<UMythicNpcKindDefinition *>(Quarry->Get())->Profile.HarvestYields;
     auto Yield = Shipped[0];
     Yield.Quantity = Slots * Yield.Item->StackSizeMax + 1;
@@ -188,14 +191,8 @@ bool ExerciseSkinning(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const TGuardValue<TArray<FMythicNpcHarvestYield>> OneYield(Shipped, {Yield});
 
     auto &Player = *Fixture.Controller;
-    const auto Subject = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Living.GetSites()->FindView(Id))->Frame.Instance;
-    const auto Skin = [&] {
-        TArray<FMythicContextActionOffer> Offers;
-        IMythicContextActionProvider::Execute_GatherContextActions(&Bodies, &Player, Subject, Offers);
-        FGameplayTag Failure;
-        return Offers.Num() == 1 && IMythicContextActionProvider::Execute_ExecuteContextAction(&Bodies, &Player, Subject,
-            Offers[0].GetActionTag(), 0, Failure);
-    };
+    FMythicActionStudy Hunter(Player);
+    const auto Skin = [&] { return Hunter.DoOnly(Id); };
     const FVector Beside = Fixture.Pawn->GetActorLocation();
     Fixture.Pawn->SetActorLocation(Beside - FVector::ForwardVector * FMythicCorpseConfig::Get().Reach);
     Test.TestTrue(TEXT("Trying from afar leaves the hide on the body"), !Skin() && !Player.GetOpenContainer() && Bodies.CanSkin(Id));

@@ -28,7 +28,6 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Input/MythicTraversalComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "UI/Controls/MythicGameplayWheel.h"
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/MythicHUDLayout.h"
@@ -665,51 +664,40 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
     }
     UMythicNameplateDirector *Director = GetNameplateDirector();
     const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
-    if (Rail) {
-        const FMythicNameplateActionProjection *Tap = Rail->FindInteractionAction(false);
-        const FMythicNameplateActionProjection *Hold = Rail->FindInteractionAction(true);
-        if (!Hold || (!Hold->bAvailable && !Tap)) {
-            if (const FMythicNameplateActionProjection *Action = Tap ? Tap : Hold) {
-                Director->ExecuteDisplayedInteractionAction(!Tap, Rail->Instance, Action->ActionTag, Action->OfferRevision);
-            }
-            return;
-        }
-        if (Tap) {
-            TapInteractionAction = Tap->ActionTag;
-            TapInteractionRevision = Tap->OfferRevision;
-        }
-        InteractionSubject = Rail->Instance;
-        HoldInteractionAction = Hold->ActionTag;
-        HoldInteractionRevision = Hold->OfferRevision;
-        InteractionHoldSeconds = Hold->HoldDurationSeconds;
-        const bool bHoldAvailable = Hold->bAvailable;
-        if (bHoldAvailable && !Director->BeginDisplayedInteractionHold()) {
-            CancelInteraction();
-            return;
-        }
-        bInteractionHoldStarted = bHoldAvailable;
-    } else {
-        UMythicInteractionComponent *Interaction = PC->FindComponentByClass<UMythicInteractionComponent>();
-        if (!Interaction || !Interaction->StartFocusedInteract()) {
-            return;
-        }
-        FocusedInteraction = Interaction;
-        InteractionHoldSeconds = Interaction->GetFocusedInteractHoldDuration();
-        if (InteractionHoldSeconds <= 0.0f) {
-            FocusedInteraction.Reset();
-            Interaction->TriggerFocusedInteractTap();
-            return;
-        }
+    if (!Rail) {
+        return;
     }
+    const FMythicNameplateActionProjection *Tap = Rail->FindInteractionAction(false);
+    const FMythicNameplateActionProjection *Hold = Rail->FindInteractionAction(true);
+    if (!Hold || (!Hold->bAvailable && !Tap)) {
+        if (const FMythicNameplateActionProjection *Action = Tap ? Tap : Hold) {
+            Director->ExecuteDisplayedInteractionAction(!Tap, Rail->Instance, Action->ActionTag, Action->OfferRevision);
+        }
+        return;
+    }
+    if (Tap) {
+        TapInteractionAction = Tap->ActionTag;
+        TapInteractionRevision = Tap->OfferRevision;
+    }
+    InteractionSubject = Rail->Instance;
+    HoldInteractionAction = Hold->ActionTag;
+    HoldInteractionRevision = Hold->OfferRevision;
+    InteractionHoldSeconds = Hold->HoldDurationSeconds;
+    const bool bHoldAvailable = Hold->bAvailable;
+    if (bHoldAvailable && !Director->BeginDisplayedInteractionHold()) {
+        CancelInteraction();
+        return;
+    }
+    bInteractionHoldStarted = bHoldAvailable;
 
     // The engine has already counted this frame toward the hold when we capture the target.
     InteractionElapsedAtStart = ElapsedAtStart;
     const float FirstFrameSeconds = FMath::Max(0.0f, FirstFrameHoldSeconds);
     for (UInputTrigger *Trigger : Instance.GetTriggers()) {
-        if (UInputTriggerHold *Hold = Cast<UInputTriggerHold>(Trigger)) {
-            Hold->HoldTimeThreshold = FirstFrameSeconds + InteractionHoldSeconds;
-        } else if (UInputTriggerTap *Tap = Cast<UInputTriggerTap>(Trigger)) {
-            Tap->TapReleaseTimeThreshold = FirstFrameSeconds + GetInteractionTapWindow(InteractionHoldSeconds);
+        if (auto *HoldTrigger = Cast<UInputTriggerHold>(Trigger)) {
+            HoldTrigger->HoldTimeThreshold = FirstFrameSeconds + InteractionHoldSeconds;
+        } else if (auto *TapTrigger = Cast<UInputTriggerTap>(Trigger)) {
+            TapTrigger->TapReleaseTimeThreshold = FirstFrameSeconds + GetInteractionTapWindow(InteractionHoldSeconds);
         }
     }
 }
@@ -742,13 +730,6 @@ void UMythicControlsComponent::UpdateInteraction(const FInputActionInstance &Ins
         return;
     }
     const float HeldSeconds = FMath::Max(0.0f, Instance.GetElapsedTime() - InteractionElapsedAtStart);
-    if (UMythicInteractionComponent *Interaction = FocusedInteraction.Get()) {
-        if (!Interaction->AdvanceFocusedInteract(HeldSeconds)) {
-            CancelInteraction();
-        }
-        return;
-    }
-
     UMythicNameplateDirector *Director = GetNameplateDirector();
     const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
     if (!Rail) {
@@ -788,14 +769,6 @@ void UMythicControlsComponent::TriggerInteraction(const FInputActionInstance &In
     const float Elapsed = Instance.GetElapsedTime();
     if (InteractionHoldSeconds <= 0.0f) {
         CancelInteraction();
-    } else if (UMythicInteractionComponent *Interaction = FocusedInteraction.Get()) {
-        FocusedInteraction.Reset();
-        InteractionHoldSeconds = 0.0f;
-        if (bHeld) {
-            Interaction->TriggerFocusedInteractHold();
-        } else {
-            Interaction->TriggerFocusedInteractTap();
-        }
     } else {
         UMythicNameplateDirector *Director = GetNameplateDirector();
         const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
@@ -818,8 +791,6 @@ void UMythicControlsComponent::TriggerInteraction(const FInputActionInstance &In
 
 void UMythicControlsComponent::CancelInteraction() {
     const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
-    const TWeakObjectPtr<UMythicInteractionComponent> CapturedInteraction = FocusedInteraction;
-    FocusedInteraction.Reset();
     const FMythicEntityPresentationInstance Subject = InteractionSubject;
     InteractionSubject.Reset();
     const FGameplayTag Hold = HoldInteractionAction;
@@ -832,9 +803,6 @@ void UMythicControlsComponent::CancelInteraction() {
     TapInteractionRevision = 0;
     InteractionHoldSeconds = 0.0f;
 
-    if (UMythicInteractionComponent *Interaction = CapturedInteraction.Get()) {
-        Interaction->CancelFocusedInteract();
-    }
     if (Hold.IsValid()) {
         if (UMythicNameplateDirector *Director = GetNameplateDirector()) {
             Director->CancelFocusedContextActionHold(Hold);

@@ -1,3 +1,4 @@
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Misc/AutomationTest.h"
@@ -36,12 +37,14 @@
 #include "Mass/MythicMassSignals.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
+#include "Itemization/Inventory/MythicResidentPack.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -49,23 +52,7 @@
 
 bool FMythicResidentInventoryEdit::Apply(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id,
         TFunctionRef<bool(TArrayView<FMythicInventorySlotEntry>)> Edit) {
-    auto &Registry = *Living.GetPersistentNPCRegistry();
-    const auto *Profile = UMythicLootSettings::Get().NpcInventory.Get();
-    if (!Profile || !Registry.FlushEquipment(Id, true)) return false;
-    auto *Record = Registry.FindMutableNpcInventory(Id);
-    if (!Record) return false;
-    TArray<FMythicInventorySlotEntry> Layout;
-    FMythicInventorySlotEntry::VisitProfile(*Profile, [&](const auto &Slot) { Layout.Add(Slot); });
-    FSerializedInventoryData Data;
-    TArray<FMythicInventoryRestoreSlot> Staged;
-    if (!Record->InventorySnapshot.IsEmpty()) {
-        if (!Data.ReadResident(Record->InventorySnapshot, Id) || !Data.StageItems(Layout, Registry, Staged)) return false;
-        for (const auto &Row : Staged) Layout[Row.TargetIndex].SlottedItemInstance = Row.Item.Get();
-    }
-    TArray<uint8> Snapshot;
-    if (!Edit(Layout) || !Data.WriteResident(Layout, Id, Snapshot)) return false;
-    Record->InventorySnapshot = MoveTemp(Snapshot);
-    return true;
+    return FMythicResidentPack::Edit(Living, Id, [&](TArray<FMythicInventorySlotEntry> &Slots) { return Edit(Slots); });
 }
 
 namespace MythicNpcPossessionTests {
@@ -188,7 +175,8 @@ FBelonging FindDrop(UWorld &World, int32 &Count, FGuid ItemId = {}) {
 
 /** Null when the pack refused the item. */
 UMythicItemInstance *TakeDrop(AMythicPlayerController &Player, const FBelonging &Drop) {
-    if (UMythicWorldItems::Find(Player.GetWorld())->Take(Drop.Id, Player, false) != EMythicInventoryActionResult::Succeeded) return nullptr;
+    if (UMythicWorldItems::Find(Player.GetWorld())->Take(Drop.Id, *FMythicActionStudy(Player).Act(), false)
+        != EMythicInventoryActionResult::Succeeded) return nullptr;
     for (auto *Pack : Player.GetInventoryView()) {
         for (const auto &Slot : Pack->GetAllSlots()) {
             auto *Item = Slot.SlottedItemInstance.Get();
@@ -453,9 +441,11 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
         && World->SetGameMode(FURL()))) return;
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto *Player = World->SpawnActor<AMythicPlayerController>(World->GetAuthGameMode()->PlayerControllerClass);
-    auto *Pawn = World->SpawnActor<ACharacter>();
+    auto *Pawn = World->SpawnActor<AMythicCharacter_Player>();
+    auto *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
     if (!Test.TestTrue(TEXT("authority, controller, pawn and active world simulation"),
-        World->GetGameState() && Player && Pawn && Player->HasAuthority() && Living->IsSystemActive())) return;
+        World->GetGameState() && State && Pawn && Player->HasAuthority() && Living->IsSystemActive()
+        && State->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid())))) return;
     Player->Possess(Pawn);
     auto *Destination = Player->GetInventoryComponent();
     const FVector Location = Pawn->GetActorLocation();
@@ -501,7 +491,7 @@ void Exercise(FAutomationTestBase &Test, UGameInstance &Game) {
     Test.TestTrue(TEXT("the save of loose items never duplicates goods held by Identity"),
         UMythicWorldItems::Find(World)->CaptureCheckpoint(Saved) && Saved.Records.IsEmpty());
     if (!Test.TestTrue(TEXT("closed inventory rejects the complete item"), Destination->TryResetSlots()
-        && UMythicWorldItems::Find(World)->Take(Drop.Id, *Player, false) == EMythicInventoryActionResult::InventoryFull
+        && UMythicWorldItems::Find(World)->Take(Drop.Id, *FMythicActionStudy(*Player).Act(), false) == EMythicInventoryActionResult::InventoryFull
         && UMythicWorldItems::Find(World)->Find(Drop.Id) && Registry->HasPendingPossessions(Victim, Incident))) return;
     if (!Test.TestTrue(TEXT("checkpoint while on the ground"), Checkpoint(*Registry))) return;
     UMythicWorldItems::Find(World)->Remove(Drop.Id);

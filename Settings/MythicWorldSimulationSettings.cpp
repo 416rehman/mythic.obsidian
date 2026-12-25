@@ -1,5 +1,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Vendor/MythicEconomyPricing.h"
 #include "Mythic.h"
 #include "System/MythicAssetManager.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -45,6 +47,10 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
     return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
 }
 #endif
+
+TOptional<EMythicResourceType> UMythicWorldSimulationSettings::FindReserve(const UItemDefinition& Goods) const {
+    return FMythicEconomyPricing::ResourceForItem(FGameplayTagContainer(Goods.ItemType), GoodsReserves);
+}
 
 float FMythicSeasonalWeather::Weight(ESeason Season) const {
     switch (Season) {

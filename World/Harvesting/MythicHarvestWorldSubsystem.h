@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Subsystems/WorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/Harvesting/MythicHarvestParticipantSnapshot.h"
@@ -18,6 +19,8 @@ class UAttackFragment;
 class UMythicHarvestableDefinition;
 class UMythicHarvestToolTypeDefinition;
 class UMythicResourceISM;
+struct FMythicCarriedStack;
+struct FMythicHarvestPlannedRewardGrant;
 struct FMythicHarvestRewardOutboxSaveV1;
 
 /**
@@ -26,7 +29,7 @@ struct FMythicHarvestRewardOutboxSaveV1;
  * by stable node identity, even when streaming changes its component index.
  */
 UCLASS()
-class MYTHIC_API UMythicHarvestWorldSubsystem final : public UTickableWorldSubsystem {
+class MYTHIC_API UMythicHarvestWorldSubsystem final : public UTickableWorldSubsystem, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -130,6 +133,12 @@ public:
     /** Returns the authority-owned epoch that scopes deterministic completion/reward idempotency for this world. */
     const FGuid &GetWorldEpoch() const { return WorldEpoch; }
 
+    /** Where a tree, rock or other resource stands, or nothing for any other identity. */
+    TOptional<FVector> FindLocation(const FMythicEntityId &Subject) const;
+    /** Visits the nearest resource of each kind that still has something to give and that Fits accepts. */
+    void VisitNearest(const FVector &Center, double Reach, TFunctionRef<bool(const FMythicEntityId &)> Fits,
+        TFunctionRef<void(const FMythicEntityId &, const FVector &)> Visit) const;
+
 private:
     friend class AMythicGameState;
     friend struct FMythicWeaponSwing;
@@ -224,6 +233,26 @@ private:
         }
     };
 
+    virtual void GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+        TArray<FMythicWorldActionOffer> &Offers) const override;
+    /** One stroke with a tool that the user carries. */
+    virtual bool Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+        FGameplayTag &Failure) override;
+
+    const FRuntimeNode *FindNode(const FMythicEntityId &Subject) const;
+    static bool FitsTool(const UMythicHarvestableDefinition &Definition, const FMythicCarriedStack &Stack);
+    /** Companions share the claim of their leader. */
+    FMythicHarvestClaimIdentity ResolveClaimIdentity(const FMythicEntityId &User) const;
+    bool IsClaimedByOther(const FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim) const;
+    /** Takes the work off the node and shows it. The caller hands out the rewards afterwards. */
+    void CommitStroke(FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim, FMythicHarvestWork Applied,
+        TMap<FString, FMythicHarvestParticipantSnapshot> &&Contributors);
+    void HandOver(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const;
+
+    FIntPoint MakeSearchSquare(const FVector &Location) const;
+    void AddToSearch(const FRuntimeNode &Node);
+    void RemoveFromSearch(const FRuntimeNode &Node);
+
     FMythicHarvestResult MakeRejectedResult(
         EMythicHarvestRejectReason Reason, const FRuntimeNode *Node,
         const FMythicHarvestRequest &Request);
@@ -296,6 +325,8 @@ private:
 
     TMap<FMythicHarvestNodeId, FRuntimeNode> Nodes;
     TMap<TWeakObjectPtr<UMythicResourceISM>, TSet<FMythicHarvestNodeId>> NodesByProvider;
+    /** Loaded nodes by kind and square of ground, for finding the nearest one. */
+    TMap<TWeakObjectPtr<UMythicHarvestableDefinition>, TMultiMap<FIntPoint, FMythicHarvestNodeId>> SearchSquares;
 
     /** Client-only stable-id-to-component index used solely to apply replicated presentation deltas. */
     TMap<FMythicHarvestNodeId, TWeakObjectPtr<UMythicResourceISM>>

@@ -28,7 +28,7 @@ struct FMythicLocalViewer {
     bool Focuses(const FMythicEntityPresentationInstance &Subject) const {
         auto &Attention = *Local->GetSubsystem<UMythicEntityAttentionSubsystem>();
         FPlatformProcess::Sleep(1.f / Attention.GetAttentionConfiguration().DecisionRateHz);
-        Attention.SetInteractionTarget(Subject);
+        Attention.SetInspectTarget(Subject);
         Attention.Tick(0.f);
         return Attention.GetFocusedInstance() == Subject;
     }

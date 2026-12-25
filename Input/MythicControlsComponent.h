@@ -17,7 +17,6 @@ class UEnhancedInputUserSettings;
 class UMythicGameplayWheel;
 class UMythicControlsPage;
 class UMythicCombatComponent;
-class UMythicInteractionComponent;
 class UMythicTraversalComponent;
 class UMythicNameplateDirector;
 class AMythicPlayerController;
@@ -143,7 +142,6 @@ private:
     TWeakObjectPtr<UMythicTraversalComponent> HeldDash;
     TSet<FKey> SuppressedKeys;
     FTimerHandle HoldTimer;
-    TWeakObjectPtr<UMythicInteractionComponent> FocusedInteraction;
     FMythicEntityPresentationInstance InteractionSubject;
     FGameplayTag TapInteractionAction;
     FGameplayTag HoldInteractionAction;

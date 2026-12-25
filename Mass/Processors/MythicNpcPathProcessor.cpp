@@ -1,7 +1,8 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
-#include "AI/Party/PartySubsystem.h"
 
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
+#include "AI/Party/PartySubsystem.h"
 #include "Landscape.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicMassRowEvents.h"
@@ -19,6 +20,8 @@
 #include "MassNavMeshNavigationFragments.h"
 #include "MassSimulationLOD.h"
 #include "NavCorridor.h"
+#include "NavFilters/NavigationQueryFilter.h"
+#include "NavMesh/NavMeshPath.h"
 #include "NavMesh/RecastNavMesh.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
@@ -29,10 +32,12 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Switches/MythicDoorArea.h"
 
 namespace {
 double MaxSlope(const ANavigationData& Data) {
@@ -106,6 +111,7 @@ void UMythicNpcPathProcessor::ConfigureQueries(const TSharedRef<FMassEntityManag
     Agents.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicDomesticFragment>(EMassFragmentAccess::ReadWrite, EMassFragmentPresence::Optional);
+    Agents.AddRequirement<FMythicPlacementFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
     Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicNpcAnimationFragment>(EMassFragmentAccess::ReadWrite);
@@ -170,7 +176,8 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
     }
 }
 
-void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigationSystemV1& Nav, const FMythicMassViewers& Viewers,
+void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living, UNavigationSystemV1& Nav,
+    const FMythicMassViewers& Viewers,
     double Now, double KeepRadius, TArray<FMassEntityHandle>& Release) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRouteStarts);
     const auto& Settings = UMythicPopulationSettings::Get().Agents;
@@ -207,18 +214,25 @@ void UMythicNpcPathProcessor::StartRoutes(FMassEntityManager& Manager, UNavigati
         }
         const float Radius = Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius;
         const float Height = Manager.GetFragmentDataChecked<FAgentHeightFragment>(Entity).Height;
-        RequestPath(Nav, FNavAgentProperties(Radius, Height), Entity, *Agent, Floor.Location, Goal);
+        const auto* Kind = Living.FindKind(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetKindTag());
+        TSubclassOf<UNavigationQueryFilter> Filter;
+        if (!Kind || !Kind->HasHands()) Filter = UMythicNoDoorsFilter::StaticClass();
+        else if (Agent->LockedOutUntil > Now) Filter = UMythicNoLocksFilter::StaticClass();
+        RequestPath(Nav, FNavAgentProperties(Radius, Height), Entity, *Agent, Floor.Location, Goal, Filter);
     }
 }
 
 void UMythicNpcPathProcessor::RequestPath(UNavigationSystemV1& Nav, const FNavAgentProperties& Props, FMassEntityHandle Entity,
-    FMythicNpcAgentFragment& Agent, const FVector& Start, const FVector& End) {
+    FMythicNpcAgentFragment& Agent, const FVector& Start, const FVector& End, TSubclassOf<UNavigationQueryFilter> Filter) {
     const auto* Data = Nav.GetNavDataForProps(Props, Start);
     if (!Data) return;
     FNavLocation Goal;
-    if (!Nav.ProjectPointToNavigation(End, Goal, UMythicIdentitySettings::Get().NavProjectionExtent, Data)
-        || FVector::DistSquaredXY(Start, Goal.Location) <= FMath::Square(Props.AgentRadius)) return;
-    FPathFindingQuery Query(this, *Data, Start, Goal.Location);
+    if (!Nav.ProjectPointToNavigation(End, Goal, UMythicIdentitySettings::Get().NavProjectionExtent, Data)) {
+        Agent.bNoRoute = true;
+        return;
+    }
+    if (FVector::DistSquaredXY(Start, Goal.Location) <= FMath::Square(Props.AgentRadius)) return;
+    FPathFindingQuery Query(this, *Data, Start, Goal.Location, UNavigationQueryFilter::GetQueryFilter(*Data, this, Filter));
     Query.SetAllowPartialPaths(false);
     Agent.Request = Nav.FindPathAsync(Props, Query, FNavPathQueryDelegate::CreateUObject(this, &ThisClass::ReceivePath, Entity));
     if (Agent.Request != INVALID_NAVQUERYID) ++InFlight;
@@ -227,6 +241,18 @@ void UMythicNpcPathProcessor::RequestPath(UNavigationSystemV1& Nav, const FNavAg
 void UMythicNpcPathProcessor::ReceivePath(uint32 Request, ENavigationQueryResult::Type Result, FNavPathSharedPtr Path, FMassEntityHandle Entity) {
     --InFlight;
     Replies.Add({Entity, Request, Result == ENavigationQueryResult::Success ? MoveTemp(Path) : nullptr});
+}
+
+namespace {
+/** Where a path first enters a closed door. Paths have a point wherever the kind of ground changes. */
+const FNavPathPoint* FindDoor(const ARecastNavMesh& Mesh, TConstArrayView<FNavPathPoint> Path) {
+    const int32 Closed = Mesh.GetAreaID(UMythicDoorArea::StaticClass());
+    const int32 Locked = Mesh.GetAreaID(UMythicLockedDoorArea::StaticClass());
+    return Path.FindByPredicate([Closed, Locked](const FNavPathPoint& Point) {
+        const int32 Area = FNavMeshNodeFlags(Point.Flags).Area;
+        return Area == Closed || Area == Locked;
+    });
+}
 }
 
 void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMythicNpcAgentSettings& Settings, double Now) {
@@ -238,8 +264,13 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         if (!Agent || Reply.Request != Agent->Request) continue;
         Agent->Request = INVALID_NAVQUERYID;
         Agent->RetryAt = Now + Settings.RetrySeconds;
-        if (Agent->bReplan || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)
-            || !Reply.Path || !Reply.Path->IsValid() || Reply.Path->IsPartial()) continue;
+        if (Agent->bReplan || Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)) continue;
+        Agent->bNoRoute = !Reply.Path || !Reply.Path->IsValid() || Reply.Path->IsPartial();
+        if (Agent->bNoRoute) continue;
+        const auto* Mesh = Cast<ARecastNavMesh>(Reply.Path->GetNavigationDataUsed());
+        const auto* Door = Mesh ? FindDoor(*Mesh, Reply.Path->GetPathPoints()) : nullptr;
+        Agent->bDoorAhead = Door != nullptr;
+        if (Door) Agent->Door = Door->Location;
         Reply.Path->RemoveOverlappingPoints(FNavCorridor::OverlappingPointTolerance);
         if (Reply.Path->GetPathPoints().Num() < 2) continue;
 
@@ -256,7 +287,7 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Target.SlackRadius);
-        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || (Agent->bTravel && (Agent->bInParty || Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)));
+        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || Agent->bUrgent || (Agent->bTravel && (Agent->bInParty || Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)));
         Agent->BlockedTime = 0.f;
         Agent->ProgressAt = 0.f;
         Agent->RetryAt = Now;
@@ -292,6 +323,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     auto* Registry = Living->GetPersistentNPCRegistry();
     const double KeepRadius = Population.MaxPreparationDistance + Population.BodyRetentionMarginCells * Grid->GetCellSize();
     const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto* Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
     TArray<FMassEntityHandle> Release;
     Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         if (!Nav || !Viewers.NumPlayers()) {
@@ -320,6 +352,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
         auto Segments = Chunk.GetMutableFragmentView<FMassNavMeshShortPathFragment>();
         const auto Schedules = Chunk.GetFragmentView<FMythicScheduleFragment>();
         const auto Minds = Chunk.GetFragmentView<FMythicSocialFragment>();
+        const auto Posts = Chunk.GetFragmentView<FMythicPlacementFragment>();
         const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
         for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
             const auto Entity = Chunk.GetEntity(i);
@@ -372,6 +405,21 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
 
             if (bRidden) continue;
             const bool bInvalid = Route.NavPath && !Route.NavPath->IsValid();
+            // One step ahead of the body, so a fast runner does not pass through between two updates.
+            const double DoorReach = 2. * Radii[i].Radius + Agent.RouteSpeed() * Chunk.GetDeltaTimeSeconds();
+            if (Agent.bDoorAhead && Route.NavPath && !bInvalid && FVector::DistSquaredXY(Point, Agent.Door) <= FMath::Square(DoorReach)) {
+                Agent.bDoorAhead = false;
+                Target.CreateNewAction(EMassMovementAction::Stand, World);
+                Target.Center = Point;
+                Target.DistanceToGoal = 0.f;
+                Route = {};
+                Segment.Reset();
+                Agent.Request = INVALID_NAVQUERYID;
+                Agent.RetryAt = Now + Settings.RetrySeconds;
+                if (Brain) Brain->MeetDoor(Record.GetEntityId(), Agent.Door);
+                continue;
+            }
+            if (Agent.IsAwayFromPost(Point, Radii[i].Radius)) Agent.TravelTo(Agent.Anchor);
             if (Agent.bReplan || bInvalid || Segment.bDone) {
                 if (Segment.bDone && Segment.bPartialResult && !Agent.bReplan && !bInvalid) {
                     NextSegment(Route, Segment, Radii[i].Radius);
@@ -384,8 +432,10 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                     Target.DistanceToGoal = 0.f;
                     if (Segment.bDone && !Agent.bEngaged && !Agent.bEscaping && Agent.bTravel && !Agent.bReplan) {
                         Agent.bTravel = false;
-                        Agent.Anchor = Point;
-                        if (!Homes.IsEmpty() && !Homes[i].Site.IsValid()) Homes[i].Center = Point;
+                        const bool bAtPost = Agent.Destination == Agent.Anchor;
+                        if (!bAtPost) Agent.Anchor = Point;
+                        else if (!Posts.IsEmpty()) Target.Forward = FRotator(0., Posts[i].Facing, 0.).Vector();
+                        if (!Agent.bErrand && !Homes.IsEmpty() && !Homes[i].Site.IsValid()) Homes[i].Center = Point;
                     }
                     Route = {};
                     Segment.Reset();
@@ -404,7 +454,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
             Agent.bQueued = true;
         }
     });
-    if (Nav && Viewers.NumPlayers()) StartRoutes(Manager, *Nav, Viewers, Now, KeepRadius, Release);
+    if (Nav && Viewers.NumPlayers()) StartRoutes(Manager, *Living, *Nav, Viewers, Now, KeepRadius, Release);
     else Waiting.Reset();
     if (!Release.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredSetCommand>([Release = MoveTemp(Release)](FMassEntityManager& Entities) {

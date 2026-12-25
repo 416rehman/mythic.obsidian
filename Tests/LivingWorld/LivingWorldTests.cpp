@@ -24,7 +24,6 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/MythicNpcAgent.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "AI/Cognition/CognitiveTypes.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
@@ -1144,65 +1143,6 @@ bool FMythicTerritorialAggressionTest::RunTest(const FString &Parameters) {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicInteractionFocusTest,
-    "Mythic.Interaction.FocusPriority",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicInteractionFocusTest::RunTest(const FString &Parameters) {
-    using C = FMythicInteractCandidate;
-    using I = UMythicInteractionComponent;
-
-    TestEqual(TEXT("empty → none"), I::SelectFocusedInteractable({}), (int32)INDEX_NONE);
-
-    {
-        TArray<C> Cands = {
-            C{ true, 0.2f, 50.0f},
-            C{true, 0.9f, 180.0f},
-            C{true, 0.5f, 30.0f},
-        };
-        TestEqual(TEXT("in-range: highest dot wins"), I::SelectFocusedInteractable(Cands), 1);
-    }
-    {
-        TArray<C> Cands = {
-            C{false, 1.0f, 250.0f},
-            C{true, -0.3f, 199.0f},
-        };
-        TestEqual(TEXT("in-range beats out-of-range"), I::SelectFocusedInteractable(Cands), 1);
-    }
-    {
-        TArray<C> Cands = {
-            C{false, 0.9f, 400.0f},
-            C{false, 0.1f, 220.0f},
-            C{false, 0.8f, 300.0f},
-        };
-        TestEqual(TEXT("all out-of-range: closest wins"), I::SelectFocusedInteractable(Cands), 1);
-    }
-    {
-        TArray<C> Cands = {
-            C{true, 0.8f, 100.0f},
-            C{true, -0.5f, 40.0f},
-        };
-        TestEqual(TEXT("cone -1 (full sphere): front wins"), I::SelectFocusedInteractable(Cands, -1.0f), 0);
-        TestEqual(TEXT("cone 0 (front hemisphere): behind excluded, front wins"), I::SelectFocusedInteractable(Cands, 0.0f), 0);
-    }
-    {
-        TArray<C> Cands = {C{true, -0.3f, 40.0f}, C{true, -0.8f, 30.0f}};
-        TestEqual(TEXT("cone 0: all behind → none"), I::SelectFocusedInteractable(Cands, 0.0f), (int32)INDEX_NONE);
-    }
-    {
-        TArray<C> Cands = {
-            C{true, -0.9f, 40.0f},
-            C{false, 0.5f, 300.0f},
-        };
-        TestEqual(TEXT("cone 0: in-range-behind excluded, out-of-range-in-cone picked"),
-                  I::SelectFocusedInteractable(Cands, 0.0f), 1);
-    }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicIdeologyDriftTest,
     "Mythic.LivingWorld.Factions.IdeologyDrift",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -2268,23 +2208,6 @@ bool FMythicLethalOutcomeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("lethal + down on + already downed → die (finished off)"), Resolve(true, true, true, true), EOut::Die);
 
     TestEqual(TEXT("lethal + down on + revivable + first hit → downed"), Resolve(true, true, false, true), EOut::EnterDownState);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicReviveGateTest,
-    "Mythic.GAS.Life.CanReviveTarget",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicReviveGateTest::RunTest(const FString &Parameters) {
-    auto CanRevive = &UMythicLifeComponent::CanReviveTarget;
-
-    TestTrue(TEXT("downed target + healthy reviver → can revive"), CanRevive(true, false));
-    TestFalse(TEXT("non-downed target → cannot revive"), CanRevive(false, false));
-    TestFalse(TEXT("downed reviver → cannot revive"), CanRevive(true, true));
-    TestFalse(TEXT("non-downed target + downed reviver → cannot revive"), CanRevive(false, true));
 
     return true;
 }

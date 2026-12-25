@@ -810,12 +810,10 @@ void UMythicResourceISM::QuarantineHarvestIdentityRegistration() {
     if (UWorld *World = GetWorld()) {
         if (UMythicHarvestWorldSubsystem *Subsystem =
                 World->GetSubsystem<UMythicHarvestWorldSubsystem>()) {
-            if (World->GetNetMode() == NM_Client) {
-                Subsystem->UnregisterClientPresentationProvider(*this);
-            }
-            else {
-                Subsystem->UnregisterResourceProvider(*this);
-            }
+            // A client that is leaving has closed its connection already, so the net mode no longer says
+            // which of the two lists holds this component.
+            Subsystem->UnregisterClientPresentationProvider(*this);
+            Subsystem->UnregisterResourceProvider(*this);
         }
     }
 

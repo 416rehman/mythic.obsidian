@@ -59,7 +59,7 @@ bool FMythicCognitiveBatchFixture::CheckDecisions(FAutomationTestBase &Test, UWo
         People && Faction.IsValid() && Budget > 0 && Rules.MinParallelDecisions > 0 && Rules.IntentionSeconds > 0)) return false;
     TArray<FMassEntityHandle> Guards;
     for (int32 Index = 0; Index <= Budget; ++Index) {
-        const auto Entity = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
+        const auto Entity = MythicTestIdentity::SpawnThinker(*Living, MythicTestIdentity::GuardRole(), Faction);
         if (!Test.TestTrue(TEXT("A scheduled guard joins the population"), Entity.IsSet())) return false;
         auto& Psyche = Manager.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Entity);
         Psyche.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = Decision.Behavior.DespairThreshold + Rules.FearThreshold;
@@ -282,8 +282,8 @@ bool FMythicUnifiedDecisionSchedulerTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("The server runs Mass in an active world"), World->HasBegunPlay() && !World->IsPaused()
         && Living && Clock && Mass && Simulation && Simulation->IsSimulationStarted() && !Simulation->IsSimulationPaused())) return false;
     const auto Faction = MythicTestIdentity::CivicFaction(*Living);
-    const auto Ready = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
-    const auto Later = MythicTestIdentity::SpawnThinkingGuard(*Living, Faction);
+    const auto Ready = MythicTestIdentity::SpawnThinker(*Living, MythicTestIdentity::GuardRole(), Faction);
+    const auto Later = MythicTestIdentity::SpawnThinker(*Living, MythicTestIdentity::GuardRole(), Faction);
     if (!Ready.IsSet() || !Later.IsSet()) return false;
     auto& Manager = Mass->GetMutableEntityManager();
     const double Now = Clock->GetWorldTime();

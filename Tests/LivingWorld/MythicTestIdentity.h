@@ -12,7 +12,9 @@ int32 CountNpcPawns(const UWorld& World);
     FMythicFactionId CivicFaction(const UMythicLivingWorldSubsystem& Living);
     FMassEntityHandle SpawnNpc(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
                               TOptional<FVector> Position = {});
-FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction);
+/** An NPC that makes its own decisions. */
+FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
+                               TOptional<FVector> Position = {});
 
     inline FGameplayTag WildHunter() {
         const auto& Catalog = MythicNpcSpawner::GetKinds();
@@ -50,6 +52,7 @@ FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythi
     inline FGameplayTag NobleRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Noble")); }
     inline FGameplayTag SocialiteRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Socialite")); }
     inline FGameplayTag SoldierRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Soldier")); }
+    inline FGameplayTag TravelerRole() { return FGameplayTag::RequestGameplayTag(TEXT("NPC.Role.Traveler")); }
     inline FGameplayTag TrainingAssignment() {
         for (const auto& Job : MythicNpcSpawner::GetRoles().Assignments) {
             if (Job.bPracticeTarget) return Job.Assignment;

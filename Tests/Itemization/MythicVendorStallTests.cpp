@@ -1,16 +1,22 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
 #include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "MassEntitySubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
+#include "World/Trading/MythicTags_Trading.h"
 
 namespace {
 constexpr float HalfLifeSeconds = 100.f;
@@ -70,7 +76,7 @@ void CheckStall(FStorageStudy &Study) {
         Goods->Server_ExecuteBuy(First, Slot, 1).Result == EMythicTradeResult::InsufficientFunds && Goods->GetItemCount(Kind) == Offered);
     constexpr int32 Purse = 5000;
     First->GrantCurrencyOfDefinition(Goods->GetTerms().CurrencyItemDefinition, Purse);
-    const int32 Price = Goods->GetBuyPriceForSlot(Slot, 1, First);
+    const int32 Price = Goods->GetBuyPriceForSlot(Slot, 1, Goods->FindPatron(First));
     const auto Bought = Goods->Server_ExecuteBuy(First, Slot, 1);
     Test.TestTrue(TEXT("a purchase moves one unit and its price"), Bought.Result == EMythicTradeResult::Success
         && First->GetCarriedCurrency() == Purse - Price && Goods->GetItemCount(Kind) == Offered - 1);
@@ -102,6 +108,91 @@ void CheckStall(FStorageStudy &Study) {
         !First->GetOpenContainer() && !Vendors.GetKeeper(Study.Id).IsValid());
 }
 
+/** Somebody without a player buys, sells and has gear mended at the same stall, at the same prices. */
+void CheckNpcCustomer(FStorageStudy &Study) {
+    auto &Test = Study.Test;
+    auto *Stall = PlaceStall(Study);
+    if (!Stall) return;
+    Stall->OpenAction = LoadObject<UMythicContextActionDefinition>(nullptr,
+        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_Trade.DA_Action_Trade"));
+    Stall->Terms.bCanRepair = true;
+    const auto Action = Stall->OpenAction->ActionTag;
+    auto &Living = *Study.Living;
+    auto &Manager = Study.World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Npc = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::CivilianRole(), MythicTestIdentity::CivicFaction(Living),
+        Living.GetSites()->Find(Study.Id)->Anchor);
+    if (!Test.TestTrue(TEXT("a customer"), Npc.IsSet())) return;
+    FMythicActionStudy Customer(Living, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Npc).GetEntityId());
+    const auto User = Customer.Act();
+    if (!Test.TestTrue(TEXT("a customer who can use things"), User.IsValid())) return;
+    const auto Hand = [&](const TCHAR *Path, int32 Quantity) {
+        auto *Item = Study.World->GetSubsystemChecked<UMythicLootManagerSubsystem>()->Create(FStorageStudy::LoadItem(Path), Quantity, nullptr, 1);
+        return Item && User->Keep(*Item, true) == Quantity;
+    };
+    const auto Count = [&](const UItemDefinition *Goods) {
+        int32 Total = 0;
+        User->VisitCarried([&](const FMythicCarriedStack &Stack) {
+            if (Stack.Definition == Goods) Total += Stack.Quantity;
+            return true;
+        });
+        return Total;
+    };
+    const auto Find = [&](FGameplayTag Way, const UItemDefinition *Goods) {
+        TArray<FMythicWorldActionOffer> Choices;
+        Customer.Actions.GatherChoices(*User, Study.Id, Choices);
+        const auto *Row = Choices.FindByPredicate([&](const auto &Offer) {
+            return Offer.Choice.Way == Way && (!Goods || Offer.Choice.Goods == Goods->GetFName());
+        });
+        return Row ? TOptional<FMythicWorldActionOffer>(*Row) : TOptional<FMythicWorldActionOffer>();
+    };
+    const auto Trade = [&](const FMythicWorldActionOffer &Offer) { return Customer.Do(Study.Id, Action, Offer.Choice); };
+
+    // A stall that nobody has opened offers what it usually sells. After that it offers what lies there.
+    auto *Shelf = Living.GetStorage()->Open(Study.Id);
+    if (!Test.TestTrue(TEXT("goods on the shelf"), Shelf && !Shelf->IsEmpty())) return;
+    Shelf->PutAwayIfUnused();
+
+    const auto *Gold = Stall->Terms.CurrencyItemDefinition.Get();
+    auto Buy = Find(TAG_TRADING_CHOICE_BUY, nullptr);
+    if (!Test.TestTrue(TEXT("goods are offered, and lack of money is the only obstacle"), Buy && !Buy->IsAvailable() && Buy->NeedsOnlyGoods())) return;
+    Test.TestTrue(TEXT("an empty purse buys nothing"), !Trade(*Buy) && Count(Gold) == 0);
+    constexpr int32 Purse = 5000;
+    if (!Test.TestTrue(TEXT("a full purse"), Hand(TEXT("/Game/Mythic/Itemization/ItemDefinitions/Currency/Gold.Gold"), Purse))) return;
+    Buy = Find(TAG_TRADING_CHOICE_BUY, nullptr);
+    if (!Test.TestTrue(TEXT("now they can afford it"), Buy && Buy->IsAvailable() && Buy->Effect.Pays > 0)) return;
+    const auto *Goods = Buy->Effect.Goods[0].Definition;
+    const int32 Before = Count(Goods);
+    Test.TestTrue(TEXT("they buy it"), Trade(*Buy));
+    const int32 Bought = Count(Goods) - Before;
+    Test.TestTrue(TEXT("and pay for each one"), Bought > 0 && Count(Gold) == Purse - Bought * Buy->Effect.Pays);
+    Test.TestTrue(TEXT("nobody pays coins for coins"), !Find(TAG_TRADING_CHOICE_SELL, Gold) && !Find(TAG_TRADING_CHOICE_BUY, Gold));
+
+    constexpr const TCHAR *ToolPath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Tools/Tool_IronAxe.Tool_IronAxe");
+    const auto *Axe = FStorageStudy::LoadItem(ToolPath);
+    if (!Test.TestTrue(TEXT("an axe"), Hand(ToolPath, 1))) return;
+    Test.TestFalse(TEXT("nothing to mend on a new axe"), Find(TAG_TRADING_CHOICE_REPAIR, Axe).IsSet());
+    const auto Read = [&] { return User->FindCarried([Axe](const auto &Stack) { return Stack.Definition == Axe; }); };
+    User->WearOut(*Read(), 5);
+    const auto Mend = Find(TAG_TRADING_CHOICE_REPAIR, Axe);
+    int32 Coins = Count(Gold);
+    Test.TestTrue(TEXT("a worn one is mended for money"), Read()->Condition < Read()->MaxCondition && Mend && Trade(*Mend)
+        && Read()->Condition == Read()->MaxCondition && Count(Gold) == Coins - Mend->Effect.Pays);
+    Coins = Count(Gold);
+    const auto Sell = Find(TAG_TRADING_CHOICE_SELL, Axe);
+    Test.TestTrue(TEXT("and can be sold"), Sell && Trade(*Sell) && Count(Axe) == 0 && Count(Gold) == Coins + Sell->Effect.Goods[0].Count);
+    const auto Again = Find(TAG_TRADING_CHOICE_BUY, Axe);
+    Test.TestTrue(TEXT("buying it back costs more"), !Again || Again->Effect.Pays > Sell->Effect.Goods[0].Count);
+
+    TArray<FMythicWorldActionOffer> Own;
+    const auto KeeperId = Living.GetVendors()->GetKeeper(Study.Id);
+    MythicNpcSpawner::ActivateAgents(Manager, Living, {{Living.GetDesignerSpawnerRegistry()->FindEntity(KeeperId), User->GetLocation()}});
+    const auto Keeper = FMythicActionStudy(Living, KeeperId).Act();
+    if (Keeper) Customer.Actions.GatherChoices(*Keeper, Study.Id, Own);
+    Test.TestTrue(TEXT("the merchant does not trade with themselves"), Keeper && Own.IsEmpty());
+    SetWorking(Study, false);
+    Test.TestTrue(TEXT("a merchant off duty sells nothing"), !Find(TAG_TRADING_CHOICE_BUY, nullptr) && !Trade(*Buy));
+}
+
 void CheckSales(FStorageStudy &Study) {
     auto &Test = Study.Test;
     if (!PlaceStall(Study)) return;
@@ -114,7 +205,7 @@ void CheckSales(FStorageStudy &Study) {
     constexpr const TCHAR *BladePath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Weapons/Sword_Wayfarer.Sword_Wayfarer");
     auto *Sample = Study.Give(*Player, BladePath);
     if (!Test.TestNotNull(TEXT("a blade to compare prices with"), Sample)) return;
-    const int32 Usual = Goods->GetSalePriceForItem(Sample, 1, Player);
+    const int32 Usual = Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player));
     struct FSale {
         FGuid Item;
         int32 Price = 0;
@@ -129,7 +220,7 @@ void CheckSales(FStorageStudy &Study) {
         Sales.Add({Item, Plan.TotalPrice});
     }
     Test.TestTrue(TEXT("every blade sold makes the next one worth less"), Sales[1].Price < Sales[0].Price && Sales[2].Price < Sales[1].Price
-        && Goods->GetSalePriceForItem(Sample, 1, Player) < Usual);
+        && Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player)) < Usual);
 
     const auto FindGoods = [&Goods](const FGuid &Item) -> UMythicItemInstance * {
         const auto *Slot = Goods->GetAllSlots().FindByPredicate([&Item](const auto &Row) {
@@ -147,7 +238,7 @@ void CheckSales(FStorageStudy &Study) {
     };
     CheckMemory(TEXT("right away"));
 
-    const int32 Lowered = Goods->GetSalePriceForItem(Sample, 1, Player);
+    const int32 Lowered = Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player));
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Study.Living->SaveLivingWorld(Writer);
@@ -157,9 +248,9 @@ void CheckSales(FStorageStudy &Study) {
     Goods = Cast<UMythicVendorInventory>(Study.Open(*Player));
     if (!Test.TestTrue(TEXT("the stall opens in the loaded world"), !Reader.IsError() && Goods)) return;
     CheckMemory(TEXT("after a load"));
-    Test.TestEqual(TEXT("a load does not reset the price"), Goods->GetSalePriceForItem(Sample, 1, Player), Lowered);
+    Test.TestEqual(TEXT("a load does not reset the price"), Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player)), Lowered);
     Clock.Restore(Clock.GetWorldTime() + HalfLifeSeconds * 10.);
-    Test.TestNearlyEqual(TEXT("the price recovers with time"), float(Goods->GetSalePriceForItem(Sample, 1, Player)), float(Usual), 1.f);
+    Test.TestNearlyEqual(TEXT("the price recovers with time"), float(Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player))), float(Usual), 1.f);
 
     const auto &Last = Sales.Last();
     const int32 Purse = Player->GetCarriedCurrency();
@@ -169,6 +260,58 @@ void CheckSales(FStorageStudy &Study) {
     });
     Test.TestTrue(TEXT("the very same blade comes back for what it was sold for"), Plan.Result == EMythicTradeResult::Success
         && bReturned && !FindGoods(Last.Item) && Player->GetCarriedCurrency() == Purse - Last.Price);
+}
+
+/** Goods change hands between people who already have some of the same. */
+void CheckStacks(FStorageStudy &Study) {
+    auto &Test = Study.Test;
+    if (!PlaceStall(Study)) return;
+    auto *Player = Study.Join(8);
+    auto *Bag = Player->GetInventoryView()[0];
+    auto *Goods = Cast<UMythicVendorInventory>(Study.Open(*Player));
+    constexpr const TCHAR *GoodsPath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Metal.Metal");
+    constexpr int32 Given = 6, Sold = 2;
+    auto *Metal = FStorageStudy::LoadItem(GoodsPath);
+    const auto *Carried = Study.Give(*Player, GoodsPath, Given);
+    if (!Test.TestTrue(TEXT("an open stall and metal to trade"), Goods && Carried)) return;
+    constexpr int32 Purse = 5000;
+    Player->GrantCurrencyOfDefinition(Goods->GetTerms().CurrencyItemDefinition, Purse);
+    const int32 Offered = Goods->GetItemCount(Metal);
+    const auto FindShelf = [&] {
+        return Goods->GetAllSlots().IndexOfByPredicate([Metal](const auto &Row) {
+            return Row.SlottedItemInstance && Row.SlottedItemInstance->GetItemDefinition() == Metal;
+        });
+    };
+    const auto CheckCounts = [&](const TCHAR *What, int32 Bagged) {
+        Test.TestTrue(What, Bag->GetItemCount(Metal) == Bagged && Goods->GetItemCount(Metal) == Offered + Given - Bagged);
+    };
+
+    for (int32 Sale = 1; Sale <= 2; ++Sale) {
+        Goods->Server_ExecuteSell(Player, Bag, Carried->GetSlot(), Sold);
+        CheckCounts(TEXT("metal sold joins the metal on the shelf"), Given - Sale * Sold);
+    }
+    const int32 Kept = Given - 2 * Sold;
+    Goods->Server_ExecuteBuy(Player, FindShelf(), 1);
+    CheckCounts(TEXT("part of a stack joins the metal in the bag"), Kept + 1);
+    for (int32 Shelf = FindShelf(); Shelf != INDEX_NONE; Shelf = FindShelf()) {
+        const int32 Before = Bag->GetItemCount(Metal);
+        Goods->Server_ExecuteBuy(Player, Shelf, Goods->GetItem(Shelf)->GetStacks());
+        if (!Test.TestTrue(TEXT("so does the last of it"), Bag->GetItemCount(Metal) > Before)) return;
+    }
+    CheckCounts(TEXT("nothing is lost or doubled"), Offered + Given);
+
+    Goods->Server_ExecuteSell(Player, Bag, Carried->GetSlot(), Sold);
+    const int32 Shelf = FindShelf();
+    if (!Test.TestTrue(TEXT("metal to buy back"), Shelf != INDEX_NONE)) return;
+    Goods->Server_ExecuteBuyback(Player, Goods->GetItem(Shelf));
+    CheckCounts(TEXT("metal bought back joins the rest"), Offered + Given);
+
+    auto *Friend = Study.Join(8);
+    auto *Pocket = Friend->GetInventoryView()[0];
+    if (!Test.TestNotNull(TEXT("a friend with metal"), Study.Give(*Friend, GoodsPath, 1))) return;
+    Bag->TransferAllTakeableItemsToInventory(Pocket, Metal->ItemType);
+    Test.TestTrue(TEXT("handing over everything keeps every piece"),
+        !Bag->GetItemCount(Metal) && Pocket->GetItemCount(Metal) == Offered + Given + 1);
 }
 }
 
@@ -181,12 +324,30 @@ bool FMythicVendorStallTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorNpcCustomerTest, "Mythic.Itemization.Vendor.NpcCustomer",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicVendorNpcCustomerTest::RunTest(const FString &) {
+    auto Study = MakeShared<FStorageStudy>(*this);
+    if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckNpcCustomer));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorSalesTest, "Mythic.Itemization.Vendor.Sales",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicVendorSalesTest::RunTest(const FString &) {
     auto Study = MakeShared<FStorageStudy>(*this);
     if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckSales));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorStackTest, "Mythic.Itemization.Vendor.JoinsStacks",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicVendorStackTest::RunTest(const FString &) {
+    auto Study = MakeShared<FStorageStudy>(*this);
+    if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckStacks));
     return true;
 }
 

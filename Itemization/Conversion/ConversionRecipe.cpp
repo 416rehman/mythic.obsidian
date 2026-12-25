@@ -1,8 +1,5 @@
 #include "ConversionRecipe.h"
 
-#include "GAS/MythicTagComponent.h"
-#include "GameFramework/Controller.h"
-#include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
@@ -17,16 +14,9 @@ bool FConversionIngredient::MatchesInstance(const UMythicItemInstance *Inst) con
         return false;
     }
 
-    bool bTypeMatch = false;
-    if (MatchMode == EConversionMatchMode::ExactItem) {
-        bTypeMatch = (Inst->GetItemDefinition() == ExactItem.Get());
-    }
-    else {
-        FGameplayTagContainer Probe;
-        Inst->GetTypeProbe(Probe);
-        bTypeMatch = !TypeQuery.IsEmpty() && TypeQuery.Matches(Probe);
-    }
-    if (!bTypeMatch) {
+    FGameplayTagContainer Probe;
+    if (MatchMode == EConversionMatchMode::TypeQuery) Inst->GetTypeProbe(Probe);
+    if (!MatchesKind(*Inst->GetItemDefinition(), Probe)) {
         return false;
     }
 
@@ -42,6 +32,10 @@ bool FConversionIngredient::MatchesInstance(const UMythicItemInstance *Inst) con
     return true;
 }
 
+bool FConversionIngredient::MatchesKind(const UItemDefinition &Definition, const FGameplayTagContainer &Types) const {
+    return MatchMode == EConversionMatchMode::ExactItem ? ExactItem.Get() == &Definition : !TypeQuery.IsEmpty() && TypeQuery.Matches(Types);
+}
+
 const UItemDefinition *FConversionProduct::GetDefinition() const {
     return Mode == EConversionProductMode::Create ? ItemDefinition.Get() : TransformToDefinition.Get();
 }
@@ -50,7 +44,7 @@ bool UConversionRecipe::MatchesStation(const FGameplayTagContainer &StationOwned
     return Requirements.StationTagQuery.IsEmpty() || Requirements.StationTagQuery.Matches(StationOwnedTags);
 }
 
-bool UConversionRecipe::MatchesInputs(const TArray<UMythicItemInstance *> &InInputs) const {
+bool UConversionRecipe::MatchesInputs(TConstArrayView<UMythicItemInstance *> InInputs) const {
     for (const FConversionIngredient &Ing : Inputs) {
         if (!Ing.bConsumed) {
             continue;
@@ -68,18 +62,17 @@ bool UConversionRecipe::MatchesInputs(const TArray<UMythicItemInstance *> &InInp
     return true;
 }
 
-bool UConversionRecipe::IsAvailableTo(AController &Crafter, const FGameplayTagContainer &StationTags, FText &Why) const {
+bool UConversionRecipe::IsAvailableTo(const FGameplayTagContainer &Known, const UWorld &World, const FGameplayTagContainer &StationTags,
+    FText &Why) const {
     if (!MatchesStation(StationTags)) {
         Why = NSLOCTEXT("Conversion", "WrongStation", "Not available at this station");
         return false;
     }
-    const auto *Provider = Cast<IInventoryProviderInterface>(&Crafter);
-    if (!Requirements.InstigatorTagQuery.IsEmpty()
-        && (!Provider || !Requirements.InstigatorTagQuery.Matches(UMythicTagComponent::Read(Provider->GetSchematicsASC())))) {
+    if (!Requirements.InstigatorTagQuery.IsEmpty() && !Requirements.InstigatorTagQuery.Matches(Known)) {
         Why = NSLOCTEXT("Conversion", "RecipeLocked", "Requires a schematic you have not learned");
         return false;
     }
-    return PassesDynamicGates(&Crafter, Why);
+    return PassesDynamicGates(World, Why);
 }
 
 TArray<int32, TInlineAllocator<4>> UConversionRecipe::FindTransformedInputs() const {

@@ -34,7 +34,7 @@ public:
 
     const FMythicAskingPrices &GetPriceRange() const { return Prices; }
     /** What the owner asks now, as a multiple of an item's Value. */
-    float GetAskingPrice() const { return GetTerms().BuyPriceMultiplier; }
+    virtual float GetAskingPrice() const override { return GetTerms().BuyPriceMultiplier; }
     int32 GetTill() const { return Till; }
 
     /** SERVER: asks one step more or less for everything here. */
@@ -43,7 +43,7 @@ public:
     /** Counts the times residents have come to shop since the world began. */
     static int64 GetShoppingRound(double WorldTime);
 
-    virtual bool LetsMoveGoods(const AMythicPlayerController &Visitor) const override;
+    virtual bool LetsMoveGoods(const FMythicEntityId &Visitor) const override;
     virtual bool IsOccupied() const override { return Till > 0 || Super::IsOccupied(); }
     /** Hands the owner the coins that their goods brought in. */
     virtual void Admit(AMythicPlayerController &Visitor) override;
@@ -53,10 +53,10 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    virtual bool IsTrading(const AMythicPlayerController *Player) const override;
-    virtual void RecordTrade(AMythicPlayerController *Trader, int32 Coins) override { Earn(Coins); }
+    virtual void RecordTrade(FMythicParticipant &, int32 Coins) override { Earn(Coins); }
 
 private:
+    /** Puts the coins of a sale in the till and tells the owner. */
     void Earn(int32 Coins);
     void PayOut(AMythicPlayerController &Player);
 

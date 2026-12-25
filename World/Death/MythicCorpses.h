@@ -1,13 +1,12 @@
 #pragma once
 
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Mass/EntityHandle.h"
 #include "World/Death/MythicCorpseTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Hunting/MythicSkinningRules.h"
 #include "MythicCorpses.generated.h"
 
-class AMythicPlayerController;
 class UMythicContainerInventory;
 class UMythicCorpseSettings;
 class UMythicLivingWorldSubsystem;
@@ -16,16 +15,19 @@ struct FMythicNpcFrame;
 
 /** The bodies of dead NPCs. Each one is a saved record with a site and no actor. */
 UCLASS()
-class MYTHIC_API UMythicCorpses final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicCorpses final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 1;
+    static constexpr int32 SaveVersion = 2;
 
     struct FRecord {
         /** Tells this death from any other. Its goods carry the same one. */
         FGuid Incident;
         FGameplayTag Kind;
+        /** What the dead person did for a living, and whose side they were on. */
+        FGameplayTag Role;
+        FGameplayTag Faction;
         /** Combat rank at death. Higher ranks lie longer and give more hides. */
         int32 Tier = 0;
         FMythicKillContext KillContext;
@@ -70,21 +72,21 @@ public:
     /** Moves what the dead carried, or the next hides, into the empty slots of an open body. */
     void Fill(const FMythicEntityId& Id, UMythicContainerInventory& Goods);
 
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
-
     bool CaptureCheckpoint(FCheckpoint& Pending) const;
     static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
     void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     bool AddSite(const FMythicEntityId& Id);
     void HandlePutAway(const FMythicEntityId& Id);
-    bool Skin(const FMythicEntityId& Id, AMythicPlayerController& Player);
+    bool Skin(const FMythicEntityId& Id, FMythicParticipant& User);
+    /** What somebody can expect to find on a body they have not searched. */
+    TArray<FMythicOfferedGoods> FindGoods(const FMythicEntityId& Id) const;
     bool FillHides(FRecord& Record, UMythicContainerInventory& Goods);
     double GetDecayTime(const FRecord& Record) const;
     /** Wakes when the next body is due to go. */

@@ -19,6 +19,10 @@ struct FMythicVitalEffect {
 
     float Food() const { return bHeal || IsTimed() ? 0.f : Amount; }
     bool IsTimed() const { return !Period.IsZero(); }
+    /** True when it heals and false when it feeds. */
+    bool Heals() const { return bHeal; }
+    /** Everything it gives until it ends. */
+    float Total() const { return IsTimed() ? Amount * static_cast<float>(Duration.GetTicks() / Period.GetTicks()) : Amount; }
 
     /** Over time, only a character on Mass can take it, and only from themselves. */
     bool TryApply(UMythicCombatComponent &Target, const FGameplayEffectContextHandle &Context,

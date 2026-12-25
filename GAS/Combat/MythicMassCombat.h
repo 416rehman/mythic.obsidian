@@ -171,6 +171,8 @@ public:
     void ClearShields(FMassEntityHandle Entity);
     bool ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarget &Target,
         const UMythicStatusEffectDefinition &Definition, float Severity, float Duration);
+    /** Gives points of health, nourishment and hydration to an NPC that is alive. */
+    bool Feed(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, float Health, float Nourishment, float Hydration);
     bool ApplyStatus(FMassEntityManager &Manager, const FAttack &Source, const FMythicStrikeTarget &Target,
         FGameplayTag Status, float Duration, const MythicCombat::FHitRollKey &Key, float ResistRoll);
     void QueueEquipment(FMassEntityHandle Entity) { PendingEquipment.Add(Entity); }

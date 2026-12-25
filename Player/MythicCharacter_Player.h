@@ -5,8 +5,7 @@
 #include "CoreMinimal.h"
 #include "MythicCharacter.h"
 #include "GAS/Combat/MythicWeaponSwing.h"
-#include "Interaction/IMythicInteractable.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/IMythicPresentableEntity.h"
 #include "MythicCharacter_Player.generated.h"
 
@@ -16,9 +15,8 @@ class UMythicEntityPresentationComponent;
 
 UCLASS(Blueprintable)
 class AMythicCharacter_Player : public AMythicCharacter,
-                                public IMythicInteractable,
                                 public IMythicPresentableEntity,
-                                public IMythicContextActionProvider {
+                                public IMythicWorldActionProvider {
     GENERATED_BODY()
 
     TWeakObjectPtr<UGameplayCameraComponent> PlayerCamera;
@@ -88,35 +86,12 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<class FLifetimeProperty> &OutLifetimeProps) const override;
 
-    virtual void OnPrimaryInteract_Implementation(AActor *Interactor) override;
-    virtual void OnSecondaryInteract_Implementation(AActor *Interactor) override;
-    virtual USceneComponent *GetWidgetAttachmentComponent_Implementation() const override;
-    virtual bool GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const override;
-    virtual void OnFocused_Implementation(AActor *Interactor) override;
-    virtual void OnUnfocused_Implementation(AActor *Interactor) override;
-
     /** Returns this player's one shared presentation adapter for attention, targeting, actions, and nameplates. */
     virtual UMythicEntityPresentationComponent *
         GetEntityPresentationComponent_Implementation() const override;
 
-    virtual void GatherContextActions_Implementation(
-        AController *RequestingController, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer> &OutOffers) const override;
-    virtual bool CanExecuteContextAction_Implementation(
-        AController *RequestingController, FMythicEntityPresentationInstance Subject,
-        FGameplayTag ActionTag, int64 ObservedOfferRevision,
-        FGameplayTag &OutFailureReason) const override;
-    virtual bool ExecuteContextAction_Implementation(
-        AController *RequestingController, FMythicEntityPresentationInstance Subject,
-        FGameplayTag ActionTag, int64 ObservedOfferRevision,
-        FGameplayTag &OutFailureReason) override;
-
 protected:
-    /** Prompt for player actors without a published contextual revive action. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Interaction")
-    FMythicInteractionAction ReviveAction{NSLOCTEXT("MythicInteraction", "Revive", "Revive")};
-
-    /** Canonical authored Revive action projected only while this player is downed and another valid player can help. */
+    /** Offered to everybody with hands, players and NPCs alike, while this player is downed. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
               Category = "World Presentation|Context Actions")
     TObjectPtr<UMythicContextActionDefinition> ReviveContextActionDefinition;
@@ -126,10 +101,11 @@ private:
     void UnbindPersistentEntityIdentity();
     void TryActivateEntityPresentation();
     void AdvanceContextActionRevision();
-    bool ValidateReviveContextAction(
-        AController *RequestingController, FMythicEntityPresentationInstance Subject,
-        FGameplayTag ActionTag, int64 ObservedOfferRevision,
-        FGameplayTag &OutFailureReason) const;
+
+    virtual void GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+        TArray<FMythicWorldActionOffer> &Offers) const override;
+    virtual bool Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+        FGameplayTag &Failure) override;
 
     UFUNCTION()
     void HandlePlayerDowned(AActor *DownedActor);

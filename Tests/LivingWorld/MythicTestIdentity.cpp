@@ -67,10 +67,10 @@ FMassEntityHandle SpawnNpc(UMythicLivingWorldSubsystem& Living, FGameplayTag Rol
     return Members[0];
 }
 
-FMassEntityHandle SpawnThinkingGuard(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction) {
+FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction, TOptional<FVector> Position) {
     FMythicFactionData Data;
     if (!Living.GetFactionDatabase()->GetFaction(Faction, Data)) return {};
-    const auto Entity = SpawnNpc(Living, GuardRole(), Faction);
+    const auto Entity = SpawnNpc(Living, Role, Faction, Position);
     if (!Entity.IsSet()) return {};
     auto& Manager = Living.GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);

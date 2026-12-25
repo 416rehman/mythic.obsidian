@@ -41,11 +41,19 @@ public:
 
     /**
      * Where players aim to get the prompt, in centimeters from the prop. Zero is just above its meshes and their
-     * collision, which suits a chest. For something tall, drag the handle in the level to the front, such as over the
-     * edge of a counter. Keep it outside the collision, or the prop hides its own prompt.
+     * collision, which suits a chest. For something tall, drag the handle in the level to a point that can be seen from
+     * every side people use it from, such as above a counter. Inside the collision, the prop hides its own prompt.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site", meta = (MakeEditWidget))
     FVector AimPoint = FVector::ZeroVector;
+
+    /**
+     * Where players and NPCs stand while they use it, in centimeters from the prop. Drag the handles in the level onto
+     * ground that people can walk to. Each spot holds one of them, and others wait until it is free. Leave it empty to
+     * let any number use it from wherever they reach it. A bench with work for one needs one spot, and a trough needs several.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site", meta = (MakeEditWidget))
+    TArray<FVector> Places;
 
     /** The object that answers for the actions players can take here. */
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const PURE_VIRTUAL(UMythicSiteComponent::FindProvider, return nullptr;);

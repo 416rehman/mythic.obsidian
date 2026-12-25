@@ -52,6 +52,7 @@ class UMythicGraves;
 class UMythicSpoor;
 class UMythicFarms;
 class UMythicSwitches;
+class UMythicWorldActions;
 class UMythicWorldItems;
 class UMythicWorldSites;
 class UMythicWorldStorage;
@@ -62,6 +63,7 @@ class UMythicSocialGraph;
 class UMythicSchemeEngine;
 class UMythicItemInstance;
 class UMythicInventoryComponent;
+class FMythicParticipant;
 struct FMythicResidentRecord;
 struct FMythicNpcProfile;
 struct FMythicNpcPresentation;
@@ -121,6 +123,7 @@ public:
     UMythicSpoor *GetSpoor() const { return Spoor; }
     UMythicAreas *GetAreas() const { return Areas; }
     UMythicSwitches *GetSwitches() const { return Switches; }
+    UMythicWorldActions *GetWorldActions() const { return WorldActions; }
     UMythicFarms *GetFarms() const { return Farms; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
@@ -188,14 +191,14 @@ public:
     bool IsLeaderOrShopOwner(const FMythicEntityId &EntityId) const;
 
     bool SettleExpiredStake(const FMythicEntityId &Recipient, uint64 Revision, const FVector &Site, int32 Coins);
-    void EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
+    void EnqueueResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
     bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location);
     /** Moves as many belongings of a dead NPC as fit from its record into the open goods of its body. */
     bool DeliverNpcPossessions(const FMythicEntityId &Id, const FGuid &Incident, UMythicInventoryComponent &Goods);
-    /** Moves the one belonging of a dead NPC that lies on the ground into a pack, and settles it. */
-    bool CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item, UMythicInventoryComponent &Destination);
+    /** Gives the one belonging of a dead NPC that lies on the ground to User, and settles it. */
+    bool CollectNpcPossession(const FMythicEntityId &Drop, UMythicItemInstance &Item, FMythicParticipant &User);
     void RetryNpcPossessions();
 
     /**
@@ -409,6 +412,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicSwitches> Switches;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicWorldActions> WorldActions;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicFarms> Farms;

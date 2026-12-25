@@ -3,7 +3,7 @@
 #include "Components/ActorComponent.h"
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicEntityActionGrantComponent.generated.h"
@@ -11,9 +11,8 @@
 class UMythicEntityActionGrantComponent;
 class UMythicEntityPresentationComponent;
 class UMythicEntityPresentationRegistry;
-class AActor;
 
-/** Replicated viewer-safe action state; Hidden remains an authority-only provider result and has no wire value. */
+/** What the owning client may know about an action. Actions that are not offered at all have no row. */
 UENUM(BlueprintType)
 enum class EMythicContextActionGrantState : uint8 {
     Available UMETA(DisplayName = "Available"),
@@ -33,7 +32,7 @@ struct MYTHIC_API FMythicReplicatedContextActionGrant : public FFastArraySeriali
     UPROPERTY(BlueprintReadOnly, Category = "Context Action Grant", meta = (Categories = "Context.Action"))
     FGameplayTag ActionTag;
 
-    /** Available or safely explainable unavailable state; Hidden is never representable in this replicated item. */
+    /** Whether the action can be done now, or can only be explained. */
     UPROPERTY(BlueprintReadOnly, Category = "Context Action Grant")
     EMythicContextActionGrantState State = EMythicContextActionGrantState::UnavailableWithReason;
 
@@ -44,7 +43,7 @@ struct MYTHIC_API FMythicReplicatedContextActionGrant : public FFastArraySeriali
 
     /**
      * Nonzero authority-minted lease nonce echoed by execution coordination. It is intentionally opaque to Blueprint;
-     * the provider's private source revision remains only in the authority ledger and never crosses the wire.
+     * the revision of the subject remains only in the authority ledger and never crosses the wire.
      */
     UPROPERTY()
     uint32 OfferRevision = 0;
@@ -94,21 +93,6 @@ template <>
 struct TStructOpsTypeTraits<FMythicReplicatedContextActionGrantArray>
     : TStructOpsTypeTraitsBase2<FMythicReplicatedContextActionGrantArray> {
     enum { WithNetDeltaSerializer = true };
-};
-
-/**
- * One authority-only provider binding gathered for an exact subject. This native staging row is never reflected,
- * replicated, persisted, or exposed to UI; the grant component converts it into an opaque nonce-backed lease.
- */
-struct MYTHIC_API FMythicAuthorityContextActionOffer {
-    TWeakObjectPtr<UObject> Provider;
-    FMythicContextActionOffer Offer;
-
-    FMythicAuthorityContextActionOffer() = default;
-
-    FMythicAuthorityContextActionOffer(UObject *InProvider,
-                                       const FMythicContextActionOffer &InOffer)
-        : Provider(InProvider), Offer(InOffer) {}
 };
 
 /**
@@ -196,39 +180,28 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Context Actions")
     int32 GetLocalGrantRevision() const { return static_cast<int32>(LocalRevision); }
 
-    // Actor components can issue offers for their owner. Mass uses one authority provider for every visible NPC.
-    static UObject *ResolveSubjectOwner(UWorld *World, FMythicEntityPresentationInstance Subject);
-    static bool DoesProviderBelongToSubject(UObject *Provider, UObject *SubjectOwner);
+    /** Who or what the instance stands for. Invalid once that body, prop or item is no longer shown under it. */
+    static FMythicEntityId ResolveSubject(const UWorld &World, FMythicEntityPresentationInstance Subject);
 
     /**
-     * Atomically replaces leases for one exact embodiment from authority-only provider-bound offers. Every accepted
-     * action receives a nonzero opaque nonce backed by the exact provider, definition, source revision, and definition
-     * signature. Duplicate same-tag rows fail closed regardless of provider order. Hidden or malformed rows are omitted.
+     * Replaces the leases for one subject with what its viewer is offered now. An unchanged offer keeps its nonce, so a
+     * hold in progress survives a refresh. Two offers with the same tag are both left out, because a request could not
+     * say which one it means.
      */
-    bool AuthorityReplaceBoundContextActionOffers(
-        FMythicEntityPresentationInstance Subject, UObject *SubjectOwner,
-        const TArray<FMythicAuthorityContextActionOffer> &Offers,
-        int32 MaximumOffers, double ExpiryServerTimeSeconds = 0.0);
+    bool AuthorityReplaceActionOffers(FMythicEntityPresentationInstance Subject, TConstArrayView<FMythicWorldActionOffer> Offers,
+                                      int32 MaximumOffers, double ExpiryServerTimeSeconds = 0.0);
 
-    /**
-     * Resolves one exact current nonce to its authority-only issuing provider and definition without consuming it.
-     * Stale subject instances, changed definitions, dead providers, expired rows, and unbound transport data fail closed.
-     */
+    /** Finds the offer behind a current nonce without using it up. A changed definition or an expired lease finds nothing. */
     bool AuthorityResolveActionGrantBinding(
         FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
-        uint32 GrantNonce, UObject *&OutProvider,
-        UMythicContextActionDefinition *&OutDefinition,
-        uint32 &OutProviderSourceRevision);
+        uint32 GrantNonce, UMythicContextActionDefinition *&OutDefinition,
+        uint32 &OutSourceRevision);
 
-    /**
-     * Atomically removes one exact replicated lease and its authority ledger entry, returning the retained issuer data.
-     * A second consume of the same subject/tag/nonce always fails, including provider re-entry during domain execution.
-     */
+    /** Finds the offer behind a nonce and removes its lease, so the same nonce never works twice. */
     bool AuthorityConsumeActionGrantBinding(
         FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag,
-        uint32 GrantNonce, UObject *&OutProvider,
-        UMythicContextActionDefinition *&OutDefinition,
-        uint32 &OutProviderSourceRevision);
+        uint32 GrantNonce, UMythicContextActionDefinition *&OutDefinition,
+        uint32 &OutSourceRevision);
 
     /** Invalidates one exact owner-only subject/action grant on authority; clients or missing keys return false without mutation. */
     bool AuthorityRevokeActionGrant(FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag);
@@ -250,7 +223,7 @@ protected:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 private:
-    /** Delta-compressed grants sent only to the owning connection; canonical entity IDs and Hidden results are forbidden. */
+    /** Delta-compressed grants sent only to the owning connection. They never carry an entity identity. */
     UPROPERTY(Replicated)
     FMythicReplicatedContextActionGrantArray ReplicatedGrants;
 
@@ -278,11 +251,9 @@ private:
     };
 
     struct FAuthorityGrantLedgerEntry {
-        TWeakObjectPtr<UObject> SubjectOwner;
-        TWeakObjectPtr<UObject> Provider;
         TWeakObjectPtr<UMythicContextActionDefinition> Definition;
         FMythicAuthorityContextActionDefinitionSignature DefinitionSignature;
-        uint32 ProviderSourceRevision = 0;
+        uint32 SourceRevision = 0;
         double ExpiryServerTimeSeconds = 0.0;
     };
 
@@ -300,9 +271,8 @@ private:
     bool ResolveAuthorityGrantBindingInternal(
         const FMythicEntityPresentationInstance &Subject,
         FGameplayTag ActionTag, uint32 GrantNonce, bool bConsume,
-        UObject *&OutProvider,
         UMythicContextActionDefinition *&OutDefinition,
-        uint32 &OutProviderSourceRevision);
+        uint32 &OutSourceRevision);
     bool SetGrantInternal(const FMythicReplicatedContextActionGrant &NewGrant);
     int32 RemoveGrantsByPredicate(TFunctionRef<bool(const FMythicReplicatedContextActionGrant &)> Predicate);
     int32 RemoveAuthorityLedgerEntriesByPredicate(

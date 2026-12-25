@@ -12,6 +12,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Interaction/MythicLocalViewer.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
 
@@ -41,15 +42,8 @@ struct FDropStudy {
         return Id;
     }
 
-    FMythicEntityPresentationInstance FindSubject(const FMythicEntityId &Id) const {
-        const auto *Row = Study.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Study.Living->GetSites()->Find(Id)->View);
-        return Row ? Row->Frame.Instance : FMythicEntityPresentationInstance();
-    }
-
-    TArray<FMythicContextActionOffer> FindOffers(AController &Viewer, const FMythicEntityId &Id) const {
-        TArray<FMythicContextActionOffer> Offers;
-        Items->GatherContextActions_Implementation(&Viewer, FindSubject(Id), Offers);
-        return Offers;
+    EMythicInventoryActionResult Take(const FMythicEntityId &Id, const AMythicPlayerController &Player, bool bTellWhenFull) const {
+        return Items->Take(Id, *FMythicActionStudy(Player).Act(), bTellWhenFull);
     }
 
     FStorageStudy &Study;
@@ -82,35 +76,33 @@ bool FMythicWorldItemPickupTest::RunTest(const FString &) {
         const auto Private = Drops.Items->Drop(*Axe, Here, &Player);
         Axe->Destroy();
         if (!Test.TestTrue(TEXT("an axe is dropped"), Private.IsValid() && Drops.Items->Find(Private))) return;
-        const auto Mine = Drops.FindOffers(Player, Private);
+        FMythicActionStudy Owner(Player);
+        const auto Mine = Owner.Gather(Private);
         Test.TestTrue(TEXT("its owner can pick it up or dismantle it"), Mine.Num() == 2
             && Mine[0].Definition == Settings.WorldItemPickupAction.Get() && Mine[1].Definition == Settings.WorldItemDismantleAction.Get());
-        Test.TestTrue(TEXT("nobody else is offered it"), Drops.FindOffers(Other, Private).IsEmpty());
+        Test.TestTrue(TEXT("nobody else is offered it"), FMythicActionStudy(Other).Gather(Private).IsEmpty());
         Test.TestTrue(TEXT("nor can they take it"),
-            Drops.Items->Take(Private, Other, true) == EMythicInventoryActionResult::InvalidRequest && Drops.Items->Find(Private));
+            Drops.Take(Private, Other, true) == EMythicInventoryActionResult::InvalidRequest && Drops.Items->Find(Private));
 
-        FGameplayTag Failure;
         const auto Pickup = Settings.WorldItemPickupAction->ActionTag;
-        Test.TestTrue(TEXT("the owner picks it up"),
-            Drops.Items->ExecuteContextAction_Implementation(&Player, Drops.FindSubject(Private), Pickup, 0, Failure));
+        Test.TestTrue(TEXT("the owner picks it up"), Owner.Do(Private, Pickup));
         auto *Bag = Player.GetInventoryView()[0];
         const auto *Taken = Bag->GetItem(0);
         Test.TestTrue(TEXT("the same axe is in the pack"), Taken && Taken->GetItemInstanceGuid() == AxeGuid);
         Test.TestTrue(TEXT("and gone from the ground"), !Drops.Items->Find(Private) && !Drops.Study.Living->GetSites()->Find(Private));
 
         const auto Second = Drops.Drop(DroppedAxe, 1, Here);
-        Test.TestFalse(TEXT("a full pack takes no second axe"),
-            Drops.Items->ExecuteContextAction_Implementation(&Player, Drops.FindSubject(Second), Pickup, 0, Failure));
-        Test.TestTrue(TEXT("the reason is the full pack"), Failure == CONTEXT_ACTION_REASON_INVENTORY_FULL && Drops.Items->Find(Second));
+        Test.TestFalse(TEXT("a full pack takes no second axe"), Owner.Do(Second, Pickup));
+        Test.TestTrue(TEXT("the reason is the full pack"), Owner.Failure == CONTEXT_ACTION_REASON_INVENTORY_FULL && Drops.Items->Find(Second));
         Test.TestFalse(TEXT("the client can tell that there is no room"), Bag->HasRoomFor(*FStorageStudy::LoadItem(DroppedAxe)));
-        Test.TestTrue(TEXT("the owner dismantles it"), Drops.Items->ExecuteContextAction_Implementation(&Player, Drops.FindSubject(Second),
-            Settings.WorldItemDismantleAction->ActionTag, 0, Failure) && !Drops.Items->Find(Second));
+        Test.TestTrue(TEXT("the owner dismantles it"), Owner.Do(Second, Settings.WorldItemDismantleAction->ActionTag)
+            && !Drops.Items->Find(Second));
 
         const int32 Cap = FStorageStudy::LoadItem(DroppedWood)->StackSizeMax;
         auto *Stack = Drops.Study.Give(Other, DroppedWood, Cap - 2);
         const auto Wood = Drops.Drop(DroppedWood, 5, Here);
         if (!Test.TestTrue(TEXT("a stack with room for two more"), Stack && Drops.Items->Find(Wood))) return;
-        Test.TestTrue(TEXT("a part of the wood is taken"), Drops.Items->Take(Wood, Other, false) == EMythicInventoryActionResult::Succeeded);
+        Test.TestTrue(TEXT("a part of the wood is taken"), Drops.Take(Wood, Other, false) == EMythicInventoryActionResult::Succeeded);
         TStrongObjectPtr<UMythicItemInstance> Rest;
         const auto *Left = Drops.Items->Find(Wood);
         Test.TestTrue(TEXT("the rest stays on the ground"), Left && Left->Item.Stage(&Player, INDEX_NONE, Rest) && Rest->GetStacks() == 3
@@ -195,11 +187,11 @@ bool FMythicWorldItemSaveTest::RunTest(const FString &) {
                 && After->PublicAt == Record.PublicAt && After->bWalkOver == Record.bWalkOver);
             Test.TestTrue(TEXT("and it has landed"), After && After->LandsAt == 0.);
         }
-        Test.TestTrue(TEXT("a private item is still private"), Items.Take(Private, Other, false) == EMythicInventoryActionResult::InvalidRequest);
+        Test.TestTrue(TEXT("a private item is still private"), Drops.Take(Private, Other, false) == EMythicInventoryActionResult::InvalidRequest);
 
         Drops.Study.Wait(GetDefault<UMythicLootSettings>()->PrivateDropSeconds);
         Test.TestTrue(TEXT("the saved time opens it to everyone"), !Items.Find(Private)->Recipient.IsValid()
-            && Items.Take(Private, Other, false) == EMythicInventoryActionResult::Succeeded);
+            && Drops.Take(Private, Other, false) == EMythicInventoryActionResult::Succeeded);
         Test.TestTrue(TEXT("the public item is untouched"), Items.Find(Public) != nullptr);
 
         for (const int32 Offset : {0, int32(sizeof(int32))}) {
@@ -233,14 +225,14 @@ bool FMythicWorldItemReleaseTest::RunTest(const FString &) {
 
         Player.Destroy();
         auto &Back = *Drops.Study.Join(2, Character);
-        Test.TestEqual(TEXT("the owner finds the items again after leaving"), Drops.FindOffers(Back, First).Num(), 2);
+        Test.TestEqual(TEXT("the owner finds the items again after leaving"), FMythicActionStudy(Back).Gather(First).Num(), 2);
 
         Drops.Study.Wait(Wait * 0.5);
         Test.TestTrue(TEXT("each item opens at its own time"), !Sites->Find(First)->OnlyFor.IsValid() && Sites->Find(Second)->OnlyFor.IsValid());
         Test.TestTrue(TEXT("then others are offered it"),
-            Drops.FindOffers(Other, First).Num() == 2 && Drops.FindOffers(Other, Second).IsEmpty());
+            FMythicActionStudy(Other).Gather(First).Num() == 2 && FMythicActionStudy(Other).Gather(Second).IsEmpty());
         Drops.Study.Wait(Wait * 0.5);
-        Test.TestEqual(TEXT("the second opens later"), Drops.FindOffers(Other, Second).Num(), 2);
+        Test.TestEqual(TEXT("the second opens later"), FMythicActionStudy(Other).Gather(Second).Num(), 2);
     });
     return true;
 }
@@ -259,8 +251,12 @@ bool FMythicWorldItemReachTest::RunTest(const FString &) {
         const FVector Place = Drops.Items->Find(Near)->Pose.GetLocation();
         const auto Far = Drops.Drop(DroppedAxe, 1, Place + FVector(450., 0., 0.));
         Pawn.SetActorLocation(Place);
-        Test.TestFalse(TEXT("an item out of reach does not take the focus"), Viewer.Focuses(Drops.FindSubject(Far)));
-        Test.TestTrue(TEXT("one at the player's feet does"), Viewer.Focuses(Drops.FindSubject(Near)));
+        const auto Focuses = [&](const FMythicEntityId &Id) {
+            const auto *Row = Drops.Study.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Drops.Study.Living->GetSites()->FindView(Id));
+            return Row && Viewer.Focuses(Row->Frame.Instance);
+        };
+        Test.TestFalse(TEXT("an item out of reach does not take the focus"), Focuses(Far));
+        Test.TestTrue(TEXT("one at the player's feet does"), Focuses(Near));
     });
     return true;
 }

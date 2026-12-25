@@ -27,3 +27,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_EVENT_STALL_SALE, "LivingWorld.Event.
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_ACTION_CONTRABAND, "LivingWorld.Action.Trade.Contraband",
                                "A contraband sale action — rides the crime-witness pipeline; real perceiving witnesses decide whether it is a crime.");
+
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_BUY, "Interaction.Choice.Buy", "Buys goods from a stall.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_SELL, "Interaction.Choice.Sell", "Sells goods from the pack to a vendor.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_REPAIR, "Interaction.Choice.Repair", "Has a vendor mend worn gear.");

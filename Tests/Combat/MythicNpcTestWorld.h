@@ -41,6 +41,8 @@ struct FMythicNpcTestWorld {
     void Activate(FMassEntityHandle Entity, const FVector &Location = FVector::ZeroVector);
     FMassEntityHandle Place(FGameplayTag Role, EMythicEntityIdentityProvenance Provenance = EMythicEntityIdentityProvenance::Runtime,
         const FVector &Location = FVector::ZeroVector);
+    /** A wild NPC of this kind. */
+    FMassEntityHandle PlaceWild(const TCHAR *Kind, const FVector &Location = FVector::ZeroVector);
 
     /** A player who can carry and wear items. */
     bool SpawnWearer(FAutomationTestBase &Test);
@@ -56,6 +58,8 @@ struct FMythicNpcTestWorld {
     const UMythicCorpses::FRecord *FindCorpse(const FMythicEntityId &Subject) const;
     /** The body of a bandit who died at this place just now, without a killer. */
     FMythicEntityId LayBody(const FVector &Location = FVector::ZeroVector);
+    /** Lays this NPC down where it stands. Only the body is left afterwards. */
+    FMythicEntityId LayBody(FMassEntityHandle Dying);
     const UMythicStatusEffectDefinition *FindStatus(EMythicStatusMeter Meter) const;
 };
 

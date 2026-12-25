@@ -160,7 +160,7 @@ void UMythicScheduleTransitionProcessor::Execute(FMassEntityManager &EntityManag
             }
             if (!Agents.IsEmpty()) {
                 Schedule.TravelArrivalTime = 0.;
-                Agents[i].TravelTo(Grid->CellToWorld(Next));
+                if (!Agents[i].bErrand) Agents[i].TravelTo(Grid->CellToWorld(Next));
                 continue;
             }
             const auto* Kind = LWS->FindKind(Identity.GetKindTag());

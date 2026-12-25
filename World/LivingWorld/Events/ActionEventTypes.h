@@ -22,6 +22,9 @@ struct MYTHIC_API FMythicActionEvent {
     UPROPERTY()
     TWeakObjectPtr<AActor> Victim;
 
+    /** Who did it. Found from Perpetrator when empty, so only an NPC, which has no actor, needs it. */
+    FMythicEntityId PerpetratorId;
+
     FMythicWitnessClaim Claim;
     FMythicMoralAction MoralVector;
 

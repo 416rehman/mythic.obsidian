@@ -124,6 +124,7 @@ bool MythicNpcPlayback::ConfigureGait(const UAnimSequenceTransformProviderData& 
         if (Gait.Layer != INDEX_NONE) return false;
         Gait.Layer = Index;
     }
+    Gait.Sequences = Provider.GetSequences().Num();
     Gait.IdleLength = Provider.GetSequencePlayLength(0);
     // Several speeds can share a sequence. The blend samples own their rates.
     for (const FBlendSample& Sample : Space->GetBlendSamples()) {
@@ -605,7 +606,8 @@ MythicNpcPlayback::FAnimation::FAnimation(const FMythicMassRowEventEval& InEvent
     FMythicMassPresentationMotion& Motion, const FMythicNpcPresentationTuning& Tuning, float Delta)
     : Events(InEvents) {
     auto& Base = Animation.AnimData;
-    Base.SequenceIndex = Events.bOverrideBaseLayer ? Events.BaseSequenceIndex : 0;
+    const int32 Pose = Frame.bSeated && Tuning.SeatedSequence < Gait.Sequences ? Tuning.SeatedSequence : 0;
+    Base.SequenceIndex = Events.bOverrideBaseLayer ? Events.BaseSequenceIndex : Pose;
     Base.Position = Events.bOverrideBaseLayer ? Events.BasePosition : Motion.Phase * Gait.IdleLength;
     Base.PlayRate = Events.BasePlayRate;
     Base.BlendTime = Events.bOverrideBaseLayer ? 0.f : Tuning.LocomotionBlendSeconds;
@@ -625,7 +627,7 @@ MythicNpcPlayback::FAnimation::FAnimation(const FMythicMassRowEventEval& InEvent
     const float RunBlend = FMath::SmoothStep(Walk, FMath::Lerp(Walk, Run, Tuning.RunFull), Speed);
     Motion.WalkWeight = FMath::FInterpTo(Motion.WalkWeight, WalkBlend, Delta, Tuning.WalkResponse);
     Motion.RunWeight = FMath::FInterpTo(Motion.RunWeight, RunBlend, Delta, Tuning.RunResponse);
-    if (Events.bSuppressLocomotion || Events.ClaimsLayer(Gait.Layer)) return;
+    if (Frame.bSeated || Events.bSuppressLocomotion || Events.ClaimsLayer(Gait.Layer)) return;
 
     GaitWeight = FMath::Lerp(Motion.WalkWeight, 1.f, Motion.RunWeight);
     if (GaitWeight <= ZERO_ANIMWEIGHT_THRESH) return;

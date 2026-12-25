@@ -3,7 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "AI/Cognition/MythicEngagement.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Mass/EntityHandle.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "AI/Cognition/CognitiveTypes.h"
@@ -13,11 +13,13 @@
 
 class AMythicPlayerController;
 class AMythicPlayerState;
+class FMythicErrands;
+struct FMythicWant;
 struct FMythicBrainBatch;
 struct FMythicPartyMember;
 
 UCLASS()
-class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicContextActionProvider {
+class MYTHIC_API UMythicCognitiveBrainSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -31,12 +33,10 @@ public:
     virtual void OnWorldBeginPlay(UWorld &World) override;
     virtual void OnWorldEndPlay(UWorld &World) override;
 
-    virtual void GatherContextActions_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer> &OutOffers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag ActionTag, int64 Revision, FGameplayTag &Failure) override;
+    /** Opens the dialogue panel for a player and keeps the NPC facing them until it closes. */
+    bool TalkToPlayer(AMythicPlayerController &Viewer, const FMythicEntityId &Subject);
+    /** Two NPCs tell each other what they believe. Retold news loses reach with every teller. */
+    bool ShareNews(const FMythicEntityId &First, const FMythicEntityId &Second);
 
     static bool CanConverse(const AMythicPlayerState *Player, const FMythicEntityId &Speaker, float *RefreshSeconds = nullptr);
 
@@ -46,6 +46,16 @@ public:
     void ReleaseStrike(const FMythicEntityId &Attacker) { Engagements.Release(Attacker); }
 
     void ClosePlayerEngagements(const FMythicEntityId& Player);
+
+    /** An NPC reached a closed door on its way. It tries the door before the next decisions. */
+    void MeetDoor(const FMythicEntityId &Id, const FVector &Door) { DoorsMet.Add({Id, Door}); }
+
+    /** What an NPC needs for the errands that it has planned after this one. */
+    TConstArrayView<FMythicWant> FindWants(const FMythicEntityId &Id) const;
+    /** What an NPC is doing and what for, for a debugging view. */
+    FString DescribeErrand(const FMythicEntityId &Id) const;
+    /** Everything an NPC could go and do now with what it is worth, the best first, for tuning. */
+    TArray<FString> ExplainErrands(const FMythicEntityId &Id) const;
 
     static void Remember(TArray<FMythicBelief> &Beliefs, const FMythicBelief &Belief);
     static void ShareReaction(AMythicPlayerController &Viewer, const FMythicPartyMember &Speaker, float Impact);
@@ -61,6 +71,7 @@ private:
     friend struct FMythicCognitiveBatchFixture;
     friend class FMythicClockSimEventReachesBeliefTest;
     friend class FMythicMassConversationTest;
+    friend struct FMythicErrandTestAccess;
     float LastScore(FMassEntityHandle Entity, EMythicDesireType Type) const;
 #endif
     struct FListener {
@@ -72,8 +83,16 @@ private:
         TArray<FListener, TInlineAllocator<1>> Listeners;
     };
 
+    virtual void GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+        TArray<FMythicWorldActionOffer> &Offers) const override;
+    virtual bool Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+        FGameplayTag &Failure) override;
+
     void UpdateConversations(UWorld &World);
     void RunDue(float DeltaSeconds);
+
+    TPimplPtr<FMythicErrands> Errands;
+    TArray<TPair<FMythicEntityId, FVector>> DoorsMet;
 
     TMap<FMassEntityHandle, FConversation> Conversations;
     FMythicEngagementSlots Engagements;

@@ -6,6 +6,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
@@ -49,13 +50,10 @@ bool ExerciseBurial(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Test.TestEqual(TEXT("A grave adds no actor"), CountActors(), Actors);
 
     if (!Test.TestTrue(TEXT("The stone gets a row"), Sites.Show(*Fixture.Manager, Id))) return false;
-    const auto* View = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Id));
-    if (!Test.TestNotNull(TEXT("A player nearby sees the stone"), View)) return false;
-    TArray<FMythicContextActionOffer> Offers;
-    IMythicContextActionProvider::Execute_GatherContextActions(&Graves, Fixture.Controller, View->Frame.Instance, Offers);
-    FGameplayTag Failure;
-    Test.TestTrue(TEXT("Anyone can read it"), Offers.Num() == 1 && IMythicContextActionProvider::Execute_ExecuteContextAction(
-        &Graves, Fixture.Controller, View->Frame.Instance, Offers[0].GetActionTag(), 0, Failure));
+    if (!Test.TestNotNull(TEXT("A player nearby sees the stone"),
+        Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Id)))) return false;
+    Fixture.Pawn->SetActorLocation(Stone->Anchor);
+    Test.TestTrue(TEXT("Anyone can read it"), FMythicActionStudy(*Fixture.Controller).DoOnly(Id));
 
     Fixture.Living->GetCorpses()->InstallCheckpoint(MoveTemp(Bodies));
     Graves.InstallCheckpoint(MoveTemp(Buried));

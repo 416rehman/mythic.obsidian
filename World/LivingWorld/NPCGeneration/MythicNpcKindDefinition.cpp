@@ -3,6 +3,7 @@
 #include "AI/NPCs/MythicNPCData.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "Animation/AnimSequence.h"
+#include "AnimationRuntime.h"
 #include "Engine/SkeletalMesh.h"
 #include "GameplayEffect.h"
 #include "GAS/Combat/MythicStartingStats.h"
@@ -75,6 +76,12 @@ bool FMythicNpcAssignment::IsAdditionalTrait(FGameplayTag Trait) {
 
 FTransform UMythicNpcKindDefinition::MeshAtFeet(float Scale) const {
     return FTransform(FRotator(0., Presentation.MeshForwardYaw, 0.), Body.Offset * Scale, FVector(Scale));
+}
+
+FVector UMythicNpcKindDefinition::FindSeat() const {
+    const auto& Bones = Body.Rig->GetRefSkeleton();
+    const auto Back = FAnimationRuntime::GetComponentSpaceTransformRefPose(Bones, Bones.FindBoneIndex(Riding.SeatBone));
+    return (Riding.Seat * Back * MeshAtFeet(Riding.Scale)).GetLocation();
 }
 
 FMythicNpcCombatSpec UMythicNpcKindDefinition::MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const {

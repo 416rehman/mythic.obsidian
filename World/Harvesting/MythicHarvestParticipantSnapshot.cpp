@@ -23,6 +23,17 @@ bool FMythicHarvestParticipantSnapshot::IsValid() const {
         && (WorkRewardContract.IsUnset() || WorkRewardContract.IsValid());
 }
 
+FString FMythicHarvestParticipantSnapshot::MakeWorldKey(const FMythicEntityId &Id) {
+    return FString::Printf(TEXT("%u:%s"), static_cast<uint8>(Id.GetDomain()), *Id.GetAuthorityGuid().ToString(EGuidFormats::Digits));
+}
+
+FMythicEntityId FMythicHarvestParticipantSnapshot::ReadWorldKey(const FString &Key) {
+    FString Domain, Value;
+    FGuid Guid;
+    if (!Key.Split(TEXT(":"), &Domain, &Value) || !Domain.IsNumeric() || !FGuid::ParseExact(Value, EGuidFormats::Digits, Guid)) return {};
+    return FMythicEntityId::FromAuthorityGuid(static_cast<EMythicEntityDomain>(FCString::Atoi(*Domain)), Guid);
+}
+
 bool FMythicHarvestParticipantLedger::TryAccumulate(
     TMap<FString, FMythicHarvestParticipantSnapshot> &InOutLedger,
     const FMythicHarvestParticipantSnapshot &AcceptedWorkSnapshot) {

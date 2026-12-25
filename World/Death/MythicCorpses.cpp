@@ -6,6 +6,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemFactorySubsystem.h"
@@ -16,14 +17,13 @@
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
 #include "Mythic.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Death/MythicCorpseConfig.h"
 #include "World/Death/MythicCorpseContainer.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Death/MythicCorpseIdentity.h"
@@ -31,6 +31,7 @@
 #include "World/Hunting/MythicTags_Hunting.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Sites/MythicWorldSites.h"
@@ -169,6 +170,8 @@ bool UMythicCorpses::Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandl
     FRecord Record;
     Record.Incident = Identity.DeathIncidentId;
     Record.Kind = Identity.SourceKind;
+    Record.Role = Identity.RoleTag;
+    Record.Faction = Identity.Faction;
     Record.Tier = Identity.SourceTier;
     Record.KillContext = Identity.KillContext;
     Record.DiedAt = Now;
@@ -292,63 +295,56 @@ bool UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods
     return true;
 }
 
-bool UMythicCorpses::Skin(const FMythicEntityId& Id, AMythicPlayerController& Player) {
+bool UMythicCorpses::Skin(const FMythicEntityId& Id, FMythicParticipant& User) {
     auto* Goods = Living->GetStorage()->Open(Id);
     if (!Goods) return false;
-    if (!Player.OpenContainer(*Goods)) {
-        Goods->PutAwayIfUnused();
-        return false;
-    }
     auto& Record = Records.FindChecked(Id);
-    if (const auto* Skills = Player.GetProficiencyComponent()) {
-        const auto* Track = Skills->Proficiencies.FindByPredicate([](const FProficiency& Row) {
-            return Row.Definition && Row.Definition->TrackTag == TAG_Proficiency_Hunting;
-        });
-        if (Track) Skills->TryGetLevelForDefinition(Track->Definition, Record.Harvest.HuntingLevel);
-    }
+    Record.Harvest.HuntingLevel = User.GetLevel(FMythicCorpseConfig::Get().HuntingSkill.LoadSynchronous());
     const auto& Loot = UMythicLootSettings::Get();
     const FRandomStream Luck(static_cast<int32>(GetTypeHash(Record.Incident)));
     Record.Harvest.Quality = FMythicSkinningRules::ResolveQuality(Record.KillContext, GetStage(Record), Record.Harvest.HuntingLevel,
         Loot.YieldQuality, Loot.PeltQuality, Luck.FRand());
     Record.bSkinned = FillHides(Record, *Goods);
-    if (!Record.bSkinned) Goods->CloseForAll();
-    return Record.bSkinned;
+    const bool bSkinned = Record.bSkinned;
+    // Hides that nobody takes stay in the body.
+    if (bSkinned) User.Visit(*Goods);
+    Goods->PutAwayIfUnused();
+    return bSkinned;
 }
 
-void UMythicCorpses::GatherContextActions_Implementation(AController*, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    if (!Living->GetSites()->Resolve(Subject, Id) || !Records.Contains(Id)) return;
-    auto* Action = HasGoods(Id) ? Settings->OpenAction.Get() : CanSkin(Id) ? Settings->SkinAction.Get() : nullptr;
-    if (!Action) return;
-    auto& Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = Action;
-    Offer.Availability = EMythicContextActionAvailability::Available;
-}
-
-bool UMythicCorpses::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
-    TArray<FMythicContextActionOffer> Offers;
-    GatherContextActions_Implementation(Viewer, Subject, Offers);
-    if (Offers.ContainsByPredicate([Action](const FMythicContextActionOffer& Offer) { return Offer.GetActionTag() == Action; })) {
-        Failure = FGameplayTag();
-        return true;
+TArray<FMythicOfferedGoods> UMythicCorpses::FindGoods(const FMythicEntityId& Id) const {
+    TArray<FMythicOfferedGoods> Goods;
+    const auto& Record = Records.FindChecked(Id);
+    const auto* Yield = Record.bSkinned ? FindYield(*Living, Record) : nullptr;
+    if (Yield) Goods.Add({Yield->Item});
+    // The clothes show what somebody did for a living.
+    const auto* Role = Living->GetRoleCatalog().Find(Record.Role);
+    if (!Role) return Goods;
+    for (const auto& Rule : Role->Possessions) {
+        if (const auto* Item = Rule.Item.Get()) Goods.Add({Item, Rule.Chance, Rule.MinQuantity});
     }
+    return Goods;
+}
+
+void UMythicCorpses::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
+    if (!User.HasHands()) return;
+    if (HasGoods(Subject)) {
+        if (Settings->OpenAction) Offers.Emplace(*Settings->OpenAction, Settings->DescribeUse(FindGoods(Subject)));
+    } else if (Settings->SkinAction && CanSkin(Subject)) {
+        TArray<FMythicOfferedGoods> Hides;
+        const auto& Record = Records.FindChecked(Subject);
+        if (const auto* Yield = FindYield(*Living, Record)) Hides.Add({Yield->Item});
+        Offers.Emplace(*Settings->SkinAction, Settings->DescribeUse(Hides));
+    }
+}
+
+bool UMythicCorpses::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+    FGameplayTag& Failure) {
+    if (Offer.Definition == Settings->SkinAction ? Skin(Subject, User)
+        : Living->GetStorage()->Show(User, Subject)) return true;
     Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
     return false;
-}
-
-bool UMythicCorpses::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    if (Settings->SkinAction && Settings->SkinAction->ActionTag == Action) {
-        FMythicEntityId Id;
-        Living->GetSites()->Resolve(Subject, Id);
-        if (Skin(Id, *CastChecked<AMythicPlayerController>(Viewer))) return true;
-        Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return false;
-    }
-    return IMythicContextActionProvider::Execute_ExecuteContextAction(Living->GetStorage(), Viewer, Subject, Action, Revision, Failure);
 }
 
 double UMythicCorpses::GetDecayTime(const FRecord& Record) const {
@@ -407,6 +403,8 @@ void UMythicCorpses::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
             return false;
         }
         MythicArchive::VisitTag(Ar, Record.Kind);
+        MythicArchive::VisitTag(Ar, Record.Role);
+        MythicArchive::VisitTag(Ar, Record.Faction);
         VisitKill(Ar, Record.KillContext);
         VisitHarvest(Ar, Record.Harvest, Record.bSkinned);
         auto Look = Record.Look ? *Record.Look : FMythicNpcFrame();

@@ -4,6 +4,7 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
+#include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Mass/MythicNpcAgent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
@@ -63,6 +64,7 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicResidentPack.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -91,20 +93,6 @@
 #include "Misc/ScopeExit.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
-
-namespace {
-bool RollNpcPossessions(const MythicNpcSpawner::FRoleCatalog& Roles, uint32 Seed, FMythicResidentRecord& Resident) {
-    const auto* Role = Roles.Find(Resident.RoleTag);
-    if (!Role) return false;
-    FRandomStream Random(HashCombine(Seed, 0xB34A2705u));
-    for (const auto& Rule : Role->Possessions) {
-        if (Random.FRand() < Rule.Chance) {
-            Resident.Possessions.Add({Rule.Item.ToSoftObjectPath(), Random.RandRange(Rule.MinQuantity, Rule.MaxQuantity)});
-        }
-    }
-    return true;
-}
-}
 
 UMythicLivingWorldSubsystem::~UMythicLivingWorldSubsystem() {
     StopSimulation();
@@ -364,18 +352,16 @@ bool UMythicLivingWorldSubsystem::ResolveCombatRole(const FMassEntityView &View,
     const auto *Inventory = PersistentNPCRegistry->FindNpcInventory(Id);
     const auto Role = Inventory ? Inventory->RoleTag : Identity.GetRoleTag();
     const auto *Definition = GetRoleCatalog().Find(Role);
-    Out.bEquip = Definition && Definition->CanFight();
-    Out.bUnarmed = Role.IsValid() && !Out.bEquip;
+    const bool bTrained = Definition && Definition->CanFight();
+    // Whoever picked up a weapon can use it, whatever their work is.
+    Out.bEquip = bTrained || (Definition && FMythicResidentPack::IsWearing(*this, Id));
+    Out.bUnarmed = Role.IsValid() && !bTrained && !(Out.bEquip && FMythicResidentPack::IsArmed(*this, Id));
+    Inventory = PersistentNPCRegistry->FindNpcInventory(Id);
     if (Out.bEquip && (!Inventory || !Inventory->bPossessionsClaimed)) {
         const auto *Items = UGameInstance::GetSubsystem<UItemizationSubsystem>(GetWorld()->GetGameInstance());
         if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return false;
     }
-    if (!Inventory && Definition && !Definition->Possessions.IsEmpty()) {
-        FMythicResidentRecord Kit;
-        Kit.RoleTag = Role;
-        if (!RollNpcPossessions(GetRoleCatalog(), Record->NameSeed, Kit)) return false;
-        PersistentNPCRegistry->TemporaryNpcInventories.Add(Id, MoveTemp(Kit));
-    }
+    if (Definition && !Definition->Possessions.IsEmpty()) FMythicResidentPack::Prepare(*this, Id);
     return true;
 }
 
@@ -874,7 +860,7 @@ bool UMythicLivingWorldSubsystem::SettleExpiredStake(const FMythicEntityId &Reci
         Outbox->GetLastIssuedWorldSnapshotSequence(), Saves->GetCoveredDeliverySequence(*World));
 }
 
-void UMythicLivingWorldSubsystem::EnqueuePlayerResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {
+void UMythicLivingWorldSubsystem::EnqueueResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {
     check(IsInGameThread());
     if (SimulationWorld.IsValid() && PlayerResourceDeltas && FactionDB && FactionDB->HasEconomy(FactionId)) {
         PlayerResourceDeltas->Enqueue(FactionId, Axis, Delta);
@@ -951,7 +937,7 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
     }
 
     if (PersistentNPCRegistry->FindResident(EntityId)
-        || (Resident.Faction.IsValid() && !RollNpcPossessions(GetRoleCatalog(), Identity->NameSeed, Resident))) return false;
+        || (Resident.Faction.IsValid() && !FMythicResidentPack::Roll(GetRoleCatalog(), Identity->NameSeed, Resident))) return false;
     return PersistentNPCRegistry->AddResident(EntityId, Resident);
 }
 
@@ -1140,6 +1126,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Areas = NewObject<UMythicAreas>(this);
     Switches = NewObject<UMythicSwitches>(this);
     Switches->Initialize(*this);
+    WorldActions = NewObject<UMythicWorldActions>(this);
+    WorldActions->Initialize(*this);
     Farms = NewObject<UMythicFarms>(this);
     Farms->Initialize(*this);
     Storage = NewObject<UMythicWorldStorage>(this);

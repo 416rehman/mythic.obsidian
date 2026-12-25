@@ -17,7 +17,6 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/FileManager.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicMassSignals.h"
@@ -361,10 +360,8 @@ void FMythicRideProbe::Observe(UWorld& World, double Duration, double Now) {
         const auto Entity = Views ? Views->Resolve(Seat->GetOccupant().Instance) : FMassEntityHandle{};
         UE_LOG(Myth, Display, TEXT("MythicRideQA single_body=%d nearby_contacts=%d"),
             Entity.IsSet() && Contacts && !Contacts->HasProxyForEntity(Entity), Contacts ? Contacts->GetActiveProxyCount() : 0);
-        const auto* Interaction = PC.FindComponentByClass<UMythicInteractionComponent>();
         const auto* Harvest = PC.FindComponentByClass<UMythicHarvestFocusComponent>();
         const bool bClear = Director && !Director->GetDisplayedInteractionActionRail()
-            && Interaction && !Interaction->GetDisplayedInteractable()
             && Harvest && !Harvest->GetDisplayedHarvestNode().IsValid();
         UE_LOG(Myth, Display, TEXT("MythicRideQA prompts_clear=%d"), bClear);
         const double Distance = FVector::Distance(PC.PlayerCameraManager->GetCameraLocation(), Rider->GetActorLocation());

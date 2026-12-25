@@ -3,14 +3,12 @@
 #include "Engine/World.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "MassEntitySubsystem.h"
 #include "Mythic.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerState.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -22,12 +20,6 @@
 #include "World/Sites/MythicWorldSites.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicPlacedProps)
-
-namespace {
-UMythicContextActionDefinition* GetPackUpAction() {
-    return UMythicPopulationSettings::Get().PackUpAction.Get();
-}
-}
 
 void UMythicPlacedProps::Initialize(UMythicLivingWorldSubsystem& InLiving) {
     Living = &InLiving;
@@ -85,79 +77,39 @@ bool UMythicPlacedProps::Covers(const FVector& Center, float Radius, float HalfH
     return bCovered;
 }
 
-void UMythicPlacedProps::GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    const auto* Site = Living->GetSites()->Resolve(Subject, Id);
-    if (!Site) return;
-    if (auto* Provider = Site->Settings->FindProvider(*Living)) Execute_GatherContextActions(Provider, Viewer, Subject, Offers);
-    if (!CanPackUp(Viewer, Id)) return;
-    auto& Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = GetPackUpAction();
-    if (IsUnused(Id)) {
-        Offer.Availability = EMythicContextActionAvailability::Available;
-    } else {
-        Offer.Availability = EMythicContextActionAvailability::UnavailableWithReason;
-        Offer.UnavailableReasonTag = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    }
-}
-
-bool UMythicPlacedProps::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
-    FMythicEntityId Id;
-    const auto* Site = Living->GetSites()->Resolve(Subject, Id);
-    if (Site && CanPackUp(Viewer, Id) && GetPackUpAction()->ActionTag == Action) {
-        Failure = IsUnused(Id) ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return !Failure.IsValid();
-    }
-    auto* Provider = Site ? Site->Settings->FindProvider(*Living) : nullptr;
-    if (Provider) return Execute_CanExecuteContextAction(Provider, Viewer, Subject, Action, Revision, Failure);
-    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    return false;
-}
-
-bool UMythicPlacedProps::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    FMythicEntityId Id;
-    const auto* Site = Living->GetSites()->Resolve(Subject, Id);
-    if (const auto* Definition = GetPackUpAction(); Definition && Definition->ActionTag == Action) {
-        return PackUp(*CastChecked<AMythicPlayerController>(Viewer), Id, Failure);
-    }
-    return Execute_ExecuteContextAction(Site->Settings->FindProvider(*Living), Viewer, Subject, Action, Revision, Failure);
-}
-
 bool UMythicPlacedProps::IsUnused(const FMythicEntityId& Id) const {
     return Living->GetStorage()->IsEmpty(Id) && !Living->GetFarms()->FindPlot(Id);
 }
 
-bool UMythicPlacedProps::CanPackUp(const AController* Viewer, const FMythicEntityId& Id) const {
-    const auto* Player = Cast<AMythicPlayerController>(Viewer);
-    const auto* State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
-    const auto* Record = Records.Find(Id);
-    return State && Record && GetPackUpAction() && Record->Owner == State->GetPersistentEntityId();
+void UMythicPlacedProps::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto* Record = Records.Find(Subject);
+    auto* Action = UMythicPopulationSettings::Get().PackUpAction.Get();
+    if (!Record || !Action || Record->Owner != User.GetId()) return;
+    const auto* Item = UItemDefinition::FindLoaded(Record->Kind);
+    auto& Offer = Offers.Emplace_GetRef(*Action, Item ? FMythicActionEffect::Gives(Item) : FMythicActionEffect::ChangesNothing());
+    // The owner put it here on purpose, so it does not lie there for the taking.
+    Offer.Effect.bStored = true;
+    if (!IsUnused(Subject)) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
 }
 
-bool UMythicPlacedProps::PackUp(AMythicPlayerController& Player, const FMythicEntityId& Id, FGameplayTag& Failure) {
+bool UMythicPlacedProps::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer&, FGameplayTag& Failure) {
     TStrongObjectPtr<UMythicItemInstance> Item;
-    if (!Records.FindChecked(Id).Item.Stage(&Player, INDEX_NONE, Item)) {
-        UE_LOG(MythSaveLoad, Error, TEXT("The item of placed prop %s cannot be read"), *Id.ToDebugString());
+    if (!Records.FindChecked(Subject).Item.Stage(&User.GetItemOwner(), INDEX_NONE, Item)) {
+        UE_LOG(MythSaveLoad, Error, TEXT("The item of placed prop %s cannot be read"), *Subject.ToDebugString());
         Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
         return false;
     }
-    Item->SetOwner(&Player);
-    const auto* Definition = Item->GetItemDefinition();
-    auto* Pack = Player.GetInventoryForItemInstance(Item.Get());
-    if (!Pack || Pack->AddToAnySlot(Item.Get()) == 0) {
+    Item->SetOwner(&User.GetItemOwner());
+    if (!User.Keep(*Item)) {
         Item->Destroy();
         Failure = CONTEXT_ACTION_REASON_INVENTORY_FULL;
         return false;
     }
-    Pack->NotifyOwnerItemAcquired(Definition, 1);
-    Living->GetSites()->Remove(Id);
-    Living->GetStorage()->Forget(Id);
-    Living->GetFarms()->Forget(Id);
-    Records.Remove(Id);
+    Living->GetSites()->Remove(Subject);
+    Living->GetStorage()->Forget(Subject);
+    Living->GetFarms()->Forget(Subject);
+    Records.Remove(Subject);
     return true;
 }
 

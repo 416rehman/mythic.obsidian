@@ -5,6 +5,7 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/MythicTags_AI.h"
 #include "AI/NPCs/MythicNPCData.h"
+#include "Algo/AnyOf.h"
 #include "Animation/AnimMontage.h"
 #include "AI/NPCs/MythicNpcCombat.h"
 #include "AI/NpcAffixes/MythicNpcAffixPool.h"
@@ -44,6 +45,7 @@
 #include "GameplayEffect.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/MythicResidentGear.h"
+#include "Itemization/Inventory/MythicResidentPack.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Misc/ScopeExit.h"
@@ -494,16 +496,18 @@ struct FProfile {
         for (const auto &Pair : Stats.Candidates) {
             const auto &Key = Pair.Value.TargetAttribute;
             if (Stats.NonEquipmentBases.Contains(Key)) continue;
+            // Found gear can carry a stat that NPC combat never reads. It does nothing here.
             const auto *Slot = Slots.Find(Key);
-            if (!Slot) return false;
-            const auto *Override = Job ? Job->FindByPredicate([&](const auto &Seed) { return Seed.Slot == *Slot; }) : nullptr;
-            Stats.NonEquipmentBases.Add(Key, Override ? Override->Value : Defaults[*Slot].Base);
+            const auto *Override = Job && Slot ? Job->FindByPredicate([&](const auto &Seed) { return Seed.Slot == *Slot; }) : nullptr;
+            Stats.NonEquipmentBases.Add(Key, Override ? Override->Value : Slot ? Defaults[*Slot].Base : 0.f);
         }
         TSet<FGuid> Winners;
         TMap<FGameplayAttribute, float> Bases;
         if (!FMythicActionAffixSnapshot::SelectPermanent(Stats.Candidates, Winners)
             || !Stats.Compose(Winners, Bases)) return false;
-        for (const auto &Base : Bases) Gear.Equipped.Add({Slots.FindChecked(Base.Key), Base.Value});
+        for (const auto &Base : Bases) {
+            if (const auto *Slot = Slots.Find(Base.Key)) Gear.Equipped.Add({*Slot, Base.Value});
+        }
         Gear.Kind = Kind;
         Gear.Job = Assignment;
         return true;
@@ -1003,6 +1007,12 @@ void FCombat::PrepareEquipment(FMassEntityManager &Manager) {
         const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         // A strike before this turn prepares the same rolls on demand.
         CanUse(Manager, {Entity, Identity.GetEntityId()}, false);
+        const auto *Kind = Living.FindKind(Identity.GetKindTag());
+        auto *Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
+        if (!Kind || !Kind->Body.bUseEquippedWeapon || !Fight) continue;
+        const bool bArmed = FMythicResidentPack::IsArmed(Living, Identity.GetEntityId());
+        Fight->Reach = bArmed ? UMythicDecisionSettings::Get().MeleeAttackRange : 0.f;
+        if (bArmed && Fight->StartingPressure <= 0.f) Fight->StartingPressure = MythicNpcSpawner::EstimatePressure(Living, Identity);
     }
 }
 
@@ -1497,6 +1507,27 @@ bool FCombat::ApplyExposure(FMassEntityManager &Manager, const FMythicStrikeTarg
         const FApplication Effects{World, Row, nullptr, Key, *Row.Profile->Registry, *GetDefault<UMythicCombatSettings>()};
         if (!Effects.Grant(Definition, Duration, Severity) || !Row.Profile->Evaluate(Row, false)
             || !Row.Profile->Forecast(Row)) return false;
+        Write(Manager, Row);
+        return true;
+    });
+}
+
+bool FCombat::Feed(FMassEntityManager &Manager, const FMythicStrikeTarget &Target, float Health, float Nourishment, float Hydration) {
+    const float Gains[] = {Health, Nourishment, Hydration};
+    if (Algo::AnyOf(Gains, [](float Gain) { return !FMath::IsFinite(Gain) || Gain < 0.f; })) return false;
+    AdvancePulses(Manager, UMythicClockSubsystem::Now(*Living.GetWorld()));
+    if (!CanReceive(Manager, Target)) return false;
+    return WithDefender(Defending, [&](FCombatant &Row) {
+        if (!Read(Manager, Target, Row)) return false;
+        auto &State = Row.State;
+        auto &Needs = State.Needs;
+        State.Health.Value = FMythicLifeRules::HealthAfterGain(State.Health.Value, State.MaxHealth, Health);
+        const uint8 Before = Needs.StatusMask;
+        if (Nourishment > 0.f && !Needs.Nourishment.Adjust(Nourishment, Needs.MaxNourishment)) return false;
+        if (Hydration > 0.f && !Needs.Hydration.Adjust(Hydration, Needs.MaxHydration)) return false;
+        RefreshNeeds(Needs);
+        if (Before != Needs.StatusMask && !Row.Profile->Evaluate(Row, false)) return false;
+        if (!Row.Profile->Forecast(Row)) return false;
         Write(Manager, Row);
         return true;
     });

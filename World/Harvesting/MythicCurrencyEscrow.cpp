@@ -2,16 +2,15 @@
 
 #include "Engine/World.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GameFramework/Pawn.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicSessionPartySubsystem.h"
-#include "UI/HUD/MythicHudNotice.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
@@ -48,12 +47,11 @@ AMythicPlayerController *UMythicHarvestRewardEscrowComponent::ReadyRecipient() c
     return Party && Party->IsReadyController(Controller) && Controller->PlayerState == Player ? Controller : nullptr;
 }
 
-bool UMythicHarvestRewardEscrowComponent::CanRecover(const AMythicPlayerController *Opener) const {
+bool UMythicHarvestRewardEscrowComponent::CanRecover(const FMythicEntityId &User) const {
     const auto *Recipient = ReadyRecipient();
-    const auto *Party = GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
-    if (!Recipient || !Party || !Party->IsReadyController(Opener)) return false;
-    return Recipient == Opener || UMythicCombatRelationshipLibrary::IsAbilityPartyMember(
-        Recipient->GetPlayerState<AMythicPlayerState>(), Opener->GetPlayerState<AMythicPlayerState>());
+    if (!Recipient) return false;
+    const auto Owner = Recipient->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
+    return User == Owner || UMythicCombatRelationshipLibrary::IsAbilityPartyMember(GetWorld(), Owner, User);
 }
 
 bool UMythicHarvestRewardEscrowComponent::PlaceStone(const FMythicReservedCurrency &Stake) {
@@ -66,43 +64,28 @@ void UMythicHarvestRewardEscrowComponent::RemoveStone(const FMythicEntityId &Rec
     if (auto *Living = StakeEconomy(GetWorld())) Living->GetSites()->Remove(Receipt);
 }
 
-void UMythicHarvestRewardEscrowComponent::GatherContextActions_Implementation(AController *Viewer,
-    FMythicEntityPresentationInstance Subject, TArray<FMythicContextActionOffer> &Offers) const {
-    const auto *Living = StakeEconomy(GetWorld());
-    FMythicEntityId Receipt;
-    if (!Viewer || !Living || !Living->GetSites()->Resolve(Subject, Receipt)
-        || !Stakes.ContainsByPredicate([&Receipt](const FLiveStake &Stake) { return Stake.Reservation.Receipt == Receipt; })) return;
+void UMythicHarvestRewardEscrowComponent::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
+    if (!Stakes.ContainsByPredicate([&Subject](const FLiveStake &Stake) { return Stake.Reservation.Receipt == Subject; })) return;
     const auto &Rules = GetDefault<UMythicLootSettings>()->DeathStake;
-    auto &Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = CanRecover(Cast<AMythicPlayerController>(Viewer)) ? Rules.RecoverAction.Get() : Rules.ReadAction.Get();
-    Offer.Availability = EMythicContextActionAvailability::Available;
+    if (!CanRecover(User.GetId())) {
+        if (auto *Read = Rules.ReadAction.Get()) Offers.Emplace(*Read, FMythicActionEffect::ChangesNothing());
+    } else if (auto *Recover = Rules.RecoverAction.Get(); Recover && User.HasHands()) {
+        const auto Owner = CastChecked<AMythicPlayerState>(GetOwner())->GetPersistentEntityId();
+        Offers.Emplace(*Recover, FMythicActionEffect::HelpsEntity(Owner));
+    }
 }
 
-bool UMythicHarvestRewardEscrowComponent::CanExecuteContextAction_Implementation(AController *Viewer,
-    FMythicEntityPresentationInstance Subject, FGameplayTag Action, int64, FGameplayTag &Failure) const {
-    TArray<FMythicContextActionOffer> Offers;
-    GatherContextActions_Implementation(Viewer, Subject, Offers);
-    const bool bOffered = !Offers.IsEmpty() && Action.IsValid() && Offers[0].GetActionTag() == Action;
-    Failure = bOffered ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
-    return bOffered;
-}
-
-bool UMythicHarvestRewardEscrowComponent::ExecuteContextAction_Implementation(AController *Viewer,
-    FMythicEntityPresentationInstance Subject, FGameplayTag Action, int64 Revision, FGameplayTag &Failure) {
-    auto *Player = Cast<AMythicPlayerController>(Viewer);
-    if (!Player || !CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    if (CanRecover(Player)) {
-        FMythicEntityId Receipt;
-        StakeEconomy(GetWorld())->GetSites()->Resolve(Subject, Receipt);
-        if (TryRecoverStake(Receipt, *Player)) return true;
+bool UMythicHarvestRewardEscrowComponent::Perform(FMythicParticipant &User, const FMythicEntityId &Subject,
+    const FMythicWorldActionOffer &Offer, FGameplayTag &Failure) {
+    const auto &Rules = GetDefault<UMythicLootSettings>()->DeathStake;
+    if (Offer.Definition == Rules.RecoverAction.Get()) {
+        if (TryRecoverStake(Subject, User.GetId())) return true;
         Failure = CONTEXT_ACTION_REASON_INVENTORY_FULL;
         return false;
     }
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Dialogue;
-    Notice.Text = FText::FormatNamed(GetDefault<UMythicLootSettings>()->DeathStake.Epitaph, TEXT("name"),
-        FText::FromString(CastChecked<AMythicPlayerState>(GetOwner())->GetPlayerName()));
-    Player->ClientRaiseHudNotice(Notice);
+    const auto Name = FText::FromString(CastChecked<AMythicPlayerState>(GetOwner())->GetPlayerName());
+    User.Tell(FText::FormatNamed(Rules.Epitaph, TEXT("name"), Name), EMythicNews::Reading);
     return true;
 }
 
@@ -166,8 +149,8 @@ void UMythicHarvestRewardEscrowComponent::MoveDeathStake(const FMythicEntityId &
     WriteStakes();
 }
 
-bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(const FMythicEntityId &Receipt, AMythicPlayerController &Opener) {
-    if (!bStakesOnline || HasOpenMutation() || EscrowRevision == MAX_uint64 || !CanRecover(&Opener) || !Opener.GetPawn()) return false;
+bool UMythicHarvestRewardEscrowComponent::TryRecoverStake(const FMythicEntityId &Receipt, const FMythicEntityId &User) {
+    if (!bStakesOnline || HasOpenMutation() || EscrowRevision == MAX_uint64 || !CanRecover(User)) return false;
     auto *Recipient = ReadyRecipient();
     const auto *Player = Recipient->GetPlayerState<AMythicPlayerState>();
     const auto *Harvest = GetWorld()->GetSubsystem<UMythicHarvestWorldSubsystem>();

@@ -58,6 +58,15 @@ namespace MythicContainerStock {
         }
     }
 
+    void RollTable(const UMythicLootTable &Table, float DefaultChance, FRandomStream &Stream, TArray<FStockRoll> &OutRolls) {
+        TArray<FStockEntry> Entries;
+        Entries.Reserve(Table.Entries.Num());
+        for (const FLootTableEntry &Row : Table.Entries) {
+            Entries.Add({Row.OverrideDropChance, Row.StackRange.Min, Row.StackRange.Max, Row.Item && Row.Item->StackSizeMax > 1});
+        }
+        RollStock(Entries, Table.DropChance, Table.MaxItems, DefaultChance, Stream, OutRolls);
+    }
+
     int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime) {
         const AActor *Host = Container.GetOwner();
         auto *Loot = Host && Host->HasAuthority() ? Container.GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
@@ -65,15 +74,10 @@ namespace MythicContainerStock {
 
         FRandomStream Stream(HashCombine(Place, GetTypeHash(WorldTime)));
         int32 Added = 0;
-        TArray<FStockEntry> Entries;
         TArray<FStockRoll> Rolls;
         for (const UMythicLootTable *Table : Rules.Tables) {
             if (!Table) continue;
-            Entries.Reset(Table->Entries.Num());
-            for (const FLootTableEntry &Row : Table->Entries) {
-                Entries.Add({Row.OverrideDropChance, Row.StackRange.Min, Row.StackRange.Max, Row.Item && Row.Item->StackSizeMax > 1});
-            }
-            RollStock(Entries, Table->DropChance, Table->MaxItems, Rules.DefaultRowChance, Stream, Rolls);
+            RollTable(*Table, Rules.DefaultRowChance, Stream, Rolls);
 
             for (const FStockRoll &Roll : Rolls) {
                 UItemDefinition *Definition = Table->Entries[Roll.EntryIndex].Item;

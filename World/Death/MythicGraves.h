@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GameplayTagContainer.h"
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicGraves.generated.h"
 
@@ -11,7 +11,7 @@ struct FMythicCellCoord;
 
 /** The graves of NPCs that people remember. Each one is a saved record with a site and no actor. */
 UCLASS()
-class MYTHIC_API UMythicGraves final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicGraves final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -46,18 +46,16 @@ public:
     const FRecord* Find(const FMythicEntityId& Id) const { return Records.Find(Id); }
     static FText Inscribe(const FRecord& Record, const FString& Faction);
 
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
-
     bool CaptureCheckpoint(FCheckpoint& Pending) const;
     static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
     void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     /** Moves a grave to the next free plot of the settlement's cemetery, if there is one that people can walk to. */
     void FindPlot(const FMythicCellCoord& Home, FRecord& Grave) const;
 

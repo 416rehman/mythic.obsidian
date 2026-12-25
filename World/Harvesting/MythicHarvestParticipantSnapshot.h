@@ -45,6 +45,11 @@ struct MYTHIC_API FMythicHarvestParticipantSnapshot {
 
     /** Validates the frozen, controller-independent participant payload. A disconnected controller remains valid. */
     bool IsValid() const;
+
+    /** Contributor key of somebody without a saved character, who gets their share on the spot. */
+    static FString MakeWorldKey(const FMythicEntityId &Id);
+    /** Invalid for the key of a saved character. */
+    static FMythicEntityId ReadWorldKey(const FString &Key);
 };
 
 /** Pure canonical-ledger operations shared by authority and automation. */

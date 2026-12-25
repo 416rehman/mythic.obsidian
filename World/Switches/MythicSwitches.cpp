@@ -3,16 +3,11 @@
 #include "Engine/World.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
-#include "UI/HUD/MythicHudNotice.h"
 #include "Utility/MythicArchive.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/Secrets/MythicSecretReveal.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
 #include "World/Switches/MythicSwitchComponent.h"
@@ -21,6 +16,7 @@
 
 void UMythicSwitches::Initialize(UMythicLivingWorldSubsystem& InLiving) {
     Living = &InLiving;
+    Living->GetSites()->OnArrived.AddUObject(this, &ThisClass::ShowLock);
 }
 
 TArray<FGuid> UMythicSwitches::GetUsed() const {
@@ -31,8 +27,8 @@ TArray<FGuid> UMythicSwitches::GetUsed() const {
     return Used;
 }
 
-const UMythicSwitchComponent* UMythicSwitches::ResolveSubject(FMythicEntityPresentationInstance Subject, FMythicEntityId& Id) const {
-    const auto* Site = Living->GetSites()->Resolve(Subject, Id);
+const UMythicSwitchComponent* UMythicSwitches::FindSwitch(const FMythicEntityId& Subject) const {
+    const auto* Site = Living->GetSites()->Find(Subject);
     return Site ? Cast<UMythicSwitchComponent>(Site->Settings.Get()) : nullptr;
 }
 
@@ -41,97 +37,82 @@ bool UMythicSwitches::IsLocked(const UMythicSwitchComponent& Switch, const FGuid
     return Switch.bLocked && !(Record && Record->bUnlocked);
 }
 
-UMythicItemInstance* UMythicSwitches::FindKeyItem(const UMythicSwitchComponent& Switch, const AMythicPlayerController& Player) {
-    if (!Switch.Key.IsValid()) return nullptr;
-    return Player.FindCarriedItem([&Switch](UMythicItemInstance& Item) {
-        FGameplayTagContainer Types;
-        Item.GetTypeProbe(Types);
-        return Types.HasTag(Switch.Key);
-    });
+void UMythicSwitches::ShowLock(const FMythicEntityId& Subject) {
+    const auto* Switch = FindSwitch(Subject);
+    auto* Parts = Switch ? GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>() : nullptr;
+    if (!Parts) return;
+    const auto Key = Switch->FindKey(Subject.GetAuthorityGuid());
+    Parts->SetLocked(Key, IsLocked(*Switch, Key));
 }
 
-void UMythicSwitches::GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    const auto* Switch = ResolveSubject(Subject, Id);
-    const auto* Player = Cast<AMythicPlayerController>(Viewer);
-    if (!Switch || !Player) return;
-    const auto Key = Switch->FindKey(Id.GetAuthorityGuid());
+TOptional<FMythicCarriedStack> UMythicSwitches::FindKeyItem(const UMythicSwitchComponent& Switch, const FMythicParticipant& User) {
+    if (!Switch.Key.IsValid()) return {};
+    return User.FindCarried([&Switch](const FMythicCarriedStack& Stack) { return Stack.Types.HasTag(Switch.Key); });
+}
+
+void UMythicSwitches::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto* Switch = FindSwitch(Subject);
+    if (!Switch || !User.HasHands()) return;
+    const auto Key = Switch->FindKey(Subject.GetAuthorityGuid());
     const auto* Record = Records.Find(Key);
     const auto& Action = Record && Record->bUsed ? Switch->ReturnAction : Switch->UseAction;
     const auto* Secret = Switch->Secret.GetPtr();
-    if (!Action || (Secret && !FMythicSecretReveal::CanRevealSecret(Player, *Secret))) return;
-    const bool bOpen = !IsLocked(*Switch, Key) || FindKeyItem(*Switch, *Player);
-    auto& Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = Action;
-    if (bOpen) {
-        Offer.Availability = EMythicContextActionAvailability::Available;
-        return;
-    }
-    Offer.Availability = EMythicContextActionAvailability::UnavailableWithReason;
-    Offer.UnavailableReasonTag = CONTEXT_ACTION_REASON_LOCKED;
-    if (!Switch->PickAction) return;
-    auto& Picking = Offers.AddDefaulted_GetRef();
-    Picking.Definition = Switch->PickAction;
-    Picking.Availability = EMythicContextActionAvailability::Available;
+    if (!Action || (Secret && !User.CanDiscover(*Secret))) return;
+    auto& Use = Offers.Emplace_GetRef(*Action, FMythicActionEffect::MovesSwitch(Key));
+    if (!IsLocked(*Switch, Key)) return;
+    const auto Opens = [Fits = Switch->Key](const FMythicCarriedStack& Stack) { return Stack.Types.HasTag(Fits); };
+    if (!Switch->Key.IsValid()) Use.Refuse(CONTEXT_ACTION_REASON_LOCKED);
+    else if (Switch->bUsesUpKey) Use.Require(User, Opens, 1, CONTEXT_ACTION_REASON_LOCKED);
+    else Use.RequireTool(User, Opens, CONTEXT_ACTION_REASON_LOCKED);
+    if (!Use.IsAvailable() && Switch->PickAction) Offers.Emplace(*Switch->PickAction, FMythicActionEffect::MovesSwitch(Key).Against(Switch->Ownership));
 }
 
-bool UMythicSwitches::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64, FGameplayTag& Failure) const {
-    TArray<FMythicContextActionOffer> Offers;
-    GatherContextActions_Implementation(Viewer, Subject, Offers);
-    const auto* Offer = Offers.FindByPredicate([&Action](const FMythicContextActionOffer& Row) { return Row.GetActionTag() == Action; });
-    Failure = !Offer ? CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag() : Offer->UnavailableReasonTag;
-    if (!Offer || Offer->Availability != EMythicContextActionAvailability::Available) return false;
-    FMythicEntityId Id;
-    const auto* Switch = ResolveSubject(Subject, Id);
-    const auto* Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>();
-    if (Offer->Definition == Switch->PickAction || !Parts || Parts->IsClear(Switch->FindKey(Id.GetAuthorityGuid()))) return true;
-    Failure = CONTEXT_ACTION_REASON_OBSTRUCTED;
-    return false;
-}
-
-bool UMythicSwitches::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    auto& Player = *CastChecked<AMythicPlayerController>(Viewer);
-    FMythicEntityId Id;
-    const auto* Switch = ResolveSubject(Subject, Id);
-    if (Switch->PickAction && Switch->PickAction->ActionTag == Action) {
-        Pick(*Switch, Id, Player);
+bool UMythicSwitches::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+    FGameplayTag& Failure) {
+    const auto& Switch = *FindSwitch(Subject);
+    if (Offer.Definition == Switch.PickAction) {
+        Pick(Switch, Subject, User);
         return true;
     }
-    const auto Key = Switch->FindKey(Id.GetAuthorityGuid());
-    if (IsLocked(*Switch, Key)) {
-        if (Switch->bUsesUpKey) FindKeyItem(*Switch, Player)->ConsumeItem(1);
-        Records.FindOrAdd(Key).bUnlocked = true;
+    const auto Key = Switch.FindKey(Subject.GetAuthorityGuid());
+    auto* Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>();
+    if (Parts && !Parts->IsClear(Key)) {
+        Failure = CONTEXT_ACTION_REASON_OBSTRUCTED;
+        return false;
     }
-    if (const auto* Secret = Switch->Secret.GetPtr()) {
-        FMythicSecretReveal::TryRevealSecret(&Player, *Secret, Living->GetSites()->Find(Id)->Anchor);
+    if (IsLocked(Switch, Key)) {
+        if (Switch.bUsesUpKey && !User.Consume(*FindKeyItem(Switch, User), 1)) {
+            Failure = CONTEXT_ACTION_REASON_NO_ITEM;
+            return false;
+        }
+        Records.FindOrAdd(Key).bUnlocked = true;
+        ShowLock(Subject);
+    }
+    if (const auto* Secret = Switch.Secret.GetPtr()) {
+        User.Discover(*Secret, Living->GetSites()->Find(Subject)->Anchor);
         // Each character finds it once, so it has to look the same to the next one.
         if (Secret->FoundTag.IsValid()) return true;
     }
     auto& Record = Records.FindOrAdd(Key);
     Record.bUsed = !Record.bUsed;
     const auto Used = GetUsed();
-    if (auto* Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>()) Parts->Follow(Used);
+    if (Parts) Parts->Follow(Used);
     if (auto* Host = AMythicLivingWorldReplicator::ForWorld(GetWorld())) Host->PublishSwitches(Used);
     return true;
 }
 
-void UMythicSwitches::Pick(const UMythicSwitchComponent& Switch, const FMythicEntityId& Id, AMythicPlayerController& Player) {
+void UMythicSwitches::Pick(const UMythicSwitchComponent& Switch, const FMythicEntityId& Subject, FMythicParticipant& User) {
     // Trying is the crime, whether or not the lock gives way.
-    MythicTheftCrime::TrySubmitTheft(&Player, Switch.Ownership, Living->GetSites()->Find(Id)->Anchor, Id);
-    const auto Key = Switch.FindKey(Id.GetAuthorityGuid());
+    User.Steal(Switch.Ownership, Living->GetSites()->Find(Subject)->Anchor, Subject);
+    const auto Key = Switch.FindKey(Subject.GetAuthorityGuid());
     auto& Record = Records.FindOrAdd(Key);
     // Every try has a roll of its own, and loading the world again does not change it.
     const FRandomStream Roll(HashCombineFast(GetTypeHash(Key), GetTypeHash(++Record.Tries)));
     const auto& Rules = UMythicRelationsAndLawSettings::Get().Locks;
-    Record.bUnlocked = Roll.GetFraction() < Rules.FindChance(UProficiencyComponent::FindLevel(Player, Switch.PickProficiency) - Switch.PickLevel);
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Dialogue;
-    Notice.Text = Record.bUnlocked ? Rules.GaveWay : Rules.Held;
-    Player.ClientRaiseHudNotice(Notice);
+    Record.bUnlocked = Roll.GetFraction() < Rules.FindChance(User.GetLevel(Switch.PickProficiency) - Switch.PickLevel);
+    ShowLock(Subject);
+    User.Tell(Record.bUnlocked ? Rules.GaveWay : Rules.Held, Record.bUnlocked ? EMythicNews::Progress : EMythicNews::Trouble);
 }
 
 bool UMythicSwitches::CaptureCheckpoint(FCheckpoint& Pending) const {
@@ -160,5 +141,6 @@ void UMythicSwitches::InstallCheckpoint(FCheckpoint&& Pending) {
     Records = MoveTemp(Pending.Records);
     const auto Used = GetUsed();
     if (auto* Parts = GetWorld()->GetSubsystem<UMythicMovingPartSubsystem>()) Parts->Restore(Used);
+    Living->GetSites()->VisitAll([this](const FMythicEntityId& Id, const FMythicWorldSite&) { ShowLock(Id); });
     if (auto* Host = AMythicLivingWorldReplicator::ForWorld(GetWorld())) Host->PublishSwitches(Used);
 }

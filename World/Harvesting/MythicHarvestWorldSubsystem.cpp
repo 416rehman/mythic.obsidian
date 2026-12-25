@@ -1,5 +1,6 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 
+#include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -8,12 +9,16 @@
 #include "GAS/MythicTagComponent.h"
 #include "Replication/MythicMassViewers.h"
 #include "GameFramework/Pawn.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Affixes/MythicItemizationHash.h"
+#include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/Loot/MythicWorldItems.h"
 #include "Mythic.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -483,6 +488,7 @@ bool UMythicHarvestWorldSubsystem::RefreshResourceProvider(
         for (const FMythicHarvestNodeId &OldId : *OldIds) {
             if (!IncomingIds.Contains(OldId)) {
                 if (FRuntimeNode *OldNode = Nodes.Find(OldId)) {
+                    RemoveFromSearch(*OldNode);
                     OldNode->Provider.Reset();
                     OldNode->RuntimeInstanceId = FPrimitiveInstanceId();
                 }
@@ -509,6 +515,7 @@ bool UMythicHarvestWorldSubsystem::RefreshResourceProvider(
             Node = &Nodes.Add(Row.NodeId, MoveTemp(NewNode));
         }
         else {
+            RemoveFromSearch(*Node);
             Node->Provider = &Provider;
             Node->Definition = Provider.HarvestableDefinition;
             Node->RuntimeInstanceId = Row.PrimitiveInstanceId;
@@ -518,6 +525,7 @@ bool UMythicHarvestWorldSubsystem::RefreshResourceProvider(
                 MakeCellCoordinate(Node->OriginalWorldLocation);
             Node->bHasReplicationCellCoordinate = true;
         }
+        AddToSearch(*Node);
 
         // The first accepted hit freezes this generation's maximum-work contract. Streaming or a live balance edit
         // cannot rescale progress after durable work XP/contribution exists; new authoring takes effect on untouched
@@ -658,6 +666,7 @@ void UMythicHarvestWorldSubsystem::UnregisterResourceProvider(
     for (const FMythicHarvestNodeId &NodeId : DetachedIds) {
         if (FRuntimeNode *Node = Nodes.Find(NodeId);
             Node && Node->Provider.Get() == &Provider) {
+            RemoveFromSearch(*Node);
             if (Node->State == EMythicHarvestNodeState::Available) {
                 const bool bHasPartialWork =
                     !Node->MaximumWork.IsZero()
@@ -709,12 +718,6 @@ void UMythicHarvestWorldSubsystem::UnregisterResourceProvider(
 
 void UMythicHarvestWorldSubsystem::UnregisterClientPresentationProvider(
     UMythicResourceISM &Provider) {
-    UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() != NM_Client
-        || Provider.GetWorld() != World) {
-        return;
-    }
-
     const TWeakObjectPtr<UMythicResourceISM> ProviderKey(&Provider);
     TSet<FMythicHarvestNodeId> DetachedIds;
     if (!ClientPresentationNodesByProvider.RemoveAndCopyValue(
@@ -1785,8 +1788,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     if (!RequestClaim.IsValid()) {
         return Reject(EMythicHarvestRejectReason::InvalidSource, Controller);
     }
-    if (Node->ClaimOwner.IsValid() && !(Node->ClaimOwner == RequestClaim)
-        && Node->ClaimExpiryServerTime > ServerNow) {
+    if (IsClaimedByOther(*Node, RequestClaim)) {
         return Reject(EMythicHarvestRejectReason::ClaimedByOther, Controller);
     }
     if (!ValidateRangeAndLineOfSight(Request, *Node, RejectReason)) {
@@ -1942,17 +1944,13 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     // Internal authority commit. Nothing below this comment may reject: the
     // node, attack-cycle replay identity, and lifecycle become authoritative as
     // one game-thread state transition before any externally dispatching work.
-    Node->RemainingWork = Node->RemainingWork.SubtractClamped(Applied);
-    Node->Revision = AdvanceNonZeroRevision(Node->Revision);
-    Node->ClaimOwner = RequestClaim;
-    Node->ClaimExpiryServerTime =
-        ServerNow + FMath::Max(0.001, static_cast<double>(
-            Settings->SoftClaimDurationSeconds));
-    Node->Contributors = MoveTemp(StagedContributors);
+    // Durability is a receipt-backed outbox cost below, never a direct
+    // world/character split.
     Cycle.ConsumedNodes.Add(Node->NodeId);
+    CommitStroke(*Node, RequestClaim, Applied, MoveTemp(StagedContributors));
 
     FMythicHarvestResult Result;
-    Result.Outcome = EMythicHarvestOutcome::Accepted;
+    Result.Outcome = bWillComplete ? EMythicHarvestOutcome::Completed : EMythicHarvestOutcome::Accepted;
     Result.RejectReason = EMythicHarvestRejectReason::None;
     Result.AppliedWork = Applied;
     Result.RemainingWork = Node->RemainingWork;
@@ -1961,36 +1959,6 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     Result.Generation = Node->Generation;
     Result.Revision = Node->Revision;
     Result.ServerSequence = IssueServerSequence();
-
-    if (Node->RemainingWork.IsZero()) {
-        Node->State = EMythicHarvestNodeState::Depleted;
-        Node->RespawnServerDeadline =
-            ServerNow + FMath::Max(0.0, static_cast<double>(
-                Definition->RespawnDelaySeconds));
-        Node->Revision = AdvanceNonZeroRevision(Node->Revision);
-        Result.Outcome = EMythicHarvestOutcome::Completed;
-        Result.Revision = Node->Revision;
-        ScheduleRespawn(*Node);
-    }
-
-    // ISM state and spatial replication may invoke engine-facing callbacks,
-    // but every authoritative field and replay latch is already committed and
-    // the transaction/save gates remain held throughout. Durability is a
-    // receipt-backed outbox cost below, never a direct world/character split.
-    if (bWillComplete) {
-        if (!Resource->ApplyNodeAvailability(Node->NodeId, false)) {
-            UE_LOG(Myth, Error,
-                   TEXT("Harvest provider '%s' failed to hide committed node %s; the provider was quarantined for retry."),
-                   *Resource->GetPathName(),
-                   *Node->NodeId.GetGuid().ToString());
-        }
-    }
-    if (!PublishNodeDelta(*Node)) {
-        UE_LOG(Myth, Fatal,
-               TEXT("Committed harvest node %s generation %u revision %u could not publish its authoritative replication delta."),
-               *Node->NodeId.GetGuid().ToString(), Node->Generation,
-               Node->Revision);
-    }
 
     // Publish the durable frozen plans only after node, cadence, ISM, and
     // replication commit. Combined capacity was reserved before mutation,
@@ -2009,6 +1977,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
                TEXT("A prevalidated harvest work receipt failed admission after node commit for %s generation %u."),
                *Node->NodeId.GetGuid().ToString(), Node->Generation);
     }
+    const auto OnTheSpot = MoveTemp(PreparedCompletion.OnTheSpot);
     if (bWillComplete) {
         const EMythicHarvestCompletionAdmission Admission =
             RewardOutbox->CommitPreparedCompletion(
@@ -2037,12 +2006,206 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     const FRuntimeNode FeedbackNodeSnapshot = *Node;
     if (bWillComplete) {
         CommitCompletionChannels(*Node);
+        HandOver(OnTheSpot, FeedbackNodeSnapshot.OriginalWorldLocation);
     }
     if (RewardOutbox->HasPendingWork()) {
         RewardOutbox->RetryPendingDeliveries();
     }
     SendFeedback(Controller, Request, &FeedbackNodeSnapshot, Result);
     return Result;
+}
+
+void UMythicHarvestWorldSubsystem::CommitStroke(FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim, FMythicHarvestWork Applied,
+    TMap<FString, FMythicHarvestParticipantSnapshot> &&Contributors) {
+    const double Now = GetWorld()->GetTimeSeconds();
+    Node.RemainingWork = Node.RemainingWork.SubtractClamped(Applied);
+    Node.Revision = AdvanceNonZeroRevision(Node.Revision);
+    Node.ClaimOwner = Claim;
+    Node.ClaimExpiryServerTime = Now + UMythicLootSettings::Get().SoftClaimDurationSeconds;
+    Node.Contributors = MoveTemp(Contributors);
+    if (Node.RemainingWork.IsZero()) {
+        Node.State = EMythicHarvestNodeState::Depleted;
+        Node.RespawnServerDeadline = Now + FMath::Max(0.f, Node.Definition->RespawnDelaySeconds);
+        Node.Revision = AdvanceNonZeroRevision(Node.Revision);
+        ScheduleRespawn(Node);
+        if (!Node.Provider->ApplyNodeAvailability(Node.NodeId, false)) {
+            UE_LOG(Myth, Error, TEXT("Harvest provider '%s' failed to hide committed node %s; the provider was quarantined for retry."),
+                   *Node.Provider->GetPathName(), *Node.NodeId.GetGuid().ToString());
+        }
+    }
+    if (!PublishNodeDelta(Node)) {
+        UE_LOG(Myth, Fatal, TEXT("Committed harvest node %s generation %u revision %u could not publish its authoritative replication delta."),
+               *Node.NodeId.GetGuid().ToString(), Node.Generation, Node.Revision);
+    }
+}
+
+void UMythicHarvestWorldSubsystem::HandOver(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const {
+    auto *Loot = GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
+    auto *Ground = UMythicWorldItems::Find(GetWorld());
+    for (const auto &Grant : Grants) {
+        auto *Item = Loot->Create(Grant.ItemDefinition, Grant.Quantity, nullptr, Grant.ItemLevel);
+        if (!Item) continue;
+        const auto Worker = FMythicParticipant::Find(*GetWorld(), FMythicHarvestParticipantSnapshot::ReadWorldKey(Grant.ContributorKey));
+        if (Worker && Worker->Keep(*Item) >= Grant.Quantity) continue;
+        // What nobody can carry stays where the work was done.
+        if (Ground) Ground->Drop(*Item, Place, nullptr);
+        Item->Destroy();
+    }
+}
+
+const UMythicHarvestWorldSubsystem::FRuntimeNode *UMythicHarvestWorldSubsystem::FindNode(const FMythicEntityId &Subject) const {
+    const auto *Node = Subject.GetDomain() == EMythicEntityDomain::AuthoredWorld
+        ? Nodes.Find(FMythicHarvestNodeId(Subject.GetAuthorityGuid())) : nullptr;
+    return Node && Node->Provider.IsValid() && Node->Definition.IsValid() ? Node : nullptr;
+}
+
+TOptional<FVector> UMythicHarvestWorldSubsystem::FindLocation(const FMythicEntityId &Subject) const {
+    const auto *Node = FindNode(Subject);
+    return Node ? Node->OriginalWorldLocation : TOptional<FVector>();
+}
+
+FIntPoint UMythicHarvestWorldSubsystem::MakeSearchSquare(const FVector &Location) const {
+    const double Size = UMythicLootSettings::Get().SearchSquareSize;
+    return {FMath::FloorToInt32(Location.X / Size), FMath::FloorToInt32(Location.Y / Size)};
+}
+
+void UMythicHarvestWorldSubsystem::AddToSearch(const FRuntimeNode &Node) {
+    SearchSquares.FindOrAdd(Node.Definition).AddUnique(MakeSearchSquare(Node.OriginalWorldLocation), Node.NodeId);
+}
+
+void UMythicHarvestWorldSubsystem::RemoveFromSearch(const FRuntimeNode &Node) {
+    if (auto *Squares = SearchSquares.Find(Node.Definition)) Squares->RemoveSingle(MakeSearchSquare(Node.OriginalWorldLocation), Node.NodeId);
+}
+
+void UMythicHarvestWorldSubsystem::VisitNearest(const FVector &Center, double Reach, TFunctionRef<bool(const FMythicEntityId &)> Fits,
+    TFunctionRef<void(const FMythicEntityId &, const FVector &)> Visit) const {
+    const auto Middle = MakeSearchSquare(Center);
+    const double Size = UMythicLootSettings::Get().SearchSquareSize;
+    const int32 Rings = FMath::CeilToInt32(Reach / Size);
+    for (const auto &[Definition, Squares] : SearchSquares) {
+        const FRuntimeNode *Nearest = nullptr;
+        FMythicEntityId Id;
+        double Best = FMath::Square(Reach);
+        const auto Look = [&](const FIntPoint &Square) {
+            for (auto It = Squares.CreateConstKeyIterator(Square); It; ++It) {
+                const auto *Node = Nodes.Find(It.Value());
+                const double Distance = Node ? FVector::DistSquaredXY(Node->OriginalWorldLocation, Center) : Best;
+                if (Distance >= Best || Node->State != EMythicHarvestNodeState::Available) continue;
+                const auto Candidate = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, Node->NodeId.GetGuid());
+                if (!Fits(Candidate)) continue;
+                Nearest = Node;
+                Id = Candidate;
+                Best = Distance;
+            }
+        };
+        // Nothing in the next ring can be closer than the inner edge of that ring.
+        for (int32 Ring = 0; Ring <= Rings && (Ring < 2 || FMath::Square((Ring - 1) * Size) < Best); ++Ring) {
+            for (int32 X = -Ring; X <= Ring; ++X) {
+                const int32 Step = FMath::Abs(X) == Ring ? 1 : 2 * Ring;
+                for (int32 Y = -Ring; Y <= Ring; Y += FMath::Max(1, Step)) Look(Middle + FIntPoint(X, Y));
+            }
+        }
+        if (Nearest) Visit(Id, Nearest->OriginalWorldLocation);
+    }
+}
+
+bool UMythicHarvestWorldSubsystem::FitsTool(const UMythicHarvestableDefinition &Definition, const FMythicCarriedStack &Stack) {
+    const auto *Tool = UHarvestToolFragment::FindOnDefinition(Stack.Definition);
+    return Tool && !Stack.bBroken && Tool->ToolType == Definition.RequiredToolType && Tool->ToolTier >= Definition.MinimumToolTier;
+}
+
+FMythicHarvestClaimIdentity UMythicHarvestWorldSubsystem::ResolveClaimIdentity(const FMythicEntityId &User) const {
+    const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+    const auto *Leader = Parties ? Parties->FindLeaderKey(User) : nullptr;
+    const auto *Registry = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    // A player who swings at a node claims it with this key as well.
+    const auto *Player = Registry ? Registry->GetPlayerStateForEntity(User) : nullptr;
+    const auto Key = Leader ? *Leader : Player ? Player->GetCanonicalPlayerKey() : FMythicHarvestParticipantSnapshot::MakeWorldKey(User);
+    const auto *Membership = GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
+    FGuid Party;
+    return Membership && Membership->TryResolveParty(Key, Party) ? FMythicHarvestClaimIdentity::MakeParty(Party)
+        : FMythicHarvestClaimIdentity::MakePlayer(Key);
+}
+
+bool UMythicHarvestWorldSubsystem::IsClaimedByOther(const FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim) const {
+    return Node.ClaimOwner.IsValid() && !(Node.ClaimOwner == Claim) && Node.ClaimExpiryServerTime > GetWorld()->GetTimeSeconds();
+}
+
+void UMythicHarvestWorldSubsystem::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
+    const auto *Node = FindNode(Subject);
+    auto *Action = UMythicLootSettings::Get().GatherAction.Get();
+    if (!Node || !Action || !User.HasHands()) return;
+    const auto *Definition = Node->Definition.Get();
+    TArray<FMythicOfferedGoods> Goods;
+    for (const auto *Rows : {&Definition->PrimaryMaterials, &Definition->BonusLoot}) {
+        for (const auto &Row : *Rows) {
+            if (Row.ItemDefinition) Goods.Add({Row.ItemDefinition, Row.Probability, FMath::DivideAndRoundUp(Row.MinQuantity + Row.MaxQuantity, 2)});
+        }
+    }
+    const auto Fits = [Definition](const FMythicCarriedStack &Stack) { return FitsTool(*Definition, Stack); };
+    const auto Tool = User.FindCarried(Fits);
+    const double Work = Tool ? UHarvestToolFragment::FindOnDefinition(Tool->Definition)->BaseWork : Node->RemainingWork.ToWorkUnits();
+    const int32 Strokes = FMath::Max(1, FMath::CeilToInt32(Node->RemainingWork.ToWorkUnits() / Work));
+    // The generation stays the same from the first stroke to the last.
+    auto &Offer = Offers.Emplace_GetRef(*Action, FMythicActionEffect::Gives(Goods).Lasting(UMythicLootSettings::Get().StrokeSeconds, Strokes), Node->Generation);
+    if (Node->State != EMythicHarvestNodeState::Available || !bWorldReady) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
+    else if (IsClaimedByOther(*Node, ResolveClaimIdentity(User.GetId()))) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
+    else Offer.RequireTool(User, Fits, CONTEXT_ACTION_REASON_NO_ITEM);
+}
+
+bool UMythicHarvestWorldSubsystem::Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &,
+    FGameplayTag &Failure) {
+    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
+    auto *Node = const_cast<FRuntimeNode *>(FindNode(Subject));
+    auto *Outbox = GetWorld()->GetSubsystem<UMythicHarvestRewardOutboxSubsystem>();
+    if (!Node || !Outbox || !bWorldReady || bSaveCaptureInProgress || bShuttingDown || bHarvestTransactionInProgress
+        || Node->bMutationInProgress) return false;
+    const auto &Definition = *Node->Definition;
+    const auto Tool = User.FindCarried([&Definition](const auto &Stack) { return FitsTool(Definition, Stack); });
+    const auto *Kind = Tool ? UHarvestToolFragment::FindOnDefinition(Tool->Definition) : nullptr;
+    FMythicHarvestWork Stroke;
+    if (!Kind || !FMythicHarvestWork::TryFromWorkUnits(Kind->BaseWork, Stroke) || Stroke.IsZero()) return false;
+    const auto Applied = FMythicHarvestWork::Min(Stroke, Node->RemainingWork);
+    const bool bLast = Applied == Node->RemainingWork;
+
+    FMythicHarvestParticipantSnapshot Share;
+    Share.ContributorKey = FMythicHarvestParticipantSnapshot::MakeWorldKey(User.GetId());
+    Share.ContributionQuanta = Applied.GetQuanta();
+    Share.ItemLevel = FMath::Max(1, User.GetCombatLevel());
+    Share.QuantityMultiplierQuanta = FMythicHarvestRewardPlanner::QuantityMultiplierScale;
+    Share.ProficiencyLevel = User.GetLevel(Definition.ProficiencyDefinition);
+    Share.WorkRewardContract.bInitialized = true;
+    auto Contributors = Node->Contributors;
+    if (!FMythicHarvestParticipantLedger::TryAccumulate(Contributors, Share)) return false;
+
+    TGuardValue<bool> Transaction(bHarvestTransactionInProgress, true);
+    TGuardValue<bool> Mutation(Node->bMutationInProgress, true);
+    if (!Node->bHasReplicationCellCoordinate || !FindOrCreateCell(Node->ReplicationCellCoordinate, Node->OriginalWorldLocation)) return false;
+    FMythicPreparedHarvestCompletion Completion;
+    if (bLast) {
+        TArray<FMythicHarvestParticipantSnapshot> Eligible;
+        const int64 Least = FMath::CeilToInt64(Node->MaximumWork.GetQuanta() * static_cast<double>(UMythicLootSettings::Get().MinimumContributionFraction));
+        if (!FMythicHarvestParticipantLedger::BuildEligibleSnapshots(Contributors, Least, Eligible) || Eligible.IsEmpty()
+            || !Outbox->PrepareCompletion(Definition, WorldEpoch, Node->NodeId, Node->Generation, Eligible, Completion).WasPrepared()) return false;
+    }
+
+    CommitStroke(*Node, ResolveClaimIdentity(User.GetId()), Applied, MoveTemp(Contributors));
+    const auto OnTheSpot = MoveTemp(Completion.OnTheSpot);
+    if (bLast) {
+        verify(Outbox->CommitPreparedCompletion(MoveTemp(Completion)) == EMythicHarvestCompletionAdmission::Committed);
+        CommitCompletionChannels(*Node);
+    }
+    const auto Place = Node->OriginalWorldLocation;
+    User.WearOut(*Tool, Kind->DurabilityWearPerAcceptedHit);
+    User.Swing(UMythicLootSettings::Get().StrokeSeconds);
+    FGameplayTagContainer Work;
+    if (Definition.ResourceTaxonomyTag.IsValid()) Work.AddTag(Definition.ResourceTaxonomyTag);
+    const float Lesson = Definition.ProficiencyXPPerAppliedWork * Applied.ToWorkUnits() + (bLast ? Definition.CompletionProficiencyXP : 0.f);
+    if (Lesson > 0.f && Definition.ProficiencyDefinition) User.Learn(Definition.ProficiencyDefinition, Lesson, Work);
+    HandOver(OnTheSpot, Place);
+    if (Outbox->HasPendingWork()) Outbox->RetryPendingDeliveries();
+    return true;
 }
 
 bool UMythicHarvestWorldSubsystem::TryCaptureParticipantSnapshot(

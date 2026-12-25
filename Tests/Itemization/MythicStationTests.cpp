@@ -8,6 +8,7 @@
 #include "Itemization/MythicTags_Conversion.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #if WITH_EDITOR
@@ -76,20 +77,20 @@ void CheckOrders(FStorageStudy &Study) {
     const auto Pack = FMythicCraftingOrder::FindStacks(*First);
     Test.TestEqual(TEXT("metal for two axes"), FMythicCraftingOrder::CountAffordable(*Bench.Axe, Pack), 2);
     Test.TestEqual(TEXT("ore for three ingots, with wood to burn"), FMythicCraftingOrder::CountAffordable(*Bench.Ingot, Pack), 3);
-    Test.TestTrue(TEXT("an order takes its materials at once"), Mine->Start(*First, Bench.Axe->RecipeId, 1)
+    Test.TestTrue(TEXT("an order takes its materials at once"), Mine->Start(*FMythicActionStudy(*First).Act(), Bench.Axe->RecipeId, 1)
         && Bench.Count(*First, MetalPath) == 2 && Bench.Count(*First, TimberPath) == 35);
-    Test.TestFalse(TEXT("nobody crafts from another player's pack"), Theirs->Start(*Second, Bench.Axe->RecipeId, 1));
-    Test.TestTrue(TEXT("the fuel comes out of the pack too"), Mine->Start(*First, Bench.Ingot->RecipeId, 2)
+    Test.TestFalse(TEXT("nobody crafts from another player's pack"), Theirs->Start(*FMythicActionStudy(*Second).Act(), Bench.Axe->RecipeId, 1));
+    Test.TestTrue(TEXT("the fuel comes out of the pack too"), Mine->Start(*FMythicActionStudy(*First).Act(), Bench.Ingot->RecipeId, 2)
         && Bench.Count(*First, OrePath) == 2 && Bench.Count(*First, TimberPath) == 31);
-    Test.TestTrue(TEXT("one more of the same joins the last order"), Mine->Start(*First, Bench.Ingot->RecipeId, 1)
+    Test.TestTrue(TEXT("one more of the same joins the last order"), Mine->Start(*FMythicActionStudy(*First).Act(), Bench.Ingot->RecipeId, 1)
         && Mine->GetJobs().Num() == 2 && Mine->GetJobs()[1].Left == 3 && Bench.Count(*First, OrePath) == 0);
-    Test.TestTrue(TEXT("a full list takes no other order and keeps no materials"), !Mine->Start(*First, Bench.Axe->RecipeId, 1)
+    Test.TestTrue(TEXT("a full list takes no other order and keeps no materials"), !Mine->Start(*FMythicActionStudy(*First).Act(), Bench.Axe->RecipeId, 1)
         && !Mine->HasRoomFor(Bench.Axe->RecipeId) && Bench.Count(*First, MetalPath) == 2);
-    Test.TestFalse(TEXT("more pieces than the pack covers are refused"), Mine->Start(*First, Bench.Ingot->RecipeId, 1));
+    Test.TestFalse(TEXT("more pieces than the pack covers are refused"), Mine->Start(*FMythicActionStudy(*First).Act(), Bench.Ingot->RecipeId, 1));
 
     Study.Give(*Second, MetalPath, 2);
     Study.Give(*Second, TimberPath, 5);
-    Test.TestTrue(TEXT("a second player orders at the same bench"), Theirs->Start(*Second, Bench.Axe->RecipeId, 1));
+    Test.TestTrue(TEXT("a second player orders at the same bench"), Theirs->Start(*FMythicActionStudy(*Second).Act(), Bench.Axe->RecipeId, 1));
     Study.Wait(Bench.Axe->Process.Duration);
     Test.TestEqual(TEXT("the first player has their axe"), Bench.Count(*First, AxePath), 1);
     Test.TestEqual(TEXT("the second player waited for nobody"), Bench.Count(*Second, AxePath), 1);
@@ -113,7 +114,7 @@ void CheckReturns(FStorageStudy &Study) {
     const FGuid Stack = Ore->GetItemInstanceGuid();
     Study.Give(*Player, TimberPath, 20);
     auto *Station = Bench.Open(*Player);
-    if (!Test.TestTrue(TEXT("three ingots are ordered"), Station && Station->Start(*Player, Bench.Ingot->RecipeId, 3))) return;
+    if (!Test.TestTrue(TEXT("three ingots are ordered"), Station && Station->Start(*FMythicActionStudy(*Player).Act(), Bench.Ingot->RecipeId, 3))) return;
     const float BurnSeconds = Bench.Ingot->Process.AcceptedFuels[0].BurnSecondsPerUnit;
     Study.Wait(Bench.Ingot->Process.Duration);
     // One second into the second unit of fuel for the piece in hand.
@@ -141,7 +142,7 @@ void CheckReturns(FStorageStudy &Study) {
     if (!Test.TestNotNull(TEXT("an axe that wears"), Edge)) return;
     const FGuid Tool = Axe->GetItemInstanceGuid();
     Edge->ServerApplyWear(Edge->GetMaxDurability() / 2);
-    Test.TestTrue(TEXT("the worn axe is taken"), Station->Start(*Player, Recipe->RecipeId, 1) && Bench.Count(*Player, AxePath) == 0);
+    Test.TestTrue(TEXT("the worn axe is taken"), Station->Start(*FMythicActionStudy(*Player).Act(), Recipe->RecipeId, 1) && Bench.Count(*Player, AxePath) == 0);
     Study.Wait(Recipe->Process.Duration);
     const auto *Back = Player->GetInventoryView()[0]->GetAllSlots().FindByPredicate([Tool](const auto &Slot) {
         return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetItemInstanceGuid() == Tool;
@@ -162,7 +163,7 @@ void CheckAbsence(FStorageStudy &Study) {
     Study.Give(*Player, MetalPath, 8);
     Study.Give(*Player, TimberPath, 20);
     auto *Station = Bench.Open(*Player);
-    if (!Test.TestTrue(TEXT("two axes are ordered"), Station && Station->Start(*Player, Bench.Axe->RecipeId, 2))) return;
+    if (!Test.TestTrue(TEXT("two axes are ordered"), Station && Station->Start(*FMythicActionStudy(*Player).Act(), Bench.Axe->RecipeId, 2))) return;
     const float PieceSeconds = Bench.Axe->Process.Duration;
 
     Bench.WalkAway(*Player);
@@ -181,7 +182,7 @@ void CheckAbsence(FStorageStudy &Study) {
     Test.TestTrue(TEXT("room in the tray lets the other one through"), Bench.Count(*Player, AxePath) == 2 && !Station->IsTrayFull());
 
     // Save in the middle of a piece, let it finish, then return to the save.
-    Station->Start(*Player, Bench.Axe->RecipeId, 1);
+    Station->Start(*FMythicActionStudy(*Player).Act(), Bench.Axe->RecipeId, 1);
     Study.Wait(PieceSeconds / 2.);
     const double Saved = Clock.GetWorldTime();
     const int32 Timber = Bench.Count(*Player, TimberPath);
@@ -200,7 +201,7 @@ void CheckAbsence(FStorageStudy &Study) {
     Test.TestTrue(TEXT("it finishes on time"), Station && Station->GetJobs().IsEmpty() && Bench.Count(*Player, AxePath) == 4);
 
     // An order outlasts its player's stay.
-    if (!Station || !Test.TestTrue(TEXT("a last order"), Station->Start(*Player, Bench.Axe->RecipeId, 1))) return;
+    if (!Station || !Test.TestTrue(TEXT("a last order"), Station->Start(*FMythicActionStudy(*Player).Act(), Bench.Axe->RecipeId, 1))) return;
     APawn *Body = Player->GetPawn();
     Player->Destroy();
     if (IsValid(Body)) Body->Destroy();

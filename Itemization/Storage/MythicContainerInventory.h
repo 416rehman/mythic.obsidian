@@ -6,7 +6,9 @@
 #include "MythicContainerInventory.generated.h"
 
 class AMythicPlayerController;
+class FMythicParticipant;
 class UMythicContainerInventory;
+struct FMythicActionChoice;
 
 /** The container a player has open. */
 USTRUCT()
@@ -37,6 +39,8 @@ public:
         FVector Location = FVector::ZeroVector;
         /** Centimeters a visitor can move away before the window closes. */
         float Reach = 0.f;
+        /** True where goods are kept, unlike a body or a workbench. */
+        bool bIsStore = false;
     };
 
     void Describe(const FPlace &Place);
@@ -48,6 +52,7 @@ public:
     const FMythicOwnership &GetOwnership() const { return Ownership; }
     const FVector &GetLocation() const { return Location; }
     bool IsInReach(const AActor *Visitor) const;
+    bool IsInReach(const FVector &Place) const { return FVector::DistSquared(Place, Location) <= FMath::Square(Reach); }
     bool IsEmpty() const;
     /** False for a container that players can only take from, such as a body. */
     bool TakesGoods() const;
@@ -55,8 +60,18 @@ public:
     /** True while somebody would lose goods, work or coins if this container went away. */
     virtual bool IsOccupied() const { return !IsEmpty(); }
 
-    /** True when this player can take goods out and put goods in. */
-    virtual bool LetsMoveGoods(const AMythicPlayerController &Visitor) const { return true; }
+    /** True for a place to work at, such as a workbench, instead of a store of goods. */
+    bool IsStore() const { return bIsStore; }
+    virtual bool IsWorkplace() const { return false; }
+
+    /** Starts what a visitor chose to do here, such as a recipe. False when it cannot be done. */
+    virtual bool Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) { return false; }
+
+    /** What the goods cost here, as a multiple of their Value, where the owner sets it. */
+    virtual float GetAskingPrice() const { return 1.f; }
+
+    /** True when this visitor can take goods out and put goods in. */
+    virtual bool LetsMoveGoods(const FMythicEntityId &Visitor) const { return true; }
 
     bool IsOpen() const;
     void CloseForAll();
@@ -64,7 +79,7 @@ public:
     void Dismiss(AMythicPlayerController &Visitor);
 
     /** Submits the crime when these goods have an owner. */
-    void ReportTheft(AActor &Thief) const;
+    void ReportTheft(const FMythicEntityId &Thief) const;
 
     /** Reads or writes what the container remembers besides its goods. */
     virtual void SerializeMemory(FArchive &Ar) {}
@@ -75,7 +90,7 @@ public:
     /** Set for a container without an actor. */
     FMythicEntityId Subject;
 
-    /** The player these goods belong to, where each player has their own. */
+    /** Whose goods these are, where every visitor has their own. */
     FMythicEntityId Holder;
 
     /** Raised when the container is no longer in use. */
@@ -98,5 +113,6 @@ private:
 
     FVector Location = FVector::ZeroVector;
     float Reach = 0.f;
+    bool bIsStore = false;
     FName VisitorGroup;
 };

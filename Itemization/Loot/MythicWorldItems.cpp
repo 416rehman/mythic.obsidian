@@ -5,6 +5,7 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -28,8 +29,8 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWorldItems)
 
 namespace {
-bool IsFor(const UMythicWorldItems::FRecord& Record, const AController* Viewer) {
-    return !Record.Recipient.IsValid() || Record.Recipient == MythicCurrency::ResolveEntityId(Viewer);
+bool IsFor(const UMythicWorldItems::FRecord& Record, const FMythicEntityId& User) {
+    return !Record.Recipient.IsValid() || Record.Recipient == User;
 }
 
 /** The square of ground this place is in, as wide as the reach of a player who walks over items. */
@@ -73,6 +74,7 @@ FMythicEntityId UMythicWorldItems::Drop(UMythicItemInstance& Item, const FVector
     const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid());
     const bool bThrown = !Victim.IsValid();
     Record.Kind = Definition->GetPrimaryAssetId().PrimaryAssetName;
+    Record.Count = Item.GetStacks();
     Record.Pose = FindRest(From, bThrown ? Settings.WorldItems.ThrowDistance : 0.f, Id);
     Record.bWalkOver = bWalkOver && Definition->StackSizeMax > 1;
     Record.LandsAt = bThrown ? Now + Settings.WorldItems.ThrowSeconds : Now;
@@ -148,45 +150,35 @@ void UMythicWorldItems::Remove(const FMythicEntityId& Id) {
     Living->GetSites()->Remove(Id);
 }
 
-EMythicInventoryActionResult UMythicWorldItems::Take(const FMythicEntityId& Id, AMythicPlayerController& Player, bool bTellWhenFull) {
+EMythicInventoryActionResult UMythicWorldItems::Take(const FMythicEntityId& Id, FMythicParticipant& User, bool bTellWhenFull) {
     const auto* Record = Records.Find(Id);
-    if (!Record || !IsFor(*Record, &Player)) return EMythicInventoryActionResult::InvalidRequest;
+    if (!Record || !IsFor(*Record, User.GetId())) return EMythicInventoryActionResult::InvalidRequest;
     TStrongObjectPtr<UMythicItemInstance> Item;
-    if (!Record->Item.Stage(&Player, INDEX_NONE, Item)) {
+    if (!Record->Item.Stage(&User.GetItemOwner(), INDEX_NONE, Item)) {
         UE_LOG(MythSaveLoad, Error, TEXT("Item %s on the ground cannot be read: %s"), *Id.ToDebugString(), *Record->Kind.ToString());
         return EMythicInventoryActionResult::InvalidRequest;
     }
-    Item->SetOwner(&Player);
-    const auto* Definition = Item->GetItemDefinition();
+    Item->SetOwner(&User.GetItemOwner());
     const int32 Quantity = Item->GetStacks();
-    auto* Pack = Player.GetInventoryForItemInstance(Item.Get());
-    int32 Taken = 0;
-    if (Pack && Record->Victim.IsValid()) {
-        if (Living->CollectNpcPossession(Id, *Item, *Pack)) Taken = Quantity;
-    } else if (Pack) {
-        Taken = Pack->AddToAnySlot(Item.Get());
-    }
+    const int32 Taken = !Record->Victim.IsValid() ? User.Keep(*Item) : Living->CollectNpcPossession(Id, *Item, User) ? Quantity : 0;
     if (Taken < Quantity) {
         // A quest or a perk can drop more goods while the pack changes, so the record is found again.
-        if (Taken > 0 && !Records.FindChecked(Id).Item.Capture(*Item)) Remove(Id);
-        Item->Destroy();
-        if (bTellWhenFull || Taken > 0) {
-            FMythicHudNotice Notice;
-            Notice.Kind = EMythicNoticeKind::Warning;
-            Notice.Text = NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full");
-            Notice.StackKey = TEXT("Inventory.Full");
-            Player.ClientRaiseHudNotice(Notice);
+        if (Taken > 0) {
+            auto& Rest = Records.FindChecked(Id);
+            Rest.Count = Quantity - Taken;
+            if (!Rest.Item.Capture(*Item)) Remove(Id);
         }
+        Item->Destroy();
+        if (bTellWhenFull || Taken > 0) User.Tell(NSLOCTEXT("MythicInventory", "PickupInventoryFull", "Inventory is full"), EMythicNews::Trouble);
         if (Taken == 0) return EMythicInventoryActionResult::InventoryFull;
     } else {
         Remove(Id);
     }
-    Pack->NotifyOwnerItemAcquired(Definition, Taken);
-    if (auto* Sound = GetDefault<UMythicLootSettings>()->WorldItems.PickupSound.Get()) Player.ClientPlaySound(Sound);
+    if (auto* Sound = GetDefault<UMythicLootSettings>()->WorldItems.PickupSound.Get()) User.Hear(*Sound);
     return EMythicInventoryActionResult::Succeeded;
 }
 
-void UMythicWorldItems::Dismantle(const FMythicEntityId& Id, AMythicPlayerController& Player) {
+void UMythicWorldItems::Dismantle(const FMythicEntityId& Id, FMythicParticipant& User) {
     Remove(Id);
     const auto& Settings = *GetDefault<UMythicLootSettings>();
     TArray<USoundBase*, TInlineAllocator<4>> Sounds;
@@ -198,61 +190,31 @@ void UMythicWorldItems::Dismantle(const FMythicEntityId& Id, AMythicPlayerContro
     if (!Sounds.IsEmpty()) {
         auto* Sound = Sounds[Pick.RandHelper(Sounds.Num())];
         LastDismantleSound = Sound;
-        Player.ClientPlaySound(Sound, Pick.FRandRange(Settings.DismantleSoundVolume.Min, Settings.DismantleSoundVolume.Max),
+        User.Hear(*Sound, Pick.FRandRange(Settings.DismantleSoundVolume.Min, Settings.DismantleSoundVolume.Max),
             Pick.FRandRange(Settings.DismantleSoundPitch.Min, Settings.DismantleSoundPitch.Max));
     }
-    FMythicHudNotice Notice;
-    Notice.Text = NSLOCTEXT("MythicWorldItem", "Dismantled", "Dismantled");
-    Notice.bTerminal = true;
-    Player.ClientRaiseHudNotice(Notice);
+    User.Tell(NSLOCTEXT("MythicWorldItem", "Dismantled", "Dismantled"), EMythicNews::Progress);
 }
 
-const UMythicWorldItems::FRecord* UMythicWorldItems::Resolve(const AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FMythicEntityId& Id) const {
-    const auto* Record = Living->GetSites()->Resolve(Subject, Id) ? Records.Find(Id) : nullptr;
-    return Record && IsFor(*Record, Viewer) ? Record : nullptr;
-}
-
-void UMythicWorldItems::GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    const auto* Record = Resolve(Viewer, Subject, Id);
-    if (!Record) return;
+void UMythicWorldItems::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto* Record = Records.Find(Subject);
+    if (!Record || !IsFor(*Record, User.GetId())) return;
     const auto& Settings = *GetDefault<UMythicLootSettings>();
-    const auto Offer = [&Offers](UMythicContextActionDefinition* Action) {
-        if (!Action) return;
-        auto& Added = Offers.AddDefaulted_GetRef();
-        Added.Definition = Action;
-        Added.Availability = EMythicContextActionAvailability::Available;
-    };
-    Offer(Settings.WorldItemPickupAction.Get());
-    if (!Record->Victim.IsValid()) Offer(Settings.WorldItemDismantleAction.Get());
+    if (auto* Take = Settings.WorldItemPickupAction.Get()) {
+        Offers.Emplace(*Take, FMythicActionEffect::Gives(UItemDefinition::FindLoaded(Record->Kind), Record->Count));
+    }
+    auto* Dismantling = Settings.WorldItemDismantleAction.Get();
+    if (Dismantling && !Record->Victim.IsValid() && User.HasHands()) Offers.Emplace(*Dismantling, FMythicActionEffect::ChangesNothing());
 }
 
-bool UMythicWorldItems::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const {
-    TArray<FMythicContextActionOffer> Offers;
-    GatherContextActions_Implementation(Viewer, Subject, Offers);
-    if (Offers.ContainsByPredicate([Action](const FMythicContextActionOffer& Offer) { return Offer.GetActionTag() == Action; })) {
-        Failure = FGameplayTag();
+bool UMythicWorldItems::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+    FGameplayTag& Failure) {
+    if (Offer.Definition == GetDefault<UMythicLootSettings>()->WorldItemDismantleAction.Get()) {
+        Dismantle(Subject, User);
         return true;
     }
-    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    return false;
-}
-
-bool UMythicWorldItems::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    auto& Player = *CastChecked<AMythicPlayerController>(Viewer);
-    FMythicEntityId Id;
-    Resolve(Viewer, Subject, Id);
-    const auto* Dismantling = GetDefault<UMythicLootSettings>()->WorldItemDismantleAction.Get();
-    if (Dismantling && Dismantling->ActionTag == Action) {
-        Dismantle(Id, Player);
-        return true;
-    }
-    const auto Result = Take(Id, Player, false);
+    const auto Result = Take(Subject, User, false);
     if (Result == EMythicInventoryActionResult::Succeeded) return true;
     Failure = Result == EMythicInventoryActionResult::InventoryFull ? CONTEXT_ACTION_REASON_INVENTORY_FULL : CONTEXT_ACTION_REASON_UNAVAILABLE;
     return false;
@@ -274,7 +236,7 @@ void UMythicWorldItems::TakeUnderfoot() {
     }
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     const double Reach = GetDefault<UMythicLootSettings>()->WorldItems.WalkOverReach;
-    TArray<TPair<AMythicPlayerController*, FMythicEntityId>> Arrivals;
+    TArray<TPair<FMythicEntityId, FMythicEntityId>> Arrivals;
     TMap<TWeakObjectPtr<AMythicPlayerController>, TArray<FMythicEntityId>> Next;
     for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
         auto* Player = Cast<AMythicPlayerController>(It->Get());
@@ -283,22 +245,25 @@ void UMythicWorldItems::TakeUnderfoot() {
         if (!Pawn || (Life && Life->IsDead())) continue;
         const FVector Feet = Pawn->GetNavAgentLocation();
         const auto Home = FindSquare(Feet);
+        const auto PlayerId = MythicCurrency::ResolveEntityId(Player);
         const auto* Before = Underfoot.Find(Player);
         auto& Here = Next.Add(Player);
         for (int32 X = Home.X - 1; X <= Home.X + 1; ++X) {
             for (int32 Y = Home.Y - 1; Y <= Home.Y + 1; ++Y) {
                 for (auto Near = WalkOver.CreateConstKeyIterator({X, Y}); Near; ++Near) {
                     const auto& Record = Records.FindChecked(Near.Value());
-                    if (Now < Record.LandsAt || !IsFor(Record, Player)
+                    if (Now < Record.LandsAt || !IsFor(Record, PlayerId)
                         || FVector::DistSquared(Record.Pose.GetLocation(), Feet) > FMath::Square(Reach)) continue;
                     Here.Add(Near.Value());
-                    if (!Before || !Before->Contains(Near.Value())) Arrivals.Emplace(Player, Near.Value());
+                    if (!Before || !Before->Contains(Near.Value())) Arrivals.Emplace(PlayerId, Near.Value());
                 }
             }
         }
     }
     Underfoot = MoveTemp(Next);
-    for (const auto& [Player, Id] : Arrivals) Take(Id, *Player, true);
+    for (const auto& [Player, Id] : Arrivals) {
+        if (const auto User = FMythicParticipant::Find(*GetWorld(), Player)) Take(Id, *User, true);
+    }
 }
 
 void UMythicWorldItems::ScheduleRelease() {
@@ -335,8 +300,8 @@ void UMythicWorldItems::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) 
     int32 Version = SaveVersion;
     int32 Count = Pending.Records.Num();
     Ar << Version << Count;
-    // An identity, a pose, two flags and the lengths of a name, a class and an item.
-    constexpr int64 MinimumBytes = sizeof(uint8) + sizeof(FGuid) + 10 * sizeof(double) + 2 * sizeof(uint8) + 3 * sizeof(int32);
+    // An identity, a pose, two flags, a count and the lengths of a name, a class and an item.
+    constexpr int64 MinimumBytes = sizeof(uint8) + sizeof(FGuid) + 10 * sizeof(double) + 2 * sizeof(uint8) + 4 * sizeof(int32);
     if (Version != SaveVersion || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
         Ar.SetError();
         return;
@@ -346,12 +311,12 @@ void UMythicWorldItems::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) 
         uint8 bWalkOver = Record.bWalkOver;
         uint8 bPrivate = Record.Recipient.IsValid();
         Id.SerializeAuthority(Ar);
-        Ar << Record.Pose << Kind << bWalkOver << bPrivate;
+        Ar << Record.Pose << Kind << Record.Count << bWalkOver << bPrivate;
         if (bPrivate) {
             Record.Recipient.SerializeAuthority(Ar);
             Ar << Record.PublicAt;
         }
-        if (Ar.IsError() || !Id.IsValid() || !Record.Pose.IsValid() || Kind.Len() >= NAME_SIZE || bWalkOver > 1 || bPrivate > 1
+        if (Ar.IsError() || !Id.IsValid() || !Record.Pose.IsValid() || Kind.Len() >= NAME_SIZE || Record.Count <= 0 || bWalkOver > 1 || bPrivate > 1
             || Record.Recipient.IsValid() != bool(bPrivate) || !FMath::IsFinite(Record.PublicAt)) {
             Ar.SetError();
             return false;

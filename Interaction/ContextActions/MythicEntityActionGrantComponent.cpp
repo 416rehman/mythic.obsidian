@@ -3,16 +3,11 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
-#include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
-#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
-#include "World/Sites/MythicWorldSites.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythicContextActions, Log, All);
@@ -120,285 +115,89 @@ bool UMythicEntityActionGrantComponent::FindActionGrant(
     return true;
 }
 
-bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers(
-    const FMythicEntityPresentationInstance Subject, UObject *SubjectOwner,
-    const TArray<FMythicAuthorityContextActionOffer> &Offers,
+bool UMythicEntityActionGrantComponent::AuthorityReplaceActionOffers(
+    const FMythicEntityPresentationInstance Subject, TConstArrayView<FMythicWorldActionOffer> Offers,
     const int32 MaximumOffers, const double ExpiryServerTimeSeconds) {
-    struct FDesiredBoundGrant {
-        FGameplayTag ActionTag;
-        EMythicContextActionGrantState State =
-            EMythicContextActionGrantState::UnavailableWithReason;
-        FGameplayTag UnavailableReasonTag;
-        TWeakObjectPtr<UObject> Provider;
-        TWeakObjectPtr<UMythicContextActionDefinition> Definition;
-        FMythicAuthorityContextActionDefinitionSignature
-            DefinitionSignature;
-        uint32 ProviderSourceRevision = 0;
-        int32 PresentationPriority = 0;
-    };
-
-    if (!IsAuthority() || !Subject.IsValid()) {
-        return false;
-    }
-    if (!IsValid(SubjectOwner) || SubjectOwner->GetWorld() != GetWorld()
-        || !FMath::IsFinite(ExpiryServerTimeSeconds)
-        || ExpiryServerTimeSeconds < 0.0 || MaximumOffers < 0) {
+    if (!IsAuthority() || !Subject.IsValid()) return false;
+    if (!FMath::IsFinite(ExpiryServerTimeSeconds) || ExpiryServerTimeSeconds < 0.0 || !ResolveSubject(*GetWorld(), Subject).IsValid()) {
         AuthorityRevokeSubjectGrants(Subject);
         return false;
     }
-
     EnsurePresentationRegistryBinding();
-    if (ResolveSubjectOwner(GetWorld(), Subject) != SubjectOwner) {
-        AuthorityRevokeSubjectGrants(Subject);
-        return false;
-    }
 
-    const int32 SafeMaximum = FMath::Clamp(
-        MaximumOffers, 0, MaximumReplicatedGrantsPerSubject);
     const double Now = GetSynchronizedServerTimeSeconds();
-    const bool bLeaseAlreadyExpired =
-        ExpiryServerTimeSeconds > 0.0
-        && ExpiryServerTimeSeconds <= Now;
-
-    const int32 MaximumInputOffers =
-        (FMythicContextActionProjectionRules::HardMaximumProviderComponents
-         + 1)
-        * FMythicContextActionProjectionRules::HardMaximumOffersPerProvider;
-    if (Offers.Num() > MaximumInputOffers) {
-        UE_LOG(LogMythicContextActions, Warning,
-               TEXT("Rejected %d provider-bound context-action rows because the authority input bound is %d."),
-               Offers.Num(), MaximumInputOffers);
-        AuthorityRevokeSubjectGrants(Subject);
-        return false;
+    const bool bLeaseAlreadyExpired = ExpiryServerTimeSeconds > 0.0 && ExpiryServerTimeSeconds <= Now;
+    TArray<const FMythicWorldActionOffer *, TInlineAllocator<MaximumReplicatedGrantsPerSubject>> Desired;
+    TSet<FGameplayTag> Seen, Ambiguous;
+    for (const auto &Offer : Offers) {
+        if (!Offer.Definition || !IsSafeActionTag(Offer.Definition->ActionTag)) continue;
+        bool bRepeated = false;
+        Seen.Add(Offer.Definition->ActionTag, &bRepeated);
+        if (bRepeated) Ambiguous.Add(Offer.Definition->ActionTag);
+        if (Offer.Definition->IsUsable() && (Offer.IsAvailable() || Offer.Definition->bExplainWhenUnavailable)) Desired.Add(&Offer);
     }
-
-    TMap<FGameplayTag, FDesiredBoundGrant> DesiredByTag;
-    TSet<FGameplayTag> ClaimedTags;
-    TSet<FGameplayTag> AmbiguousTags;
-    if (!bLeaseAlreadyExpired && SafeMaximum > 0) {
-        for (int32 OfferIndex = 0; OfferIndex < Offers.Num();
-             ++OfferIndex) {
-            const FMythicAuthorityContextActionOffer &BoundOffer =
-                Offers[OfferIndex];
-            UObject *Provider = BoundOffer.Provider.Get();
-            UMythicContextActionDefinition *Definition =
-                BoundOffer.Offer.Definition;
-            const FMythicContextActionOffer &Offer = BoundOffer.Offer;
-            if (!IsValid(Provider) || !IsValid(Definition)
-                || !Provider->GetClass()->ImplementsInterface(
-                    UMythicContextActionProvider::StaticClass())
-                || !DoesProviderBelongToSubject(Provider, SubjectOwner)) {
-                continue;
-            }
-
-            const FGameplayTag ActionTag = Offer.GetActionTag();
-            if (!IsSafeActionTag(ActionTag)) {
-                continue;
-            }
-
-            // A structurally identifiable row claims its tag before availability and the remaining authored data are
-            // trusted. Hidden or malformed duplicates must revoke the whole tag, independent of provider/order.
-            if (AmbiguousTags.Contains(ActionTag)) {
-                continue;
-            }
-            if (ClaimedTags.Contains(ActionTag)) {
-                DesiredByTag.Remove(ActionTag);
-                AmbiguousTags.Add(ActionTag);
-                UE_LOG(LogMythicContextActions, Warning,
-                       TEXT("Revoked ambiguous context action %s because more than one authority provider row claimed the same tag."),
-                       *ActionTag.ToString());
-                continue;
-            }
-            ClaimedTags.Add(ActionTag);
-
-            if (Offer.SourceRevision < 0
-                || Offer.SourceRevision > static_cast<int64>(MAX_uint32)
-                || Offer.Availability
-                       < EMythicContextActionAvailability::Hidden
-                || Offer.Availability
-                       > EMythicContextActionAvailability::UnavailableWithReason
-                || Definition->FocusPolicy
-                       < EMythicContextActionFocusPolicy::NotRequired
-                || Definition->FocusPolicy
-                       > EMythicContextActionFocusPolicy::LockedSubject
-                || Definition->RangePolicy
-                       < EMythicContextActionRangePolicy::NotRequired
-                || Definition->RangePolicy
-                       > EMythicContextActionRangePolicy::DefinitionRange
-                || Definition->LineOfSightPolicy
-                       < EMythicContextActionLineOfSightPolicy::NotRequired
-                || Definition->LineOfSightPolicy
-                       > EMythicContextActionLineOfSightPolicy::ViewerInteractionOriginToSubject
-                || Definition->PresentationSemantic
-                       < EMythicContextActionPresentationSemantic::Other
-                || Definition->PresentationSemantic
-                       > EMythicContextActionPresentationSemantic::Assist
-                || Definition->WorldPresentationPolicy
-                       < EMythicContextActionWorldPresentationPolicy::FocusOnly
-                || Definition->WorldPresentationPolicy
-                       > EMythicContextActionWorldPresentationPolicy::ContextWhenAvailable
-                || Definition->PresentationPriority < -1000
-                || Definition->PresentationPriority > 1000
-                || !FMath::IsFinite(Definition->HoldDurationSeconds)
-                || !FMath::IsFinite(Definition->MaximumFocusAngleDegrees)
-                || !FMath::IsFinite(Definition->MaximumRangeCentimeters)
-                || !FMythicContextActionProjectionRules::IsHoldDurationValid(
-                    Definition->HoldDurationSeconds)
-                || Definition->MaximumFocusAngleDegrees <= 0.0f
-                || Definition->MaximumFocusAngleDegrees > 90.0f
-                || Definition->MaximumRangeCentimeters < 0.0f
-                || (Definition->RangePolicy
-                        == EMythicContextActionRangePolicy::DefinitionRange
-                    && Definition->MaximumRangeCentimeters <= 0.0f)
-                || Offer.Availability
-                       == EMythicContextActionAvailability::Hidden
-                || (Offer.Availability
-                        == EMythicContextActionAvailability::UnavailableWithReason
-                    && !Definition->bExplainWhenUnavailable)) {
-                continue;
-            }
-
-            FDesiredBoundGrant Candidate;
-            Candidate.ActionTag = ActionTag;
-            Candidate.State =
-                Offer.Availability == EMythicContextActionAvailability::Available
-                    ? EMythicContextActionGrantState::Available
-                    : EMythicContextActionGrantState::UnavailableWithReason;
-            Candidate.UnavailableReasonTag =
-                Candidate.State
-                        == EMythicContextActionGrantState::UnavailableWithReason
-                    ? SanitizeReasonTag(Offer.UnavailableReasonTag)
-                    : FGameplayTag();
-            Candidate.Provider = Provider;
-            Candidate.Definition = Definition;
-            Candidate.DefinitionSignature =
-                FMythicAuthorityContextActionDefinitionSignature::Capture(
-                    *Definition);
-            Candidate.ProviderSourceRevision =
-                static_cast<uint32>(Offer.SourceRevision);
-            Candidate.PresentationPriority = Definition->PresentationPriority;
-            DesiredByTag.Add(ActionTag, MoveTemp(Candidate));
-        }
+    for (const auto &Tag : Ambiguous) {
+        UE_LOG(LogMythicContextActions, Warning, TEXT("Two offers for one subject share the action %s, so neither is shown."), *Tag.ToString());
     }
-
-    TArray<FDesiredBoundGrant> Desired;
-    DesiredByTag.GenerateValueArray(Desired);
-    Desired.Sort([](const FDesiredBoundGrant &Left,
-                    const FDesiredBoundGrant &Right) {
-        if (Left.PresentationPriority != Right.PresentationPriority) {
-            return Left.PresentationPriority > Right.PresentationPriority;
-        }
-        return Left.ActionTag.GetTagName().LexicalLess(
-            Right.ActionTag.GetTagName());
+    Desired.RemoveAll([&Ambiguous](const FMythicWorldActionOffer *Offer) { return Ambiguous.Contains(Offer->Definition->ActionTag); });
+    Desired.Sort([](const FMythicWorldActionOffer &Left, const FMythicWorldActionOffer &Right) {
+        const auto &A = *Left.Definition, &B = *Right.Definition;
+        return A.PresentationPriority != B.PresentationPriority ? A.PresentationPriority > B.PresentationPriority
+            : A.ActionTag.GetTagName().LexicalLess(B.ActionTag.GetTagName());
     });
-    if (Desired.Num() > SafeMaximum) {
-        Desired.SetNum(SafeMaximum, EAllowShrinking::No);
-    }
+    const int32 Limit = bLeaseAlreadyExpired ? 0 : FMath::Clamp(MaximumOffers, 0, MaximumReplicatedGrantsPerSubject);
+    if (Desired.Num() > Limit) Desired.SetNum(Limit, EAllowShrinking::No);
 
-    TSet<FGameplayTag> CandidateTags;
-    for (const FDesiredBoundGrant &Entry : Desired) {
-        CandidateTags.Add(Entry.ActionTag);
-    }
-
-    bool bChanged = RemoveGrantsByPredicate(
-                        [&Subject, &CandidateTags](
-                            const FMythicReplicatedContextActionGrant &Grant) {
-                            return Grant.Subject == Subject
-                                && !CandidateTags.Contains(Grant.ActionTag);
-                        })
-                    > 0;
+    bool bChanged = RemoveGrantsByPredicate([&](const FMythicReplicatedContextActionGrant &Grant) {
+        return Grant.Subject == Subject && !Desired.ContainsByPredicate([&Grant](const FMythicWorldActionOffer *Offer) {
+            return Offer->Definition->ActionTag == Grant.ActionTag;
+        });
+    }) > 0;
     TSet<FAuthorityGrantLedgerKey> InstalledKeys;
-    TSet<FGameplayTag> InstalledTags;
-    for (const FDesiredBoundGrant &Entry : Desired) {
-        const FMythicReplicatedContextActionGrant *ExistingGrant =
-            ReplicatedGrants.Items.FindByPredicate(
-                [&Subject, &Entry](
-                    const FMythicReplicatedContextActionGrant &Grant) {
-                    return Grant.Matches(Subject, Entry.ActionTag);
-                });
-
-        uint32 GrantNonce = 0;
-        if (ExistingGrant && ExistingGrant->OfferRevision != 0
-            && ExistingGrant->State == Entry.State
-            && ExistingGrant->UnavailableReasonTag
-                   == Entry.UnavailableReasonTag
-            && !ExistingGrant->IsExpired(Now)) {
-            const FAuthorityGrantLedgerKey ExistingKey{
-                Subject, Entry.ActionTag, ExistingGrant->OfferRevision};
-            const FAuthorityGrantLedgerEntry *ExistingLedger =
-                AuthorityGrantLedger.Find(ExistingKey);
-            if (ExistingLedger
-                && ExistingLedger->SubjectOwner.Get() == SubjectOwner
-                && ExistingLedger->Provider == Entry.Provider
-                && ExistingLedger->Definition == Entry.Definition
-                && ExistingLedger->DefinitionSignature
-                       == Entry.DefinitionSignature
-                && ExistingLedger->ProviderSourceRevision
-                       == Entry.ProviderSourceRevision
-                && ExistingLedger->ExpiryServerTimeSeconds
-                       == ExistingGrant->ExpiryServerTimeSeconds
-                && (ExistingLedger->ExpiryServerTimeSeconds <= 0.0
-                    || ExistingLedger->ExpiryServerTimeSeconds > Now)) {
-                GrantNonce = ExistingGrant->OfferRevision;
-            }
-        }
-        if (GrantNonce == 0) {
-            GrantNonce = AllocateAuthorityGrantNonce();
-        }
-        if (GrantNonce == 0) {
-            UE_LOG(LogMythicContextActions, Error,
-                   TEXT("Context-action grant nonce space exhausted; action %s failed closed."),
-                   *Entry.ActionTag.ToString());
-            continue;
-        }
-
+    for (const auto *Offer : Desired) {
+        auto &Definition = *Offer->Definition;
         FMythicReplicatedContextActionGrant Grant;
         Grant.Subject = Subject;
-        Grant.ActionTag = Entry.ActionTag;
-        Grant.State = Entry.State;
-        Grant.UnavailableReasonTag = Entry.UnavailableReasonTag;
-        Grant.OfferRevision = GrantNonce;
+        Grant.ActionTag = Definition.ActionTag;
+        Grant.State = Offer->IsAvailable() ? EMythicContextActionGrantState::Available : EMythicContextActionGrantState::UnavailableWithReason;
+        Grant.UnavailableReasonTag = Offer->IsAvailable() ? FGameplayTag() : SanitizeReasonTag(Offer->Refusal);
         Grant.ExpiryServerTimeSeconds = ExpiryServerTimeSeconds;
-        const bool bGrantChanged = SetGrantInternal(Grant);
-        const FMythicReplicatedContextActionGrant *InstalledGrant =
-            ReplicatedGrants.Items.FindByPredicate(
-                [&Subject, &Entry, GrantNonce](
-                    const FMythicReplicatedContextActionGrant &Candidate) {
-                    return Candidate.Matches(Subject, Entry.ActionTag)
-                        && Candidate.OfferRevision == GrantNonce;
-                });
-        if (!InstalledGrant) {
+        const auto Signature = FMythicAuthorityContextActionDefinitionSignature::Capture(Definition);
+
+        const auto *Existing = ReplicatedGrants.Items.FindByPredicate([&Grant](const FMythicReplicatedContextActionGrant &Row) {
+            return Row.Matches(Grant.Subject, Grant.ActionTag);
+        });
+        if (Existing && Existing->OfferRevision != 0 && Existing->State == Grant.State
+            && Existing->UnavailableReasonTag == Grant.UnavailableReasonTag && !Existing->IsExpired(Now)) {
+            const auto *Ledger = AuthorityGrantLedger.Find({Subject, Grant.ActionTag, Existing->OfferRevision});
+            if (Ledger && Ledger->Definition == &Definition && Ledger->DefinitionSignature == Signature
+                && Ledger->SourceRevision == Offer->Revision && Ledger->ExpiryServerTimeSeconds == Existing->ExpiryServerTimeSeconds) {
+                Grant.OfferRevision = Existing->OfferRevision;
+            }
+        }
+        if (Grant.OfferRevision == 0) Grant.OfferRevision = AllocateAuthorityGrantNonce();
+        if (Grant.OfferRevision == 0) {
+            UE_LOG(LogMythicContextActions, Error, TEXT("No lease number is left for the action %s, so it is not offered."),
+                   *Grant.ActionTag.ToString());
             continue;
         }
 
-        const FAuthorityGrantLedgerKey NewKey{
-            Subject, Entry.ActionTag, GrantNonce};
-        FAuthorityGrantLedgerEntry NewLedger;
-        NewLedger.SubjectOwner = SubjectOwner;
-        NewLedger.Provider = Entry.Provider;
-        NewLedger.Definition = Entry.Definition;
-        NewLedger.DefinitionSignature = Entry.DefinitionSignature;
-        NewLedger.ProviderSourceRevision = Entry.ProviderSourceRevision;
-        NewLedger.ExpiryServerTimeSeconds = ExpiryServerTimeSeconds;
-        AuthorityGrantLedger.Add(NewKey, MoveTemp(NewLedger));
-        InstalledKeys.Add(NewKey);
-        InstalledTags.Add(Entry.ActionTag);
-        bChanged |= bGrantChanged;
+        bChanged |= SetGrantInternal(Grant);
+        const bool bInstalled = ReplicatedGrants.Items.ContainsByPredicate([&Grant](const FMythicReplicatedContextActionGrant &Row) {
+            return Row.Matches(Grant.Subject, Grant.ActionTag) && Row.OfferRevision == Grant.OfferRevision;
+        });
+        if (!bInstalled) continue;
+        const FAuthorityGrantLedgerKey Key{Subject, Grant.ActionTag, Grant.OfferRevision};
+        AuthorityGrantLedger.Add(Key, {&Definition, Signature, Offer->Revision, ExpiryServerTimeSeconds});
+        InstalledKeys.Add(Key);
     }
 
-    bChanged |= RemoveGrantsByPredicate(
-                    [&Subject, &InstalledTags](
-                        const FMythicReplicatedContextActionGrant &Grant) {
-                        return Grant.Subject == Subject
-                            && !InstalledTags.Contains(Grant.ActionTag);
-                    })
-                > 0;
-    RemoveAuthorityLedgerEntriesByPredicate(
-        [&Subject, &InstalledKeys](const FAuthorityGrantLedgerKey &Key,
-                                   const FAuthorityGrantLedgerEntry &) {
-            return Key.Subject == Subject && !InstalledKeys.Contains(Key);
-        });
-
+    bChanged |= RemoveGrantsByPredicate([&](const FMythicReplicatedContextActionGrant &Grant) {
+        return Grant.Subject == Subject && !InstalledKeys.Contains({Subject, Grant.ActionTag, Grant.OfferRevision});
+    }) > 0;
+    RemoveAuthorityLedgerEntriesByPredicate([&](const FAuthorityGrantLedgerKey &Key, const FAuthorityGrantLedgerEntry &) {
+        return Key.Subject == Subject && !InstalledKeys.Contains(Key);
+    });
     if (bChanged) {
         PublishRevision();
         ScheduleAuthorityExpiryTimer();
@@ -407,25 +206,15 @@ bool UMythicEntityActionGrantComponent::AuthorityReplaceBoundContextActionOffers
 }
 
 bool UMythicEntityActionGrantComponent::AuthorityResolveActionGrantBinding(
-    const FMythicEntityPresentationInstance Subject,
-    const FGameplayTag ActionTag, const uint32 GrantNonce,
-    UObject *&OutProvider,
-    UMythicContextActionDefinition *&OutDefinition,
-    uint32 &OutProviderSourceRevision) {
-    return ResolveAuthorityGrantBindingInternal(
-        Subject, ActionTag, GrantNonce, false, OutProvider, OutDefinition,
-        OutProviderSourceRevision);
+    const FMythicEntityPresentationInstance Subject, const FGameplayTag ActionTag, const uint32 GrantNonce,
+    UMythicContextActionDefinition *&OutDefinition, uint32 &OutSourceRevision) {
+    return ResolveAuthorityGrantBindingInternal(Subject, ActionTag, GrantNonce, false, OutDefinition, OutSourceRevision);
 }
 
 bool UMythicEntityActionGrantComponent::AuthorityConsumeActionGrantBinding(
-    const FMythicEntityPresentationInstance Subject,
-    const FGameplayTag ActionTag, const uint32 GrantNonce,
-    UObject *&OutProvider,
-    UMythicContextActionDefinition *&OutDefinition,
-    uint32 &OutProviderSourceRevision) {
-    return ResolveAuthorityGrantBindingInternal(
-        Subject, ActionTag, GrantNonce, true, OutProvider, OutDefinition,
-        OutProviderSourceRevision);
+    const FMythicEntityPresentationInstance Subject, const FGameplayTag ActionTag, const uint32 GrantNonce,
+    UMythicContextActionDefinition *&OutDefinition, uint32 &OutSourceRevision) {
+    return ResolveAuthorityGrantBindingInternal(Subject, ActionTag, GrantNonce, true, OutDefinition, OutSourceRevision);
 }
 
 bool UMythicEntityActionGrantComponent::AuthorityRevokeActionGrant(
@@ -550,37 +339,13 @@ uint32 UMythicEntityActionGrantComponent::AllocateAuthorityGrantNonce() {
     return static_cast<uint32>(NextAuthorityGrantNonce++);
 }
 
-UObject *UMythicEntityActionGrantComponent::ResolveSubjectOwner(
-    UWorld *World, FMythicEntityPresentationInstance Subject) {
-    const auto *Registry = UWorld::GetSubsystem<UMythicEntityPresentationRegistry>(World);
-    if (!Registry || !Subject.IsValid()) return nullptr;
-    if (const auto *Presentation = Registry->ResolvePresentationComponent(Subject)) {
-        return Presentation->GetOwner();
-    }
-    const auto *Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+FMythicEntityId UMythicEntityActionGrantComponent::ResolveSubject(const UWorld &World, FMythicEntityPresentationInstance Subject) {
+    const auto *Registry = World.GetSubsystem<UMythicEntityPresentationRegistry>();
+    const auto *Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     FMythicEntityId Id;
-    if (!Views || !Registry->ResolveAuthorityEntity(Subject, Id)) return nullptr;
-    const auto Entity = Views->Resolve(Subject);
-    if (!Entity.IsSet()) return nullptr;
-    auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    const auto* Site = Living && Living->GetSites() ? Living->GetSites()->Find(Id) : nullptr;
-    if (Site && Site->View == Entity) return Site->Provider.Get();
-    auto* Population = Living ? Living->GetDomesticPopulation() : nullptr;
-    if (Population && Population->Find(Id) == Entity) return Population;
-    return World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
-}
-
-bool UMythicEntityActionGrantComponent::DoesProviderBelongToSubject(
-    UObject *Provider, UObject *SubjectOwner) {
-    if (!IsValid(Provider) || !IsValid(SubjectOwner)) {
-        return false;
-    }
-    if (Provider == SubjectOwner) return true;
-    if (const UActorComponent *ProviderComponent =
-            Cast<UActorComponent>(Provider)) {
-        return ProviderComponent->GetOwner() == SubjectOwner;
-    }
-    return false;
+    if (!Registry || !Subject.IsValid() || !Registry->ResolveAuthorityEntity(Subject, Id)) return {};
+    const bool bShown = Registry->ResolvePresentationComponent(Subject) || (Views && Views->Resolve(Subject).IsSet());
+    return bShown ? Id : FMythicEntityId();
 }
 
 FMythicAuthorityContextActionDefinitionSignature
@@ -609,84 +374,32 @@ bool FMythicAuthorityContextActionDefinitionSignature::Matches(
 }
 
 bool UMythicEntityActionGrantComponent::ResolveAuthorityGrantBindingInternal(
-    const FMythicEntityPresentationInstance &Subject,
-    const FGameplayTag ActionTag, const uint32 GrantNonce,
-    const bool bConsume, UObject *&OutProvider,
-    UMythicContextActionDefinition *&OutDefinition,
-    uint32 &OutProviderSourceRevision) {
-    OutProvider = nullptr;
+    const FMythicEntityPresentationInstance &Subject, const FGameplayTag ActionTag, const uint32 GrantNonce, const bool bConsume,
+    UMythicContextActionDefinition *&OutDefinition, uint32 &OutSourceRevision) {
     OutDefinition = nullptr;
-    OutProviderSourceRevision = 0;
-    if (!IsAuthority() || !Subject.IsValid() || !IsSafeActionTag(ActionTag)
-        || GrantNonce == 0) {
-        return false;
-    }
-
-    FMythicReplicatedContextActionGrant *Grant =
-        ReplicatedGrants.Items.FindByPredicate(
-            [&Subject, &ActionTag](
-                const FMythicReplicatedContextActionGrant &Candidate) {
-                return Candidate.Matches(Subject, ActionTag);
-            });
-    if (!Grant || Grant->OfferRevision != GrantNonce
-        || Grant->State != EMythicContextActionGrantState::Available) {
-        return false;
-    }
-
-    const double Now = GetSynchronizedServerTimeSeconds();
-    if (Grant->IsExpired(Now)) {
-        AuthorityRevokeActionGrant(Subject, ActionTag);
-        return false;
-    }
-
-    const FAuthorityGrantLedgerKey Key{Subject, ActionTag, GrantNonce};
-    const FAuthorityGrantLedgerEntry *Ledger =
-        AuthorityGrantLedger.Find(Key);
-    UObject *SubjectOwner = Ledger ? Ledger->SubjectOwner.Get() : nullptr;
-    UObject *Provider = Ledger ? Ledger->Provider.Get() : nullptr;
-    UMythicContextActionDefinition *Definition =
-        Ledger ? Ledger->Definition.Get() : nullptr;
+    OutSourceRevision = 0;
+    if (!IsAuthority() || !Subject.IsValid() || !IsSafeActionTag(ActionTag) || GrantNonce == 0) return false;
+    const auto *Grant = ReplicatedGrants.Items.FindByPredicate([&](const FMythicReplicatedContextActionGrant &Row) {
+        return Row.Matches(Subject, ActionTag);
+    });
+    if (!Grant || Grant->OfferRevision != GrantNonce || Grant->State != EMythicContextActionGrantState::Available) return false;
 
     EnsurePresentationRegistryBinding();
-    const bool bBindingCurrent =
-        Ledger && IsValid(SubjectOwner) && IsValid(Provider)
-        && IsValid(Definition) && ResolveSubjectOwner(GetWorld(), Subject) == SubjectOwner
-        && DoesProviderBelongToSubject(Provider, SubjectOwner)
-        && Provider->GetClass()->ImplementsInterface(
-            UMythicContextActionProvider::StaticClass())
-        && Definition->ActionTag == ActionTag
-        && Ledger->DefinitionSignature.Matches(*Definition)
-        && Ledger->ExpiryServerTimeSeconds
-               == Grant->ExpiryServerTimeSeconds
-        && (Ledger->ExpiryServerTimeSeconds <= 0.0
-            || Ledger->ExpiryServerTimeSeconds > Now);
-    if (!bBindingCurrent) {
+    const auto *Ledger = AuthorityGrantLedger.Find({Subject, ActionTag, GrantNonce});
+    auto *Definition = Ledger ? Ledger->Definition.Get() : nullptr;
+    const bool bCurrent = Definition && !Grant->IsExpired(GetSynchronizedServerTimeSeconds()) && Definition->ActionTag == ActionTag
+        && Ledger->DefinitionSignature.Matches(*Definition) && Ledger->ExpiryServerTimeSeconds == Grant->ExpiryServerTimeSeconds
+        && ResolveSubject(*GetWorld(), Subject).IsValid();
+    if (!bCurrent) {
         AuthorityRevokeActionGrant(Subject, ActionTag);
         return false;
     }
-
-    OutProvider = Provider;
     OutDefinition = Definition;
-    OutProviderSourceRevision = Ledger->ProviderSourceRevision;
-    if (!bConsume) {
-        return true;
-    }
+    OutSourceRevision = Ledger->SourceRevision;
+    if (!bConsume) return true;
 
-    const int32 Removed = RemoveGrantsByPredicate(
-        [&Subject, &ActionTag, GrantNonce](
-            const FMythicReplicatedContextActionGrant &Candidate) {
-            return Candidate.Matches(Subject, ActionTag)
-                && Candidate.OfferRevision == GrantNonce;
-        });
-    if (Removed != 1) {
-        OutProvider = nullptr;
-        OutDefinition = nullptr;
-        OutProviderSourceRevision = 0;
-        return false;
-    }
-
-    // Do not cross a synchronous native/Blueprint revision callback after returning raw retained issuer pointers.
-    // The transport row is already gone; publish on the next game-thread tick after provider execution returns.
+    RemoveGrantsByPredicate([&](const FMythicReplicatedContextActionGrant &Row) { return Row.Matches(Subject, ActionTag); });
+    // Listeners hear about it on the next tick, after the action has run.
     QueueReplicatedRevision();
     ScheduleAuthorityExpiryTimer();
     return true;

@@ -83,6 +83,8 @@ struct FMythicNpcFrame {
     UPROPERTY() TOptional<FMythicCorpseMotion> Fall;
     // Nothing is left to take from this body, so it has no prompt.
     UPROPERTY() bool bEmpty = false;
+    // On a mount, which has a row of its own.
+    UPROPERTY() bool bSeated = false;
     // What grows on this farm plot.
     UPROPERTY() TOptional<FMythicCropLook> Crop;
 
@@ -92,7 +94,8 @@ struct FMythicNpcFrame {
     FPrimaryAssetId Cover() const;
     /** False when a viewer who has the other row needs all of this one, and not only what moves and fights. */
     bool HasSameLook(const FMythicNpcFrame& Other) const {
-        return Instance == Other.Instance && Presentation == Other.Presentation && bEmpty == Other.bEmpty && Crop == Other.Crop;
+        return Instance == Other.Instance && Presentation == Other.Presentation && bEmpty == Other.bEmpty
+            && bSeated == Other.bSeated && Crop == Other.Crop;
     }
     /** False for a body, which is a place to search. */
     bool IsCharacter() const { return Presentation == EMythicMassPresentation::Animated; }
@@ -318,6 +321,8 @@ private:
 struct FMythicNpcView {
     FMythicNpcFrame Frame;
     FTransform MeshOffset;
+    /** Part of Mesh Offset that lifts a rider onto the mount. */
+    FVector Seat = FVector::ZeroVector;
     FGameplayTag BestiaryPage;
     float GroundAlignment = 0.f;
     FTransform Previous;
@@ -376,6 +381,8 @@ public:
     /** Local input only. The authority resolves damage against the live fragments. */
     bool HasVisibleContact(const FVector& Eye, const FVector& Origin, const FVector& Direction, double Length,
         FMythicEntityPresentationInstance* Closest = nullptr) const;
+    /** Shows an NPC on a mount, with its feet at Seat in centimeters from the ground, or back on foot. */
+    void SetSeat(FMassEntityHandle Entity, const TOptional<FVector>& Seat);
     void BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose);
     void SetVitality(FMassEntityHandle Entity, float Fraction);
     void SetOutfit(FMassEntityHandle Entity, FMythicAppearancePublicState &&Outfit);

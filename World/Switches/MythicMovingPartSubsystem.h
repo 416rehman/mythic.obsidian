@@ -44,6 +44,11 @@ public:
     /** True when nobody stands where the parts of this switch would go next. */
     bool IsClear(const FGuid& Switch) const;
 
+    /** Says whether a lock holds the parts of this switch, so NPCs prefer another way. */
+    void SetLocked(const FGuid& Switch, bool bLocked);
+    /** The switch of the closest part that stands as its level placed it within Reach of a place on the ground. */
+    FGuid FindClosed(const FVector& Place, double Reach) const;
+
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicSwitchTestAccess;
@@ -59,7 +64,7 @@ private:
         float Travel = 0.f;
         TWeakObjectPtr<UInstancedStaticMeshComponent> Mesh;
         FPrimitiveInstanceId Instance;
-        /** Keeps walking routes out of it while it stands still. */
+        /** Keeps walking routes out of it while it stands still, or marks the door that they have to open. */
         FNavigationElementHandle Obstacle;
     };
 
@@ -69,7 +74,7 @@ private:
     void RemoveParts(TFunctionRef<bool(const FPart&)> IsGone);
     /** Shows the part as far along as it has gone. */
     void Pose(const FPart& Part) const;
-    void BlockRoutes(FPart& Part) const;
+    void BlockRoutes(const FGuid& Switch, FPart& Part) const;
     void ClearRoutes(FPart& Part) const;
     UInstancedStaticMeshComponent& FindMesh(const UMythicMovingPartComponent& Settings);
 
@@ -77,6 +82,7 @@ private:
     TMap<FGuid, TArray<FPart>> Parts;
     TSet<FGuid> Used;
     TSet<FGuid> Moving;
+    TSet<FGuid> Locked;
 
     TMap<FMythicPropMeshKey, int32> MeshIndex;
     /** Each is shared by every part that looks the same. */

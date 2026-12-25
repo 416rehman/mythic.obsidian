@@ -6,7 +6,7 @@ FGameplayTag UYieldQualityFragment::GetQualityTag() const {
     return FGameplayTag::RequestGameplayTag(FMythicYieldQuality::QualityTagName(QualityTier), false);
 }
 
-EMythicYieldQuality UYieldQualityFragment::GetTierOfInstance(UMythicItemInstance *Instance) {
+EMythicYieldQuality UYieldQualityFragment::GetTierOfInstance(const UMythicItemInstance *Instance) {
     if (Instance) {
         if (const UYieldQualityFragment *Frag = Instance->GetFragment<UYieldQualityFragment>()) {
             return Frag->QualityTier;

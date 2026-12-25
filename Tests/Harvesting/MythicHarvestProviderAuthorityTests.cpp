@@ -853,7 +853,29 @@ bool FMythicHarvestClientPresentationRegistryTest::RunTest(
 
         Subsystem->UnregisterReplicationCell(*CellD);
         Subsystem->UnregisterReplicationCell(*CellE);
+
+        AMythicHarvestReplicationCell *CellAtExit =
+            World->SpawnActor<AMythicHarvestReplicationCell>();
+        TestNotNull(TEXT("cell for the leaving client spawns"), CellAtExit);
+        if (!CellAtExit) {
+            return false;
+        }
+        Subsystem->RegisterReplicationCell(*CellAtExit);
+        FMythicHarvestReplicatedNodeItem DepletedAtExit = Depleted;
+        DepletedAtExit.PresentationStream = StreamC;
+        SetCellRows(*CellAtExit, {DepletedAtExit});
+        Provider->GetInstanceTransform(0, HiddenTransform, true);
+        TestTrue(TEXT("the leaving client still shows a gathered node as gone"),
+                 HiddenTransform.GetScale3D().IsZero());
+
+        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        TestEqual(TEXT("a closed connection leaves the world standalone"),
+                  World->GetNetMode(), NM_Standalone);
         Provider->UnregisterHarvestIdentityProvider();
+        TestTrue(TEXT("a leaving client still removes its presentation provider"),
+                 Subsystem->ClientPresentationNodesByProvider.IsEmpty()
+                     && Subsystem->ClientPresentationProviderByNode.IsEmpty());
+        Subsystem->UnregisterReplicationCell(*CellAtExit);
         Provider->UnregisterComponent();
         World->DestroyActor(Owner);
     }

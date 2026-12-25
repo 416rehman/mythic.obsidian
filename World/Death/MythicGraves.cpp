@@ -1,12 +1,10 @@
 #include "World/Death/MythicGraves.h"
 
-#include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Mythic.h"
-#include "Player/MythicPlayerController.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
-#include "UI/HUD/MythicHudNotice.h"
 #include "Utility/MythicArchive.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -76,36 +74,15 @@ FText UMythicGraves::Inscribe(const FRecord& Record, const FString& Faction) {
     return FMythicEpitaph::Compose(Lines[Line], Name, Record.Role, Faction, Day);
 }
 
-void UMythicGraves::GatherContextActions_Implementation(AController*, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    if (!ReadAction || !Living->GetSites()->Resolve(Subject, Id) || !Records.Contains(Id)) return;
-    auto& Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = ReadAction;
-    Offer.Availability = EMythicContextActionAvailability::Available;
+void UMythicGraves::GatherActions(const FMythicParticipant&, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
+    if (ReadAction && Records.Contains(Subject)) Offers.Emplace(*ReadAction, FMythicActionEffect::ChangesNothing());
 }
 
-bool UMythicGraves::CanExecuteContextAction_Implementation(AController*, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64, FGameplayTag& Failure) const {
-    FMythicEntityId Id;
-    const bool bCanRead = ReadAction && ReadAction->ActionTag == Action && Living->GetSites()->Resolve(Subject, Id) && Records.Contains(Id);
-    Failure = bCanRead ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE;
-    return bCanRead;
-}
-
-bool UMythicGraves::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    auto* Player = Cast<AMythicPlayerController>(Viewer);
-    if (!Player || !CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    FMythicEntityId Id;
-    Living->GetSites()->Resolve(Subject, Id);
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Dialogue;
-    const auto& Record = Records.FindChecked(Id);
+bool UMythicGraves::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer&, FGameplayTag&) {
+    const auto& Record = Records.FindChecked(Subject);
     FMythicFactionData Faction;
     Living->GetFactionDatabase()->FindFactionByTag(Record.Faction, Faction);
-    Notice.Text = Inscribe(Record, Faction.DisplayName.ToString());
-    Player->ClientRaiseHudNotice(Notice);
+    User.Tell(Inscribe(Record, Faction.DisplayName.ToString()), EMythicNews::Reading);
     return true;
 }
 

@@ -125,7 +125,7 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
     SetCanRepair(Vendor->GetTerms().bCanRepair);
 
     if (Vendor->HasReputationPricing()) {
-        switch (Vendor->ResolvePatronTier(Patron)) {
+        switch (Vendor->FindPatron(Patron).Tier) {
         case EMythicStandingTier::Friendly:
             SetStandingText(NSLOCTEXT("Vendor", "StandingFriendly", "Friendly — you pay less, and they pay you more"));
             SetStandingColor(StandingGood);
@@ -170,7 +170,7 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
             }
         }
 
-        const int32 Price = Vendor->GetBuyPriceForSlot(i, 1, Patron);
+        const int32 Price = Vendor->GetBuyPriceForSlot(i, 1, Vendor->FindPatron(Patron));
         const bool bAfford = Price > 0 && Purse >= Price;
 
         Line->Vendor = Vendor;
@@ -187,7 +187,7 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
         Line->SetRarityColor(UItemDefinition::GetRarityColor(Def->Rarity));
         const int32 Stacks = Item->GetStacks();
         Line->SetBuyHasStack(Stacks > 1);
-        const int32 Total = Stacks > 1 ? Vendor->GetBuyPriceForSlot(i, Stacks, Patron) : Price;
+        const int32 Total = Stacks > 1 ? Vendor->GetBuyPriceForSlot(i, Stacks, Vendor->FindPatron(Patron)) : Price;
         Line->SetCanBuyAll(Total > 0 && Purse >= Total);
         Line->SetBuyAllLabel(FText::Format(NSLOCTEXT("Vendor", "StackTotal", "All ({0} gold)"), FText::AsNumber(Total)));
         ++Written;
@@ -245,7 +245,7 @@ void UVendorMenuVM::RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlay
                 }
             }
 
-            const int32 Price = Vendor->GetSalePriceForItem(Item, 1, Patron);
+            const int32 Price = Vendor->GetSalePriceForItem(Item, 1, Vendor->FindPatron(Patron));
 
             Line->Vendor = Vendor;
             Line->Patron = Patron;
@@ -260,7 +260,7 @@ void UVendorMenuVM::RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlay
             const int32 Stacks = Item->GetStacks();
             Line->StackCount = FMath::Max(1, Stacks);
             Line->SetSellHasStack(Stacks > 1);
-            const int32 Total = Stacks > 1 ? Vendor->GetSalePriceForItem(Item, Stacks, Patron) : Price;
+            const int32 Total = Stacks > 1 ? Vendor->GetSalePriceForItem(Item, Stacks, Vendor->FindPatron(Patron)) : Price;
             Line->SetCanSellAll(Total > 0);
             Line->SetSellAllLabel(FText::Format(NSLOCTEXT("Vendor", "StackTotal", "All ({0} gold)"), FText::AsNumber(Total)));
             ++Written;

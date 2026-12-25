@@ -74,7 +74,7 @@ EDataValidationResult UMythicNameplatePolicy::IsDataValid(FDataValidationContext
         Attention.AwarenessPriorityBonus,
         Attention.OpportunityPriorityBonus,
         Attention.SafetyPriorityBonus,
-        Attention.InteractionOverrideBonus,
+        Attention.GroundFocusRangeCentimeters,
         Attention.HardTargetOverrideBonus,
         Attention.InspectOverrideBonus,
     };
@@ -123,8 +123,8 @@ EDataValidationResult UMythicNameplatePolicy::IsDataValid(FDataValidationContext
         && Attention.AwarenessPriorityBonus >= 0.0f
         && Attention.OpportunityPriorityBonus >= Attention.AwarenessPriorityBonus
         && Attention.SafetyPriorityBonus >= Attention.OpportunityPriorityBonus
-        && Attention.InteractionOverrideBonus >= Attention.SafetyPriorityBonus
-        && Attention.HardTargetOverrideBonus >= Attention.InteractionOverrideBonus
+        && Attention.GroundFocusRangeCentimeters >= 0.0f
+        && Attention.HardTargetOverrideBonus >= Attention.SafetyPriorityBonus
         && Attention.InspectOverrideBonus >= Attention.HardTargetOverrideBonus;
     if (!bAttentionFinite || !bAttentionRangesValid) {
         AddError(LOCTEXT(

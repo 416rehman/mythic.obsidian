@@ -8,7 +8,6 @@
 #include "Engine/SimpleConstructionScript.h"
 #include "Engine/StaticMesh.h"
 #include "FXSystemComponent.h"
-#include "NavAreas/NavArea_Null.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Sites/MythicSiteComponent.h"
@@ -41,12 +40,13 @@ TArray<FAreaNavModifier> FMythicPropLayout::FindObstacles(const FTransform& Pose
     return Obstacles;
 }
 
-void FMythicPropLayout::AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles) {
+void FMythicPropLayout::AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles,
+    TSubclassOf<UNavArea> Area) {
     const auto* Shape = Mesh.GetStaticMesh().Get();
     const auto* Collision = Shape ? Shape->GetBodySetup() : nullptr;
     if (!Collision || !Mesh.IsQueryCollisionEnabled() || Mesh.GetCollisionResponseToChannel(ECC_Pawn) != ECR_Block) return;
     const auto Block = [&](const FBox& Box) {
-        Obstacles.Add(FAreaNavModifier(Box, Pose, UNavArea_Null::StaticClass()).SetIncludeAgentHeight(true));
+        Obstacles.Add(FAreaNavModifier(Box, Pose, Area).SetIncludeAgentHeight(true));
     };
     const auto& Shapes = Collision->AggGeom;
     for (const auto& Box : Shapes.BoxElems) Block(Box.CalcAABB(FTransform::Identity, 1.f));

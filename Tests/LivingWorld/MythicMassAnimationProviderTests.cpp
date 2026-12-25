@@ -121,6 +121,7 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("Landing visibly rotates the right upper arm over the brace window"), Arm.Num() > 10
         && Arm[3].GetRotation().AngularDistance(Arm[10].GetRotation()) > FMath::DegreesToRadians(10.));
 
+    const int32 Seated = UMythicPopulationSettings::Get().Presentation.SeatedSequence;
     TArray<const UAnimSequence*> Swings;
     Swings.SetNumZeroed(Montage->GetNumSections());
     TMap<FName, int32> PartCounts;
@@ -153,6 +154,8 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
             TestTrue(Clip->GetName() + TEXT(" follows the montage cut used by GAS"), Segment
                 && MatchesSwing(*this, *Segment, *Clip, Start, End));
         }
+        TestTrue(Name + TEXT("has a whole pose for sitting on a mount"), Sequences.IsValidIndex(Seated) && Sequences[Seated].Sequence
+            && !Sequences[Seated].Sequence->IsValidAdditive() && Sequences[Seated].Sequence != Sequences[0].Sequence);
         const auto* Hit = Sequences[Events.Flinch.SequenceIndex].Sequence.Get();
         const auto* Fall = Sequences[Events.Death.SequenceIndex].Sequence.Get();
         TestTrue(Name + TEXT("distinct non-additive reactions"), Hit && Fall && Hit != Fall && Hit != Landing && Fall != Landing

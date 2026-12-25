@@ -77,7 +77,7 @@ struct FMythicDeathFixture {
     bool WhileWriterBusy(TFunctionRef<void()> Submit) const {
         auto *Sim = Living->SimThread.Get();
         Sim->FinishDispatchedWork();
-        Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms,
+        Living->EnqueueResourceDelta(Faction, EMythicResourceType::Arms,
             GetDefault<UMythicWorldSimulationSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
         FEventRef Busy, Done;
         const auto Timeout = FTimespan::FromSeconds(10);

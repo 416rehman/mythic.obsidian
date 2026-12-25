@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Interaction/ContextActions/MythicContextActionProvider.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicSpoor.generated.h"
@@ -10,7 +10,7 @@ class UMythicLivingWorldSubsystem;
 
 /** The trails of hunted NPCs. A trail is one record with one set of tracks, which moves closer to the quarry each time somebody reads it. */
 UCLASS()
-class MYTHIC_API UMythicSpoor final : public UObject, public IMythicContextActionProvider {
+class MYTHIC_API UMythicSpoor final : public UObject, public IMythicWorldActionProvider {
     GENERATED_BODY()
 
 public:
@@ -23,17 +23,15 @@ public:
     /** Where the tracks of a trail are now, or null once it is read to its end or has faded. */
     const FVector* Find(const FMythicEntityId& Trail) const;
 
-    virtual void GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        TArray<FMythicContextActionOffer>& Offers) const override;
-    virtual bool CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) const override;
-    virtual bool ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-        FGameplayTag Action, int64 Revision, FGameplayTag& Failure) override;
-
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicSpoorTestAccess;
 #endif
+    virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
+        TArray<FMythicWorldActionOffer>& Offers) const override;
+    virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
+        FGameplayTag& Failure) override;
+
     struct FTrail {
         FMassEntityHandle Quarry;
         FVector Tracks = FVector::ZeroVector;

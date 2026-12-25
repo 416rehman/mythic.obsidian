@@ -832,7 +832,7 @@ void SerializeWitnessClaims(FArchive &Ar, TArray<FMythicPendingActionEvent> &Row
             || !FMath::IsFinite(Row.StealthPerceptionScale) || Row.StealthPerceptionScale < 0.f
             || Row.CrimeKind == EMythicCrimeKind::None || Row.CrimeKind > EMythicCrimeKind::Assault
             || Row.ViolenceDisposition > EMythicViolenceDisposition::DefenseOfOthers
-            || !Row.Jurisdiction.IsValid() || Row.PerpPlayerKey.IsEmpty()) {
+            || !Row.Jurisdiction.IsValid() || !HasCulprit(Row.PerpPlayerKey, Event.PerpEntityId)) {
             Ar.SetError();
             return;
         }
@@ -896,7 +896,8 @@ bool UMythicCausalFabric::CaptureCheckpoint(FCheckpoint &Pending) {
             // The worker has drained every accepted row. Unpublished attacks have no parent id to preserve.
             for (const auto &Row : Actions->PendingEvents) {
                 if (Row.bFullyProcessed || !Row.Claim.Root || !*Row.Claim.Root || Row.DefenseFaction.IsValid()
-                    || Row.CrimeKind == EMythicCrimeKind::None || !Row.Jurisdiction.IsValid() || Row.PerpPlayerKey.IsEmpty()) continue;
+                    || Row.CrimeKind == EMythicCrimeKind::None || !Row.Jurisdiction.IsValid()
+                    || !HasCulprit(Row.PerpPlayerKey, Row.WorldEvent.PerpEntityId)) continue;
                 auto &Saved = Pending->Claims.Add_GetRef(Row);
                 Saved.WorldEvent.ParentEventId = *Row.Claim.Root;
                 Saved.Claim = {};

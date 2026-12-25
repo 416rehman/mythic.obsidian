@@ -68,7 +68,7 @@ void CheckOwner(FStorageStudy &Study) {
     if (!Test.TestTrue(TEXT("the owner puts ore on sale"), Move(*Owner, Ore, Goods) == EMythicInventoryActionResult::Succeeded
         && Goods->GetItemCount(Ore->GetItemDefinition()) == Units)) return;
     int32 Slot = FindGoods(*Goods);
-    const int32 Worth = Goods->GetBuyPriceForSlot(Slot, 1, nullptr);
+    const int32 Worth = Goods->GetBuyPriceForSlot(Slot, 1, {});
     Test.TestTrue(TEXT("the owner cannot buy their own goods"), Goods->Server_ExecuteBuy(Owner, Slot, 1).Result != EMythicTradeResult::Success);
 
     const auto &Range = Goods->GetPriceRange();
@@ -77,7 +77,7 @@ void CheckOwner(FStorageStudy &Study) {
     Test.TestEqual(TEXT("the price stops at the lowest"), Goods->GetAskingPrice(), Range.Lowest);
     for (int32 Step = 0; Step <= Steps; ++Step) Owner->ServerStepStallPrice_Implementation(true);
     Test.TestEqual(TEXT("the price stops at the highest"), Goods->GetAskingPrice(), Range.Highest);
-    const int32 Asked = Goods->GetBuyPriceForSlot(Slot, 1, nullptr);
+    const int32 Asked = Goods->GetBuyPriceForSlot(Slot, 1, {});
     Test.TestEqual(TEXT("ore costs what the owner asks"), Asked, FMath::RoundToInt32(Worth * Range.Highest));
 
     Test.TestTrue(TEXT("a buyer sees the same goods"), OpenStall(Study, *Buyer) == Goods);
@@ -92,7 +92,7 @@ void CheckOwner(FStorageStudy &Study) {
         Junk && Move(*Buyer, Junk, Goods) == EMythicInventoryActionResult::UnauthorizedInventory);
     constexpr int32 Purse = 500;
     const auto *Gold = Study.Give(*Buyer, GoldPath, Purse);
-    Test.TestTrue(TEXT("coins have no price"), Gold && Goods->GetBuyPriceForItem(Gold, 1, nullptr) == 0);
+    Test.TestTrue(TEXT("coins have no price"), Gold && Goods->GetBuyPriceForItem(Gold, 1, {}) == 0);
     const auto Bought = Goods->Server_ExecuteBuy(Buyer, Slot, Units);
     const int32 Paid = Units * Asked;
     Test.TestTrue(TEXT("a buyer pays into the till"), Bought.Result == EMythicTradeResult::Success && Bought.TotalPrice == Paid
@@ -135,7 +135,7 @@ void CheckResidents(FStorageStudy &Study) {
     auto *Ore = Study.Give(*Owner, OrePath, Units);
     if (!Test.TestTrue(TEXT("ore on sale"), Ore && Move(*Owner, Ore, Goods) == EMythicInventoryActionResult::Succeeded)) return;
     UItemDefinition *Kind = Goods->GetItem(FindGoods(*Goods))->GetItemDefinition();
-    const int32 Price = Goods->GetBuyPriceForSlot(FindGoods(*Goods), 1, nullptr);
+    const int32 Price = Goods->GetBuyPriceForSlot(FindGoods(*Goods), 1, {});
     Owner->CloseContainer();
 
     TArray<uint8> Bytes;

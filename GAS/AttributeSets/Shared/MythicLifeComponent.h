@@ -23,6 +23,7 @@ class UMythicCombatComponent;
 class FMythicVitalSchedule;
 struct FMythicPlayerValuesFragment;
 class APawn;
+class FMythicParticipant;
 struct FMythicDeathRecord;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicHealthChanged, float, New, float, Old,
@@ -200,8 +201,6 @@ public:
     // SERVER: every sample while the owner is falling, carrying GetFallDepthMetres.
     FOnMythicFallDepthSampled OnFallDepthSampled;
 
-    static bool CanReviveTarget(bool bTargetDowned, bool bReviverDowned);
-
     // Proficiency XP paid to the teammate who revives this owner (co-op incentive). 0 (default) = no reward,
     // byte-identical to the prior behaviour.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
@@ -213,7 +212,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     TObjectPtr<class UProficiencyDefinition> ReviveRewardProficiency = nullptr;
 
-    void ServerBeginReviveChannel(AActor *Reviver);
+    /** Starts the timed revive. It stops when the reviver is hurt, falls or walks away. */
+    bool ServerBeginReviveChannel(const FMythicParticipant &Reviver);
 
     static float ComputeReviveReward(bool bReviverIsEligiblePlayer, float ConfiguredReward);
 
@@ -447,7 +447,7 @@ protected:
 
     UPROPERTY(Replicated)
     float ReviveProgressSeconds = 0.0f;
-    TWeakObjectPtr<AActor> ActiveReviver;
     void ReviveChannelTick();
+    void ThankReviver(const FMythicEntityId &ReviverId);
     void CancelReviveChannel();
 };

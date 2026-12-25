@@ -46,6 +46,8 @@ struct FMythicMassPaletteData {
 static_assert(sizeof(FMythicMassPaletteData) == MythicMassPalette::NumFloats * sizeof(float));
 
 struct FMythicNpcGait {
+    /** Clips in the animation provider. */
+    int32 Sequences = 0;
     float IdleLength = 0.f;
     float WalkInput = 0.f;
     float RunInput = 0.f;

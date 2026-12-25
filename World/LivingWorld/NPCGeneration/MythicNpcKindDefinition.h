@@ -230,6 +230,8 @@ public:
     FMythicNpcBody Body;
 
     FTransform MeshAtFeet(float Scale) const;
+    /** Where the middle of a rider sits on a standing mount, in centimeters from its feet. */
+    FVector FindSeat() const;
     FGameplayTag ResolveTier(const FMythicNpcAssignment* Job) const { return Job ? Job->Tier : Body.Tier; }
     FMythicNpcCombatSpec MakeCombatSpec(const FMythicNPCData& Data, bool bUnarmed) const;
 
@@ -240,6 +242,9 @@ public:
     EMythicNpcRig Rig() const {
         return Presentation.Provider.IsNull() ? EMythicNpcRig::Modular : EMythicNpcRig::SingleMesh;
     }
+
+    /** True for a kind that can turn a handle and hold a tool. */
+    bool HasHands() const { return Rig() == EMythicNpcRig::Modular; }
 
     static const FPrimaryAssetType PrimaryAssetType;
     virtual void PostLoad() override;

@@ -25,8 +25,6 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
-#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
 FMythicAbilityRecipient AsRecipient(FMythicNpcTestWorld &Fixture, FMassEntityHandle Entity) {
@@ -36,20 +34,6 @@ FMythicAbilityRecipient AsRecipient(FMythicNpcTestWorld &Fixture, FMassEntityHan
     Result.Entity = Entity;
     Result.Id = MythicMassHit::Subject(*Fixture.Living, Entity).Id;
     return Result;
-}
-
-FMythicAbilityRecipient SpawnAnimal(FMythicNpcTestWorld &Fixture, const TCHAR *Kind) {
-    FMythicNpcSpawnRequest Request;
-    Request.Purpose = EMythicNpcPurpose::Ecology;
-    Request.Kind = FGameplayTag::RequestGameplayTag(Kind);
-    Request.Cell = Fixture.Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
-    FMythicNpcSpawn Spawn;
-    if (!MythicNpcSpawner::PrepareSpawn(*Fixture.Living, Request, Spawn)) return {};
-    const auto Created = MythicNpcSpawner::CreateNpcs(*Fixture.Manager, MakeArrayView(&Spawn, 1));
-    if (Created.Num() != 1) return {};
-    const MythicNpcSpawner::FAgentSite Site{Created[0], FVector::ZeroVector};
-    MythicNpcSpawner::ActivateAgents(*Fixture.Manager, *Fixture.Living, MakeArrayView(&Site, 1));
-    return AsRecipient(Fixture, Created[0]);
 }
 }
 
@@ -105,8 +89,8 @@ bool FMythicWildTargetsTest::RunTest(const FString &) {
             return Struck;
         };
 
-        const auto Deer = SpawnAnimal(Fixture, TEXT("Npc.Kind.Deer"));
-        const auto Wolf = SpawnAnimal(Fixture, TEXT("Npc.Kind.Wolf"));
+        const auto Deer = AsRecipient(Fixture, Fixture.PlaceWild(TEXT("Npc.Kind.Deer")));
+        const auto Wolf = AsRecipient(Fixture, Fixture.PlaceWild(TEXT("Npc.Kind.Wolf")));
         const auto Faction = MythicTestIdentity::CivicFaction(*Fixture.Living);
         const auto Neighbor = AsRecipient(Fixture, MythicTestIdentity::SpawnNpc(*Fixture.Living, MythicTestIdentity::GuardRole(), Faction));
         const auto Companion = AsRecipient(Fixture, MythicTestIdentity::SpawnNpc(*Fixture.Living, MythicTestIdentity::GuardRole(), Faction));

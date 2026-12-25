@@ -12,6 +12,14 @@ FPrimaryAssetId UMythicContextActionDefinition::GetPrimaryAssetId() const {
     return ActionTag.IsValid() ? FPrimaryAssetId(PrimaryAssetType, ActionTag.GetTagName()) : FPrimaryAssetId();
 }
 
+bool UMythicContextActionDefinition::IsUsable() const {
+    const bool bNeedsRange = RangePolicy == EMythicContextActionRangePolicy::DefinitionRange;
+    return ActionTag.IsValid() && FMythicContextActionProjectionRules::IsHoldDurationValid(HoldDurationSeconds)
+        && FMath::IsFinite(MaximumFocusAngleDegrees) && MaximumFocusAngleDegrees > 0.f && MaximumFocusAngleDegrees <= 90.f
+        && FMath::IsFinite(MaximumRangeCentimeters) && MaximumRangeCentimeters >= 0.f
+        && (!bNeedsRange || MaximumRangeCentimeters > 0.f);
+}
+
 FText UMythicContextActionDefinition::DescribeRefusal(const UMythicContextActionDefinition *Definition, const FGameplayTag Reason) {
     const FText *Override = Definition ? Definition->UnavailableReasonTextOverrides.Find(Reason) : nullptr;
     if (Override && !Override->IsEmpty()) {
@@ -28,6 +36,9 @@ FText UMythicContextActionDefinition::DescribeRefusal(const UMythicContextAction
     }
     if (Reason == CONTEXT_ACTION_REASON_NOT_FOCUSED) {
         return LOCTEXT("NotFocused", "Face the target");
+    }
+    if (Reason == CONTEXT_ACTION_REASON_IN_USE) {
+        return LOCTEXT("InUse", "Somebody else is using it");
     }
     // A target that is gone says nothing about the action, so its own wording would mislead.
     const bool bTargetGone = Reason == CONTEXT_ACTION_REASON_INVALID_TARGET || Reason == CONTEXT_ACTION_REASON_STALE;

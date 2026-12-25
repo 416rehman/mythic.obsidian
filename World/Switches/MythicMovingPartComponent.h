@@ -8,7 +8,7 @@ class USoundBase;
 
 /**
  * A mesh that a Mythic Switch in the same prop moves, such as the leaf of a door or the bars of a gate. Copies share one
- * mesh in play, so a thousand doors add no actors. Players and walking routes are blocked wherever it stands.
+ * mesh in play, so a thousand doors add no actors. Players, NPCs and walking routes are blocked wherever it stands.
  */
 UCLASS(ClassGroup = (Mythic), meta = (BlueprintSpawnableComponent, DisplayName = "Mythic Moving Part"))
 class MYTHIC_API UMythicMovingPartComponent final : public UStaticMeshComponent {

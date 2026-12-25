@@ -8,6 +8,7 @@
 #include "World/Sites/MythicWorldSites.h"
 #include "WorldPartition/ActorInstanceGuids.h"
 #if WITH_EDITOR
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Misc/DataValidation.h"
 #include "World/Props/MythicPropCell.h"
 #include "World/Props/MythicPropCellTransformer.h"
@@ -71,6 +72,24 @@ EDataValidationResult UMythicSiteComponent::IsDataValid(FDataValidationContext& 
 void UMythicSiteComponent::FindProblems(TArray<FText>& Problems) const {
     if (!UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Identity).IsValid()) {
         Problems.Add(NSLOCTEXT("MythicSite", "Identity", "Choose an Identity. It gives the name players read."));
+    }
+    double Range = UE_BIG_NUMBER;
+    for (TFieldIterator<FObjectProperty> It(GetClass()); It; ++It) {
+        const auto* Action = Cast<UMythicContextActionDefinition>(It->GetObjectPropertyValue_InContainer(this));
+        if (!Action || Action->RangePolicy != EMythicContextActionRangePolicy::DefinitionRange) continue;
+        Range = FMath::Min<double>(Range, Action->MaximumRangeCentimeters);
+    }
+    for (int32 Index = 0; Index < Places.Num(); ++Index) {
+        const double Distance = FVector::DistXY(Places[Index], AimPoint);
+        if (Distance > Range) {
+            Problems.Add(FText::Format(NSLOCTEXT("MythicSite", "PlaceOutOfRange",
+                "Places entry {0} is {1} cm from the aim point, but an action here reaches only {2} cm. Move it closer."),
+                Index, FMath::RoundToInt(Distance), FMath::RoundToInt(Range)));
+        }
+        if (Places.Find(Places[Index]) < Index) {
+            Problems.Add(FText::Format(NSLOCTEXT("MythicSite", "PlaceTwice",
+                "Places entry {0} is the same spot as an earlier one. Move it, so that two people do not stand in each other."), Index));
+        }
     }
     UMythicPropCellTransformer::FindProblems(*this, Problems);
 }

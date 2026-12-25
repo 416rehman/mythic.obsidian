@@ -11,7 +11,7 @@
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Player/MythicPlayerState.h"
 #include "GameFramework/Pawn.h"
-#include "GameFramework/Controller.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
 
@@ -34,57 +34,31 @@ bool IsTheft(const FMythicOwnership &Ownership) {
     return ShouldSubmitTheft(Ownership, FGameplayTag(), GetDefault<UMythicRelationsAndLawSettings>()->bOwnershipCrimeEnabled);
 }
 
-bool TrySubmitTheft(AActor *Instigator, const FMythicOwnership &Ownership, const FVector &Place, const FMythicEntityId &OwnedId,
-                    AActor *OwnedActor) {
-    UWorld *World = Instigator ? Instigator->GetWorld() : nullptr;
-    if (!World || World->GetNetMode() == NM_Client) {
-        return false;
-    }
-
-    if (!IsTheft(Ownership)) {
-        return false;
-    }
-
-    UMythicActionEventSubsystem *ActionSub = World->GetSubsystem<UMythicActionEventSubsystem>();
-    if (!ActionSub) {
-        return false;
-    }
-
-    APawn *ThiefPawn = Cast<APawn>(Instigator);
-    AController *Controller = Cast<AController>(Instigator);
-    if (!Controller && ThiefPawn) {
-        Controller = ThiefPawn->GetController();
-    }
-    if (!ThiefPawn && Controller) {
-        ThiefPawn = Controller->GetPawn();
-    }
-
-    FString PerpPlayerKey;
-    if (Controller) {
-        if (const AMythicPlayerState *PS = Controller->GetPlayerState<AMythicPlayerState>()) {
-            PerpPlayerKey = PS->GetCanonicalPlayerKey();
-        }
-    }
-
-    FMythicFactionId OwnerFactionId;
-    if (Ownership.OwnerFactionTag.IsValid()) {
-        if (const UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World)) {
-            if (const UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase()) {
-                OwnerFactionId = FactionDB->FindFactionId(Ownership.OwnerFactionTag);
-            }
-        }
-    }
+bool TrySubmitTheft(UWorld &World, const FMythicEntityId &Thief, const FMythicOwnership &Ownership, const FVector &Place,
+                    const FMythicEntityId &OwnedId, AActor *OwnedActor) {
+    auto *Actions = World.GetNetMode() == NM_Client ? nullptr : World.GetSubsystem<UMythicActionEventSubsystem>();
+    const auto *Living = Actions ? World.GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
+    if (!Factions || !Thief.IsValid()) return false;
+    auto *Body = MythicCurrency::ResolveActorForEntity(&World, Thief);
+    FMythicFactionData Side;
+    const auto Faction = Body ? MythicCurrency::ResolveActorFaction(Body, Factions) : MythicCurrency::ResolveNpcFaction(World, Thief);
+    if (Faction.IsValid()) Factions->GetFaction(Faction, Side);
+    if (!ShouldSubmitTheft(Ownership, Side.FactionTag, GetDefault<UMythicRelationsAndLawSettings>()->bOwnershipCrimeEnabled)) return false;
 
     FMythicActionEvent Theft;
-    Theft.Perpetrator = ThiefPawn ? ThiefPawn : Instigator;
+    Theft.Perpetrator = Body;
+    Theft.PerpetratorId = Thief;
     Theft.Victim = OwnedActor;
     Theft.SubjectEntityId = OwnedId;
     Theft.IncidentLocation = Place;
-    Theft.VictimFactionOverride = OwnerFactionId;
+    if (Ownership.OwnerFactionTag.IsValid()) Theft.VictimFactionOverride = Factions->FindFactionId(Ownership.OwnerFactionTag);
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.CategoryFlags = EMythicEventCategory::Crime;
-    Theft.PerpPlayerKey = PerpPlayerKey;
-    ActionSub->SubmitAction(Theft);
+    const auto *Pawn = Cast<APawn>(Body);
+    const auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (Player) Theft.PerpPlayerKey = Player->GetCanonicalPlayerKey();
+    Actions->SubmitAction(Theft);
     return true;
 }
 }
@@ -99,7 +73,7 @@ bool UMythicOwnershipComponent::TrySubmitTheft(AActor *Instigator) {
     // An object's origin rests on the ground, where the terrain hides it from every witness.
     const FBox Body = GetOwner()->GetComponentsBoundingBox();
     const FVector Place = Body.IsValid ? Body.GetCenter() : GetOwner()->GetActorLocation();
-    return MythicTheftCrime::TrySubmitTheft(Instigator, Ownership, Place, {}, GetOwner());
+    return MythicTheftCrime::TrySubmitTheft(*GetWorld(), MythicCurrency::ResolveEntityId(Instigator), Ownership, Place, {}, GetOwner());
 }
 
 void UMythicOwnershipComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

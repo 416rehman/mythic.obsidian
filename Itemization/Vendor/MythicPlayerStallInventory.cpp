@@ -12,6 +12,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Trading/MythicStallSales.h"
 #include "World/Trading/MythicTags_Trading.h"
@@ -35,18 +36,13 @@ int64 UMythicPlayerStallInventory::GetShoppingRound(double WorldTime) {
     return FMath::FloorToInt64(WorldTime / GetDefault<UMythicWorldSimulationSettings>()->Trading.StallDrainIntervalSeconds);
 }
 
-bool UMythicPlayerStallInventory::LetsMoveGoods(const AMythicPlayerController &Visitor) const {
-    const auto *State = Visitor.GetPlayerState<AMythicPlayerState>();
-    return State && GetKeeper().IsValid() && State->GetPersistentEntityId() == GetKeeper();
-}
-
-bool UMythicPlayerStallInventory::IsTrading(const AMythicPlayerController *Player) const {
-    return Super::IsTrading(Player) && !LetsMoveGoods(*Player);
+bool UMythicPlayerStallInventory::LetsMoveGoods(const FMythicEntityId &Visitor) const {
+    return Visitor.IsValid() && Visitor == GetKeeper();
 }
 
 void UMythicPlayerStallInventory::Admit(AMythicPlayerController &Visitor) {
     Super::Admit(Visitor);
-    if (LetsMoveGoods(Visitor)) PayOut(Visitor);
+    if (LetsMoveGoods(MythicCurrency::ResolveEntityId(&Visitor))) PayOut(Visitor);
 }
 
 void UMythicPlayerStallInventory::CatchUp() {
@@ -67,10 +63,9 @@ void UMythicPlayerStallInventory::CatchUp() {
         for (int32 Slot = 0; Slot < GetNumSlots(); ++Slot) {
             const float Roll = Rolls.FRand();
             auto *Item = GetItem(Slot);
-            const int32 Price = GetBuyPriceForItem(Item, 1, nullptr);
+            const int32 Price = GetBuyPriceForItem(Item, 1, {});
             if (Price <= 0 || Roll >= Chance) continue;
-            const auto Resource = FMythicEconomyPricing::ResourceForItem(
-                FGameplayTagContainer(Item->GetItemDefinition()->ItemType), GetTerms().ItemAxisMap);
+            const auto Resource = GetDefault<UMythicWorldSimulationSettings>()->FindReserve(*Item->GetItemDefinition());
             if (Resource) Bought.GetResourceMutable(*Resource) += Trading.StallUnitsToReservePerUnit;
             ServerRemoveItem(Item, 1);
             Coins += Price;
@@ -80,16 +75,16 @@ void UMythicPlayerStallInventory::CatchUp() {
 
     auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     for (const auto Resource : MythicResources::All) {
-        if (Bought.GetResource(Resource) > 0.f) Living->EnqueuePlayerResourceDelta(GetFaction(), Resource, Bought.GetResource(Resource));
-    }
-    if (auto *Ledger = GetWorld()->GetSubsystem<UMythicTradeLedgerSubsystem>()) {
-        Ledger->SubmitTradeBeat(TAG_TRADING_EVENT_STALL_SALE, GetFaction(), GetLocation(), GetKeeper());
+        if (Bought.GetResource(Resource) > 0.f) Living->EnqueueResourceDelta(GetFaction(), Resource, Bought.GetResource(Resource));
     }
     Earn(Coins);
 }
 
 void UMythicPlayerStallInventory::Earn(int32 Coins) {
     Till += Coins;
+    if (auto *Ledger = GetWorld()->GetSubsystem<UMythicTradeLedgerSubsystem>()) {
+        Ledger->SubmitTradeBeat(TAG_TRADING_EVENT_STALL_SALE, GetFaction(), GetLocation(), GetKeeper());
+    }
     auto *Player = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>()->GetPlayerControllerForEntity(GetKeeper());
     if (!Player) return;
     if (Player->GetOpenContainer() == this) {

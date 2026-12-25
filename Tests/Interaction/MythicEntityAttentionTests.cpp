@@ -42,17 +42,14 @@ bool FMythicEntityAttentionScoreTest::RunTest(
     TestTrue(TEXT("safety outranks identical opportunity evidence"),
              SafetyScore > OpportunityScore);
 
-    Input.bInteractionTarget = true;
-    const float InteractionScore =
-        FMythicEntityAttentionRules::CalculateScore(Input, Config);
     Input.bHardTarget = true;
     const float HardTargetScore =
         FMythicEntityAttentionRules::CalculateScore(Input, Config);
     Input.bInspectTarget = true;
     const float InspectScore =
         FMythicEntityAttentionRules::CalculateScore(Input, Config);
-    TestTrue(TEXT("hard target dominates interaction override"),
-             HardTargetScore > InteractionScore);
+    TestTrue(TEXT("hard target dominates every passive priority"),
+             HardTargetScore > SafetyScore);
     TestTrue(TEXT("inspect target is the strongest explicit owner"),
              InspectScore > HardTargetScore);
     TestTrue(TEXT("any explicit owner bypasses ordinary focus dwell"),

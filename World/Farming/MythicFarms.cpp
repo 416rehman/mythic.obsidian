@@ -3,15 +3,10 @@
 #include "Engine/World.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/Fragments/Passive/SeedFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerState.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
-#include "Progression/MythicStatLedgerComponent.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
@@ -27,6 +22,7 @@
 #include "World/Farming/MythicFarmPlotComponent.h"
 #include "World/Farming/MythicFarmingRules.h"
 #include "World/Farming/MythicTags_Farming.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
@@ -54,21 +50,17 @@ TOptional<FMythicCropLook> FindLook(const UMythicFarms::FPlot* Plot) {
 }
 
 /** Offers an action, or says why it cannot be done when Reason is set. */
-void AddFarmOffer(const TSoftObjectPtr<UMythicContextActionDefinition>& Action, FGameplayTag Reason, TArray<FMythicContextActionOffer>& Offers) {
-    if (!Action.IsValid()) return;
-    auto& Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = Action.Get();
-    Offer.Availability = Reason.IsValid() ? EMythicContextActionAvailability::UnavailableWithReason : EMythicContextActionAvailability::Available;
-    Offer.UnavailableReasonTag = Reason;
+FMythicWorldActionOffer* AddFarmOffer(const TSoftObjectPtr<UMythicContextActionDefinition>& Action, const FMythicActionEffect& Effect,
+    FGameplayTag Reason, TArray<FMythicWorldActionOffer>& Offers) {
+    return Action.IsValid() ? &Offers.Emplace_GetRef(*Action, Effect).Refuse(Reason) : nullptr;
 }
 
-bool IsFarmAction(const TSoftObjectPtr<UMythicContextActionDefinition>& Definition, FGameplayTag Action) {
-    return Definition.IsValid() && Definition->ActionTag == Action;
+FMythicActionEffect FindYield(const UMythicCropDefinition& Crop, const FMythicOwnership& Owner) {
+    return FMythicActionEffect::Gives(Crop.FindRewards(EMythicYieldQuality::Common)).Against(Owner);
 }
 
-void RecordFarmStat(const AMythicPlayerController& Player, FGameplayTag Stat, int32 Amount = 1) {
-    const auto* State = Player.GetPlayerState<AMythicPlayerState>();
-    if (auto* Ledger = State ? State->GetStatLedgerComponent() : nullptr) Ledger->RecordStat(Stat, Amount);
+bool IsFertilizer(const FMythicCarriedStack& Stack) {
+    return Stack.Types.HasTag(TAG_Item_Fertilizer);
 }
 }
 
@@ -191,28 +183,32 @@ int32 UMythicFarms::Trample(int32 Stages, TFunctionRef<bool(const FVector&)> IsH
     return Count;
 }
 
-UMythicItemInstance* UMythicFarms::FindSeed(const AMythicPlayerController& Player, FGameplayTag& Reason) const {
-    Reason = CONTEXT_ACTION_REASON_NO_ITEM;
+const UMythicCropDefinition* UMythicFarms::CheckSeed(const FMythicParticipant& User, const FMythicCarriedStack& Stack, FGameplayTag& Reason) const {
+    const auto* Crop = USeedFragment::FindCrop(Stack.Definition);
+    if (!Crop) return nullptr;
     const auto* Weather = GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    const auto Season = Weather ? Weather->GetSeasonTag() : FGameplayTag();
-    auto* Seed = Player.FindCarriedItem([&](UMythicItemInstance& Item) {
-        const auto* Crop = USeedFragment::FindCrop(Item.GetItemDefinition());
-        if (!Crop) return false;
-        if (!FMythicFarmingRules::CanPlantInSeason(Crop->AllowedSeasonTags, Season)) {
-            Reason = CONTEXT_ACTION_REASON_OUT_OF_SEASON;
-        } else if (UProficiencyComponent::FindLevel(Player, Crop->FarmingProficiency) < Crop->MinFarmingLevelToPlant) {
-            Reason = CONTEXT_ACTION_REASON_UNSKILLED;
-        } else {
-            return true;
-        }
-        return false;
-    });
-    if (Seed) Reason = {};
-    return Seed;
+    if (!FMythicFarmingRules::CanPlantInSeason(Crop->AllowedSeasonTags, Weather ? Weather->GetSeasonTag() : FGameplayTag())) {
+        Reason = CONTEXT_ACTION_REASON_OUT_OF_SEASON;
+    } else if (User.GetLevel(Crop->FarmingProficiency) < Crop->MinFarmingLevelToPlant) {
+        Reason = CONTEXT_ACTION_REASON_UNSKILLED;
+    } else {
+        Reason = {};
+    }
+    return Crop;
 }
 
-UMythicItemInstance* UMythicFarms::FindFertilizer(const AMythicPlayerController& Player) {
-    return Player.FindCarriedItem([](UMythicItemInstance& Item) { return Item.HasTypeTag(TAG_Item_Fertilizer); });
+const FRewardsToGive* UMythicFarms::FindHoney(const FVector& Place, const UMythicBeehiveComponent& Settings) const {
+    TSet<FGameplayTag> Around;
+    Living->GetSites()->VisitNear(Place, GetFarmRules().HiveReach, [this, &Around](const FMythicEntityId& Near, const FMythicWorldSite&) {
+        const auto* Plot = Plots.Find(Near);
+        const auto* Crop = Plot && !Plot->bWithered ? USeedFragment::FindCrop(Plot->Seed) : nullptr;
+        if (Crop && Crop->CropTypeTag.IsValid()) Around.Add(Crop->CropTypeTag);
+        return true;
+    });
+    TArray<int32> Needs;
+    for (const auto& Row : Settings.Varieties) Needs.Add(Row.MinDistinctCropTypes);
+    const int32 Best = FMythicApiaryRules::ResolveHoneyVariety(Around.Num(), Needs);
+    return Best == INDEX_NONE ? nullptr : &Settings.Varieties[Best].Rewards;
 }
 
 FMythicEntityId UMythicFarms::FindBody(const FVector& Place) const {
@@ -224,78 +220,101 @@ int32 UMythicFarms::CountUnits(const FMythicEntityId& Id, const UMythicBeehiveCo
     return Hive ? Hive->Units : Settings.Capacity;
 }
 
-void UMythicFarms::OfferPlot(const AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site,
-    TArray<FMythicContextActionOffer>& Offers) const {
+void UMythicFarms::OfferPlot(const FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site,
+    TArray<FMythicWorldActionOffer>& Offers) const {
     const auto& Actions = GetFarmActions();
+    const auto& Owner = CastChecked<UMythicFarmPlotComponent>(Site.Settings.Get())->Ownership;
     const auto* Plot = Plots.Find(Id);
+    const auto* Crop = Plot ? USeedFragment::FindCrop(Plot->Seed) : nullptr;
     // Soil whose seed left the game is bare again.
-    if (!Plot || !USeedFragment::FindCrop(Plot->Seed)) {
-        FGameplayTag Reason;
-        FindSeed(Player, Reason);
-        AddFarmOffer(Actions.Plant, Reason, Offers);
-        if (!Plot && FindBody(Site.Pose.GetLocation()).IsValid()) AddFarmOffer(Actions.Bury, {}, Offers);
+    if (!Crop) {
+        TOptional<FGameplayTag> Reason;
+        const UMythicCropDefinition* Sown = nullptr;
+        User.VisitCarried([&](const FMythicCarriedStack& Stack) {
+            FGameplayTag Refusal;
+            if (const auto* Seed = CheckSeed(User, Stack, Refusal)) {
+                Sown = Seed;
+                Reason = Refusal;
+            }
+            return !Reason || Reason->IsValid();
+        });
+        auto* Offer = AddFarmOffer(Actions.Plant, Sown ? FMythicActionEffect::Grows(FindYield(*Sown, Owner)) : FMythicActionEffect::ChangesNothing(),
+            Reason.Get({}), Offers);
+        if (Offer && !Reason) {
+            Offer->Require(User, [](const FMythicCarriedStack& Stack) { return USeedFragment::FindCrop(Stack.Definition) != nullptr; }, 1,
+                CONTEXT_ACTION_REASON_NO_ITEM);
+        }
+        if (const auto Body = Plot ? FMythicEntityId() : FindBody(Site.Pose.GetLocation()); Body.IsValid()) {
+            const auto Side = Living->GetFactionDatabase()->FindFactionId(Living->GetCorpses()->Find(Body)->Faction);
+            AddFarmOffer(Actions.Bury, FMythicActionEffect::LaysToRest(Side), {}, Offers);
+        }
     } else if (Plot->bWithered) {
-        AddFarmOffer(Actions.Clear, {}, Offers);
+        AddFarmOffer(Actions.Clear, FMythicActionEffect::Gives(Crop->WitheredHarvestRewards).Against(Owner), {}, Offers);
     } else if (IsRipe(*Plot)) {
-        AddFarmOffer(Actions.Harvest, {}, Offers);
+        AddFarmOffer(Actions.Harvest, FindYield(*Crop, Owner), {}, Offers);
     } else {
         const bool bThirsty = Plot->Moisture < GetFarmRules().WaterBelowMoisture;
-        AddFarmOffer(Actions.Water, bThirsty ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag(), Offers);
-        if (!Plot->Fertilizer.IsValid() && FindFertilizer(Player)) AddFarmOffer(Actions.Fertilize, {}, Offers);
+        const auto Growth = FMythicActionEffect::Grows(FindYield(*Crop, Owner));
+        AddFarmOffer(Actions.Water, Growth, bThirsty ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag(), Offers);
+        if (auto* Offer = Plot->Fertilizer.IsValid() ? nullptr : AddFarmOffer(Actions.Fertilize, Growth, {}, Offers)) {
+            Offer->Require(User, IsFertilizer, 1, CONTEXT_ACTION_REASON_NO_ITEM);
+        }
     }
 }
 
-void UMythicFarms::GatherContextActions_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer>& Offers) const {
-    FMythicEntityId Id;
-    const auto* Site = Living->GetSites()->Resolve(Subject, Id);
-    const auto* Player = Cast<AMythicPlayerController>(Viewer);
-    if (!Site || !Player) return;
+void UMythicFarms::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto* Site = Living->GetSites()->Find(Subject);
+    if (!Site || !User.HasHands()) return;
     if (Cast<UMythicFarmPlotComponent>(Site->Settings.Get())) {
-        OfferPlot(*Player, Id, *Site, Offers);
+        OfferPlot(User, Subject, *Site, Offers);
     } else if (const auto* Hive = Cast<UMythicBeehiveComponent>(Site->Settings.Get())) {
-        AddFarmOffer(GetFarmActions().Collect, CountUnits(Id, *Hive) > 0 ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag(), Offers);
+        const auto* Honey = FindHoney(Site->Pose.GetLocation(), *Hive);
+        auto Effect = FMythicActionEffect::Gives(Hive->Extra).Against(Hive->Ownership);
+        if (Honey) Effect.And(*Honey);
+        AddFarmOffer(GetFarmActions().Collect, Effect,
+            CountUnits(Subject, *Hive) > 0 ? FGameplayTag() : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag(), Offers);
     }
 }
 
-bool UMythicFarms::CanExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64, FGameplayTag& Failure) const {
-    TArray<FMythicContextActionOffer> Offers;
-    GatherContextActions_Implementation(Viewer, Subject, Offers);
-    const auto* Offer = Offers.FindByPredicate([&Action](const FMythicContextActionOffer& Row) { return Row.GetActionTag() == Action; });
-    Failure = Offer ? Offer->UnavailableReasonTag : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag();
-    return !Failure.IsValid();
+void UMythicFarms::GatherChoices(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto* Site = Living->GetSites()->Find(Subject);
+    const auto* Soil = Site && User.HasHands() ? Cast<UMythicFarmPlotComponent>(Site->Settings.Get()) : nullptr;
+    const auto* Plot = Plots.Find(Subject);
+    auto* Plant = GetFarmActions().Plant.Get();
+    if (!Soil || !Plant || (Plot && USeedFragment::FindCrop(Plot->Seed))) return;
+    for (const auto* Seed : USeedFragment::GetSeeds()) {
+        FGameplayTag Refusal;
+        const auto* Crop = CheckSeed(User, FMythicCarriedStack::Of(*Seed), Refusal);
+        if (!Crop || Refusal.IsValid()) continue;
+        auto& Offer = Offers.Emplace_GetRef(*Plant, FMythicActionEffect::Grows(FindYield(*Crop, Soil->Ownership)));
+        Offer.Choice.Goods = Seed->GetFName();
+        Offer.Require(User, [Seed](const FMythicCarriedStack& Stack) { return Stack.Definition == Seed; }, 1, CONTEXT_ACTION_REASON_NO_ITEM);
+    }
 }
 
-bool UMythicFarms::ExecuteContextAction_Implementation(AController* Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag& Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    auto& Player = *CastChecked<AMythicPlayerController>(Viewer);
-    FMythicEntityId Id;
+bool UMythicFarms::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer, FGameplayTag&) {
     // Rewards can add sites, which would move this one.
-    const auto Site = *Living->GetSites()->Resolve(Subject, Id);
+    const auto Site = *Living->GetSites()->Find(Subject);
     if (const auto* Hive = Cast<UMythicBeehiveComponent>(Site.Settings.Get())) {
-        Collect(Player, Id, Site, *Hive);
+        Collect(User, Subject, Site, *Hive);
         return true;
     }
     const auto& Actions = GetFarmActions();
-    if (IsFarmAction(Actions.Harvest, Action) || IsFarmAction(Actions.Clear, Action)) {
-        Harvest(Player, Id, Site);
+    if (Offer.Definition == Actions.Harvest.Get() || Offer.Definition == Actions.Clear.Get()) {
+        Harvest(User, Subject, Site);
         return true;
     }
-    auto& Plot = Plots.FindOrAdd(Id);
+    auto& Plot = Plots.FindOrAdd(Subject);
     Plot.Place = Site.Pose.GetLocation();
-    if (IsFarmAction(Actions.Plant, Action)) {
-        Plant(Player, Plot);
-        ShowCrop(Id);
-    } else if (IsFarmAction(Actions.Bury, Action)) {
-        Bury(Player, Plot);
-    } else if (IsFarmAction(Actions.Fertilize, Action)) {
-        auto* Item = FindFertilizer(Player);
-        FGameplayTagContainer Types;
-        Item->AppendTypeTags(Types, TAG_Item_Fertilizer);
-        Plot.Fertilizer = Types.Last();
-        Item->ConsumeItem(1);
+    if (Offer.Definition == Actions.Plant.Get()) {
+        Plant(User, Plot, Offer.Choice.Goods);
+        ShowCrop(Subject);
+    } else if (Offer.Definition == Actions.Bury.Get()) {
+        Bury(User, Plot);
+    } else if (Offer.Definition == Actions.Fertilize.Get()) {
+        const auto Fertilizer = User.FindCarried(IsFertilizer);
+        Plot.Fertilizer = Fertilizer->Types.Filter(FGameplayTagContainer(TAG_Item_Fertilizer)).Last();
+        User.Consume(*Fertilizer, 1);
     } else {
         Plot.Moisture = 1.f;
         Plot.DrySeconds = 0.f;
@@ -303,27 +322,29 @@ bool UMythicFarms::ExecuteContextAction_Implementation(AController* Viewer, FMyt
     return true;
 }
 
-void UMythicFarms::Plant(AMythicPlayerController& Player, FPlot& Plot) const {
-    FGameplayTag Reason;
-    auto* Seed = FindSeed(Player, Reason);
+void UMythicFarms::Plant(FMythicParticipant& User, FPlot& Plot, FName Chosen) const {
+    const auto Seed = User.FindCarried([&](const FMythicCarriedStack& Stack) {
+        FGameplayTag Reason;
+        return (Chosen.IsNone() || Stack.Definition->GetFName() == Chosen) && CheckSeed(User, Stack, Reason) && !Reason.IsValid();
+    });
     FPlot Planted;
     Planted.Place = Plot.Place;
     Planted.Essence = Plot.Essence;
-    Planted.Seed = Seed->GetItemDefinition()->GetPrimaryAssetId().PrimaryAssetName;
+    Planted.Seed = Seed->Definition->GetPrimaryAssetId().PrimaryAssetName;
     Plot = Planted;
-    Seed->ConsumeItem(1);
+    User.Consume(*Seed, 1);
 }
 
-void UMythicFarms::Bury(AMythicPlayerController& Player, FPlot& Plot) const {
+void UMythicFarms::Bury(FMythicParticipant& User, FPlot& Plot) const {
     auto& Bodies = *Living->GetCorpses();
     const auto Body = FindBody(Plot.Place);
     const auto Kind = Bodies.Find(Body)->Kind;
     Plot.Essence = Kind.IsValid() ? Kind : TAG_Farming_GraveEssence.GetTag();
     Bodies.Remove(Body);
-    RecordFarmStat(Player, TAG_Stat_Farming_Graveblooms);
+    User.Record(TAG_Stat_Farming_Graveblooms);
 }
 
-void UMythicFarms::Harvest(AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site) {
+void UMythicFarms::Harvest(FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site) {
     // Take the crop off the plot before anything reacts to the harvest.
     const auto Grown = Plots.FindAndRemoveChecked(Id);
     const auto& Crop = *USeedFragment::FindCrop(Grown.Seed);
@@ -336,14 +357,14 @@ void UMythicFarms::Harvest(AMythicPlayerController& Player, const FMythicEntityI
         Plots.Add(Id, Next);
     }
     ShowCrop(Id);
-    MythicTheftCrime::TrySubmitTheft(&Player, CastChecked<UMythicFarmPlotComponent>(Site.Settings.Get())->Ownership, Site.Anchor, Id);
+    User.Steal(CastChecked<UMythicFarmPlotComponent>(Site.Settings.Get())->Ownership, Site.Anchor, Id);
     if (Grown.bWithered) {
-        Crop.WitheredHarvestRewards.GiveToPack(Player);
+        User.Receive(Crop.WitheredHarvestRewards);
         return;
     }
 
     const auto& Rules = GetFarmRules();
-    const int32 Level = UProficiencyComponent::FindLevel(Player, Crop.FarmingProficiency);
+    const int32 Level = User.GetLevel(Crop.FarmingProficiency);
     const auto* Weather = GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>();
     const auto Season = Weather ? Weather->GetSeasonTag() : FGameplayTag();
     int32 NearHives = 0;
@@ -365,42 +386,29 @@ void UMythicFarms::Harvest(AMythicPlayerController& Player, const FMythicEntityI
     const int32 Yield = FMath::Max(1, FMythicFarmingRules::ComputeHarvestYield(Base, Level, Crop.YieldBonusPerFarmingLevel, Roll.GetFraction()))
         + FMythicFarmingRules::PollinationBonusYield(NearHives, Rules, Roll.GetFraction());
     const auto& Rewards = Crop.FindRewards(Quality);
-    for (int32 Index = 0; Index < Yield; ++Index) Rewards.GiveToPack(Player);
+    for (int32 Index = 0; Index < Yield; ++Index) User.Receive(Rewards);
 
     const bool bLearns = Crop.XpNoGainAtOrAboveFarmingLevel <= 0 || Level < Crop.XpNoGainAtOrAboveFarmingLevel;
-    auto* Tracks = Player.GetProficiencyComponent();
-    if (Tracks && Crop.FarmingProficiency && Crop.FarmingXPOnHarvest > 0.f && bLearns) {
+    if (Crop.FarmingProficiency && Crop.FarmingXPOnHarvest > 0.f && bLearns) {
         FGameplayTagContainer Work(TAG_Farming_Stage_Mature);
         Work.AddTag(FGameplayTag::RequestGameplayTag(FMythicYieldQuality::QualityTagName(Quality)));
-        Tracks->GrantProficiencyXPWithContext(Crop.FarmingProficiency, Crop.FarmingXPOnHarvest, Work);
+        User.Learn(Crop.FarmingProficiency, Crop.FarmingXPOnHarvest, Work);
     }
-    RecordFarmStat(Player, TAG_Stat_Farming_Harvests);
+    User.Record(TAG_Stat_Farming_Harvests);
 }
 
-void UMythicFarms::Collect(AMythicPlayerController& Player, const FMythicEntityId& Id, const FMythicWorldSite& Site,
+void UMythicFarms::Collect(FMythicParticipant& User, const FMythicEntityId& Id, const FMythicWorldSite& Site,
     const UMythicBeehiveComponent& Settings) {
     const int32 Units = CountUnits(Id, Settings);
     Hives.Add(Id, {0, 0.f, UMythicClockSubsystem::Now(*GetWorld())});
-    const FVector Place = Site.Pose.GetLocation();
-    MythicTheftCrime::TrySubmitTheft(&Player, Settings.Ownership, Site.Anchor, Id);
+    User.Steal(Settings.Ownership, Site.Anchor, Id);
+    const auto* Honey = FindHoney(Site.Pose.GetLocation(), Settings);
+    for (int32 Index = 0; Honey && Index < Units; ++Index) User.Receive(*Honey);
+    User.Receive(Settings.Extra);
 
-    TSet<FGameplayTag> Around;
-    Living->GetSites()->VisitNear(Place, GetFarmRules().HiveReach, [this, &Around](const FMythicEntityId& Near, const FMythicWorldSite&) {
-        const auto* Plot = Plots.Find(Near);
-        const auto* Crop = Plot && !Plot->bWithered ? USeedFragment::FindCrop(Plot->Seed) : nullptr;
-        if (Crop && Crop->CropTypeTag.IsValid()) Around.Add(Crop->CropTypeTag);
-        return true;
-    });
-    TArray<int32> Needs;
-    for (const auto& Row : Settings.Varieties) Needs.Add(Row.MinDistinctCropTypes);
-    const int32 Best = FMythicApiaryRules::ResolveHoneyVariety(Around.Num(), Needs);
-    for (int32 Index = 0; Best != INDEX_NONE && Index < Units; ++Index) Settings.Varieties[Best].Rewards.GiveToPack(Player);
-    Settings.Extra.GiveToPack(Player);
-
-    const bool bLearns = Settings.XpNoGainAtOrAboveLevel <= 0 || UProficiencyComponent::FindLevel(Player, Settings.Proficiency) < Settings.XpNoGainAtOrAboveLevel;
-    auto* Tracks = Player.GetProficiencyComponent();
-    if (Tracks && Settings.Proficiency && bLearns) Tracks->GrantProficiencyXP(Settings.Proficiency, Settings.ExperiencePerUnit * Units);
-    RecordFarmStat(Player, TAG_Stat_Beekeeping_HoneyCollected, Units);
+    const bool bLearns = Settings.XpNoGainAtOrAboveLevel <= 0 || User.GetLevel(Settings.Proficiency) < Settings.XpNoGainAtOrAboveLevel;
+    if (Settings.Proficiency && bLearns) User.Learn(Settings.Proficiency, Settings.ExperiencePerUnit * Units);
+    User.Record(TAG_Stat_Beekeeping_HoneyCollected, Units);
 }
 
 bool UMythicFarms::CaptureCheckpoint(FCheckpoint& Pending) const {

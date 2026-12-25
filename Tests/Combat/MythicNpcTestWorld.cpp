@@ -12,6 +12,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
+#include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
 #include "MassExecutor.h"
@@ -28,8 +29,10 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseIdentity.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 FMythicNpcTestWorld::FMythicNpcTestWorld() : Game(NewObject<UGameInstance>(GEngine)) {}
 
@@ -112,6 +115,21 @@ bool FMythicNpcTestWorld::SpawnPlayer() {
     return Pawn->GetController() == Controller;
 }
 
+FMassEntityHandle FMythicNpcTestWorld::PlaceWild(const TCHAR *Kind, const FVector &Location) {
+    FMythicNpcSpawnRequest Request;
+    Request.Purpose = EMythicNpcPurpose::Ecology;
+    Request.Kind = FGameplayTag::RequestGameplayTag(Kind);
+    Request.Cell = Living->GetTerritoryGrid()->WorldToCell(Location);
+    FMythicNpcSpawn Spawn;
+    if (!MythicNpcSpawner::PrepareSpawn(*Living, Request, Spawn)) return {};
+    const auto Created = MythicNpcSpawner::CreateNpcs(*Manager, MakeArrayView(&Spawn, 1));
+    if (Created.Num() != 1) return {};
+    const MythicNpcSpawner::FAgentSite Site{Created[0], Location};
+    MythicNpcSpawner::ActivateAgents(*Manager, *Living, MakeArrayView(&Site, 1));
+    Entities.Add(Created[0]);
+    return Created[0];
+}
+
 void FMythicNpcTestWorld::IndexTargets() {
     auto *Grid = NewObject<UMassNavigationObstacleGridProcessor>(World);
     Grid->CallInitialize(World, Manager->AsShared());
@@ -149,13 +167,19 @@ const UMythicCorpses::FRecord *FMythicNpcTestWorld::FindCorpse(const FMythicEnti
 }
 
 FMythicEntityId FMythicNpcTestWorld::LayBody(const FVector &Location) {
-    const auto Dying = Place(MythicTestIdentity::BanditRole(), EMythicEntityIdentityProvenance::Runtime, Location);
+    return LayBody(Place(MythicTestIdentity::BanditRole(), EMythicEntityIdentityProvenance::Runtime, Location));
+}
+
+FMythicEntityId FMythicNpcTestWorld::LayBody(FMassEntityHandle Dying) {
     const auto &Identity = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Dying);
     FMythicCorpseIdentity Death;
     Death.SourceEntityId = Identity.GetEntityId();
     Death.SourceKind = Identity.GetKindTag();
+    Death.RoleTag = Identity.GetRoleTag();
+    FMythicFactionData Side;
+    if (Living->GetFactionDatabase()->GetFaction(Identity.GetFaction(), Side)) Death.Faction = Side.FactionTag;
     Death.DeathIncidentId = FGuid::NewGuid();
-    const bool bLaid = Living->GetCorpses()->Lay(Death, Dying, FTransform(Location), FVector::ZeroVector, {});
+    const bool bLaid = Living->GetCorpses()->Lay(Death, Dying, Manager->GetFragmentDataChecked<FTransformFragment>(Dying).GetTransform(), FVector::ZeroVector, {});
     Manager->DestroyEntity(Dying);
     return bLaid ? Death.SourceEntityId : FMythicEntityId();
 }

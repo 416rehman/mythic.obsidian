@@ -17,6 +17,7 @@
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
 UMythicCombatContactProxyProcessor::UMythicCombatContactProxyProcessor()
     : EntityQuery(*this) {
@@ -38,7 +39,7 @@ void UMythicCombatContactProxyProcessor::ConfigureQueries(const TSharedRef<FMass
     EntityQuery.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    EntityQuery.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::None);
+    EntityQuery.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
 }
 
@@ -84,6 +85,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
         const TConstArrayView<FMythicConditionFragment> Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
         const auto Agents = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
         const TConstArrayView<FMythicPsychodynamicFragment> Psychodynamics = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
+        const auto Saddles = Chunk.GetFragmentView<FMythicSaddleFragment>();
 
         const bool bHasCapsules = !Capsules.IsEmpty();
         const bool bHasRadii = !Radii.IsEmpty();
@@ -98,6 +100,8 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
                 continue;
             }
 
+            // Under a player, the seat has its own collision.
+            if (!Saddles.IsEmpty() && Saddles[EntityIt].Seat.IsValid()) continue;
             const FMythicIdentityFragment &Identity = Identities[EntityIt];
             if (!Identity.GetEntityId().IsValid() || Identity.GetEntityId().GetDomain() == EMythicEntityDomain::PlayerCharacter) {
                 continue;

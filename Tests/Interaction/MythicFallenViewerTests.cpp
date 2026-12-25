@@ -1,9 +1,11 @@
 #include "Misc/AutomationTest.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Components/BoxComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -11,6 +13,7 @@
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
 #include "World/Death/MythicGraves.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
@@ -37,10 +40,41 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     if (!Test.TestTrue(TEXT("The player can look at it"), View && Grants && Life)) return false;
 
     const auto Instance = View->Frame.Instance;
-    Viewer->ServerRequestContextActionOfferRefresh(Instance);
     TArray<FMythicReplicatedContextActionGrant> Offers;
-    Grants->GatherCurrentActionGrantsForSubject(Instance, Offers);
+    const auto AskAgain = [&] {
+        Viewer->ServerRequestContextActionOfferRefresh(Instance);
+        // The server answers a second request a moment later.
+        ++GFrameCounter;
+        Fixture.World->GetTimerManager().Tick(1.f);
+        Grants->GatherCurrentActionGrantsForSubject(Instance, Offers);
+    };
+    AskAgain();
     if (!Test.TestEqual(TEXT("A living player can read it"), Offers.Num(), 1)) return false;
+
+    // The camera stands beside the wall and sees the stone, while the character stands behind the wall.
+    auto* Camera = Fixture.World->SpawnActor<AActor>();
+    auto* Root = NewObject<USceneComponent>(Camera);
+    Camera->SetRootComponent(Root);
+    Root->RegisterComponent();
+    const auto Stone = FMythicEntityPresentationView(Fixture.World, Instance).GetInteractionWorldLocation();
+    Camera->SetActorLocationAndRotation(Stone - FVector(0., 200., 0.), FRotator(0., 90., 0.));
+    auto* Wall = Fixture.World->SpawnActor<AActor>();
+    auto* Shape = NewObject<UBoxComponent>(Wall);
+    Wall->SetRootComponent(Shape);
+    Shape->InitBoxExtent(FVector(5., 50., 300.));
+    Shape->SetCollisionProfileName(TEXT("BlockAll"));
+    Shape->SetWorldLocation(FVector(Place.X / 2., 0., 0.));
+    Shape->RegisterComponent();
+    Viewer->SetViewTarget(Camera);
+    AskAgain();
+    Test.TestTrue(TEXT("The prompt says that a wall is in the way, as the server would"), Offers.Num() == 1
+        && Offers[0].State == EMythicContextActionGrantState::UnavailableWithReason
+        && Offers[0].UnavailableReasonTag == CONTEXT_ACTION_REASON_OBSTRUCTED);
+    Wall->Destroy();
+    Viewer->SetViewTarget(Pawn);
+    AskAgain();
+    if (!Test.TestTrue(TEXT("Without the wall the offer is back"), Offers.Num() == 1
+        && Offers[0].State == EMythicContextActionGrantState::Available)) return false;
 
     const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
     Notices->Bind(Viewer);

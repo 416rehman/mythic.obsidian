@@ -23,6 +23,7 @@ void UMythicContainerInventory::Describe(const FPlace &Place) {
     Ownership = Place.Ownership;
     Location = Place.Location;
     Reach = Place.Reach;
+    bIsStore = Place.bIsStore;
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicContainerInventory, PlaceName, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicContainerInventory, Ownership, this);
 }
@@ -39,7 +40,7 @@ ELifetimeCondition UMythicContainerInventory::GetReplicationCondition() const {
 }
 
 bool UMythicContainerInventory::IsInReach(const AActor *Visitor) const {
-    return Visitor && FVector::DistSquared(Visitor->GetActorLocation(), Location) <= FMath::Square(Reach);
+    return Visitor && IsInReach(Visitor->GetActorLocation());
 }
 
 bool UMythicContainerInventory::IsEmpty() const {
@@ -73,8 +74,8 @@ void UMythicContainerInventory::PutAwayIfUnused() {
     if (!IsOpen() && !IsBusy()) OnUnused.ExecuteIfBound();
 }
 
-void UMythicContainerInventory::ReportTheft(AActor &Thief) const {
-    MythicTheftCrime::TrySubmitTheft(&Thief, Ownership, Location, Subject);
+void UMythicContainerInventory::ReportTheft(const FMythicEntityId &Thief) const {
+    MythicTheftCrime::TrySubmitTheft(*GetWorld(), Thief, Ownership, Location, Subject);
 }
 
 void UMythicContainerInventory::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

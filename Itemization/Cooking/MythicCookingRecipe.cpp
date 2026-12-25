@@ -5,6 +5,7 @@
 #include "GameFramework/PlayerState.h"
 #include "Engine/World.h"
 #include "GAS/Executions/MythicCombatRoll.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
@@ -60,15 +61,9 @@ void UMythicCookingRecipe::PostProcessProduct(UMythicItemInstance *ProductInstan
         }
     }
 
-    if (Context.InstigatorController) {
-        if (const AMythicPlayerState *PS = Context.InstigatorController->GetPlayerState<AMythicPlayerState>()) {
-            if (UMythicStatLedgerComponent *Ledger = PS->GetStatLedgerComponent()) {
-                Ledger->RecordStat(STAT_COOKING_DISHES_COOKED, FMath::Max(1, ProductInstance->GetStacks()));
-                if (bExperimentFallback) {
-                    Ledger->RecordStat(STAT_COOKING_EXPERIMENTS, 1);
-                }
-            }
-        }
+    if (Context.Crafter) {
+        Context.Crafter->Record(STAT_COOKING_DISHES_COOKED, FMath::Max(1, ProductInstance->GetStacks()));
+        if (bExperimentFallback) Context.Crafter->Record(STAT_COOKING_EXPERIMENTS);
     }
 }
 
@@ -79,13 +74,11 @@ bool UMythicCookingRecipe::IsVisibleTo(const FGameplayTagContainer &InstigatorOw
     return Requirements.InstigatorTagQuery.IsEmpty() || Requirements.InstigatorTagQuery.Matches(InstigatorOwnedTags);
 }
 
-bool UMythicCookingRecipe::PassesDynamicGates(AController *Instigator, FText &OutReason) const {
+bool UMythicCookingRecipe::PassesDynamicGates(const UWorld &World, FText &OutReason) const {
     if (!RequiredBestiaryFullKey.IsValid()) {
         return true;
     }
-    const UWorld *World = Instigator ? Instigator->GetWorld() : nullptr;
-    const AGameStateBase *GS = World ? World->GetGameState() : nullptr;
-    if (GS) {
+    if (const AGameStateBase *GS = World.GetGameState()) {
         for (const APlayerState *PSBase : GS->PlayerArray) {
             const AMythicPlayerState *PS = Cast<AMythicPlayerState>(PSBase);
             const UMythicCodexComponent *Codex = PS ? PS->GetCodexComponent() : nullptr;
@@ -143,7 +136,7 @@ UMythicCookingRecipe *UMythicCookingRecipe::PickBestExperimentCandidate(TArrayVi
 
 UMythicCookingRecipe *UMythicCookingRecipe::PickExperimentMatch(const TArray<TObjectPtr<UConversionRecipe>> &AllRecipes,
                                                                 const FGameplayTagContainer &StationTags,
-                                                                const TArray<UMythicItemInstance *> &Inputs) {
+                                                                TConstArrayView<UMythicItemInstance *> Inputs) {
     TArray<UMythicCookingRecipe *> Candidates;
     for (const TObjectPtr<UConversionRecipe> &Recipe : AllRecipes) {
         UMythicCookingRecipe *Cooking = Cast<UMythicCookingRecipe>(Recipe.Get());

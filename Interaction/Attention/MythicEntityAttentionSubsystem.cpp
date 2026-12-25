@@ -11,7 +11,6 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
-#include "Interaction/MythicInteractionComponent.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -110,22 +109,6 @@ void UMythicEntityAttentionSubsystem::ConfigureAttention(
     SpatialActorScratch.Reserve(Config.MaxSpatialCandidatesPerPass);
     RecentGazeResidencies.Reserve(Config.MaxEvaluatedCandidates);
     TrimRecentGazeResidencies();
-    RequestImmediateRefresh();
-}
-
-void UMythicEntityAttentionSubsystem::SetInteractionTarget(
-    FMythicEntityPresentationInstance Instance) {
-    if (!IsInGameThread()) {
-        return;
-    }
-    EnsureRegistryBinding();
-    if (!Instance.IsValid() || !IsRegisteredInstance(Instance)) {
-        Instance.Reset();
-    }
-    if (InteractionTarget == Instance) {
-        return;
-    }
-    InteractionTarget = Instance;
     RequestImmediateRefresh();
 }
 
@@ -420,9 +403,6 @@ void UMythicEntityAttentionSubsystem::InvalidateInstance(
             return Observation.Instance == Instance;
         }, EAllowShrinking::No);
 
-    if (InteractionTarget == Instance) {
-        InteractionTarget.Reset();
-    }
     if (HardTarget == Instance) {
         HardTarget.Reset();
     }
@@ -456,7 +436,6 @@ void UMythicEntityAttentionSubsystem::ResetRuntimeState(
     PersonalSpaceOverlapScratch.Reset();
     SpatialActorScratch.Reset();
     SafetyCriticalStatusCache.Reset();
-    InteractionTarget.Reset();
     HardTarget.Reset();
     InspectTarget.Reset();
     FocusedInstance.Reset();
@@ -502,8 +481,6 @@ void UMythicEntityAttentionSubsystem::RunDecisionPass(
     EnsureExplicitCandidate(InspectTarget, ViewLocation, ViewForward,
                             NowSeconds);
     EnsureExplicitCandidate(HardTarget, ViewLocation, ViewForward,
-                            NowSeconds);
-    EnsureExplicitCandidate(InteractionTarget, ViewLocation, ViewForward,
                             NowSeconds);
     EnsureExplicitCandidate(FocusedInstance, ViewLocation, ViewForward,
                             NowSeconds);
@@ -922,8 +899,8 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
         // What lies out of reach has no label, so it must not take the focus from something in reach.
         const APlayerController *Controller = GetLocalPlayer()->GetPlayerController(GetTickableGameObjectWorld());
         const APawn *Pawn = Controller ? Controller->GetPawn().Get() : nullptr;
-        if (!Pawn || !UMythicInteractionComponent::IsWithinInteractionRange(*Pawn, Subject.GetPresentationAnchorWorldLocation(),
-            Subject.GetContactRadius())) return false;
+        if (!Pawn || FVector::DistSquared(Pawn->GetActorLocation(), Subject.GetPresentationAnchorWorldLocation())
+            > FMath::Square(Config.GroundFocusRangeCentimeters + Subject.GetContactRadius())) return false;
     }
     const FVector AnchorLocation = Subject.GetInteractionWorldLocation();
     if (AnchorLocation.ContainsNaN()) {
@@ -934,11 +911,10 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     if (!FMath::IsFinite(Distance)) {
         return false;
     }
-    const bool bInteractionTarget = InteractionTarget == Instance;
     const bool bHardTarget = HardTarget == Instance;
     const bool bInspectTarget = InspectTarget == Instance;
     const bool bCurrentFocus = FocusedInstance == Instance;
-    const bool bExplicit = bInteractionTarget || bHardTarget || bInspectTarget;
+    const bool bExplicit = bHardTarget || bInspectTarget;
     if (Distance > Config.MaximumAttentionDistanceCentimeters
             + Config.DistanceDeadbandCentimeters
         && !bExplicit && !bCurrentFocus) {
@@ -953,7 +929,6 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     OutCandidate.ViewAlignment = Distance > UE_SMALL_NUMBER
         ? FVector::DotProduct(ViewForward, ToSubject / Distance)
         : 1.0f;
-    OutCandidate.bInteractionTarget = bInteractionTarget;
     OutCandidate.bHardTarget = bHardTarget;
     OutCandidate.bInspectTarget = bInspectTarget;
     OutCandidate.bWithinAmbientRange =
@@ -1053,7 +1028,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
         || OutCandidate.bSafetyCriticalStatus) {
         OutCandidate.PriorityClass =
             EMythicEntityAttentionPriorityClass::Safety;
-    } else if (bInteractionTarget || OutCandidate.bOpportunitySignal) {
+    } else if (OutCandidate.bOpportunitySignal) {
         OutCandidate.PriorityClass =
             EMythicEntityAttentionPriorityClass::Opportunity;
     } else if (bInspectTarget || OutCandidate.bAwarenessSignal
@@ -1068,7 +1043,6 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
     ScoreInput.SignalStrength = OutCandidate.SignalStrength;
     ScoreInput.PriorityClass = OutCandidate.PriorityClass;
     ScoreInput.bOnScreen = OutCandidate.ViewAlignment > 0.0f;
-    ScoreInput.bInteractionTarget = bInteractionTarget;
     ScoreInput.bHardTarget = bHardTarget;
     ScoreInput.bInspectTarget = bInspectTarget;
     OutCandidate.Score =
@@ -1175,7 +1149,6 @@ void UMythicEntityAttentionSubsystem::ProjectAndSampleCandidates(
         ScoreInput.PriorityClass = Candidate.PriorityClass;
         ScoreInput.bOnScreen = Candidate.bOnScreen;
         ScoreInput.bHasLineOfSight = Candidate.bHasLineOfSight;
-        ScoreInput.bInteractionTarget = Candidate.bInteractionTarget;
         ScoreInput.bHardTarget = Candidate.bHardTarget;
         ScoreInput.bInspectTarget = Candidate.bInspectTarget;
         Candidate.Score =
@@ -1413,9 +1386,6 @@ void UMythicEntityAttentionSubsystem::UpdateStableFocus(
     if (!ForcedCandidate && HardTarget.IsValid()) {
         ForcedCandidate = FindCandidate(HardTarget);
     }
-    if (!ForcedCandidate && InteractionTarget.IsValid()) {
-        ForcedCandidate = FindCandidate(InteractionTarget);
-    }
     if (ForcedCandidate) {
         SetFocusedInstance(ForcedCandidate->Instance, NowSeconds);
         return;
@@ -1509,7 +1479,6 @@ void UMythicEntityAttentionSubsystem::PublishObservations() {
         Observation.bFocused = bFocused;
         Observation.bGazeCandidate = Candidate.bGazeCandidate;
         Observation.bWithinAmbientRange = Candidate.bWithinAmbientRange;
-        Observation.bInteractionTarget = Candidate.bInteractionTarget;
         Observation.bHardTarget = Candidate.bHardTarget;
         Observation.bInspectTarget = Candidate.bInspectTarget;
         Observation.bSafetySignal = Candidate.bSafetySignal;
@@ -1575,10 +1544,6 @@ void UMythicEntityAttentionSubsystem::PurgeExpiredRuntimeState(
         }
     }
 
-    if (InteractionTarget.IsValid()
-        && !IsRegisteredInstance(InteractionTarget)) {
-        InteractionTarget.Reset();
-    }
     if (HardTarget.IsValid() && !IsRegisteredInstance(HardTarget)) {
         HardTarget.Reset();
     }

@@ -149,14 +149,14 @@ bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test)
         }
     });
     if (!Check(TEXT("a live economy has room for both deliveries"), Faction.IsValid())) return false;
-    Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Food, Limit + Limit);
-    Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Wealth, -Limit - Limit);
+    Living->EnqueueResourceDelta(Faction, EMythicResourceType::Food, Limit + Limit);
+    Living->EnqueueResourceDelta(Faction, EMythicResourceType::Wealth, -Limit - Limit);
     const auto Reload = [&]() {
         TArray<uint8> Bytes;
         FMemoryWriter Writer(Bytes, true);
         Living->SaveLivingWorld(Writer);
         if (Writer.IsError()) return false;
-        Living->EnqueuePlayerResourceDelta(Faction, EMythicResourceType::Arms, Limit);
+        Living->EnqueueResourceDelta(Faction, EMythicResourceType::Arms, Limit);
         FMemoryReader Reader(Bytes, true);
         Living->LoadLivingWorld(Reader);
         return !Reader.IsError() && Reader.AtEnd() && Living->IsSystemActive() && Living->PlayerResourceDeltas.IsValid();

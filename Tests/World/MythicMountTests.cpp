@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
@@ -25,6 +26,7 @@
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
@@ -86,12 +88,12 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Test.TestTrue(TEXT("Aim uses the same contact as combat, below the nameplate"),
             Projection.GetInteractionWorldLocation().Equals(Center, 1.)
             && Projection.GetPresentationAnchorWorldLocation().Z > Center.Z);
-        const float Reach = Definition->Riding.Action->MaximumRangeCentimeters;
-        const FVector Edge = Center + FVector::ForwardVector * Reach;
-        Test.TestTrue(TEXT("The edge of reach is measured from the body"),
-            Domestic->AvailableMount(Animal, Keeper, Edge, false) == Definition
-            && !Domestic->AvailableMount(Animal, Keeper, Edge + FVector::ForwardVector, false));
+        FMythicActionStudy User(*PC);
+        const auto Action = Definition->Riding.Action->ActionTag;
         const auto Step = Shape.Radius + Capsule->GetScaledCapsuleRadius();
+        Rider->SetActorLocation(Center + FVector::ForwardVector * (Definition->Riding.Action->MaximumRangeCentimeters + 1.));
+        Test.TestTrue(TEXT("Reach is measured from the body"), Domestic->AvailableMount(Animal, Keeper, Center, false) == Definition
+            && !User.Do(Id, Action) && User.Failure == CONTEXT_ACTION_REASON_OUT_OF_RANGE);
         const bool bViewer = !World->IsNetMode(NM_DedicatedServer);
         TArray<FMassEntityHandle> Nearby;
         const auto Discover = [&](const FVector& At) {
@@ -102,10 +104,9 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Rider->SetActorLocation(FVector(Step, 0., Capsule->GetScaledCapsuleHalfHeight()));
         Rider->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
         auto* ASC = Rider->GetCombatComponent();
-        const auto Action = Definition->Riding.Action->ActionTag;
         const auto Revision = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Animal).Revision;
         FGameplayTag Failure;
-        auto Mount = [&] { return Domestic->ExecuteContextAction_Implementation(PC, Subject, Action, Revision, Failure); };
+        auto Mount = [&] { return User.Actions.Perform(Keeper, Id, Action, Revision, Failure); };
         UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
         Test.TestFalse(TEXT("Combat suspends mounting"), Mount());
         UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_STATE_INCOMBAT));
@@ -119,6 +120,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
             && Seat->GetCapsuleComponent()->GetCollisionResponseToChannel(ECC_Pawn) == ECR_Block);
         Test.TestTrue(TEXT("The rider remains the player avatar"), ASC->GetAvatarActor() == Rider
             && UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted) && Rider->GetActorScale3D().Equals(FVector::OneVector));
+        Test.TestTrue(TEXT("A rider can still take what they ride over"), User.Act().IsValid());
         Test.TestTrue(TEXT("Only the driver changes"), Views->Resolve(Subject) == Animal && Domestic->SelectedMount(Keeper) == Id
             && Manager.DoesEntityHaveElement<FMassCustomMovementTag>(Animal)
             && !Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).bEscaping);
@@ -193,9 +195,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
                     && !Row.Saddle->Seat.IsValid() && Row.Pose.Equals(Feet);
             }));
         Rider->SetActorLocation(Feet.GetLocation() + FVector(Step, 0., Capsule->GetScaledCapsuleHalfHeight()));
-        const auto Next = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Animal).Revision;
-        if (!Test.TestTrue(TEXT("Mount again with a new offer"), Domestic->ExecuteContextAction_Implementation(
-            PC, Subject, Action, Next, Failure))) return false;
+        if (!Test.TestTrue(TEXT("Mount again with a new offer"), User.Do(Id, Action))) return false;
         Test.TestEqual(TEXT("A first claim counts once across both rides"), Ledger->GetCounter(TAG_Stat_Mount_Claimed), Claims + 1);
         const auto* Movement = PC->GetPawn<AMythicRiddenPawn>()->GetCharacterMovement();
         const float Normal = Movement->MaxWalkSpeed;

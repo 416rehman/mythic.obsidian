@@ -2,7 +2,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "GameFramework/Pawn.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
@@ -14,6 +13,7 @@
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Misc/AutomationTest.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -81,10 +81,7 @@ public:
         auto *State = Player->GetPlayerState<AMythicPlayerState>();
         State->SetPersistentCharacterId(Character.ToString());
         State->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, Character));
-        auto *Pawn = World->SpawnActor<APawn>();
-        auto *Body = NewObject<USceneComponent>(Pawn);
-        Pawn->SetRootComponent(Body);
-        Body->RegisterComponent();
+        auto *Pawn = World->SpawnActor<AMythicCharacter_Player>();
         Pawn->SetActorLocation(Living->GetSites()->Find(Id)->Pose.GetLocation() + FVector(100., 0., 0.));
         Player->Possess(Pawn);
         auto *Bag = Player->GetInventoryView()[0];

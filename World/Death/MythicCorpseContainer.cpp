@@ -30,6 +30,10 @@ void UMythicCorpseInventory::HandleGoodsChanged(int32) {
     }));
 }
 
+UObject* UMythicCorpseSettings::FindProvider(const UMythicLivingWorldSubsystem& Living) const {
+    return Living.GetCorpses();
+}
+
 FText UMythicCorpseSettings::GetPlaceName(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id) const {
     const auto* Bodies = UMythicCorpses::Find(Living.GetWorld());
     const auto* Record = Bodies ? Bodies->Find(Id) : nullptr;

@@ -66,6 +66,7 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/GameDirector/MythicGameDirectorSubsystem.h"

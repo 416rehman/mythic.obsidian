@@ -66,13 +66,9 @@ struct FMythicVendorTerms {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Prices", meta = (ClampMin = "0.0"))
     float HagglingSellBonusPerLevel = 0.0f;
 
-    /** How the reserves of the keeper's faction move prices. An Elasticity of zero turns this off. */
+    /** How the reserves of the keeper's faction move prices. Goods Reserves in the World Simulation settings says which goods follow which reserve. An Elasticity of zero turns this off. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
     FMythicEconomyPricingParams EconomyParams;
-
-    /** Which faction reserve each item type follows. An item type that is missing keeps its price through famine and plenty. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, NotReplicated, Category = "Economy")
-    TMap<FGameplayTag, EMythicResourceType> ItemAxisMap;
 
     /** How fast the vendor pays less for an item type as players sell more of it, per unit, from zero. At 0.02, selling 35 units roughly halves the price. Zero turns this off. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))

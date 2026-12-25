@@ -35,7 +35,7 @@ FMythicEntityAttentionConfig FMythicEntityAttentionRules::SanitizeConfig(
     MYTHIC_ATTENTION_FINITE_OR_DEFAULT(AwarenessPriorityBonus);
     MYTHIC_ATTENTION_FINITE_OR_DEFAULT(OpportunityPriorityBonus);
     MYTHIC_ATTENTION_FINITE_OR_DEFAULT(SafetyPriorityBonus);
-    MYTHIC_ATTENTION_FINITE_OR_DEFAULT(InteractionOverrideBonus);
+    MYTHIC_ATTENTION_FINITE_OR_DEFAULT(GroundFocusRangeCentimeters);
     MYTHIC_ATTENTION_FINITE_OR_DEFAULT(HardTargetOverrideBonus);
     MYTHIC_ATTENTION_FINITE_OR_DEFAULT(InspectOverrideBonus);
 #undef MYTHIC_ATTENTION_FINITE_OR_DEFAULT
@@ -89,10 +89,9 @@ FMythicEntityAttentionConfig FMythicEntityAttentionRules::SanitizeConfig(
         Result.AwarenessPriorityBonus, Result.OpportunityPriorityBonus);
     Result.SafetyPriorityBonus = FMath::Max(
         Result.OpportunityPriorityBonus, Result.SafetyPriorityBonus);
-    Result.InteractionOverrideBonus = FMath::Max(
-        Result.SafetyPriorityBonus, Result.InteractionOverrideBonus);
+    Result.GroundFocusRangeCentimeters = FMath::Max(0.0f, Result.GroundFocusRangeCentimeters);
     Result.HardTargetOverrideBonus = FMath::Max(
-        Result.InteractionOverrideBonus, Result.HardTargetOverrideBonus);
+        Result.SafetyPriorityBonus, Result.HardTargetOverrideBonus);
     Result.InspectOverrideBonus = FMath::Max(
         Result.HardTargetOverrideBonus, Result.InspectOverrideBonus);
     return Result;
@@ -209,9 +208,6 @@ float FMythicEntityAttentionRules::CalculateScore(
                   + (Input.bHasLineOfSight ? Config.LineOfSightBonus : 0.0f)
                   + PriorityBonus * Strength;
 
-    if (Input.bInteractionTarget) {
-        Score += Config.InteractionOverrideBonus;
-    }
     if (Input.bHardTarget) {
         Score += Config.HardTargetOverrideBonus;
     }
@@ -223,7 +219,7 @@ float FMythicEntityAttentionRules::CalculateScore(
 
 bool FMythicEntityAttentionRules::IsForcedFocus(
     const FMythicEntityAttentionScoreInput &Input) {
-    return Input.bInspectTarget || Input.bHardTarget || Input.bInteractionTarget;
+    return Input.bInspectTarget || Input.bHardTarget;
 }
 
 bool FMythicEntityAttentionRules::CanAcquireFocus(

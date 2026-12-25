@@ -9,6 +9,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "NavigationSystem.h"
 #include "World/Props/MythicPropSubsystem.h"
+#include "World/Switches/MythicDoorArea.h"
 #include "World/Switches/MythicMovingPartComponent.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicMovingPartSubsystem)
@@ -98,7 +99,7 @@ void UMythicMovingPartSubsystem::Remove(const UMythicMovingPartComponent& Compon
 void UMythicMovingPartSubsystem::AddPart(const FGuid& Switch, FPart Part) {
     Part.Travel = Used.Contains(Switch) ? 1.f : 0.f;
     Pose(Part);
-    BlockRoutes(Part);
+    BlockRoutes(Switch, Part);
     Parts.FindOrAdd(Switch).Add(MoveTemp(Part));
 }
 
@@ -122,11 +123,13 @@ void UMythicMovingPartSubsystem::Pose(const FPart& Part) const {
     if (auto* Mesh = Part.Mesh.Get()) Mesh->UpdateInstanceTransformById(Part.Instance, Place, true, true);
 }
 
-void UMythicMovingPartSubsystem::BlockRoutes(FPart& Part) const {
+void UMythicMovingPartSubsystem::BlockRoutes(const FGuid& Switch, FPart& Part) const {
     const auto* Settings = Part.Settings.Get();
     if (!Settings || !StopsWalkers(*Settings) || GetWorld()->IsNetMode(NM_Client)) return;
     TArray<FAreaNavModifier> Obstacles;
-    FMythicPropLayout::AddObstacles(*Settings, Settings->FindPose(Part.Rest, Part.Travel), Obstacles);
+    const TSubclassOf<UNavArea> Area = Part.Travel > 0.f ? UNavArea_Null::StaticClass()
+        : Locked.Contains(Switch) ? UMythicLockedDoorArea::StaticClass() : UMythicDoorArea::StaticClass();
+    FMythicPropLayout::AddObstacles(*Settings, Settings->FindPose(Part.Rest, Part.Travel), Obstacles, Area);
     Part.Obstacle = GetWorld()->GetSubsystemChecked<UMythicPropSubsystem>()->BlockRoutes(MoveTemp(Obstacles));
 }
 
@@ -176,7 +179,7 @@ void UMythicMovingPartSubsystem::Restore(TConstArrayView<FGuid> NowUsed) {
             ClearRoutes(Part);
             Part.Travel = Travel;
             Pose(Part);
-            BlockRoutes(Part);
+            BlockRoutes(Switch, Part);
         }
     }
 }
@@ -197,7 +200,7 @@ void UMythicMovingPartSubsystem::Tick(float DeltaSeconds) {
             bArrived &= Part.Travel == Goal;
         }
         if (!bArrived) continue;
-        for (int32 Index = 0; Row && Index < Row->Num(); ++Index) BlockRoutes((*Row)[Index]);
+        for (int32 Index = 0; Row && Index < Row->Num(); ++Index) BlockRoutes(*It, (*Row)[Index]);
         It.RemoveCurrent();
     }
 }
@@ -212,6 +215,35 @@ bool UMythicMovingPartSubsystem::BlocksSight(const UWorld& World, const FVector&
         Place->InverseTransformPosition(Aim))) return true;
     Query.AddIgnoredComponent(Hit.GetComponent());
     return World.LineTraceTestByChannel(Hit.ImpactPoint, Aim, Channel, Query);
+}
+
+void UMythicMovingPartSubsystem::SetLocked(const FGuid& Switch, bool bLocked) {
+    if (Locked.Contains(Switch) == bLocked) return;
+    if (bLocked) Locked.Add(Switch);
+    else Locked.Remove(Switch);
+    auto* Row = Moving.Contains(Switch) ? nullptr : Parts.Find(Switch);
+    for (int32 Index = 0; Row && Index < Row->Num(); ++Index) {
+        ClearRoutes((*Row)[Index]);
+        BlockRoutes(Switch, (*Row)[Index]);
+    }
+}
+
+FGuid UMythicMovingPartSubsystem::FindClosed(const FVector& Place, double Reach) const {
+    FGuid Nearest;
+    double Best = FMath::Square(Reach);
+    for (const auto& [Switch, Row] : Parts) {
+        for (const auto& Part : Row) {
+            const auto* Settings = Part.Travel > 0.f ? nullptr : Part.Settings.Get();
+            const auto* Mesh = Settings && StopsWalkers(*Settings) ? Settings->GetStaticMesh().Get() : nullptr;
+            if (!Mesh) continue;
+            const auto Box = Mesh->GetBoundingBox().TransformBy(Settings->FindPose(Part.Rest, 0.f));
+            const double Distance = FVector::DistSquaredXY(Box.GetClosestPointTo(Place), Place);
+            if (Distance > Best) continue;
+            Best = Distance;
+            Nearest = Switch;
+        }
+    }
+    return Nearest;
 }
 
 bool UMythicMovingPartSubsystem::IsClear(const FGuid& Switch) const {

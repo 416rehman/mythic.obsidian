@@ -35,6 +35,8 @@ UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_CONSUMABLE_ELIXIR, "Itemization.Type.Con
 UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_FARMING, "Itemization.Type.Farming");
 UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_FARMING_PLANT, "Itemization.Type.Farming.Plant");
 UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_FARMING_WOOD, "Itemization.Type.Farming.Wood");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(ITEMIZATION_TYPE_FARMING_MEAT, "Itemization.Type.Farming.Meat", "Raw meat from hunting or a herd. It feeds a settlement.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(ITEMIZATION_TYPE_FARMING_HIDE, "Itemization.Type.Farming.Hide", "Hides and fleece. A settlement counts them as materials.");
 
 UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_MINING, "Itemization.Type.Mining");
 UE_DEFINE_GAMEPLAY_TAG(ITEMIZATION_TYPE_MINING_STONE, "Itemization.Type.Mining.Stone");

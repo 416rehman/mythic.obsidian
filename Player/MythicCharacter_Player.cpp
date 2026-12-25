@@ -24,7 +24,7 @@
 #include "Net/UnrealNetwork.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
-#include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "MythicPlayerController.h"
@@ -232,107 +232,20 @@ void AMythicCharacter_Player::GetLifetimeReplicatedProps(TArray<FLifetimePropert
     DOREPLIFETIME(AMythicCharacter_Player, SwingPlayback);
 }
 
-void AMythicCharacter_Player::OnPrimaryInteract_Implementation(AActor *Interactor) {
-    AMythicPlayerController *ReviverPC = Cast<AMythicPlayerController>(Interactor);
-    if (!ReviverPC) {
-        return;
-    }
-    if (HasAuthority()) {
-        if (!LifeComponent) {
-            return;
-        }
-        bool bReviverDowned = false;
-        if (const APawn *ReviverPawn = ReviverPC->GetPawn()) {
-            if (const UMythicLifeComponent *ReviverLife = UMythicLifeComponent::FindHealthComponent(ReviverPawn)) {
-                bReviverDowned = ReviverLife->IsDowned();
-            }
-        }
-        if (UMythicLifeComponent::CanReviveTarget(LifeComponent->IsDowned(), bReviverDowned)) {
-            LifeComponent->ServerBeginReviveChannel(ReviverPC->GetPawn());
-        }
-        return;
-    }
-    if (ReviverPC->IsLocalController()) {
-        ReviverPC->ServerInteractPrimary(this);
-    }
-}
-
-void AMythicCharacter_Player::OnSecondaryInteract_Implementation(AActor *Interactor) {
-}
-
-USceneComponent *AMythicCharacter_Player::GetWidgetAttachmentComponent_Implementation() const {
-    return GetRootComponent();
-}
-
-bool AMythicCharacter_Player::GetInteractionData_Implementation(AActor *Interactor, FMythicInteractionData &OutInteractionData) const {
-    if (!LifeComponent || !LifeComponent->IsDowned()) {
-        return false;
-    }
-    OutInteractionData.PrimaryAction = ReviveAction;
-    return true;
-}
-
-void AMythicCharacter_Player::OnFocused_Implementation(AActor *Interactor) {
-}
-
-void AMythicCharacter_Player::OnUnfocused_Implementation(AActor *Interactor) {
-}
-
 UMythicEntityPresentationComponent *
 AMythicCharacter_Player::GetEntityPresentationComponent_Implementation() const {
     return EntityPresentationComponent;
 }
 
-void AMythicCharacter_Player::GatherContextActions_Implementation(
-    AController *RequestingController, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer> &OutOffers) const {
-    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !ReviveContextActionDefinition
-        || !LifeComponent || !LifeComponent->IsDowned()) {
-        return;
-    }
-
-    FMythicContextActionOffer Offer;
-    Offer.Definition = ReviveContextActionDefinition;
-    Offer.SourceRevision = static_cast<int64>(ContextActionRevision);
-    FGameplayTag FailureReason;
-    Offer.Availability = ValidateReviveContextAction(
-        RequestingController, Subject,
-        ReviveContextActionDefinition->ActionTag,
-        Offer.SourceRevision, FailureReason)
-        ? EMythicContextActionAvailability::Available
-        : EMythicContextActionAvailability::UnavailableWithReason;
-    Offer.UnavailableReasonTag = FailureReason;
-    OutOffers.Add(MoveTemp(Offer));
+void AMythicCharacter_Player::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
+    if (!ReviveContextActionDefinition || !LifeComponent || !LifeComponent->IsDowned() || !User.HasHands()) return;
+    Offers.Emplace(*ReviveContextActionDefinition, FMythicActionEffect::HelpsEntity(Subject), ContextActionRevision);
 }
 
-bool AMythicCharacter_Player::CanExecuteContextAction_Implementation(
-    AController *RequestingController, FMythicEntityPresentationInstance Subject,
-    const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
-    FGameplayTag &OutFailureReason) const {
-    return ValidateReviveContextAction(
-        RequestingController, Subject, ActionTag,
-        ObservedOfferRevision, OutFailureReason);
-}
-
-bool AMythicCharacter_Player::ExecuteContextAction_Implementation(
-    AController *RequestingController, FMythicEntityPresentationInstance Subject,
-    const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
-    FGameplayTag &OutFailureReason) {
-    if (!ValidateReviveContextAction(
-            RequestingController, Subject, ActionTag,
-            ObservedOfferRevision, OutFailureReason)) {
-        return false;
-    }
-
-    APawn *ReviverPawn = RequestingController
-        ? RequestingController->GetPawn() : nullptr;
-    if (!ReviverPawn || !LifeComponent) {
-        OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;
-        return false;
-    }
-    LifeComponent->ServerBeginReviveChannel(ReviverPawn);
-    OutFailureReason = FGameplayTag();
-    return true;
+bool AMythicCharacter_Player::Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+    FGameplayTag &Failure) {
+    return LifeComponent->ServerBeginReviveChannel(User);
 }
 
 void AMythicCharacter_Player::BindPersistentEntityIdentity() {
@@ -428,44 +341,6 @@ void AMythicCharacter_Player::AdvanceContextActionRevision() {
     if (ContextActionRevision == 0) {
         ContextActionRevision = 1;
     }
-}
-
-bool AMythicCharacter_Player::ValidateReviveContextAction(
-    AController *RequestingController, FMythicEntityPresentationInstance Subject,
-    const FGameplayTag ActionTag, const int64 ObservedOfferRevision,
-    FGameplayTag &OutFailureReason) const {
-    OutFailureReason = FGameplayTag();
-    if (!HasAuthority() || !EntityPresentationComponent->RepresentsInstance(Subject) || !ReviveContextActionDefinition
-        || !ReviveContextActionDefinition->ActionTag.IsValid()
-        || ActionTag != ReviveContextActionDefinition->ActionTag) {
-        OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;
-        return false;
-    }
-    if (ObservedOfferRevision < 0
-        || ObservedOfferRevision > static_cast<int64>(MAX_uint32)
-        || static_cast<uint32>(ObservedOfferRevision)
-               != ContextActionRevision) {
-        OutFailureReason = CONTEXT_ACTION_REASON_STALE;
-        return false;
-    }
-    if (!LifeComponent || !LifeComponent->IsDowned()) {
-        OutFailureReason = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return false;
-    }
-
-    APawn *ReviverPawn = RequestingController
-        ? RequestingController->GetPawn() : nullptr;
-    if (!ReviverPawn || ReviverPawn == this) {
-        OutFailureReason = CONTEXT_ACTION_REASON_INVALID_TARGET;
-        return false;
-    }
-    const UMythicLifeComponent *ReviverLife =
-        UMythicLifeComponent::FindHealthComponent(ReviverPawn);
-    if (ReviverLife && ReviverLife->IsDowned()) {
-        OutFailureReason = CONTEXT_ACTION_REASON_UNAVAILABLE;
-        return false;
-    }
-    return true;
 }
 
 void AMythicCharacter_Player::HandlePlayerDowned(AActor *DownedActor) {

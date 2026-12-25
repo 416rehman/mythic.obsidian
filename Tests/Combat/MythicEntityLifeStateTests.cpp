@@ -29,6 +29,7 @@
 #include "Settings/MythicIdentitySettings.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
@@ -151,7 +152,7 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     InitializeAbilityTestPlayer(VictimPS, false);
     InitializeAbilityTestPlayer(ReviverPS, false);
     AMythicCharacter_Player *VictimPawn = InitializeAbilityTestAvatar(VictimPS);
-    AMythicCharacter_Player *ReviverPawn = InitializeAbilityTestAvatar(ReviverPS);
+    AMythicCharacter_Player *ReviverPawn = InitializeAbilityTestAvatar<AMythicPlayerController>(ReviverPS);
     if (!Test.TestTrue(TEXT("player avatars possessed"), VictimPawn != nullptr && ReviverPawn != nullptr)) {
         return false;
     }
@@ -192,7 +193,18 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     // Down -> Clock-channeled revive -> bleed-out -> Death on player.
     Strike(MaxHealth * 5.0f);
     Test.TestTrue(TEXT("player enters co-op downed state"), VictimLife->IsDowned());
-    VictimLife->ServerBeginReviveChannel(ReviverPawn);
+    const auto Bystander = Fixture.Place(MythicTestIdentity::CivilianRole(), EMythicEntityIdentityProvenance::Runtime, FVector(600., 100., 0.));
+    // The Blueprint of the player character names this action.
+    FindFProperty<FObjectProperty>(AMythicCharacter_Player::StaticClass(), TEXT("ReviveContextActionDefinition"))->SetObjectPropertyValue_InContainer(
+        VictimPawn, LoadObject<UObject>(nullptr, TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_Revive.DA_Action_Revive")));
+    const auto CanHelp = [&](const FMythicEntityId& Id) {
+        const auto Offers = FMythicActionStudy(*Fixture.Living, Id).Gather(VictimPS->GetPersistentEntityId());
+        return Offers.Num() == 1 && Offers[0].IsAvailable() && Offers[0].Effect.Helps == VictimPS->GetPersistentEntityId();
+    };
+    Test.TestTrue(TEXT("a player and an NPC are offered the same help"), CanHelp(ReviverPS->GetPersistentEntityId())
+        && CanHelp(Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Bystander).GetEntityId()));
+    const auto Reviver = FMythicParticipant::Find(*World, ReviverPS->GetPersistentEntityId());
+    Test.TestTrue(TEXT("an ally starts to help"), Reviver && VictimLife->ServerBeginReviveChannel(*Reviver));
     Fixture.Step(CombatSettings->ReviveChannelSeconds + 0.5);
     Test.TestFalse(TEXT("player revived cleanly from downed state"), VictimLife->IsDowned());
     Test.TestTrue(TEXT("revived player has authored revive health"),

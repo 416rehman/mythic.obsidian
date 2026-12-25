@@ -60,9 +60,6 @@ enum class EMythicNameplateAttentionState : uint8 {
     /** Stable cursor, reticle, or controller focus. */
     Focused,
 
-    /** Explicit interaction target; acquisition is immediate. */
-    InteractionTarget,
-
     /** Soft combat selection supplied by targeting policy. */
     SoftCombatTarget,
 
@@ -221,10 +218,6 @@ struct MYTHIC_API FMythicNameplateDisclosureEvidence {
     /** Whether the subject is the viewer's current hard combat target. */
     UPROPERTY(BlueprintReadWrite, Category = "Nameplate|Attention")
     bool bHardTarget = false;
-
-    /** Whether the shared targeting service selected the subject for interaction. */
-    UPROPERTY(BlueprintReadWrite, Category = "Nameplate|Attention")
-    bool bInteractionTarget = false;
 
     /** Whether stable reticle, cursor, or controller attention earned a deliberate focus read. */
     UPROPERTY(BlueprintReadWrite, Category = "Nameplate|Attention")

@@ -10,6 +10,7 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicFactionStandingComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntitySubsystem.h"
@@ -101,18 +102,13 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
         ++Processed;
         Crime.bPropagated = true;
 
-        if (Crime.PerpPlayerKey.IsEmpty()) {
-            continue;
-        }
         if (!Crime.ViolatedFaction.IsValid()) {
             continue;
         }
-        AMythicPlayerState *PerpPS = Registry ? Registry->GetPlayerStateForKey(Crime.PerpPlayerKey) : nullptr;
-        if (!PerpPS) {
-            continue;
-        }
-        UMythicFactionStandingComponent *Standing = PerpPS->GetFactionStanding();
-        if (!Standing) {
+        const bool bPlayer = !Crime.PerpPlayerKey.IsEmpty();
+        AMythicPlayerState *PerpPS = bPlayer && Registry ? Registry->GetPlayerStateForKey(Crime.PerpPlayerKey) : nullptr;
+        UMythicFactionStandingComponent *Standing = PerpPS ? PerpPS->GetFactionStanding() : nullptr;
+        if (bPlayer && !Standing) {
             continue;
         }
 
@@ -121,18 +117,19 @@ void UMythicCrimeConsequenceSubsystem::DrainCrimeQueue() {
         if (Delta <= 0.0f) {
             continue;
         }
-        Standing->ServerAdjustStanding(Crime.ViolatedFaction, -Delta);
+        if (Standing) Standing->ServerAdjustStanding(Crime.ViolatedFaction, -Delta);
 
-        const float CurrentStanding = Standing->GetStanding(Crime.ViolatedFaction);
-        const float DispatchThreshold = Standing->GetHostileThreshold();
-        const FString DispatchKey = MakeDispatchKey(Crime.PerpPlayerKey, Crime.ViolatedFaction);
+        // NPCs have no standing with a faction yet, so nothing speaks for one that is caught.
+        const float CurrentStanding = Standing ? Standing->GetStanding(Crime.ViolatedFaction) : 0.f;
+        const float DispatchThreshold = Standing ? Standing->GetHostileThreshold() : 0.f;
+        const FString DispatchKey = MakeDispatchKey(bPlayer ? Crime.PerpPlayerKey : Crime.PerpEntityId.ToDebugString(), Crime.ViolatedFaction);
         const double *LastDispatch = LastGuardDispatchTime.Find(DispatchKey);
         const bool bAlreadyDispatched = LastDispatch && (Now - *LastDispatch) < Settings.GuardDispatchCooldownSeconds;
 
         if (ShouldDispatchGuards(CurrentStanding, DispatchThreshold, bAlreadyDispatched) && ActionSub->ClaimGuardDispatch(Crime)) {
-            const auto* PerpPawn = Registry->GetPawnForKey(Crime.PerpPlayerKey);
-            const int32 Roused = PerpPawn ? DispatchGuardResponse(*World, PerpPawn->GetActorLocation(),
-                PerpPS->GetPersistentEntityId(), Crime.ViolatedFaction) : 0;
+            const FMythicEntityId Culprit = bPlayer ? PerpPS->GetPersistentEntityId() : Crime.PerpEntityId;
+            const auto Body = FMythicParticipant::Find(*World, Culprit);
+            const int32 Roused = Body ? DispatchGuardResponse(*World, Body->GetLocation(), Culprit, Crime.ViolatedFaction) : 0;
             if (Roused) LastGuardDispatchTime.Add(DispatchKey, Now);
             UE_LOG(LogMythLivingWorld, Log,
                    TEXT("CrimeConsequence: incident %s changed standing to %.0f/%.0f with faction %d and roused %d guard(s)"),

@@ -1,6 +1,7 @@
 #include "Itemization/Vendor/MythicVendorComponent.h"
 
 #include "GameFramework/Actor.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
 #include "Rewards/LootReward.h"
@@ -13,6 +14,13 @@
 
 bool UMythicVendorComponent::IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
     return Living.GetVendors()->FindDuty(Id).IsSet();
+}
+
+void UMythicVendorComponent::GatherChoices(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id,
+    const FMythicParticipant &User, const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const {
+    const auto &Vendors = *Living.GetVendors();
+    const auto Duty = Vendors.GetKeeper(Id) == User.GetId() ? TOptional<FMythicPostDuty>() : Vendors.FindDuty(Id);
+    if (Duty) FMythicVendorPricing(*Living.GetWorld(), Terms, Duty->Faction).Offer(User, *OpenAction, Shelf.Goods, Offers);
 }
 
 FMythicStockRules UMythicVendorComponent::GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {

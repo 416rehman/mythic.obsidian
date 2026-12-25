@@ -4,7 +4,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
-#include "Algo/Reverse.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -12,6 +11,7 @@
 #include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "NativeGameplayTags.h"
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
@@ -76,18 +76,11 @@ UMythicEntityActionGrantComponent *CreateGrantComponent(AActor &Owner,
     return Component;
 }
 
-FMythicContextActionOffer MakeOffer(UObject &Outer, const FGameplayTag Tag,
-                                    const int32 Priority) {
-    UMythicContextActionDefinition *Definition =
-        NewObject<UMythicContextActionDefinition>(&Outer);
+FMythicWorldActionOffer MakeOffer(UObject &Outer, const FGameplayTag Tag, const int32 Priority) {
+    auto *Definition = NewObject<UMythicContextActionDefinition>(&Outer);
     Definition->ActionTag = Tag;
     Definition->PresentationPriority = Priority;
-
-    FMythicContextActionOffer Offer;
-    Offer.Definition = Definition;
-    Offer.Availability = EMythicContextActionAvailability::Available;
-    Offer.SourceRevision = static_cast<int64>(Priority + 100);
-    return Offer;
+    return FMythicWorldActionOffer(*Definition, FMythicActionEffect::ChangesNothing(), Priority + 100);
 }
 
 AMythicCharacter_Player *SpawnActivatedProvider(
@@ -115,11 +108,6 @@ AMythicCharacter_Player *SpawnActivatedProvider(
     return OutSubject.IsValid() ? Provider : nullptr;
 }
 
-FMythicAuthorityContextActionOffer MakeBoundOffer(
-    UObject &Provider, const FGameplayTag Tag, const int32 Priority) {
-    return FMythicAuthorityContextActionOffer(
-        &Provider, MakeOffer(Provider, Tag, Priority));
-}
 } // namespace MythicContextActionProjectionTests
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -177,7 +165,8 @@ bool FMythicContextActionRefusalTextTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("The action explains its own refusal"), Describe(CONTEXT_ACTION_REASON_UNAVAILABLE), TEXT("Stall closed"));
     TestEqual(TEXT("A reason with its own row uses it"), Describe(CONTEXT_ACTION_REASON_LOCKED), TEXT("Locked"));
     for (const FGameplayTag Shared : {CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag(), CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag(),
-             CONTEXT_ACTION_REASON_NOT_FOCUSED.GetTag(), CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag(), CONTEXT_ACTION_REASON_STALE.GetTag()}) {
+             CONTEXT_ACTION_REASON_NOT_FOCUSED.GetTag(), CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag(), CONTEXT_ACTION_REASON_IN_USE.GetTag(),
+             CONTEXT_ACTION_REASON_STALE.GetTag()}) {
         TestFalse(FString::Printf(TEXT("%s does not blame the stall"), *Shared.ToString()), Describe(Shared) == TEXT("Stall closed"));
         TestFalse(FString::Printf(TEXT("%s has words without an asset"), *Shared.ToString()),
             UMythicContextActionDefinition::DescribeRefusal(nullptr, Shared).IsEmpty());
@@ -239,42 +228,19 @@ bool FMythicContextActionProjectionCapTest::RunTest(
     const FString & /*Parameters*/) {
     using namespace MythicContextActionProjectionTests;
     UObject *Outer = GetTransientPackage();
-    FMythicContextActionOffer Low = MakeOffer(
-        *Outer, TAG_ContextActionProjectionTestLow, 1);
-    FMythicContextActionOffer High = MakeOffer(
-        *Outer, TAG_ContextActionProjectionTestHigh, 10);
-    FMythicContextActionOffer Mid = MakeOffer(
-        *Outer, TAG_ContextActionProjectionTestMid, 5);
-
-    TArray<FMythicContextActionOffer> Selected;
-    TestTrue(TEXT("the first valid offer enters the bounded set"),
-             FMythicContextActionProjectionRules::TryInsertBoundedOffer(
-                 Low, 2, Selected));
-    TestTrue(TEXT("a second valid offer fills the bounded set"),
-             FMythicContextActionProjectionRules::TryInsertBoundedOffer(
-                 High, 2, Selected));
-    TestTrue(TEXT("a higher-priority overflow offer replaces the worst row"),
-             FMythicContextActionProjectionRules::TryInsertBoundedOffer(
-                 Mid, 2, Selected));
-    TestEqual(TEXT("projection never exceeds its fixed cap"), Selected.Num(), 2);
-    TestTrue(TEXT("the highest priority action survives"),
-             Selected.ContainsByPredicate(
-                 [](const FMythicContextActionOffer &Offer) {
-                     return Offer.GetActionTag()
-                            == TAG_ContextActionProjectionTestHigh;
-                 }));
-    TestTrue(TEXT("the next-highest priority action survives"),
-             Selected.ContainsByPredicate(
-                 [](const FMythicContextActionOffer &Offer) {
-                     return Offer.GetActionTag()
-                            == TAG_ContextActionProjectionTestMid;
-                 }));
-    TestFalse(TEXT("the displaced low-priority action is absent"),
-              Selected.ContainsByPredicate(
-                  [](const FMythicContextActionOffer &Offer) {
-                      return Offer.GetActionTag()
-                             == TAG_ContextActionProjectionTestLow;
-                  }));
+    FScopedAuthorityWorld Fixture;
+    UWorld *World = Fixture.Get();
+    AActor *Owner = World ? World->SpawnActor<AActor>() : nullptr;
+    auto *Grants = Owner ? CreateGrantComponent(*Owner, TEXT("CappedGrants")) : nullptr;
+    FMythicEntityPresentationInstance Subject;
+    if (!TestTrue(TEXT("a viewer and a subject"), Grants && SpawnActivatedProvider(*World, 41, Subject))) return false;
+    const TArray<FMythicWorldActionOffer> Offers{MakeOffer(*Outer, TAG_ContextActionProjectionTestLow, 1),
+        MakeOffer(*Outer, TAG_ContextActionProjectionTestHigh, 10), MakeOffer(*Outer, TAG_ContextActionProjectionTestMid, 5)};
+    TestTrue(TEXT("offers are projected"), Grants->AuthorityReplaceActionOffers(Subject, Offers, 2));
+    FMythicReplicatedContextActionGrant Grant;
+    TestEqual(TEXT("no more than the limit"), Grants->GetActionGrantsForSubject(Subject).Num(), 2);
+    TestTrue(TEXT("the two with the highest priority"), Grants->FindActionGrant(Subject, TAG_ContextActionProjectionTestHigh, Grant)
+        && Grants->FindActionGrant(Subject, TAG_ContextActionProjectionTestMid, Grant));
 
     UMythicContextActionProjectionPolicy *InvalidPolicy =
         NewObject<UMythicContextActionProjectionPolicy>(Outer);
@@ -379,12 +345,8 @@ bool FMythicContextActionOwnerIsolationRevocationTest::RunTest(
         AddError(TEXT("the owner-isolation provider fixture could not initialize"));
         return false;
     }
-    TArray<FMythicAuthorityContextActionOffer> Offers;
-    Offers.Add(MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestHigh, 10));
-    TestTrue(TEXT("authority writes the grant only to owner A"),
-             GrantsA->AuthorityReplaceBoundContextActionOffers(
-                 Subject, Provider, Offers, 4));
+    const TArray<FMythicWorldActionOffer> Offers{MakeOffer(*Provider, TAG_ContextActionProjectionTestHigh, 10)};
+    TestTrue(TEXT("authority writes the grant only to owner A"), GrantsA->AuthorityReplaceActionOffers(Subject, Offers, 4));
 
     FMythicReplicatedContextActionGrant Found;
     TestTrue(TEXT("owner A can query its exact current grant"),
@@ -424,14 +386,9 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
         return false;
     }
 
-    TArray<FMythicAuthorityContextActionOffer> Offers;
-    Offers.Add(MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestHigh, 10));
-    UMythicContextActionDefinition *Definition =
-        Offers[0].Offer.Definition;
-    TestTrue(TEXT("an exact provider-bound offer mints a lease"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 Subject, Provider, Offers, 4));
+    const TArray<FMythicWorldActionOffer> Offers{MakeOffer(*Provider, TAG_ContextActionProjectionTestHigh, 10)};
+    UMythicContextActionDefinition *Definition = Offers[0].Definition;
+    TestTrue(TEXT("an offer gets a lease"), Grants->AuthorityReplaceActionOffers(Subject, Offers, 4));
 
     FMythicReplicatedContextActionGrant Grant;
     TestTrue(TEXT("the minted lease is queryable"),
@@ -440,14 +397,11 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
     const uint32 FirstNonce = Grant.OfferRevision;
     TestTrue(TEXT("the wire carries a nonzero opaque nonce"),
              FirstNonce != 0);
-    TestTrue(TEXT("the opaque nonce is not the provider revision"),
-             FirstNonce != static_cast<uint32>(Offers[0].Offer.SourceRevision));
+    TestTrue(TEXT("the nonce says nothing about the subject's revision"), FirstNonce != Offers[0].Revision);
 
     const double InitialWorldSeconds = World->GetTimeSeconds();
     TestTrue(TEXT("an unexpired lease refresh updates transport state"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 Subject, Provider, Offers, 4,
-                 InitialWorldSeconds + 100.0));
+             Grants->AuthorityReplaceActionOffers(Subject, Offers, 4, InitialWorldSeconds + 100.0));
     TestTrue(TEXT("the refreshed lease remains queryable"),
              Grants->FindActionGrant(
                  Subject, TAG_ContextActionProjectionTestHigh, Grant));
@@ -458,9 +412,7 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
     // callback. Renewal must mint a new nonce rather than resurrecting the client's already-expired lease.
     World->TimeSeconds = InitialWorldSeconds + 101.0;
     TestTrue(TEXT("an expired but unpruned row is replaced"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 Subject, Provider, Offers, 4,
-                 InitialWorldSeconds + 200.0));
+             Grants->AuthorityReplaceActionOffers(Subject, Offers, 4, InitialWorldSeconds + 200.0));
     TestTrue(TEXT("the replacement lease is queryable"),
              Grants->FindActionGrant(
                  Subject, TAG_ContextActionProjectionTestHigh, Grant));
@@ -468,45 +420,23 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
     TestTrue(TEXT("expired authority nonces are never resurrected"),
              RenewedNonce != 0 && RenewedNonce != FirstNonce);
 
-    UObject *ResolvedProvider = nullptr;
-    UMythicContextActionDefinition *ResolvedDefinition = nullptr;
-    uint32 ResolvedProviderRevision = 0;
-    TestTrue(TEXT("the exact nonce resolves only to its issuing entry"),
-             Grants->AuthorityResolveActionGrantBinding(
-                 Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce,
-                 ResolvedProvider, ResolvedDefinition,
-                 ResolvedProviderRevision));
-    TestTrue(TEXT("the retained provider identity is exact"),
-             ResolvedProvider == Provider);
-    TestTrue(TEXT("the retained definition identity is exact"),
-             ResolvedDefinition == Definition);
-    TestEqual(TEXT("the private provider revision stays in the ledger"),
-              ResolvedProviderRevision,
-              static_cast<uint32>(Offers[0].Offer.SourceRevision));
-
-    UObject *ConsumedProvider = nullptr;
-    UMythicContextActionDefinition *ConsumedDefinition = nullptr;
-    uint32 ConsumedProviderRevision = 0;
-    TestTrue(TEXT("the issuing entry is consumed atomically"),
-             Grants->AuthorityConsumeActionGrantBinding(
-                 Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce,
-                 ConsumedProvider, ConsumedDefinition,
-                 ConsumedProviderRevision));
-    TestTrue(TEXT("consume returns the exact retained issuer"),
-             ConsumedProvider == Provider
-                 && ConsumedDefinition == Definition);
+    UMythicContextActionDefinition *Resolved = nullptr;
+    uint32 Revision = 0;
+    TestTrue(TEXT("the nonce finds the offer behind it"), Grants->AuthorityResolveActionGrantBinding(
+        Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce, Resolved, Revision));
+    TestTrue(TEXT("that is the same action at the same revision"), Resolved == Definition && Revision == Offers[0].Revision);
+    Resolved = nullptr;
+    TestTrue(TEXT("the lease can be used up"), Grants->AuthorityConsumeActionGrantBinding(
+        Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce, Resolved, Revision));
+    TestTrue(TEXT("using it names the action"), Resolved == Definition);
     TestFalse(TEXT("the consumed public lease is gone"),
               Grants->FindActionGrant(
                   Subject, TAG_ContextActionProjectionTestHigh, Grant));
     TestFalse(TEXT("the exact nonce cannot be consumed twice"),
               Grants->AuthorityConsumeActionGrantBinding(
-                  Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce,
-                  ConsumedProvider, ConsumedDefinition,
-                  ConsumedProviderRevision));
+                  Subject, TAG_ContextActionProjectionTestHigh, RenewedNonce, Resolved, Revision));
 
-    TestTrue(TEXT("a fresh projection after consume mints a new lease"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 Subject, Provider, Offers, 4));
+    TestTrue(TEXT("a fresh projection after consume mints a new lease"), Grants->AuthorityReplaceActionOffers(Subject, Offers, 4));
     TestTrue(TEXT("the fresh lease is queryable"),
              Grants->FindActionGrant(
                  Subject, TAG_ContextActionProjectionTestHigh, Grant));
@@ -517,9 +447,7 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
     Definition->MaximumRangeCentimeters += 1.0f;
     TestFalse(TEXT("definition drift invalidates the retained signature"),
               Grants->AuthorityResolveActionGrantBinding(
-                  Subject, TAG_ContextActionProjectionTestHigh, SecondNonce,
-                  ResolvedProvider, ResolvedDefinition,
-                  ResolvedProviderRevision));
+                  Subject, TAG_ContextActionProjectionTestHigh, SecondNonce, Resolved, Revision));
     TestFalse(TEXT("signature drift revokes the stale public lease"),
               Grants->FindActionGrant(
                   Subject, TAG_ContextActionProjectionTestHigh, Grant));
@@ -527,23 +455,17 @@ bool FMythicContextActionIssuerNonceConsumptionTest::RunTest(
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicContextActionDuplicateIssuerTest,
-    "Mythic.World.Entity.ContextActions.DuplicateIssuerFailsClosed",
+    FMythicContextActionDuplicateOfferTest,
+    "Mythic.World.Entity.ContextActions.DuplicateOffer",
     EAutomationTestFlags_ApplicationContextMask
         | EAutomationTestFlags::ProductFilter)
 
-bool FMythicContextActionDuplicateIssuerTest::RunTest(
+bool FMythicContextActionDuplicateOfferTest::RunTest(
     const FString & /*Parameters*/) {
     using namespace MythicContextActionProjectionTests;
 
-    AddExpectedMessagePlain(
-        TEXT("Revoked ambiguous context action"), ELogVerbosity::Warning,
-        EAutomationExpectedMessageFlags::Contains, 4);
-    AddExpectedMessagePlain(
-        TEXT("provider-bound context-action rows because the authority input bound is"),
-        ELogVerbosity::Warning,
-        EAutomationExpectedMessageFlags::Contains, 1);
-
+    AddExpectedMessagePlain(TEXT("Two offers for one subject share the action"), ELogVerbosity::Warning,
+        EAutomationExpectedMessageFlags::Contains, 3);
     FScopedAuthorityWorld Fixture;
     UWorld *World = Fixture.Get();
     AActor *Owner = World ? World->SpawnActor<AActor>() : nullptr;
@@ -557,61 +479,21 @@ bool FMythicContextActionDuplicateIssuerTest::RunTest(
         return false;
     }
 
-    TArray<FMythicAuthorityContextActionOffer> DuplicateOffers;
-    DuplicateOffers.Add(MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestMid, 5));
-    DuplicateOffers.Add(MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestMid, 6));
-    TestFalse(TEXT("duplicate same-tag issuer rows do not mint a lease"),
-              Grants->AuthorityReplaceBoundContextActionOffers(
-                  Subject, Provider, DuplicateOffers, 4));
-
+    const auto First = MakeOffer(*Provider, TAG_ContextActionProjectionTestMid, 5);
+    const auto Second = MakeOffer(*Provider, TAG_ContextActionProjectionTestMid, 6);
+    const auto Other = MakeOffer(*Provider, TAG_ContextActionProjectionTestHigh, 10);
     FMythicReplicatedContextActionGrant Grant;
-    TestFalse(TEXT("ambiguous provider output fails closed regardless of order"),
-              Grants->FindActionGrant(
-                  Subject, TAG_ContextActionProjectionTestMid, Grant));
-    Algo::Reverse(DuplicateOffers);
-    TestFalse(TEXT("reversing duplicate rows cannot select an issuer"),
-              Grants->AuthorityReplaceBoundContextActionOffers(
-                  Subject, Provider, DuplicateOffers, 4));
-    TestFalse(TEXT("the reversed ambiguous set remains absent"),
-              Grants->FindActionGrant(
-                  Subject, TAG_ContextActionProjectionTestMid, Grant));
-
-    TArray<FMythicAuthorityContextActionOffer> HiddenDuplicateOffers;
-    FMythicAuthorityContextActionOffer Hidden = MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestMid, 5);
-    Hidden.Offer.Availability = EMythicContextActionAvailability::Hidden;
-    HiddenDuplicateOffers.Add(MoveTemp(Hidden));
-    HiddenDuplicateOffers.Add(MakeBoundOffer(
-        *Provider, TAG_ContextActionProjectionTestMid, 6));
-    TestFalse(TEXT("a hidden same-tag claim poisons available issuance"),
-              Grants->AuthorityReplaceBoundContextActionOffers(
-                  Subject, Provider, HiddenDuplicateOffers, 4));
-    TestFalse(TEXT("hidden ambiguity never leaves a public lease"),
-              Grants->FindActionGrant(
-                  Subject, TAG_ContextActionProjectionTestMid, Grant));
-    Algo::Reverse(HiddenDuplicateOffers);
-    TestFalse(TEXT("hidden ambiguity is independent of provider row order"),
-              Grants->AuthorityReplaceBoundContextActionOffers(
-                  Subject, Provider, HiddenDuplicateOffers, 4));
-    TestFalse(TEXT("reversed hidden ambiguity remains absent"),
-              Grants->FindActionGrant(
-                  Subject, TAG_ContextActionProjectionTestMid, Grant));
-
-    TArray<FMythicAuthorityContextActionOffer> OversizedOffers;
-    OversizedOffers.Init(
-        MakeBoundOffer(*Provider, TAG_ContextActionProjectionTestHigh, 10),
-        (FMythicContextActionProjectionRules::HardMaximumProviderComponents
-         + 1)
-                * FMythicContextActionProjectionRules::HardMaximumOffersPerProvider
-            + 1);
-    TestFalse(TEXT("oversized authority input rejects wholesale instead of truncating"),
-              Grants->AuthorityReplaceBoundContextActionOffers(
-                  Subject, Provider, OversizedOffers, 4));
-    TestFalse(TEXT("an overflow suffix cannot hide an ambiguous claim"),
-              Grants->FindActionGrant(
-                  Subject, TAG_ContextActionProjectionTestHigh, Grant));
+    for (const auto &Offers : {TArray{First, Second, Other}, TArray{Second, Other, First}}) {
+        Grants->AuthorityReplaceActionOffers(Subject, Offers, 4);
+        TestFalse(TEXT("two offers with one tag are both left out"),
+            Grants->FindActionGrant(Subject, TAG_ContextActionProjectionTestMid, Grant));
+        TestTrue(TEXT("the rest is still offered"), Grants->FindActionGrant(Subject, TAG_ContextActionProjectionTestHigh, Grant));
+    }
+    auto Refused = First;
+    Refused.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
+    Grants->AuthorityReplaceActionOffers(Subject, TArray{Refused, Second}, 4);
+    TestFalse(TEXT("a refused offer still makes its tag unclear"),
+        Grants->FindActionGrant(Subject, TAG_ContextActionProjectionTestMid, Grant));
     return true;
 }
 
@@ -644,18 +526,10 @@ bool FMythicContextActionRegistryBarrierRevocationTest::RunTest(
         return false;
     }
 
-    TArray<FMythicAuthorityContextActionOffer> OffersA;
-    OffersA.Add(MakeBoundOffer(
-        *ProviderA, TAG_ContextActionProjectionTestHigh, 10));
-    TArray<FMythicAuthorityContextActionOffer> OffersB;
-    OffersB.Add(MakeBoundOffer(
-        *ProviderB, TAG_ContextActionProjectionTestMid, 5));
-    TestTrue(TEXT("subject A receives its exact grant"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 SubjectA, ProviderA, OffersA, 4));
-    TestTrue(TEXT("subject B receives an independent exact grant"),
-             Grants->AuthorityReplaceBoundContextActionOffers(
-                 SubjectB, ProviderB, OffersB, 4));
+    const TArray<FMythicWorldActionOffer> OffersA{MakeOffer(*ProviderA, TAG_ContextActionProjectionTestHigh, 10)};
+    const TArray<FMythicWorldActionOffer> OffersB{MakeOffer(*ProviderB, TAG_ContextActionProjectionTestMid, 5)};
+    TestTrue(TEXT("subject A receives its exact grant"), Grants->AuthorityReplaceActionOffers(SubjectA, OffersA, 4));
+    TestTrue(TEXT("subject B receives an independent exact grant"), Grants->AuthorityReplaceActionOffers(SubjectB, OffersB, 4));
 
     ProviderA->GetEntityPresentationComponent_Implementation()
         ->AuthorityDeactivateEmbodiment();

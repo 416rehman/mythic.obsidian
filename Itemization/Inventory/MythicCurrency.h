@@ -2,7 +2,12 @@
 
 #include "CoreMinimal.h"
 
+class UItemDefinition;
+
 namespace MythicCurrency {
+    /** What this many of an item are worth in coins. A coin is worth one. */
+    MYTHIC_API int32 FindWorth(const UItemDefinition &Goods, int32 Count);
+
     MYTHIC_API bool CanAfford(int32 Balance, int32 Price);
 
     MYTHIC_API int32 ComputeBalanceAfterSpend(int32 Balance, int32 Price);

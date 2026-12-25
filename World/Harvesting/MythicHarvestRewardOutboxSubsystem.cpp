@@ -669,8 +669,15 @@ UMythicHarvestRewardOutboxSubsystem::PrepareCompletion(
                     Grant.bHasResolvedQuality, Grant.ResolvedQuality));
     }
 
-    if (!BuildCompletionDeliveries(
-            Definition, CompletionKey, Participants,
+    const auto IsPaidOnTheSpot = [](const auto &Row) {
+        return FMythicHarvestParticipantSnapshot::ReadWorldKey(Row.ContributorKey).IsValid();
+    };
+    OutPreparedCompletion.OnTheSpot = Plan.Grants.FilterByPredicate(IsPaidOnTheSpot);
+    Plan.Grants.RemoveAll(IsPaidOnTheSpot);
+    TArray<FMythicHarvestParticipantSnapshot> Characters(Participants);
+    Characters.RemoveAll(IsPaidOnTheSpot);
+    if (!Characters.IsEmpty() && !BuildCompletionDeliveries(
+            Definition, CompletionKey, Characters,
             FirstObservableSequence,
             OutPreparedCompletion.CompletionDeliveries,
             Result.DiagnosticCode)) {

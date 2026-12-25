@@ -10,6 +10,7 @@
 
 class UMythicTerritoryGrid;
 class UMythicLivingWorldSubsystem;
+class UNavigationQueryFilter;
 class UNavigationSystemV1;
 class FMythicMassViewers;
 struct FMythicNpcAgentSettings;
@@ -34,10 +35,10 @@ private:
         const FMythicMassViewers& Viewers, double PreparationDistance);
     void Admit(FMassEntityManager& Manager, FMassExecutionContext& Context, UNavigationSystemV1& Nav,
         const UMythicTerritoryGrid& Grid, const FMythicMassViewers& Viewers, const UMythicLivingWorldSubsystem& Population);
-    void StartRoutes(FMassEntityManager& Manager, UNavigationSystemV1& Nav, const FMythicMassViewers& Viewers,
+    void StartRoutes(FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living, UNavigationSystemV1& Nav, const FMythicMassViewers& Viewers,
         double Now, double KeepRadius, TArray<FMassEntityHandle>& Release);
     void RequestPath(UNavigationSystemV1& Nav, const FNavAgentProperties& Props, FMassEntityHandle Entity,
-        FMythicNpcAgentFragment& Agent, const FVector& Start, const FVector& End);
+        FMythicNpcAgentFragment& Agent, const FVector& Start, const FVector& End, TSubclassOf<UNavigationQueryFilter> Filter);
     void ReceivePath(uint32 Request, ENavigationQueryResult::Type Result, FNavPathSharedPtr Path, FMassEntityHandle Entity);
     void ApplyPaths(FMassEntityManager& Manager, const FMythicNpcAgentSettings& Settings, double Now);
 

@@ -3,6 +3,7 @@
 #include "AI/NavigationModifier.h"
 #include "Components/StaticMeshComponent.h"
 #include "ISMPartition/ISMComponentDescriptor.h"
+#include "NavAreas/NavArea_Null.h"
 
 class UInstancedStaticMeshComponent;
 class UMythicPropScheduleComponent;
@@ -41,8 +42,9 @@ struct MYTHIC_API FMythicPropLayout {
 
     /** Where nobody can walk while a copy stands at Pose. */
     TArray<FAreaNavModifier> FindObstacles(const FTransform& Pose) const;
-    /** The same for one mesh, unless its collision lets walkers through. */
-    static void AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles);
+    /** The same for one mesh, unless its collision lets walkers through. Area says who can still plan a route there. */
+    static void AddObstacles(const UStaticMeshComponent& Mesh, const FTransform& Pose, TArray<FAreaNavModifier>& Obstacles,
+        TSubclassOf<UNavArea> Area = UNavArea_Null::StaticClass());
 
     TArray<TPart<UStaticMeshComponent>> Meshes;
     TArray<TPart<USceneComponent>> Flames;

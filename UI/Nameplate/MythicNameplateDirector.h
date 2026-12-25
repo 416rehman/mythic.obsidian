@@ -155,6 +155,8 @@ public:
     void DetachPresentationLayer(UMythicNameplateLayer *InLayer);
 
 private:
+    friend struct FMythicControlsInteractionTestAccess;
+
     struct FPendingLocalContextActionHold {
         FMythicEntityPresentationInstance Subject;
         FGameplayTag ActionTag;
@@ -242,9 +244,7 @@ private:
 
     struct FInteractableMarkerSource {
         FInteractableMarkerKey Key;
-        TWeakObjectPtr<USceneComponent> ActorAnchor;
         TWeakObjectPtr<UMythicEntityPresentationComponent> Presentation;
-        FVector ActorAnchorOffset = FVector::ZeroVector;
         FVector WorldAnchor = FVector::ZeroVector;
         double DistanceSquared = 0.0;
         int32 HarvestInstanceIndex = INDEX_NONE;

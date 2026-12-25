@@ -11,7 +11,7 @@ class UMythicContextActionDefinition;
 class UProficiencyDefinition;
 
 /**
- * Lets players use a prop that stands one of two ways, such as a door, a lever, a lock or a stone that hides something.
+ * Lets players and NPCs use a prop that stands one of two ways, such as a door, a lever, a lock or a stone that hides something.
  * Every Mythic Moving Part of the prop moves with it. The world remembers each one that is not as you placed it.
  */
 UCLASS(ClassGroup = (Mythic), meta = (BlueprintSpawnableComponent, DisplayName = "Mythic Switch"))
@@ -34,7 +34,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Switch")
     TObjectPtr<UMythicContextActionDefinition> ReturnAction;
 
-    /** On keeps players from using it until somebody opens the lock with the Key or by picking it. The lock then stays open. */
+    /** On keeps everybody from using it until somebody opens the lock with the Key or by picking it. The lock then stays open. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock")
     bool bLocked = false;
 
@@ -42,11 +42,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     FGameplayTag Key;
 
-    /** On takes one key from the player when it opens the lock. Off leaves the key with them for other doors. */
+    /** On takes one key from whoever opens the lock with it. Off leaves the key with them for other doors. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     bool bUsesUpKey = false;
 
-    /** Offered to players without the key while the lock is closed. Leave it empty for a lock that cannot be picked. */
+    /** Offered to anybody without the key while the lock is closed. Leave it empty for a lock that cannot be picked. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     TObjectPtr<UMythicContextActionDefinition> PickAction;
 
@@ -54,7 +54,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked", ClampMin = "0"))
     int32 PickLevel = 0;
 
-    /** The proficiency whose level helps with picking. Leave it empty to treat every player as level zero. */
+    /** The proficiency whose level helps with picking. Leave it empty to treat everybody as level zero. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     TObjectPtr<UProficiencyDefinition> PickProficiency;
 
@@ -64,7 +64,7 @@ public:
 
     /**
      * Something players find by using it, with rewards and conditions. With a Found Tag each character finds it once and the
-     * prop stays as it is. Without one the first player to use it finds it for good. Leave it empty for an ordinary switch.
+     * prop stays as it is. Without one the first person to use it finds it for good. Leave it empty for an ordinary switch.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Switch")
     TInstancedStruct<FMythicSecretDef> Secret;

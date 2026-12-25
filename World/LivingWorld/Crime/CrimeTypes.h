@@ -12,6 +12,11 @@ enum class EMythicCrimeKind : uint8 { None, Theft, Trespass, ForbiddenMagic, Mur
 
 enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed, DefenseOfOthers };
 
+/** True when somebody can be held to account: a player by their key, or an NPC by its identity. */
+inline bool HasCulprit(const FString &PlayerKey, const FMythicEntityId &Id) {
+    return !PlayerKey.IsEmpty() || Id.GetDomain() == EMythicEntityDomain::LivingWorld;
+}
+
 struct FMythicCrimeRecord {
     FGuid IncidentId;
     FMythicEntityId SubjectEntityId;
@@ -24,6 +29,8 @@ struct FMythicCrimeRecord {
     FMythicFactionId PerpFaction;
 
     FString PerpPlayerKey;
+
+    FMythicEntityId PerpEntityId;
 
     FMythicFactionId ViolatedFaction;
 

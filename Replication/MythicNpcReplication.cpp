@@ -890,6 +890,15 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityQuery& Query, FMassExecut
     Forget(Expired);
 }
 
+void UMythicNpcReplicationSubsystem::SetSeat(FMassEntityHandle Entity, const TOptional<FVector>& Seat) {
+    auto* View = Views.Find(Entity);
+    if (!View) return;
+    const FVector Lift = Seat.Get(FVector::ZeroVector);
+    View->MeshOffset.AddToTranslation(Lift - View->Seat);
+    View->Seat = Lift;
+    View->Frame.bSeated = Seat.IsSet();
+}
+
 void UMythicNpcReplicationSubsystem::BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose) {
     if (auto* View = Views.Find(Entity)) {
         const FVector Offset = Pose.TransformVector(View->MeshOffset.GetLocation());

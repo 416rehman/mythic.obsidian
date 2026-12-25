@@ -117,6 +117,7 @@ protected:
 
 private:
     friend struct FMythicNameplateLayerTestAccess;
+    friend struct FMythicControlsInteractionTestAccess;
 
     int32 FindClaimedSlot(const FMythicEntityPresentationInstance &Instance) const;
     int32 FindFreeSlot() const;

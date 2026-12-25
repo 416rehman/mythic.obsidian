@@ -4,23 +4,38 @@
 #include "Engine/World.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/Storage/MythicContainerComponent.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Mythic.h"
-#include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerState.h"
+#include "Rewards/LootReward.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/Sites/MythicWorldSites.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWorldStorage)
+
+namespace {
+TArray<TWeakObjectPtr<const UItemDefinition>> ListGoods(const UMythicContainerInventory &Container, bool bForSale) {
+    TArray<TWeakObjectPtr<const UItemDefinition>> Kinds;
+    for (const auto &Slot : Container.GetAllSlots()) {
+        const auto *Item = bForSale || Slot.bCanPlayerTake ? Slot.SlottedItemInstance.Get() : nullptr;
+        if (Item) Kinds.AddUnique(Item->GetItemDefinition());
+    }
+    return Kinds;
+}
+}
 
 void UMythicWorldStorage::Initialize(UMythicLivingWorldSubsystem &InLiving) {
     Living = &InLiving;
@@ -68,6 +83,7 @@ UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UM
     Place.Ownership = Settings.GetOwnership();
     Place.Location = Living->GetSites()->Find(Key.Site)->Anchor;
     Place.Reach = Settings.Reach;
+    Place.bIsStore = Settings.DescribeUse({}).bStored;
     Container->Describe(Place);
     if (Record && !Record->Memory.IsEmpty()) {
         FMemoryReader Reader(Record->Memory);
@@ -105,6 +121,8 @@ bool UMythicWorldStorage::Write(UMythicContainerInventory &Container, FRecord &R
             .GetNextDelivery(UMythicClockSubsystem::Now(*GetWorld()), Record.RestockTime, bEmpty);
     }
     Record.bOccupied = Container.IsOccupied();
+    Record.Inside = ListGoods(Container, Settings && Settings->ShowsGoods());
+    Record.AskingPrice = Container.GetAskingPrice();
     Record.Memory.Reset();
     FMemoryWriter Memory(Record.Memory);
     Container.SerializeMemory(Memory);
@@ -149,10 +167,14 @@ bool UMythicWorldStorage::IsOpen(const FMythicEntityId &Site) const {
     return false;
 }
 
+bool UMythicWorldStorage::IsAbandoned(const FKey &Key) const {
+    return Key.Holder.GetDomain() == EMythicEntityDomain::LivingWorld && Living->GetPersistentNPCRegistry()->IsPermaDead(Key.Holder);
+}
+
 bool UMythicWorldStorage::IsEmpty(const FMythicEntityId &Site) const {
     if (IsOpen(Site)) return false;
     for (const auto &[Key, Record] : Records) {
-        if (Key.Site == Site && Record.bOccupied) return false;
+        if (Key.Site == Site && Record.bOccupied && !IsAbandoned(Key)) return false;
     }
     return true;
 }
@@ -163,55 +185,90 @@ void UMythicWorldStorage::Forget(const FMythicEntityId &Site) {
     }
 }
 
-const UMythicContainerComponent *UMythicWorldStorage::ResolveSubject(FMythicEntityPresentationInstance Subject, FMythicEntityId &Id) const {
-    const auto *Site = Living->GetSites()->Resolve(Subject, Id);
-    return Site ? Cast<UMythicContainerComponent>(Site->Settings.Get()) : nullptr;
-}
-
-void UMythicWorldStorage::GatherContextActions_Implementation(AController *, FMythicEntityPresentationInstance Subject,
-    TArray<FMythicContextActionOffer> &Offers) const {
-    FMythicEntityId Id;
-    const auto *Settings = ResolveSubject(Subject, Id);
-    if (!Settings || !Settings->OpenAction) return;
-    auto &Offer = Offers.AddDefaulted_GetRef();
-    Offer.Definition = Settings->OpenAction;
-    if (Settings->IsOpen(*Living, Id)) {
-        Offer.Availability = EMythicContextActionAvailability::Available;
-    } else {
-        Offer.Availability = EMythicContextActionAvailability::UnavailableWithReason;
-        Offer.UnavailableReasonTag = CONTEXT_ACTION_REASON_UNAVAILABLE;
+TArray<FMythicOfferedGoods> UMythicWorldStorage::FindGoods(const FMythicParticipant &User, const FMythicEntityId &Site,
+    const UMythicContainerComponent &Settings) const {
+    TArray<FMythicOfferedGoods> Goods;
+    if (Settings.IsPrivate()) {
+        // Everybody knows what they left at a place of their own.
+        const auto *Mine = Records.Find({Site, User.GetId()});
+        if (!Mine || !Mine->Inside) return Goods;
+        for (const auto &Definition : *Mine->Inside) {
+            if (Definition.IsValid()) Goods.Add({Definition.Get()});
+        }
+        return Goods;
     }
-}
-
-bool UMythicWorldStorage::CanExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64, FGameplayTag &Failure) const {
-    FMythicEntityId Id;
-    const auto *Settings = ResolveSubject(Subject, Id);
-    if (Cast<AMythicPlayerController>(Viewer) && Settings && Settings->OpenAction && Settings->OpenAction->ActionTag == Action
-        && Settings->IsOpen(*Living, Id)) {
-        Failure = {};
-        return true;
+    const auto Owner = Settings.GetOwnership().OwnerFactionTag;
+    const bool bKnows = Settings.ShowsGoods()
+        || (Owner.IsValid() && Living->GetFactionDatabase()->FindFactionId(Owner) == User.GetFaction());
+    if (const auto *Container = bKnows ? Opened.FindRef({Site}).Get() : nullptr) {
+        for (const auto &Definition : ListGoods(*Container, Settings.ShowsGoods())) Goods.Add({Definition.Get()});
+        return Goods;
     }
-    Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
-    return false;
+    const auto *Record = bKnows ? Records.Find({Site}) : nullptr;
+    const bool bDelivered = Record && Record->RestockTime > 0. && Record->RestockTime <= UMythicClockSubsystem::Now(*GetWorld());
+    if (Record && Record->Inside && !bDelivered) {
+        for (const auto &Definition : *Record->Inside) {
+            if (Definition.IsValid()) Goods.Add({Definition.Get()});
+        }
+        return Goods;
+    }
+    const auto Stock = Settings.GetStock(*Living, Site);
+    for (const auto &Table : Stock.Tables) {
+        if (!Table) continue;
+        for (const auto &Row : Table->Entries) {
+            const float Chance = Table->DropChance * (Row.OverrideDropChance > 0.f ? Row.OverrideDropChance : Stock.DefaultRowChance);
+            if (Row.Item) Goods.Add({Row.Item, Chance});
+        }
+    }
+    return Goods;
 }
 
-bool UMythicWorldStorage::ExecuteContextAction_Implementation(AController *Viewer, FMythicEntityPresentationInstance Subject,
-    FGameplayTag Action, int64 Revision, FGameplayTag &Failure) {
-    if (!CanExecuteContextAction_Implementation(Viewer, Subject, Action, Revision, Failure)) return false;
-    FMythicEntityId Id;
-    ResolveSubject(Subject, Id);
-    auto *Player = CastChecked<AMythicPlayerController>(Viewer);
-    const auto *State = Player->GetPlayerState<AMythicPlayerState>();
-    auto *Container = Open(Id, State ? State->GetPersistentEntityId() : FMythicEntityId());
-    if (Container && Player->OpenContainer(*Container)) return true;
-    if (Container) Container->PutAwayIfUnused();
+float UMythicWorldStorage::FindAskingPrice(const FMythicEntityId &Site) const {
+    if (const auto *Container = Opened.FindRef({Site}).Get()) return Container->GetAskingPrice();
+    const auto *Record = Records.Find({Site});
+    return Record ? Record->AskingPrice : FRecord().AskingPrice;
+}
+
+bool UMythicWorldStorage::Show(FMythicParticipant &User, const FMythicEntityId &Site) {
+    auto *Container = Open(Site, User.GetId());
+    if (!Container) return false;
+    const bool bVisited = User.Visit(*Container);
+    Container->PutAwayIfUnused();
+    return bVisited;
+}
+
+void UMythicWorldStorage::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
+    const auto *Settings = FindSettings(Subject);
+    if (!Settings || !Settings->OpenAction || !User.HasHands()) return;
+    auto &Offer = Offers.Emplace_GetRef(*Settings->OpenAction, Settings->DescribeUse(FindGoods(User, Subject, *Settings)));
+    if (!Settings->IsOpen(*Living, Subject)) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
+}
+
+void UMythicWorldStorage::GatherChoices(const FMythicParticipant &User, const FMythicEntityId &Subject,
+    TArray<FMythicWorldActionOffer> &Offers) const {
+    const auto *Settings = FindSettings(Subject);
+    if (!Settings || !Settings->OpenAction || !User.HasHands() || !Settings->IsOpen(*Living, Subject)) return;
+    FMythicShelf Shelf;
+    if (Settings->ShowsGoods()) Shelf = {FindGoods(User, Subject, *Settings), FindAskingPrice(Subject)};
+    Settings->GatherChoices(*Living, Subject, User, Shelf, Offers);
+}
+
+bool UMythicWorldStorage::Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
+    FGameplayTag &Failure) {
+    if (!Offer.Choice.IsValid()) {
+        if (Show(User, Subject)) return true;
+    } else if (auto *Container = Open(Subject, User.GetId())) {
+        const bool bBegun = Container->Begin(User, Offer.Choice);
+        Container->PutAwayIfUnused();
+        if (bBegun) return true;
+    }
     Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
     return false;
 }
 
 bool UMythicWorldStorage::CaptureCheckpoint(FCheckpoint &Pending) const {
-    Pending.Records = Records;
+    Pending.Records = Records.FilterByPredicate([this](const auto &Row) { return !IsAbandoned(Row.Key); });
     for (const auto &[Key, Weak] : Opened) {
         auto *Container = Weak.Get();
         if (Container && !Write(*Container, Pending.Records.FindOrAdd(Key))) return false;

@@ -19,7 +19,9 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 
@@ -31,8 +33,43 @@ FMassArchetypeCompositionDescriptor Ridden() {
     return Tags;
 }
 
+FMassArchetypeCompositionDescriptor InTheWay() {
+    FMassArchetypeCompositionDescriptor Elements;
+    Elements.Add<FMassInNavigationObstacleGridTag>();
+    Elements.Add<FMassNavigationObstacleGridCellLocationFragment>();
+    return Elements;
+}
+
+/** Hands the legs of a mount to its rider. A late route reply or floor probe must not move the seat. */
+void Bridle(FMassEntityManager& Manager, FMassEntityHandle Entity) {
+    auto Tags = Ridden();
+    Manager.AddCompositionToEntity_GetDelta(Entity, Tags);
+    ++Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Entity).Revision;
+    auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
+    Agent.bEscaping = Agent.bTravel = Agent.bQueued = Agent.bRefresh = Agent.bRunning = Agent.bReplan = false;
+    Agent.Request = 0;
+    Agent.Floor = {};
+    Manager.GetFragmentDataChecked<FMassNavMeshCachedPathFragment>(Entity) = {};
+    Manager.GetFragmentDataChecked<FMassNavMeshShortPathFragment>(Entity).Reset();
+    auto& Target = Manager.GetFragmentDataChecked<FMassMoveTargetFragment>(Entity);
+    Target.CreateNewAction(EMassMovementAction::Stand, *Manager.GetWorld());
+    Target.Center = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
+    Target.DistanceToGoal = 0.f;
+}
+
 void Resume(FMassEntityManager& Manager, FMassEntityHandle Entity) {
-    if (Manager.IsEntityActive(Entity)) Manager.RemoveCompositionFromEntity(Entity, Ridden());
+    const auto Release = [Entity](FMassEntityManager& Entities) {
+        if (!Entities.IsEntityActive(Entity)) return;
+        Entities.RemoveCompositionFromEntity(Entity, Ridden());
+        if (!Entities.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)
+            || Entities.DoesEntityHaveElement<FMassNavigationObstacleGridCellLocationFragment>(Entity)) return;
+        // The crowd finds its place again on the next update.
+        auto Place = InTheWay();
+        Place.Remove<FMassInNavigationObstacleGridTag>();
+        Entities.AddCompositionToEntity_GetDelta(Entity, Place);
+    };
+    if (Manager.RequiresDeferredCommands()) Manager.Defer().PushCommand<FMassDeferredChangeCompositionCommand>(Release);
+    else Release(Manager);
 }
 }
 
@@ -66,8 +103,7 @@ const UMythicNpcKindDefinition* UMythicDomesticPopulation::AvailableMount(FMassE
     if (!Kind || !Kind->Riding.IsRideable()) return nullptr;
     const auto Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
-    const float Range = bCalling ? Kind->Riding.CallDistance : Kind->Riding.Action->MaximumRangeCentimeters;
-    if (FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Range)) return Kind;
+    if (!bCalling || FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Kind->Riding.CallDistance)) return Kind;
     if (Failure) *Failure = NSLOCTEXT("Mount", "BeyondCall", "Your mount is too far away. Move closer to call it.");
     return nullptr;
 }
@@ -103,11 +139,8 @@ bool UMythicDomesticPopulation::Ride(AMythicPlayerController& Controller, FMassE
         return false;
     }
 
-    auto Tags = Ridden();
-    Manager.AddCompositionToEntity_GetDelta(Entity, Tags);
-    auto& Saddle = Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Entity);
-    Saddle.Seat = Seat;
-    ++Saddle.Revision;
+    Bridle(Manager, Entity);
+    Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Entity).Seat = Seat;
     auto& Home = Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Entity);
     const bool bClaimed = !Home.Owner.IsValid();
     if (bClaimed) {
@@ -115,18 +148,6 @@ bool UMythicDomesticPopulation::Ride(AMythicPlayerController& Controller, FMassE
         Mounts.Add(Keeper, Id);
     }
     SelectMount(Keeper, Id);
-
-    // A late route reply or floor probe from before possession must not move the seat.
-    auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
-    Agent.bEscaping = Agent.bTravel = Agent.bQueued = Agent.bRefresh = Agent.bRunning = Agent.bReplan = false;
-    Agent.Request = 0;
-    Agent.Floor = {};
-    Manager.GetFragmentDataChecked<FMassNavMeshCachedPathFragment>(Entity) = {};
-    Manager.GetFragmentDataChecked<FMassNavMeshShortPathFragment>(Entity).Reset();
-    auto& Target = Manager.GetFragmentDataChecked<FMassMoveTargetFragment>(Entity);
-    Target.CreateNewAction(EMassMovementAction::Stand, *World);
-    Target.Center = Pose.GetLocation();
-    Target.DistanceToGoal = 0.f;
     if (auto* Ledger = Player->GetStatLedgerComponent(); bClaimed && Ledger) Ledger->RecordStat(TAG_Stat_Mount_Claimed);
     return true;
 }
@@ -149,12 +170,90 @@ void UMythicDomesticPopulation::EndRide(FMassEntityHandle Animal, const AMythicR
         Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Animal).SpawnOverridePos = Agent->Anchor;
         Manager.GetFragmentDataChecked<FMythicPlacementFragment>(Animal).Facing = Pose.Rotator().Yaw;
     }
-    if (Manager.RequiresDeferredCommands()) {
-        Manager.Defer().PushCommand<FMassDeferredChangeCompositionCommand>([Entity = Animal](FMassEntityManager& Flushing) {
-            Resume(Flushing, Entity);
-        });
-    } else {
-        Resume(Manager, Animal);
+    Resume(Manager, Animal);
+}
+
+bool UMythicDomesticPopulation::Ride(FMassEntityHandle Rider, FMassEntityHandle Entity, const UMythicNpcKindDefinition& Kind) {
+    auto& Manager = GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    if (Manager.RequiresDeferredCommands() || IsRiding(Rider) || !Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Rider)) return false;
+    Bridle(Manager, Entity);
+    // The rider would step around the mount under them.
+    Manager.RemoveCompositionFromEntity(Entity, InTheWay());
+    const auto& Legs = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Entity);
+    auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Rider);
+    auto& Body = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Rider);
+    const FVector Seat = Kind.FindSeat() - FVector::UpVector * Body.HalfHeight;
+    auto& Row = Riders.Emplace_GetRef(FRider{Rider, Entity, static_cast<float>(Seat.Z)});
+    Row.LeavesAt = UMythicClockSubsystem::Now(*GetWorld()) + UMythicDecisionSettings::Get().Errands.DismountSeconds;
+    // A mount on its way runs, with or without a rider.
+    Row.Speed = std::exchange(Agent.Speed, Legs.GaitSpeed());
+    Row.RunSpeed = std::exchange(Agent.RunSpeed, Legs.RunSpeed);
+    // They start and turn like the mount as well. With the grip of a person they would circle a place at this speed.
+    const float Grip = Manager.GetConstSharedFragmentDataChecked<FMassMovementParameters>(Entity).MaxAcceleration
+        / Manager.GetConstSharedFragmentDataChecked<FMassMovementParameters>(Rider).MaxAcceleration;
+    Row.StrideScale = std::exchange(Agent.StrideScale, Legs.StrideScale * Grip);
+    Row.Radius = std::exchange(Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Rider).Radius,
+        Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Entity).Radius);
+    Row.JumpHeight = std::exchange(Agent.JumpHeight, 0.f);
+    Agent.bRefresh = true;
+    Body.CenterHeightOffset += Row.Height;
+    if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->SetSeat(Rider, Seat);
+    return true;
+}
+
+void UMythicDomesticPopulation::EndRide(FMassEntityManager& Manager, const FRider& Row) {
+    if (Manager.IsEntityActive(Row.Rider)) {
+        if (auto* Agent = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Row.Rider)) {
+            Agent->Speed = Row.Speed;
+            Agent->RunSpeed = Row.RunSpeed;
+            Agent->StrideScale = Row.StrideScale;
+            Agent->JumpHeight = Row.JumpHeight;
+            Manager.GetFragmentDataChecked<FAgentRadiusFragment>(Row.Rider).Radius = Row.Radius;
+        }
+        if (auto* Body = Manager.GetFragmentDataPtr<FMythicCombatCapsuleFragment>(Row.Rider)) Body->CenterHeightOffset -= Row.Height;
+        if (auto* Views = GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>()) Views->SetSeat(Row.Rider, {});
+    }
+    if (!Manager.IsEntityActive(Row.Mount)) return;
+    ++Manager.GetFragmentDataChecked<FMythicSaddleFragment>(Row.Mount).Revision;
+    if (auto* Legs = Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Row.Mount)) {
+        const FVector Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Row.Mount).GetTransform().GetLocation();
+        Manager.GetFragmentDataChecked<FMassVelocityFragment>(Row.Mount).Value = FVector::ZeroVector;
+        Legs->Floor.Reset(Feet);
+        Legs->Anchor = Manager.GetFragmentDataChecked<FMythicDomesticFragment>(Row.Mount).Center;
+        Legs->TravelTo(Legs->Anchor);
+    }
+    Resume(Manager, Row.Mount);
+}
+
+void UMythicDomesticPopulation::Dismount(FMassEntityManager& Manager, FMassEntityHandle Rider) {
+    const int32 Index = Riders.IndexOfByPredicate([Rider](const FRider& Row) { return Row.Rider == Rider; });
+    if (Index == INDEX_NONE) return;
+    const auto Row = Riders[Index];
+    Riders.RemoveAtSwap(Index);
+    EndRide(Manager, Row);
+}
+
+void UMythicDomesticPopulation::FollowRiders(FMassEntityManager& Manager) {
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    const auto IsUp = [&Manager](FMassEntityHandle Entity) {
+        return Manager.IsEntityActive(Entity) && !Manager.DoesEntityHaveElement<FMythicDeadTag>(Entity)
+            && Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity);
+    };
+    for (int32 I = Riders.Num() - 1; I >= 0; --I) {
+        auto& Row = Riders[I];
+        const auto* Agent = IsUp(Row.Rider) && IsUp(Row.Mount) ? Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Row.Rider) : nullptr;
+        if (Agent && Agent->bTravel) Row.LeavesAt = Now + UMythicDecisionSettings::Get().Errands.DismountSeconds;
+        // Nobody fights from the saddle.
+        if (!Agent || Agent->bEngaged || Now >= Row.LeavesAt) {
+            const auto Leaving = Row;
+            Riders.RemoveAtSwap(I);
+            EndRide(Manager, Leaving);
+            continue;
+        }
+        Manager.GetFragmentDataChecked<FTransformFragment>(Row.Mount).GetMutableTransform()
+            = Manager.GetFragmentDataChecked<FTransformFragment>(Row.Rider).GetTransform();
+        Manager.GetFragmentDataChecked<FMassVelocityFragment>(Row.Mount).Value = Manager.GetFragmentDataChecked<FMassVelocityFragment>(Row.Rider).Value;
+        Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Row.Mount).Floor = Agent->Floor;
     }
 }
 

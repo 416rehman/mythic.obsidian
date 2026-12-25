@@ -11,7 +11,6 @@ struct MYTHIC_API FMythicEntityAttentionScoreInput {
     EMythicEntityAttentionPriorityClass PriorityClass = EMythicEntityAttentionPriorityClass::Ambient;
     bool bOnScreen = false;
     bool bHasLineOfSight = false;
-    bool bInteractionTarget = false;
     bool bHardTarget = false;
     bool bInspectTarget = false;
 };

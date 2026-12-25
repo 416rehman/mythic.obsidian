@@ -11,6 +11,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/Props/MythicPlacedProps.h"
@@ -35,14 +36,11 @@ TArray<FTransform> FindPlacedMeshes(const UWorld& World) {
     return Found;
 }
 
-TArray<FGameplayTag> FindOffers(UMythicPlacedProps& Placed, AMythicPlayerController& Player, const FMythicEntityPresentationInstance& Subject,
-    FGameplayTag* Refusal = nullptr) {
-    TArray<FMythicContextActionOffer> Offers;
-    IMythicContextActionProvider::Execute_GatherContextActions(&Placed, &Player, Subject, Offers);
+TArray<FGameplayTag> FindOffers(const AMythicPlayerController& Player, const FMythicEntityId& Subject, FGameplayTag* Refusal = nullptr) {
     TArray<FGameplayTag> Tags;
-    for (const auto& Offer : Offers) {
-        Tags.Add(Offer.GetActionTag());
-        if (Refusal && Offer.Definition == UMythicPopulationSettings::Get().PackUpAction.Get()) *Refusal = Offer.UnavailableReasonTag;
+    for (const auto& Offer : FMythicActionStudy(Player).Gather(Subject)) {
+        Tags.Add(Offer.Definition->ActionTag);
+        if (Refusal && Offer.Definition == UMythicPopulationSettings::Get().PackUpAction.Get()) *Refusal = Offer.Refusal;
     }
     return Tags;
 }
@@ -120,35 +118,29 @@ void CheckPlacedBench(FStorageStudy& Study) {
     auto* Player = Study.Join(2, Character);
     auto* Stranger = Study.Join(8);
     const auto Craft = Site ? CastChecked<UMythicContainerComponent>(Props.FindLayout(Kind)->Site)->OpenAction->ActionTag : FGameplayTag();
-    const auto Instance = Row->Frame.Instance;
-    Test.TestEqual(TEXT("the owner can craft and pack up"), FindOffers(Placed, *Player, Instance), {Craft, PackUp->ActionTag});
-    Test.TestEqual(TEXT("others can craft"), FindOffers(Placed, *Stranger, Instance), {Craft});
-    FGameplayTag Failure;
-    Test.TestFalse(TEXT("others cannot take it"),
-        IMythicContextActionProvider::Execute_ExecuteContextAction(&Placed, Stranger, Instance, PackUp->ActionTag, 0, Failure));
+    Test.TestEqual(TEXT("the owner can craft and pack up"), FindOffers(*Player, Study.Id), {Craft, PackUp->ActionTag});
+    Test.TestEqual(TEXT("others can craft"), FindOffers(*Stranger, Study.Id), {Craft});
+    Test.TestFalse(TEXT("others cannot take it"), FMythicActionStudy(*Stranger).Do(Study.Id, PackUp->ActionTag));
 
-    const auto Take = [&] {
-        Failure = {};
-        const auto Subject = World.GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Study.Id))->Frame.Instance;
-        return IMythicContextActionProvider::Execute_ExecuteContextAction(&Placed, Player, Subject, PackUp->ActionTag, 0, Failure);
-    };
+    FMythicActionStudy Keeper(*Player);
+    const auto Take = [&] { return Keeper.Do(Study.Id, PackUp->ActionTag); };
     const auto Recipe = FGameplayTag::RequestGameplayTag(TEXT("Itemization.Recipe.IronAxe"));
     Study.Give(*Stranger, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Metal.Metal"), 2);
     Study.Give(*Stranger, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Wood.Wood"), 5);
     auto* Station = Cast<UMythicStationInventory>(Study.Open(*Stranger));
-    if (!Test.TestTrue(TEXT("a visitor orders an axe"), Station && Station->Start(*Stranger, Recipe, 1))) return;
+    if (!Test.TestTrue(TEXT("a visitor orders an axe"), Station && Station->Start(*FMythicActionStudy(*Stranger).Act(), Recipe, 1))) return;
     Stranger->CloseContainer();
     FGameplayTag Refusal;
-    FindOffers(Placed, *Player, Instance, &Refusal);
+    FindOffers(*Player, Study.Id, &Refusal);
     Test.TestTrue(TEXT("the bench stays while somebody's work is on it"), Refusal == CONTEXT_ACTION_REASON_UNAVAILABLE
-        && !Take() && Failure == CONTEXT_ACTION_REASON_UNAVAILABLE && Placed.Find(Study.Id));
+        && !Take() && Keeper.Failure == CONTEXT_ACTION_REASON_UNAVAILABLE && Placed.Find(Study.Id));
     Station = Cast<UMythicStationInventory>(Study.Open(*Stranger));
     if (Station) Station->Cancel(Station->GetJobs()[0].Number);
     Stranger->CloseContainer();
 
     auto* First = Study.Give(*Player, StonePath);
     Study.Give(*Player, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Consumables/Apple.Apple"));
-    Test.TestTrue(TEXT("a full pack leaves the bench where it is"), !Take() && Failure == CONTEXT_ACTION_REASON_INVENTORY_FULL && Placed.Find(Study.Id));
+    Test.TestTrue(TEXT("a full pack leaves the bench where it is"), !Take() && Keeper.Failure == CONTEXT_ACTION_REASON_INVENTORY_FULL && Placed.Find(Study.Id));
     CheckLook(TEXT("a refused bench still stands"));
     First->ConsumeItem(1);
 

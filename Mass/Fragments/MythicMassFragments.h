@@ -70,6 +70,8 @@ struct MYTHIC_API FMythicIdentityFragment : public FMassFragment {
     uint32 GetNameSeed() const { return Data.NameSeed; }
     FMythicFactionId GetFaction() const { return Data.Faction; }
     FMythicFactionId GetTrueFaction() const { return Data.TrueFaction; }
+    /** The faction this NPC really serves. Only a spy has a true faction of its own. */
+    FMythicFactionId GetAllegiance() const { return IsSpy() ? Data.TrueFaction : Data.Faction; }
     uint8 GetVisualArchetype() const { return Data.VisualArchetype; }
     uint8 GetDemographicFlags() const { return Data.DemographicFlags; }
     bool IsSpy() const { return Data.Faction.Index != Data.TrueFaction.Index && Data.TrueFaction.IsValid(); }
@@ -250,6 +252,8 @@ struct MYTHIC_API FMythicSocialFragment : public FMassFragment {
     GENERATED_BODY()
 
     double NextDecision = -1.;
+    /** When this NPC looks around again after it found nothing to use. */
+    double NextSearch = 0.;
     FMythicIntention Intention;
     float ThinkInterval = 0.f;
     uint8 Emotions = 0;
@@ -270,4 +274,5 @@ struct MYTHIC_API FMythicCombatCapsuleFragment : public FMassFragment {
     FVector CenterAt(const FVector& Feet) const {
         return Feet + FVector::UpVector * CenterHeightOffset;
     }
+    FVector EyesAt(const FVector& Feet) const { return CenterAt(Feet) + FVector::UpVector * (HalfHeight - Radius); }
 };

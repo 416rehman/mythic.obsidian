@@ -48,7 +48,7 @@ FText UMythicStallMenuWidget::GetInteractLabel() const {
 
 int32 UMythicStallMenuWidget::GetUnitPrice(const UItemSlotVM &Stack) const {
     auto *Inventory = Stack.TryGetOwningInventoryComponent();
-    return Inventory ? GetStall()->GetBuyPriceForItem(Inventory->GetItem(Stack.GetAbsoluteIndex()), 1, nullptr) : 0;
+    return Inventory ? GetStall()->GetBuyPriceForItem(Inventory->GetItem(Stack.GetAbsoluteIndex()), 1, {}) : 0;
 }
 
 FText UMythicStallMenuWidget::GetRowLabel(const UItemSlotVM &Stack, bool) const {

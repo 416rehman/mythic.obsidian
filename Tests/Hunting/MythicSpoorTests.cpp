@@ -2,28 +2,19 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "MassEntityManager.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicDirectorSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/Hunting/MythicSpoorTestAccess.h"
 #include "Tests/Itemization/MythicCurrencyWalletTestTypes.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
-#include "World/Hunting/MythicSpoor.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Sites/MythicWorldSites.h"
-
-/** Leaves tracks at a chosen place, because a test world has no ground to walk on. */
-struct FMythicSpoorTestAccess {
-    static FMythicEntityId Leave(UMythicSpoor& Spoor, FMassEntityHandle Quarry, const FVector& Tracks) {
-        const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid());
-        auto& Trail = Spoor.Trails.Add(Id);
-        Trail.Quarry = Quarry;
-        Spoor.Show(Id, Trail, Tracks);
-        return Id;
-    }
-};
 
 namespace {
 /** The look of a grave stands in until there is art for tracks. */
@@ -41,12 +32,8 @@ bool ExerciseTrail(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Notices->Bind(Fixture.Controller);
     const auto Read = [&](const FMythicEntityId& Trail) {
         if (!Sites.Show(*Fixture.Manager, Trail)) return false;
-        const auto* View = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>()->Find(Sites.FindView(Trail));
-        TArray<FMythicContextActionOffer> Offers;
-        if (View) IMythicContextActionProvider::Execute_GatherContextActions(&Spoor, Fixture.Controller, View->Frame.Instance, Offers);
-        FGameplayTag Failure;
-        return Offers.Num() == 1 && IMythicContextActionProvider::Execute_ExecuteContextAction(
-            &Spoor, Fixture.Controller, View->Frame.Instance, Offers[0].GetActionTag(), 0, Failure);
+        Fixture.Pawn->SetActorLocation(Sites.Find(Trail)->Anchor);
+        return FMythicActionStudy(*Fixture.Controller).DoOnly(Trail);
     };
 
     const auto Quarry = Fixture.Place(MythicTestIdentity::CivilianRole(), EMythicEntityIdentityProvenance::Runtime, FVector(1000., 0., 0.));

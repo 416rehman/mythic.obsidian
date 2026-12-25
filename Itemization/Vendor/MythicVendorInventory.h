@@ -2,6 +2,7 @@
 
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
+#include "Itemization/Vendor/MythicVendorPricing.h"
 #include "Itemization/Vendor/MythicVendorTerms.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicVendorInventory.generated.h"
@@ -9,9 +10,9 @@
 class AMythicPlayerController;
 class UItemDefinition;
 class UMythicItemInstance;
-enum class EMythicStandingTier : uint8;
+struct FMythicCarriedStack;
 
-/** How much of one item type players sold here. */
+/** How much of one item type customers sold here. */
 USTRUCT()
 struct FMythicSoldGoods {
     GENERATED_BODY()
@@ -40,14 +41,17 @@ public:
     const FMythicFactionId &GetFaction() const { return Faction; }
     const FMythicVendorTerms &GetTerms() const { return Terms; }
 
-    /** The price of Quantity units from a slot, or zero when it is empty. A null Buyer pays the price a stranger pays. */
-    int32 GetBuyPriceForSlot(int32 StockSlotIndex, int32 Quantity, AMythicPlayerController *Buyer) const;
+    /** How this vendor sees a player, on the server and on their own client. */
+    FMythicPatron FindPatron(const AMythicPlayerController *Player) const;
+
+    /** The price of Quantity units from a slot, or zero when it is empty. */
+    int32 GetBuyPriceForSlot(int32 StockSlotIndex, int32 Quantity, const FMythicPatron &Patron) const;
 
     /** The price Quantity units of an item have here, or would have. Zero for a null item and for what cannot be sold. */
-    int32 GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Buyer) const;
+    int32 GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const;
 
     /** What the vendor pays for Quantity units of an item, or zero when it does not want them. */
-    int32 GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, AMythicPlayerController *Seller) const;
+    int32 GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const;
 
     /** The cost of mending an item, or zero when there is nothing to mend here. */
     int32 GetRepairCostForItem(UMythicItemInstance *Item) const;
@@ -55,20 +59,19 @@ public:
     /** What a player pays to take back an item somebody sold, or zero when the vendor no longer offers it. */
     int32 GetBuybackPrice(const UMythicItemInstance *Item) const;
 
-    /** How the keeper's faction regards this player. */
-    EMythicStandingTier ResolvePatronTier(AMythicPlayerController *Patron) const;
-
     /** True when standing changes the prices here. */
     bool HasReputationPricing() const;
 
     /** The coin this vendor pays with. */
-    UItemDefinition *ResolveCurrencyItemDefinition() const;
+    UItemDefinition *ResolveCurrencyItemDefinition() const { return GetPricing().FindCoin(); }
 
-    float ResolveEffectiveBuyMultiplier(AMythicPlayerController *Buyer, const UItemDefinition *Def) const;
-    float ResolveEffectiveSellRate(AMythicPlayerController *Seller, const UItemDefinition *Def) const;
-    float ResolveScarcityMultiplier(const UItemDefinition *Def) const;
-    bool IsContrabandItem(const UItemDefinition *Def) const;
+    /** SERVER: a trade with a player or an NPC. Nothing changes when the plan has no quantity. */
+    FMythicTradePlan Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity);
+    FMythicTradePlan Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity);
+    FMythicTradePlan Repair(FMythicParticipant &Payer, const FMythicCarriedStack &Gear);
+    virtual bool Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) override;
 
+    /** SERVER: the same trades for a player who has the stall open, with the slot that they picked in its window. */
     FMythicTradePlan Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity);
     FMythicTradePlan Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
     FMythicTradePlan Server_ExecuteDelivery(AMythicPlayerController *Deliverer, UMythicInventoryComponent *PlayerInventory,
@@ -87,14 +90,13 @@ public:
     static float ComputeHagglingSellMultiplier(int32 TraderLevel, float BonusPerLevel, float MaxMultiplier = 1.5f);
 
     /** Buyers can look at the goods, but only a trade moves them. */
-    virtual bool LetsMoveGoods(const AMythicPlayerController &Visitor) const override { return false; }
+    virtual bool LetsMoveGoods(const FMythicEntityId &Visitor) const override { return false; }
     virtual void SerializeMemory(FArchive &Ar) override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    virtual bool IsTrading(const AMythicPlayerController *Player) const;
     /** Called once coins have changed hands. */
-    virtual void RecordTrade(AMythicPlayerController *Trader, int32 Coins);
+    virtual void RecordTrade(FMythicParticipant &Trader, int32 Coins);
     void SetBuyPriceMultiplier(float Multiplier);
 
 private:
@@ -104,11 +106,15 @@ private:
         int32 PricePaid = 0;
     };
 
-    int32 ResolveTraderLevel(AMythicPlayerController *Trader) const;
+    FMythicVendorPricing GetPricing() const { return FMythicVendorPricing(*GetWorld(), Terms, Faction); }
+    /** True for somebody other than the keeper who has the stall open. */
+    bool IsTrading(const AMythicPlayerController *Player) const;
+    /** The player as a customer, or null for somebody who cannot trade now. */
+    TUniquePtr<FMythicParticipant> Serve(const AMythicPlayerController *Player) const;
     float CountSold(const FGameplayTag &Type) const;
     void RecordSold(const FGameplayTag &Type, int32 Units);
     void RecordBuyback(const UMythicItemInstance &Item, int32 PricePaid);
-    void RecordContrabandSale(AMythicPlayerController *Seller, int32 Units);
+    void RecordContrabandSale(FMythicParticipant &Seller, int32 Units);
 
     UFUNCTION()
     void OnRep_Prices();

@@ -2,6 +2,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Itemization/Inventory/InventoryProfile.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseTypes.h"
 
@@ -15,6 +16,7 @@ const FMythicCorpseConfig& FMythicCorpseConfig::Get() {
 void FMythicCorpseConfig::FindProblems(TArray<FText>& Problems) const {
     if (!SearchAction.LoadSynchronous()) Problems.Add(LOCTEXT("NoSearch", "Bodies: set Search Action, or nobody can search bodies."));
     if (!SkinAction.LoadSynchronous()) Problems.Add(LOCTEXT("NoSkin", "Bodies: set Skin Action, or nobody can skin bodies."));
+    if (!HuntingSkill.LoadSynchronous()) Problems.Add(LOCTEXT("NoSkill", "Bodies: set Hunting Skill, or everybody skins like a beginner."));
     if (!Slots.LoadSynchronous()) Problems.Add(LOCTEXT("NoSlots", "Bodies: set Slots, or bodies cannot show their goods."));
     for (int32 Index = 1; Index < StageAges.Num(); ++Index) {
         if (StageAges[Index] <= StageAges[Index - 1]) {

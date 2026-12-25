@@ -279,7 +279,6 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
     const auto& Schedule = Decisions.Schedule;
     FMassMovementParameters Walk;
     Walk.DefaultDesiredSpeedVariance = Schedule.ResidentWalkSpeedVariance;
-    TMap<const UMythicNpcKindDefinition*, double> Baselines;
     int32 Next = 0;
     for (const auto& Site : Sites) {
         if (!Entities.IsValidIndex(Next) || Site.Entity != Entities[Next]) continue;
@@ -317,6 +316,8 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Agent.StrideScale = Agent.Speed / Kind->Presentation.WalkSpeed;
             Agent.RunSpeed = Kind->Presentation.RunSpeed * Agent.StrideScale;
         }
+        const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment());
+        if (Job && Job->bPracticeTarget) Agent.Speed = Agent.RunSpeed = 0.f;
         if (const auto* Row = Manager.GetFragmentDataPtr<FMythicConditionFragment>(Entity); Row && Row->Values.IsSet()) {
             Living.RefreshAgentMovement(Entity, *Row, Now);
         }
@@ -344,7 +345,6 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
         Site.SetFloor(Agent.Floor);
-        const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment());
         Fight.Awareness = Job ? Job->SightRadius : Body.Sight;
         Fight.Pursuit = Job ? Job->LoseSightRadius : Body.LoseSight;
         if (Habitat && Habitat->IsDomestic()) {
@@ -358,22 +358,30 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
             Fight.Reach = Body.Reach * Animation.Scale;
         } else {
             const auto* Role = Living.GetRoleCatalog().Find(Identity.GetRoleTag());
-            if (!Role || !Role->CanFight()) continue;
+            const bool bTrained = Role && Role->CanFight();
+            const auto* Belongings = Living.GetPersistentNPCRegistry()->FindNpcInventory(Identity.GetEntityId());
+            // Anybody else fights only with what they picked up.
+            if (bTrained || (Belongings && !Belongings->InventorySnapshot.IsEmpty())) Living.MassCombat().QueueEquipment(Entity);
+            if (!bTrained) continue;
             Fight.Reach = Decisions.MeleeAttackRange;
-            Living.MassCombat().QueueEquipment(Entity);
         }
-        if (const auto* Origin = MythicNpcSpawner::ResolveOrigin(Living, Identity)) {
-            const auto Scale = FMythicNpcCombatSpec::ResolveScaling(*World, Identity.GetEntityId(), Origin->CombatLevel,
-                Kind->ResolveTier(Job), Body.PartyHealth, Body.PartyDamage, true);
-            auto* Base = Baselines.Find(Kind);
-            if (!Base) Base = &Baselines.Add(Kind, FMythicCombatPresentationProjectionRules::EstimateStartingPressure(World, Body.Effects));
-            Fight.StartingPressure = static_cast<float>(*Base * Scale.HealthMult * Scale.DamageMult);
-        }
+        Fight.StartingPressure = EstimatePressure(Living, Identity);
         Fight.bRanged = Body.StrikeTags.HasTag(Decisions.RangedReach);
     }
     if (Views) {
         for (const auto Entity : Entities) Views->Publish(Manager, Living, Entity);
     }
+}
+
+float EstimatePressure(UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
+    const auto* Origin = ResolveOrigin(Living, Identity);
+    const auto* Kind = Living.FindKind(Identity.GetKindTag());
+    if (!Origin || !Kind) return 0.f;
+    const auto& Body = Kind->Body;
+    const auto Scale = FMythicNpcCombatSpec::ResolveScaling(*Living.GetWorld(), Identity.GetEntityId(), Origin->CombatLevel,
+        Kind->ResolveTier(Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment())), Body.PartyHealth, Body.PartyDamage, true);
+    return static_cast<float>(FMythicCombatPresentationProjectionRules::EstimateStartingPressure(Living.GetWorld(), Body.Effects)
+        * Scale.HealthMult * Scale.DamageMult);
 }
 
 void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities) {

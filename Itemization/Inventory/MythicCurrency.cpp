@@ -1,6 +1,13 @@
 #include "MythicCurrency.h"
 
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicTags_Inventory.h"
+
 namespace MythicCurrency {
+    int32 FindWorth(const UItemDefinition &Goods, int32 Count) {
+        return Goods.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY) ? Count : Goods.Value * Count;
+    }
+
     bool CanAfford(int32 Balance, int32 Price) {
         if (Price <= 0) {
             return true;

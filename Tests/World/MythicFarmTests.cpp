@@ -16,6 +16,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -58,16 +59,13 @@ struct FFarmStudy {
 
     /** Why an action cannot be done now, or an invalid tag when it can. */
     FGameplayTag FindReason(const TSoftObjectPtr<UMythicContextActionDefinition>& Action) const {
-        FGameplayTag Reason;
-        IMythicContextActionProvider::Execute_CanExecuteContextAction(
-            Fixture.Living->GetFarms(), Fixture.Controller, GetFrame().Instance, Action->ActionTag, 0, Reason);
-        return Reason;
+        const auto Offer = FMythicActionStudy(*Fixture.Controller).Find(Id, Action->ActionTag);
+        return Offer ? Offer->Refusal : CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag();
     }
 
     bool Do(const TSoftObjectPtr<UMythicContextActionDefinition>& Action) {
-        FGameplayTag Failure;
-        return IMythicContextActionProvider::Execute_ExecuteContextAction(
-            Fixture.Living->GetFarms(), Fixture.Controller, GetFrame().Instance, Action->ActionTag, 0, Failure);
+        Fixture.Pawn->SetActorLocation(Spot.Anchor);
+        return FMythicActionStudy(*Fixture.Controller).Do(Id, Action->ActionTag);
     }
 
     FMythicNpcTestWorld& Fixture;

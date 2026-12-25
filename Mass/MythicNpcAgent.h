@@ -102,6 +102,17 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bHold = false;
     bool bInParty = false;
     bool bConversing = false;
+    /** Set while the NPC is on its way to use something, or at a place that it uses. Its routine waits. */
+    bool bErrand = false;
+    /** Set while the NPC dashes for something under threat. The fight waits until it is there. */
+    bool bUrgent = false;
+    /** No route led to the last destination. */
+    bool bNoRoute = false;
+    /** A closed door lies on the route. */
+    bool bDoorAhead = false;
+    FVector Door = FVector::ZeroVector;
+    /** Until then a locked door is no way through. */
+    double LockedOutUntil = 0.;
     double SpeedValidUntil = MAX_dbl;
     double RetryAt = 0.;
     uint32 Request = 0;
@@ -117,7 +128,8 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float ProgressAt = 0.f;
 
     float GaitSpeed() const { return FMath::Max(Speed, RunSpeed); }
-    float TopSpeed() const { return GaitSpeed() * SpeedMultiplier; }
+    float Pace(bool bRuns) const { return (bRuns ? GaitSpeed() : Speed) * SpeedMultiplier; }
+    float TopSpeed() const { return Pace(true); }
     float GaitScale() const { return StrideScale * SpeedMultiplier; }
 
     bool IsAirborne() const { return Jump == EMythicNpcJump::Airborne; }
@@ -141,10 +153,16 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
         if (TopSpeed() <= 0.f) return false;
         if (bEngaged) return !bHold;
         if (bEscaping) return true;
-        return !bConversing && (bTravel || (!bInParty && RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest));
+        return !bConversing && (bTravel || (!bErrand && !bInParty && RoamRadius > 0.f && Animation.Activity != EMythicSchedulePhase::Rest));
     }
 
-    float RouteSpeed() const { return bRunning ? TopSpeed() : Speed * SpeedMultiplier; }
+    /** Somebody who does not roam belongs at one spot. Radius says how far from it still counts as being there. */
+    bool IsAwayFromPost(const FVector& Feet, float Radius) const {
+        return RoamRadius <= 0.f && GaitSpeed() > 0.f && !bTravel && !bErrand && !bInParty && !bConversing && !bEngaged && !bEscaping
+            && FVector::DistSquaredXY(Feet, Anchor) > FMath::Square(Radius);
+    }
+
+    float RouteSpeed() const { return Pace(bRunning); }
 
     // A different intent stops the old action. A moving destination leaves a valid corridor usable until its reply.
     void SetCombatGoal(const FVector& Goal, bool bChangeIntent) {
@@ -167,6 +185,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
         if (bTravel && Destination == Point) return;
         Destination = Point;
         bTravel = true;
+        bNoRoute = false;
         if (!bEngaged && !bEscaping) bReplan = true;
     }
 };
@@ -212,4 +231,6 @@ namespace MythicNpcSpawner {
         FMassEntityHandle Entity, const FMythicIdentityFragment& Identity, const FVector& Feet);
     void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, TConstArrayView<FAgentSite> Sites);
     void ReleaseAgents(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities);
+    /** Combat strength of an unhurt NPC, for judging a fight before the first blow. */
+    float EstimatePressure(UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity);
 }

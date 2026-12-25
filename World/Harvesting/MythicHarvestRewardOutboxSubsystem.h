@@ -525,6 +525,8 @@ struct MYTHIC_API FMythicPreparedHarvestCompletion {
     FMythicHarvestRewardCompletionKey CompletionKey;
     TArray<FMythicHarvestPlannedRewardGrant> Grants;
     TArray<FMythicPendingHarvestCompletionDelivery> CompletionDeliveries;
+    /** Shares of contributors without a saved character. The caller hands them over, and they are never pending. */
+    TArray<FMythicHarvestPlannedRewardGrant> OnTheSpot;
     uint64 FirstObservableWorldSnapshotSequence = 0;
 
     bool IsValid() const;
