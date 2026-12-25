@@ -30,6 +30,10 @@ struct FMythicSecretDef {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
     FGameplayTag FoundTag;
 
+    /** The line the finder reads on screen, such as what gave way or what lies here. Empty shows the Secret Found Text from Mythic Knowledge. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
+    FText FoundText;
+
     // What the finder receives — the SAME reward struct quests/dig-sites use. Any subset (XP/item/loot/ability/attribute/
     // renown/paragon) or none. Delivered private + at player level, dropped at the reveal location.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")

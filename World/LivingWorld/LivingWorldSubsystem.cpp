@@ -44,6 +44,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "Itemization/Loot/MythicWorldItems.h"
+#include "World/Areas/MythicAreas.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
 #include "World/Props/MythicPlacedProps.h"
@@ -151,6 +152,7 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     if (!AdoptWeather()) Replicator->PublishWeather(WeatherView->GetProjection());
     Replicator->SyncProxies(this);
     Sites->Start();
+    Areas->Start();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
 }
@@ -171,6 +173,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (!SimulationWorld.IsValid() && !SimThread) return;
     StopSimulation();
     if (Sites) Sites->Stop();
+    if (Areas) Areas->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
     if (SettlementRegistry) {
@@ -1128,6 +1131,7 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     DesignerSpawnerRegistry = NewObject<UMythicDesignerSpawnerRegistry>(this);
     DesignerSpawnerRegistry->Initialize(*this);
     Sites = NewObject<UMythicWorldSites>(this);
+    Areas = NewObject<UMythicAreas>(this);
     Storage = NewObject<UMythicWorldStorage>(this);
     Storage->Initialize(*this);
     PlacedProps = NewObject<UMythicPlacedProps>(this);
@@ -1459,7 +1463,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::PlacedProps, Living.PlacedProps.Get(), Props)
             && Visit(EId::WorldItems, Living.WorldItems.Get(), LooseItems)
             && Visit(EId::Corpses, Living.Corpses.Get(), Bodies)
-            && Visit(EId::Graves, Living.Graves.Get(), Graves);
+            && Visit(EId::Graves, Living.Graves.Get(), Graves)
+            && Visit(EId::Areas, Living.Areas.Get(), Areas);
     }
 
     template <typename T, typename Storage>
@@ -1673,6 +1678,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicWorldItems::FCheckpoint LooseItems;
     UMythicCorpses::FCheckpoint Bodies;
     UMythicGraves::FCheckpoint Graves;
+    UMythicAreas::FCheckpoint Areas;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

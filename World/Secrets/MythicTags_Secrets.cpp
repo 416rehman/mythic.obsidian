@@ -10,3 +10,6 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_GameplayCue_World_SecretRevealed, "GameplayCu
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Secret_Found, "Secret.Found",
                                "ROOT/authoring-hint tag only — designers create per-secret FoundTag children under it "
                                "(Secret.Found.<Name>) for the one-shot latch + secret chains. Never fired directly.");
+
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_LivingWorld_Event_Secret_Found, "LivingWorld.Event.Secret.Found",
+                               "A player found a secret. The World Record Settings decide how much the world makes of it.");

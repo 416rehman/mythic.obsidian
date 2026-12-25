@@ -8,7 +8,7 @@ class UMythicEntityIdentityDefinition;
 class UMythicLivingWorldSubsystem;
 class UStaticMeshComponent;
 
-/** One placed copy of a site. */
+/** One placed copy of a site or an area. */
 USTRUCT()
 struct MYTHIC_API FMythicSiteSpot {
     GENERATED_BODY()
@@ -20,7 +20,7 @@ struct MYTHIC_API FMythicSiteSpot {
     UPROPERTY()
     FTransform Pose;
 
-    /** The world position players aim at. */
+    /** The world position players aim at. An area has none. */
     UPROPERTY()
     FVector Anchor = FVector::ZeroVector;
 };
@@ -75,13 +75,13 @@ struct FMythicSiteSource {
 
     /** Settings shared by every spot. This component never joins a world. */
     UPROPERTY()
-    TObjectPtr<UMythicSiteComponent> Settings;
+    TObjectPtr<UActorComponent> Settings;
 
     UPROPERTY()
     TArray<FMythicSiteSpot> Spots;
 };
 
-/** The sites taken from the props in one streaming cell. */
+/** The sites and areas taken from the props in one streaming cell. */
 UCLASS()
 class MYTHIC_API UMythicSiteCell final : public UAssetUserData {
     GENERATED_BODY()
@@ -89,7 +89,7 @@ class MYTHIC_API UMythicSiteCell final : public UAssetUserData {
 public:
 #if WITH_EDITOR
     /** Takes the component from its prop, or shares the settings of an equal one. */
-    void Take(UMythicSiteComponent& Site, const FMythicSiteSpot& Spot);
+    void Take(UActorComponent& Part, const FMythicSiteSpot& Spot);
 #endif
 
     UPROPERTY()

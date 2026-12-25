@@ -46,6 +46,7 @@ class UMythicPersistentNPCRegistry;
 class UMythicDesignerSpawnerRegistry;
 class UMythicDomesticPopulation;
 class UMythicPlacedProps;
+class UMythicAreas;
 class UMythicCorpses;
 class UMythicGraves;
 class UMythicWorldItems;
@@ -114,6 +115,7 @@ public:
     UMythicWorldItems *GetWorldItems() const { return WorldItems; }
     UMythicCorpses *GetCorpses() const { return Corpses; }
     UMythicGraves *GetGraves() const { return Graves; }
+    UMythicAreas *GetAreas() const { return Areas; }
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
@@ -392,6 +394,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicGraves> Graves;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicAreas> Areas;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicWorldVendors> Vendors;

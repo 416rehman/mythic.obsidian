@@ -48,7 +48,9 @@ void UMythicWorldSites::AddLevel(ULevel* Level, UWorld* World) {
     const auto* Cell = FindCell(Level);
     if (!Cell) return;
     for (const auto& Source : Cell->Sources) {
-        for (const auto& Spot : Source.Spots) Add(*Source.Settings, Spot);
+        const auto* Settings = Cast<UMythicSiteComponent>(Source.Settings);
+        if (!Settings) continue;
+        for (const auto& Spot : Source.Spots) Add(*Settings, Spot);
     }
 }
 

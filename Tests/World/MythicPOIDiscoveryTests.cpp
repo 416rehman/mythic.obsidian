@@ -1,11 +1,10 @@
 #include "Misc/AutomationTest.h"
-#include "Components/SphereComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/POI/MythicLandmarkPOI.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "World/POI/MythicPOIReplicator.h"
 #include "World/POI/MythicTags_POI.h"
@@ -26,23 +25,6 @@ bool FMythicPOIDiscoveryTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("exactly at the radius → within (inclusive)"), MythicPOIDiscovery::IsWithinDiscoveryRadius(RSq, RSq));
     TestFalse(TEXT("just beyond the radius → not within"), MythicPOIDiscovery::IsWithinDiscoveryRadius((R + 1.0f) * (R + 1.0f), RSq));
     TestFalse(TEXT("zero radius → never within (disabled zone)"), MythicPOIDiscovery::IsWithinDiscoveryRadius(0.0f, 0.0f));
-
-    TestTrue(TEXT("authority + player + not unlocked → register"),
-             MythicPOIDiscovery::ShouldRegisterDiscovery( true, true, false));
-    TestFalse(TEXT("no authority → never register"),
-              MythicPOIDiscovery::ShouldRegisterDiscovery( false, true, false));
-    TestFalse(TEXT("non-player overlapper → never register"),
-              MythicPOIDiscovery::ShouldRegisterDiscovery( true, false, false));
-    TestFalse(TEXT("already unlocked → never re-register (world-shared one-shot)"),
-              MythicPOIDiscovery::ShouldRegisterDiscovery( true, true, true));
-
-    TSet<int32> Unlocked;
-    const int32 POI = 5;
-    const bool bFirst = MythicPOIDiscovery::ShouldRegisterDiscovery(true, true, Unlocked.Contains(POI));
-    TestTrue(TEXT("first overlap registers the POI"), bFirst);
-    Unlocked.Add(POI);
-    const bool bSecond = MythicPOIDiscovery::ShouldRegisterDiscovery(true, true, Unlocked.Contains(POI));
-    TestFalse(TEXT("second overlap of an unlocked POI is idempotent (no re-register)"), bSecond);
 
     TSet<int32> UnlockedPOIs;
     UnlockedPOIs.Add(5);
@@ -106,13 +88,12 @@ bool FMythicWorldPOIProjectionTest::RunTest(const FString &) {
                      && Found.ControllingFaction == Territory.Last().ControllingFaction);
     }
 
-    const auto *Landmark = GetDefault<AMythicLandmarkPOI>();
-    const float Radius = CastChecked<USphereComponent>(Landmark->GetRootComponent())->GetUnscaledSphereRadius();
-    const int32 Id = Landmark->GetUniqueID();
-    const FVector Anchor = Landmark->GetActorLocation();
-    const FText Name = FText::FromName(Landmark->GetFName());
-    if (!TestTrue(TEXT("First discovery publishes the landmark"),
-                  Owner->ServerUnlockPOI(Id, Anchor, TAG_POI_Landmark, Name, Radius))) {
+    const auto Landmark = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid(1, 2, 3, 4));
+    const auto Copy = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, FGuid(5, 6, 7, 8));
+    const FSphere Place(FVector(100., 200., 300.), 800.);
+    const FVector Anchor = Place.Center;
+    const FText Name = FText::FromString(TEXT("Sunken Temple"));
+    if (!TestTrue(TEXT("First discovery publishes the landmark"), Owner->Discover(Landmark, Place, TAG_POI_Landmark, Name))) {
         return false;
     }
     const auto *Projection = AMythicPOIReplicator::ForWorld(World);
@@ -120,7 +101,8 @@ bool FMythicWorldPOIProjectionTest::RunTest(const FString &) {
         return false;
     }
     TestFalse(TEXT("A second overlap cannot replace the published anchor"),
-              Owner->ServerUnlockPOI(Id, Anchor + FVector::UpVector, TAG_POI_Landmark, Name, Radius));
+              Owner->Discover(Landmark, FSphere(Anchor + FVector::UpVector, Place.W), TAG_POI_Landmark, Name));
+    const int32 Id = Owner->ResolveCurrentPOI(Anchor);
     TestTrue(TEXT("The map and ledger agree on the unique landmark"),
              Projection->GetAllPOIs().Num() == 1 && Projection->GetAllPOIs()[0].Anchor == Anchor
              && Projection->GetAllPOIs()[0].POIId == Id && Owner->ResolveCurrentPOI(Anchor) == Id);
@@ -139,6 +121,8 @@ bool FMythicWorldPOIProjectionTest::RunTest(const FString &) {
     TArray<FSerializedPOIUnlock> Duplicate = Saved;
     Duplicate.Append(Saved);
     TestFalse(TEXT("A duplicate save cannot replace a valid candidate"), Snapshot.Load(Duplicate));
+    TestTrue(TEXT("A second copy of the landmark is a discovery of its own"), Owner->Discover(Copy, Place, TAG_POI_Landmark, Name)
+             && Projection->GetAllPOIs().Num() == 2 && Projection->GetAllPOIs()[1].POIId != Id);
     TestTrue(TEXT("Restoring an earlier empty checkpoint removes discoveries from both readers"),
              Owner->Restore(FMythicPOIRegistry()) && !Owner->IsPOIUnlocked(Id) && Projection->GetAllPOIs().IsEmpty());
     TestTrue(TEXT("Reinstalling the saved world replaces the projection"),

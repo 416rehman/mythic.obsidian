@@ -75,16 +75,16 @@ void UMythicSiteComponent::FindProblems(TArray<FText>& Problems) const {
     UMythicPropCellTransformer::FindProblems(*this, Problems);
 }
 
-void UMythicSiteCell::Take(UMythicSiteComponent& Site, const FMythicSiteSpot& Spot) {
-    auto* Source = Sources.FindByPredicate([&Site](const FMythicSiteSource& Row) {
-        return UMythicPropCell::HasSameSettings(*Row.Settings, Site);
+void UMythicSiteCell::Take(UActorComponent& Part, const FMythicSiteSpot& Spot) {
+    auto* Source = Sources.FindByPredicate([&Part](const FMythicSiteSource& Row) {
+        return UMythicPropCell::HasSameSettings(*Row.Settings, Part);
     });
     if (!Source) {
         // Repeated cooks need the same name.
         const auto Name = FString::Printf(TEXT("Site_%d"), Sources.Num());
-        Site.Rename(*Name, this, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
+        Part.Rename(*Name, this, REN_DontCreateRedirectors | REN_NonTransactional | REN_DoNotDirty);
         Source = &Sources.AddDefaulted_GetRef();
-        Source->Settings = &Site;
+        Source->Settings = &Part;
     }
     Source->Spots.Add(Spot);
 }

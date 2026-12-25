@@ -129,7 +129,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_DMG_DESTRUCTIBLE, "GAS.Event.Dmg.Destru
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_ITEM_ACQUIRED, "GAS.Event.Item.Acquired",
                                "Fired server-side on a player's ASC when they genuinely acquire item(s). EventMagnitude = quantity; TargetTags carries the item's ItemType. Drives 'collect N' objectives.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_REACHED_LOCATION, "GAS.Event.ReachedLocation",
-                               "Fired server-side on a player's ASC when they first enter an AMythicLocationObjectiveVolume. TargetTags carries the volume's LocationTag. Drives non-combat 'reach/visit X' objectives.");
+                               "Fired server-side on a player's ASC each time they walk into a landmark or a quest location. TargetTags carries the place's LocationTag. Drives non-combat 'reach/visit X' objectives.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_TALKED_TO_NPC, "GAS.Event.TalkedToNPC",
                                "Fired server-side on a player's ASC when they talk to a quest-relevant NPC. TargetTags carries the NPC's QuestNpcTag. Drives non-combat 'talk to X' objectives.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_EVENT_ITEM_USED, "GAS.Event.Item.Used",

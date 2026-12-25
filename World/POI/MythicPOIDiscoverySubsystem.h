@@ -7,6 +7,7 @@
 
 class AMythicPOIReplicator;
 class APawn;
+struct FMythicEntityId;
 
 class FMythicPOIRegistry {
 public:
@@ -26,7 +27,8 @@ class MYTHIC_API UMythicPOIDiscoverySubsystem : public UMythicAuthorityWorldSubs
     GENERATED_BODY()
 
 public:
-    bool ServerUnlockPOI(int32 Id, const FVector &Anchor, FGameplayTag Tag, const FText &Name, float Radius);
+    /** Puts a landmark on the map of this world. False when it is already there. */
+    bool Discover(const FMythicEntityId &Landmark, const FSphere &Place, FGameplayTag Kind, const FText &Name);
     bool IsPOIUnlocked(int32 Id) const { return Registry.IndexById.Contains(Id); }
     bool ResolvePOIAnchor(int32 Id, FVector &OutAnchor) const;
     int32 ResolveCurrentPOI(const FVector &Location) const;

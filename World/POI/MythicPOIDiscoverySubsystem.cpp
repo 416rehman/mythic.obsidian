@@ -2,6 +2,7 @@
 
 #include "World/POI/MythicPOIReplicator.h"
 #include "Player/FastTravel/MythicFastTravelRules.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/POI/MythicPOIDiscoveryRules.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatComponent.h"
@@ -13,8 +14,8 @@
 #include "Engine/World.h"
 
 bool FMythicPOIRegistry::Add(FSerializedPOIUnlock Row) {
-    if (Row.POIId < 0 || Row.Anchor.ContainsNaN() || !FMath::IsFinite(Row.Radius)
-        || Row.Radius < 0.0f || IndexById.Contains(Row.POIId)) {
+    if (Row.POIId != Rows.Num() || !Row.Landmark.IsValid() || Row.Anchor.ContainsNaN() || !FMath::IsFinite(Row.Radius) || Row.Radius < 0.0f
+        || Rows.ContainsByPredicate([&Row](const auto &Known) { return Known.Landmark == Row.Landmark; })) {
         return false;
     }
     IndexById.Add(Row.POIId, Rows.Num());
@@ -58,14 +59,14 @@ bool UMythicPOIDiscoverySubsystem::Restore(FMythicPOIRegistry &&Loaded) {
     return true;
 }
 
-bool UMythicPOIDiscoverySubsystem::ServerUnlockPOI(
-    int32 Id, const FVector &Anchor, FGameplayTag Tag, const FText &Name, float Radius) {
+bool UMythicPOIDiscoverySubsystem::Discover(const FMythicEntityId &Landmark, const FSphere &Place, FGameplayTag Kind, const FText &Name) {
     FSerializedPOIUnlock Row;
-    Row.POIId = Id;
-    Row.Anchor = Anchor;
-    Row.POITag = Tag;
+    Row.POIId = Registry.Rows.Num();
+    Row.Landmark = Landmark.GetAuthorityGuid();
+    Row.Anchor = Place.Center;
+    Row.POITag = Kind;
     Row.DisplayName = Name;
-    Row.Radius = Radius;
+    Row.Radius = static_cast<float>(Place.W);
     const bool bRebuild = !Replicator.IsValid();
     if (!EnsureReplicator() || !Registry.Add(MoveTemp(Row))) {
         return false;

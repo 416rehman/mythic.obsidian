@@ -59,6 +59,10 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Secrets")
     bool bSecretsEnabled = true;
 
+    /** The line a player reads on screen when they find a secret that has no Found Text of its own. Keep it short. It stays for a few seconds. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Secrets")
+    FText SecretFoundText;
+
     /** Authority witness hearing radius, per-frame evaluation cap, and night or weather perception multipliers used by witness and AI perception checks. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Perception")
     FMythicNpcPerceptionConfig Perception;

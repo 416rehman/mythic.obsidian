@@ -8,11 +8,13 @@
 #include "Engine/StaticMeshActor.h"
 #include "ISMPartition/ISMComponentBatcher.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "World/Areas/MythicAreaComponent.h"
 #include "World/Props/MythicPropCell.h"
 #include "World/Props/MythicPropLayout.h"
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Props/MythicPropSubsystem.h"
 #include "World/Sites/MythicSiteComponent.h"
+#include "WorldPartition/ActorInstanceGuids.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionRuntimeCellTransformerISM.h"
 
@@ -31,7 +33,7 @@ FText ReadName(const AActor& Prop) {
 
 bool CanShare(const UActorComponent& Part) {
     if (Part.IsEditorOnly() || FMythicPropLayout::Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
-        || Part.GetClass() == USceneComponent::StaticClass()) return true;
+        || Part.IsA<UMythicAreaComponent>() || Part.GetClass() == USceneComponent::StaticClass()) return true;
     const auto* Mesh = ExactCast<UStaticMeshComponent>(&Part);
     return Mesh && Mesh->IsVisible() && !Mesh->BodyInstance.bSimulatePhysics;
 }
@@ -83,7 +85,7 @@ FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
     FText Obstacle;
     ForEachPart(Prop, [&Obstacle](const UActorComponent* Part) {
         if (CanShare(*Part)) return true;
-        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, lights, effects, a Mythic Prop Schedule and a site such as Mythic Storage."),
+        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, lights, effects, a Mythic Prop Schedule, a site such as Mythic Storage and an area such as Mythic Secret."),
             ReadName(*Part));
         return false;
     });
@@ -150,13 +152,14 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
         auto Spot = Schedule ? Schedule->MakeSpot(Prop->GetActorLocation()) : FMythicPropSpot();
         TInlineComponentArray<USceneComponent*> Parts(Prop);
         for (auto* Part : Parts) Part->UpdateComponentToWorld();
-        if (auto* Site = Prop->FindComponentByClass<UMythicSiteComponent>()) {
+        const auto TakePlace = [Level, &Sites](UActorComponent& Part, const FMythicSiteSpot& Place) {
             if (!Sites) {
                 Sites = NewObject<UMythicSiteCell>(Level);
                 Level->AddAssetUserData(Sites);
             }
-            Sites->Take(*Site, Site->MakeSpot(*Prop));
-        }
+            Sites->Take(Part, Place);
+        };
+        if (auto* Site = Prop->FindComponentByClass<UMythicSiteComponent>()) TakePlace(*Site, Site->MakeSpot(*Prop));
         // A part keeps its place when its parent moves to the cell.
         for (auto* Part : Parts) Part->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
         for (auto* Part : Parts) {
@@ -170,6 +173,10 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
                 }
                 Spot.Pose = Part->GetComponentTransform();
                 Cell->Take(*Part, Spot);
+            } else if (Part->IsA<UMythicAreaComponent>()) {
+                const FMythicSiteSpot Place{FActorInstanceGuid::GetActorInstanceGuid(*Prop), Part->GetComponentTransform()};
+                Part->SetRelativeTransform(FTransform::Identity);
+                TakePlace(*Part, Place);
             }
         }
         Slot = nullptr;

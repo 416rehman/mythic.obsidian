@@ -221,6 +221,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName ReviveChannelCadenceId;
 
+    /** Cadence row that looks for players who walk into a secret, a landmark or a quest location. Lower it to catch fast riders in small areas, or raise it to reduce server checks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName AreaCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;
