@@ -23,12 +23,9 @@ void UMythicVendorComponent::GatherChoices(const UMythicLivingWorldSubsystem &Li
     if (Duty) FMythicVendorPricing(*Living.GetWorld(), Terms, Duty->Faction).Offer(User, *OpenAction, Shelf.Goods, Offers);
 }
 
-FMythicStockRules UMythicVendorComponent::GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
-    auto Rules = Stock;
-    if (const auto Duty = Living.GetVendors()->FindDuty(Id)) {
-        Rules.Tables.Insert(Living.GetRoleCatalog().Find(Duty->Role)->TradeStock.Get(), 0);
-    }
-    return Rules;
+UMythicLootTable *UMythicVendorComponent::FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
+    const auto Duty = Living.GetVendors()->FindDuty(Id);
+    return Duty ? Living.GetRoleCatalog().Find(Duty->Role)->TradeStock.Get() : nullptr;
 }
 
 UMythicContainerInventory *UMythicVendorComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,

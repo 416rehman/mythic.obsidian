@@ -1,70 +1,98 @@
 #include "AI/Cognition/MythicErrandPlan.h"
 
 #include "Algo/AnyOf.h"
-#include "Algo/Count.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Settings/MythicDecisionSettings.h"
+
+namespace {
+/** Which goods around an NPC would do for what it lacks. Testing goods takes a while, so every answer is kept. */
+class FMatches {
+public:
+    struct FYield {
+        int32 Source;
+        int32 Kind;
+        const FMythicOfferedGoods& Goods;
+    };
+    struct FLack {
+        int32 Row;
+        const FMythicNeededGoods& Need;
+    };
+
+    explicit FMatches(TConstArrayView<FMythicOpportunity> Opportunities) {
+        for (int32 I = 0; I < Opportunities.Num(); ++I) {
+            for (const auto& Need : Opportunities[I].Missing) Lacks.Add({I, Need});
+            for (const auto& Goods : Opportunities[I].Goods) Yields.Add({I, Kinds.AddUnique(Goods.Definition), Goods});
+        }
+        Samples.SetNum(Kinds.Num());
+        Answers.SetNum(Kinds.Num() * Lacks.Num());
+    }
+
+    bool Fits(int32 Lack, const FYield& Yield) {
+        auto& Answer = Answers[Lack * Kinds.Num() + Yield.Kind];
+        if (!Answer) {
+            auto& Sample = Samples[Yield.Kind];
+            if (!Sample) Sample = FMythicCarriedStack::Of(*Kinds[Yield.Kind]);
+            Answer = Lacks[Lack].Need.Fits(*Sample);
+        }
+        return *Answer;
+    }
+
+    TArray<FYield> Yields;
+    TArray<FLack> Lacks;
+
+private:
+    TArray<const UItemDefinition*> Kinds;
+    TArray<TOptional<FMythicCarriedStack>> Samples;
+    TArray<TOptional<bool>> Answers;
+};
+}
 
 FMythicErrandPlan::FMythicErrandPlan(TConstArrayView<FMythicOpportunity> InOpportunities, TConstArrayView<FMythicCarriedStack> Carried,
     float Bar, const FMythicErrandTuning& Tuning) : Opportunities(InOpportunities) {
     Ratings.SetNum(Opportunities.Num());
-    TMap<const UItemDefinition*, FMythicCarriedStack> Samples;
-    TArray<int32> Sources, Blocked;
-    for (int32 I = 0; I < Opportunities.Num(); ++I) {
-        const auto& Row = Opportunities[I];
-        Ratings[I].bReachable = Row.Missing.IsEmpty();
-        if (!Row.Goods.IsEmpty()) Sources.Add(I);
-        if (!Row.Missing.IsEmpty()) Blocked.Add(I);
-        for (const auto& Goods : Row.Goods) {
-            if (!Samples.Contains(Goods.Definition)) Samples.Add(Goods.Definition, FMythicCarriedStack::Of(*Goods.Definition));
-        }
-    }
-
-    const auto HasSource = [&](const FMythicNeededGoods& Need) {
-        return Algo::AnyOf(Sources, [&](int32 Source) {
-            return Ratings[Source].bReachable
-                && Algo::AnyOf(Opportunities[Source].Goods, [&](const auto& Goods) { return Need.Fits(Samples[Goods.Definition]); });
-        });
+    for (int32 I = 0; I < Ratings.Num(); ++I) Ratings[I].bReachable = Opportunities[I].Missing.IsEmpty();
+    FMatches Matches(Opportunities);
+    const auto& Lacks = Matches.Lacks;
+    const auto HasSource = [&](int32 Lack) {
+        return Algo::AnyOf(Matches.Yields, [&](const auto& Yield) { return Ratings[Yield.Source].bReachable && Matches.Fits(Lack, Yield); });
     };
     // A start can be made as soon as something within reach yields one of the missing goods.
-    bool bGrew = !Blocked.IsEmpty();
+    bool bGrew = !Lacks.IsEmpty();
     for (int32 Step = 1; bGrew && Step < Tuning.MaxSteps; ++Step) {
-        bGrew = false;
         TArray<int32, TInlineAllocator<16>> Opened;
-        for (const int32 I : Blocked) {
-            if (!Ratings[I].bReachable && Algo::AnyOf(Opportunities[I].Missing, HasSource)) Opened.Add(I);
+        for (int32 Lack = 0; Lack < Lacks.Num(); ++Lack) {
+            const int32 I = Lacks[Lack].Row;
+            if (!Ratings[I].bReachable && !Opened.Contains(I) && HasSource(Lack)) Opened.Add(I);
         }
-        for (const int32 I : Opened) Ratings[I].bReachable = bGrew = true;
+        for (const int32 I : Opened) Ratings[I].bReachable = true;
+        bGrew = !Opened.IsEmpty();
     }
-    const auto FindHope = [&](int32 Index) { return FMath::Pow(Tuning.UnknownShare, static_cast<float>(Ratings[Index].Unknown)); };
+    for (int32 Lack = 0; Lack < Lacks.Num(); ++Lack) {
+        if (!HasSource(Lack)) ++Ratings[Lacks[Lack].Row].Unknown;
+    }
+    TArray<float> Hopes;
     for (int32 I = 0; I < Ratings.Num(); ++I) {
-        const auto& Row = Opportunities[I];
-        Ratings[I].Unknown = Row.Missing.Num() - Algo::CountIf(Row.Missing, HasSource);
-        Ratings[I].Utility = Row.Worth * FindHope(I) - Row.Cost;
+        Hopes.Add(FMath::Pow(Tuning.UnknownShare, static_cast<float>(Ratings[I].Unknown)));
+        Ratings[I].Utility = Opportunities[I].Worth * Hopes[I] - Opportunities[I].Cost;
     }
 
     bool bChanged = true;
     for (int32 Step = 1; bChanged && Step < Tuning.MaxSteps; ++Step) {
         bChanged = false;
-        for (const int32 I : Blocked) {
+        for (int32 Lack = 0; Lack < Lacks.Num(); ++Lack) {
+            const auto& [I, Need] = Lacks[Lack];
             const float Goal = Ratings[I].Utility * Tuning.StepShare;
             if (!Ratings[I].bReachable || Goal <= Bar) continue;
-            for (const auto& Need : Opportunities[I].Missing) {
-                for (const int32 Source : Sources) {
-                    auto& Rating = Ratings[Source];
-                    if (!Rating.bReachable || Source == I) continue;
-                    const auto& Row = Opportunities[Source];
-                    const float Hope = Goal * FindHope(Source);
-                    for (const auto& Goods : Row.Goods) {
-                        const int32 Trips = FMath::DivideAndRoundUp(Need.Count, FMath::Max(1, Goods.Count));
-                        const float Utility = Hope * Goods.Odds - Row.Cost * Trips;
-                        if (Utility <= Rating.Utility || !Need.Fits(Samples[Goods.Definition])) continue;
-                        Rating.Utility = Utility;
-                        Rating.For = I;
-                        Rating.bYieldsTool = Need.bStays;
-                        bChanged = true;
-                    }
-                }
+            for (const auto& Yield : Matches.Yields) {
+                auto& Rating = Ratings[Yield.Source];
+                if (!Rating.bReachable || Yield.Source == I) continue;
+                const int32 Trips = FMath::DivideAndRoundUp(Need.Count, FMath::Max(1, Yield.Goods.Count));
+                const float Utility = Goal * Hopes[Yield.Source] * Yield.Goods.Odds - Opportunities[Yield.Source].Cost * Trips;
+                if (Utility <= Rating.Utility || !Matches.Fits(Lack, Yield)) continue;
+                Rating.Utility = Utility;
+                Rating.For = I;
+                Rating.bYieldsTool = Need.bStays;
+                bChanged = true;
             }
         }
     }

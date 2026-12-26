@@ -135,7 +135,7 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
             && !UMythicTagComponent::Has(ASC, TAG_GAS_State_Mounted));
         const auto& Floor = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal).Floor;
         Test.TestTrue(TEXT("The first ground probe starts at the dismount layer"), Floor.Contact.Equals(Feet.GetLocation())
-            && Floor.NavigationZ == Feet.GetLocation().Z && !Floor.bPending);
+            && Floor.NavigationZ == Feet.GetLocation().Z && Floor.Check == EMythicFloorCheck::None);
         PC->SetViewTarget(Rider);
         TSet<FPrimitiveComponentId> Hidden;
         PC->BuildHiddenComponentList(Rider->GetActorLocation(), Hidden);

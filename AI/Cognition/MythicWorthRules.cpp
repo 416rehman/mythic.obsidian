@@ -78,6 +78,14 @@ TOptional<FMythicWorthRules> FMythicWorthRules::Read(UMythicLivingWorldSubsystem
     return Rules;
 }
 
+float FMythicWorthRules::FindNeed(const UMythicLivingWorldSubsystem& Living, const FMassEntityView& View, const FMythicEntityId& Id, double Now) {
+    float Hunger = 0.f, Thirst = 0.f;
+    if (!Living.ReadNpcNeeds(View, Id, Now, Hunger, Thirst)) return 0.f;
+    const auto& Body = View.GetFragmentData<FMythicConditionFragment>().Values;
+    const float Injury = Body.IsSet() && Body.MaxHealth > 0.f ? 1.f - Body.Health.Value / Body.MaxHealth : 0.f;
+    return FMath::Max(Hunger, Injury);
+}
+
 FString FMythicWorthRules::Describe() const {
     auto Text = FString::Printf(TEXT("hunger %.2f, injury %.2f, danger %.2f, greed %.2f, kindness %.2f, supplies the settlement: %s"),
         Hunger, Injury, Danger, Greed, Kindness, bSupplies ? TEXT("yes") : bStarves ? TEXT("with food") : TEXT("no"));
@@ -88,14 +96,15 @@ FString FMythicWorthRules::Describe() const {
 }
 
 void FMythicWorthRules::ReadShortage(const FMassEntityView& View) {
-    FMythicFactionData Side;
-    if (!Living.GetFactionDatabase()->GetFaction(Faction, Side) || !Side.bHasEconomy) return;
+    const UMythicFactionDatabase::FReadScope Sides(*Living.GetFactionDatabase());
+    const auto* Side = Sides.Find(Faction);
+    if (!Side || !Side->bHasEconomy) return;
     for (int32 I = 0; I < ResourceTypeCount; ++I) {
-        Shortage[I] = FMath::Clamp(1.f - Side.Reserves.GetResource(static_cast<EMythicResourceType>(I)) / Tuning.ReserveTarget, 0.f, 1.f);
+        Shortage[I] = FMath::Clamp(1.f - Side->Reserves.GetResource(static_cast<EMythicResourceType>(I)) / Tuning.ReserveTarget, 0.f, 1.f);
     }
     const auto* Schedule = View.GetFragmentDataPtr<FMythicScheduleFragment>();
     bSupplies = bLabors && Schedule && Schedule->Phase == EMythicSchedulePhase::Work && Living.GetPersistentNPCRegistry()->FindResident(Id);
-    bStarves = Side.bFamineActive && Hunger >= Tuning.MealHunger;
+    bStarves = Side->bFamineActive && Hunger >= Tuning.MealHunger;
 }
 
 bool FMythicWorthRules::Shares(const FGameplayTag& OwnerFaction) const {
@@ -154,26 +163,34 @@ const FMythicWant* FMythicWorthRules::FindWant(const UItemDefinition& Goods) con
     return Wants.FindByPredicate([&Sample](const FMythicWant& Want) { return Want.Goods.Fits(Sample); });
 }
 
-float FMythicWorthRules::Weigh(const UItemDefinition& Goods, int32 Count, const FSource& Source) const {
-    float Worth = Source.bLater ? 0.f : WeighUse(FMythicItemBenefit::Read(&Goods));
-    if (!Source.bOurs) {
-        const float Wear = Source.bLater ? 0.f : WeighCoins(FMythicResidentPack::FindWornGain(Living, Id, Goods), Tuning.WearWeight);
-        // Nobody shops in the middle of a fight, but a weapon matters all the more.
-        const float Coins = bThreatened ? 0.f : WeighCoins(MythicCurrency::FindWorth(Goods, Count), Greed);
-        Worth = FMath::Max3(Worth, Coins, Wear * (1.f + Tuning.DangerWeight * Danger));
-    }
-    if (const auto* Want = Source.bLater ? nullptr : FindWant(Goods)) Worth = FMath::Max(Worth, Want->Worth);
-    if (Source.bStored || bThreatened) return Worth;
+const FMythicWorthRules::FGoodsWorth& FMythicWorthRules::Judge(const UItemDefinition& Goods) const {
+    if (const auto* Known = Judged.Find(&Goods)) return *Known;
+    auto& Worth = Judged.Add(&Goods);
+    Worth.Use = WeighUse(FMythicItemBenefit::Read(&Goods));
+    // A weapon matters all the more in the middle of a fight.
+    Worth.Wear = WeighCoins(FMythicResidentPack::FindWornGain(Living, Id, Goods), Tuning.WearWeight) * (1.f + Tuning.DangerWeight * Danger);
+    if (const auto* Want = FindWant(Goods)) Worth.Want = Want->Worth;
     const auto Reserve = GetDefault<UMythicWorldSimulationSettings>()->FindReserve(Goods);
     const float Need = Reserve ? Shortage[static_cast<int32>(*Reserve)] : 0.f;
     if (Need <= 0.f) return Worth;
-    if (bSupplies) Worth = FMath::Max(Worth, UMythicDecisionSettings::Get().Utility.WorkScheduled + Tuning.ShortageWeight * Need);
-    if (bStarves && *Reserve == EMythicResourceType::Food) Worth = FMath::Max(Worth, Hunger * Need);
+    if (bSupplies) Worth.Supply = UMythicDecisionSettings::Get().Utility.WorkScheduled + Tuning.ShortageWeight * Need;
+    if (bStarves && *Reserve == EMythicResourceType::Food) Worth.Supply = FMath::Max(Worth.Supply, Hunger * Need);
     return Worth;
 }
 
+float FMythicWorthRules::Weigh(const UItemDefinition& Goods, int32 Count, const FSource& Source) const {
+    const auto& Known = Judge(Goods);
+    float Worth = Source.bLater ? 0.f : FMath::Max(Known.Use, Known.Want);
+    if (!Source.bOurs) {
+        // Nobody shops in the middle of a fight.
+        const float Coins = bThreatened ? 0.f : WeighCoins(MythicCurrency::FindWorth(Goods, Count), Greed);
+        Worth = FMath::Max3(Worth, Coins, Source.bLater ? 0.f : Known.Wear);
+    }
+    return Source.bStored || bThreatened ? Worth : FMath::Max(Worth, Known.Supply);
+}
+
 bool FMythicWorthRules::IsForUse(const UItemDefinition& Goods, const FSource& Source) const {
-    const float Use = WeighUse(FMythicItemBenefit::Read(&Goods));
+    const float Use = Judge(Goods).Use;
     return Use > 0.f && Use >= Weigh(Goods, 1, Source);
 }
 

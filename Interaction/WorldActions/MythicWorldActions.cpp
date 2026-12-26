@@ -238,6 +238,16 @@ void UMythicWorldActions::GatherChoices(const FMythicParticipant& User, const FM
     CheckPlaces(User, Subject, MakeArrayView(Offers).RightChop(First));
 }
 
+void UMythicWorldActions::GatherAll(const FMythicParticipant& User, const FMythicEntityId& Subject,
+    TArray<FMythicWorldActionOffer>& Offers) const {
+    const int32 First = Offers.Num();
+    VisitProviders(Subject, [&](IMythicWorldActionProvider& Provider) {
+        Provider.GatherActions(User, Subject, Offers);
+        Provider.GatherChoices(User, Subject, Offers);
+    });
+    CheckPlaces(User, Subject, MakeArrayView(Offers).RightChop(First));
+}
+
 void UMythicWorldActions::CheckPlaces(const FMythicParticipant& User, const FMythicEntityId& Subject,
     TArrayView<FMythicWorldActionOffer> Offers) const {
     for (auto& Offer : Offers) {

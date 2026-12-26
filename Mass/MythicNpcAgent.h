@@ -60,6 +60,9 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     }
 };
 
+/** Whether an NPC waits for a trace of the surface under its feet. */
+enum class EMythicFloorCheck : uint8 { None, Wanted, Queued };
+
 struct MYTHIC_API FMythicNpcFloor {
     FVector Contact = FVector::ZeroVector;
     FVector3f Normal = FVector3f::UpVector;
@@ -67,7 +70,7 @@ struct MYTHIC_API FMythicNpcFloor {
     TWeakObjectPtr<ALandscapeProxy> Terrain;
     bool bSampled = false;
     bool bPrecise = false;
-    bool bPending = false;
+    EMythicFloorCheck Check = EMythicFloorCheck::None;
     bool bMoving = false;
 
     void Reset(const FVector& Feet) {
@@ -133,6 +136,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     float GaitScale() const { return StrideScale * SpeedMultiplier; }
 
     bool IsAirborne() const { return Jump == EMythicNpcJump::Airborne; }
+    bool WantsJump() const { return Jump == EMythicNpcJump::Requested || Jump == EMythicNpcJump::CheckBarrier; }
     bool CanPauseForTalk() const { return !bEngaged && !bEscaping && !IsAirborne(); }
 
     bool RequestJump(bool bCheckBarrier) {
@@ -205,9 +209,9 @@ namespace MythicNpcSpawner {
         TWeakObjectPtr<ALandscapeProxy> Terrain;
 
     void SetFloor(FMythicNpcFloor& Floor) const {
-        const bool bQueued = Floor.bPending;
+        const auto Check = Floor.Check;
         Floor.Reset(Position);
-        Floor.bPending = bQueued;
+        Floor.Check = Check;
         if (FloorNormal.IsZero()) return;
         Floor.Normal = FloorNormal;
         Floor.Terrain = Terrain;

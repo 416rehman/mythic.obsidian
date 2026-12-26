@@ -87,6 +87,8 @@ public:
     void Cancel(uint64 Handle);
     static void CancelHandle(const UWorld *World, uint64 &Handle);
     static uint64 RegisterWorldCadence(const UWorld *World, FName CadenceId, TOptional<uint32> Seed, FSimpleDelegate Callback);
+    /** True when something that last ran at LastRunTime runs again in this frame. */
+    static bool IsCadenceDue(const UWorld &World, FName CadenceId, double LastRunTime);
     static bool TryStepCadence(const UWorld *World, FName CadenceId, double &InOutLastRunTime,
                                double *OutNow = nullptr, float *OutElapsed = nullptr, double MinInterval = 0.0);
 

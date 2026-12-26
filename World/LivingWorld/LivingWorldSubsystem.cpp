@@ -124,6 +124,7 @@ bool UMythicLivingWorldSubsystem::PrepareWorld() {
     }
     // A listen host still looks standalone during subsystem initialization. Mass would cache a template without replication.
     if (!MythicNpcSpawner::PrepareTemplates(*World)) return false;
+    MythicNpcSpawner::WatchNewGroups(*World);
     SimulationWorld = World;
     FirstSimulationTick = Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval();
     CausalFabric->BindWorld(World);
@@ -238,7 +239,6 @@ bool UMythicLivingWorldSubsystem::CanRespond(const FMassEntityView& View, const 
 
 bool UMythicLivingWorldSubsystem::ReadNpcNeeds(const FMassEntityView &View, const FMythicEntityId &Expected, double Now,
                                                 float &Hunger, float &Thirst) const {
-    check(IsInGameThread());
     const auto *World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client || !View.IsSet()) return false;
     const auto *Row = FindBodyCondition(View, Expected);

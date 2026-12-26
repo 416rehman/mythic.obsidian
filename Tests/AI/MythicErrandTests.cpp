@@ -245,6 +245,30 @@ bool ExerciseMaking(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     return Test.TestEqual(TEXT("The bench is free again"), Fixture.Living->GetWorldActions()->CountClaims(), 0);
 }
 
+/** A crowd shares the looks of a frame. A search that does not fit into one goes on in the next, and finds the same. */
+bool ExerciseLongSearch(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    const auto Npc = Study.Spawn();
+    if (!Test.TestTrue(TEXT("Somebody looks around"), Npc.IsSet())) return false;
+    Study.Tuning.LooksPerFrame = 1;
+    for (int32 Index = 0; Index < 4; ++Index) Study.Drop(TimberFile, 1, FVector(200. + 50. * Index, 300., 0.));
+    const auto Sword = Study.Drop(SwordFile, 1, FVector(600., -100., 0.));
+    if (!Test.TestTrue(TEXT("A sword among other things"), Sword.IsValid())) return false;
+    const auto& Actions = *Fixture.Living->GetWorldActions();
+    Study.Live(2., [](const FThinker&) { return false; });
+    Test.TestNull(TEXT("It has not seen everything yet"), Actions.FindClaim(Npc->Id));
+    Study.Live(20., [](const FThinker&) { return false; });
+    const auto* Claim = Actions.FindClaim(Npc->Id);
+    Test.TestTrue(TEXT("Then it sets out for the best"), Claim && *Claim == Sword);
+    Fixture.Living->GetWorldItems()->Remove(Sword);
+    Study.Live(3., [](const FThinker&) { return false; });
+    Study.Read<FMythicConditionFragment>(*Npc).Values.Life.Phase = EMythicLifePhase::Dead;
+    const auto Other = Study.Spawn();
+    Study.Drop(SwordFile, 1, FVector(600., -100., 0.));
+    Study.Live(20., [](const FThinker&) { return false; });
+    return Test.TestTrue(TEXT("Who dies during a search does not hold up the others"), Other && Actions.FindClaim(Other->Id));
+}
+
 bool ExerciseSharing(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     FErrandStudy Study(Fixture);
     const auto First = Study.Spawn();
@@ -610,6 +634,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandMakingTest, "Mythic.Decision.Erran
 
 bool FMythicErrandMakingTest::RunTest(const FString&) {
     return RunNpcTest(*this, ExerciseMaking);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandLongSearchTest, "Mythic.Decision.Errand.LooksOn",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandLongSearchTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseLongSearch);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandSharingTest, "Mythic.Decision.Errand.Shares",

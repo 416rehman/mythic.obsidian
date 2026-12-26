@@ -2070,11 +2070,21 @@ FIntPoint UMythicHarvestWorldSubsystem::MakeSearchSquare(const FVector &Location
 }
 
 void UMythicHarvestWorldSubsystem::AddToSearch(const FRuntimeNode &Node) {
-    SearchSquares.FindOrAdd(Node.Definition).AddUnique(MakeSearchSquare(Node.OriginalWorldLocation), Node.NodeId);
+    auto &Square = SearchSquares.FindOrAdd(MakeSearchSquare(Node.OriginalWorldLocation));
+    auto *Row = Square.FindByPredicate([&Node](const FNodesOfKind &Other) { return Other.Kind == Node.Definition; });
+    if (!Row) Row = &Square.Add_GetRef({Node.Definition, {}});
+    if (!Row->Nodes.ContainsByPredicate([&Node](const FNodePlace &Other) { return Other.Id == Node.NodeId; })) {
+        Row->Nodes.Add({Node.NodeId, Node.OriginalWorldLocation});
+    }
 }
 
 void UMythicHarvestWorldSubsystem::RemoveFromSearch(const FRuntimeNode &Node) {
-    if (auto *Squares = SearchSquares.Find(Node.Definition)) Squares->RemoveSingle(MakeSearchSquare(Node.OriginalWorldLocation), Node.NodeId);
+    const auto Place = MakeSearchSquare(Node.OriginalWorldLocation);
+    auto *Square = SearchSquares.Find(Place);
+    if (!Square) return;
+    for (auto &Row : *Square) Row.Nodes.RemoveAllSwap([&Node](const FNodePlace &Other) { return Other.Id == Node.NodeId; });
+    Square->RemoveAllSwap([](const FNodesOfKind &Row) { return Row.Nodes.IsEmpty(); });
+    if (Square->IsEmpty()) SearchSquares.Remove(Place);
 }
 
 void UMythicHarvestWorldSubsystem::VisitNearest(const FVector &Center, double Reach, TFunctionRef<bool(const FMythicEntityId &)> Fits,
@@ -2082,30 +2092,55 @@ void UMythicHarvestWorldSubsystem::VisitNearest(const FVector &Center, double Re
     const auto Middle = MakeSearchSquare(Center);
     const double Size = UMythicLootSettings::Get().SearchSquareSize;
     const int32 Rings = FMath::CeilToInt32(Reach / Size);
-    for (const auto &[Definition, Squares] : SearchSquares) {
-        const FRuntimeNode *Nearest = nullptr;
+    struct FNearest {
+        TWeakObjectPtr<UMythicHarvestableDefinition> Kind;
+        double Distance = 0.;
         FMythicEntityId Id;
-        double Best = FMath::Square(Reach);
-        const auto Look = [&](const FIntPoint &Square) {
-            for (auto It = Squares.CreateConstKeyIterator(Square); It; ++It) {
-                const auto *Node = Nodes.Find(It.Value());
-                const double Distance = Node ? FVector::DistSquaredXY(Node->OriginalWorldLocation, Center) : Best;
-                if (Distance >= Best || Node->State != EMythicHarvestNodeState::Available) continue;
-                const auto Candidate = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, Node->NodeId.GetGuid());
-                if (!Fits(Candidate)) continue;
-                Nearest = Node;
-                Id = Candidate;
-                Best = Distance;
-            }
-        };
-        // Nothing in the next ring can be closer than the inner edge of that ring.
-        for (int32 Ring = 0; Ring <= Rings && (Ring < 2 || FMath::Square((Ring - 1) * Size) < Best); ++Ring) {
-            for (int32 X = -Ring; X <= Ring; ++X) {
-                const int32 Step = FMath::Abs(X) == Ring ? 1 : 2 * Ring;
-                for (int32 Y = -Ring; Y <= Ring; Y += FMath::Max(1, Step)) Look(Middle + FIntPoint(X, Y));
+        FVector Location;
+    };
+    TArray<FNearest, TInlineAllocator<16>> Found;
+    // Nothing in a ring can be closer than its inner edge.
+    double InnerEdge = 0.;
+    const auto Look = [&](const FIntPoint &Square) {
+        const auto *Kinds = SearchSquares.Find(Square);
+        if (!Kinds) return;
+        for (const auto &Row : *Kinds) {
+            auto *Best = Found.FindByPredicate([&Row](const FNearest &Other) { return Other.Kind == Row.Kind; });
+            if (!Best) Best = &Found.Add_GetRef({Row.Kind, FMath::Square(Reach)});
+            // Asking about a node costs far more than measuring how far it is, so the closest one is asked first.
+            const auto FindNext = [&Center, &Row, Best](double After) {
+                const FNodePlace *Next = nullptr;
+                double Limit = Best->Distance;
+                for (const auto &Place : Row.Nodes) {
+                    const double Distance = FVector::DistSquaredXY(Place.Location, Center);
+                    if (Distance <= After || Distance >= Limit) continue;
+                    Limit = Distance;
+                    Next = &Place;
+                }
+                return Next;
+            };
+            const auto *Place = InnerEdge < Best->Distance ? FindNext(-1.) : nullptr;
+            while (Place) {
+                const double Distance = FVector::DistSquaredXY(Place->Location, Center);
+                const auto *Node = Nodes.Find(Place->Id);
+                const auto Candidate = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::AuthoredWorld, Place->Id.GetGuid());
+                if (Node && Node->State == EMythicHarvestNodeState::Available && Fits(Candidate)) {
+                    *Best = {Row.Kind, Distance, Candidate, Place->Location};
+                    break;
+                }
+                Place = FindNext(Distance);
             }
         }
-        if (Nearest) Visit(Id, Nearest->OriginalWorldLocation);
+    };
+    for (int32 Ring = 0; Ring <= Rings; ++Ring) {
+        InnerEdge = FMath::Square(FMath::Max(0, Ring - 1) * Size);
+        for (int32 X = -Ring; X <= Ring; ++X) {
+            const int32 Step = FMath::Abs(X) == Ring ? 1 : 2 * Ring;
+            for (int32 Y = -Ring; Y <= Ring; Y += FMath::Max(1, Step)) Look(Middle + FIntPoint(X, Y));
+        }
+    }
+    for (const auto &Nearest : Found) {
+        if (Nearest.Id.IsValid()) Visit(Nearest.Id, Nearest.Location);
     }
 }
 
@@ -2150,7 +2185,7 @@ void UMythicHarvestWorldSubsystem::GatherActions(const FMythicParticipant &User,
     // The generation stays the same from the first stroke to the last.
     auto &Offer = Offers.Emplace_GetRef(*Action, FMythicActionEffect::Gives(Goods).Lasting(UMythicLootSettings::Get().StrokeSeconds, Strokes), Node->Generation);
     if (Node->State != EMythicHarvestNodeState::Available || !bWorldReady) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
-    else if (IsClaimedByOther(*Node, ResolveClaimIdentity(User.GetId()))) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
+    else if (Node->ClaimOwner.IsValid() && IsClaimedByOther(*Node, ResolveClaimIdentity(User.GetId()))) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
     else Offer.RequireTool(User, Fits, CONTEXT_ACTION_REASON_NO_ITEM);
 }
 

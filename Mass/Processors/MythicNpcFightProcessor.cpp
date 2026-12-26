@@ -20,7 +20,6 @@
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
-#include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcReplication.h"
@@ -40,7 +39,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 namespace {
@@ -78,7 +76,6 @@ struct FObserver {
     int32 FactionPolicy = INDEX_NONE;
     float PeripheralCosine = -1.f;
     float HomeRadius = 0.f;
-    bool bBlocked = false;
     FDecision Choice;
 };
 
@@ -101,7 +98,6 @@ struct FOpponent {
     bool bShowsFire = false;
     float Support = 0.f;
     double SupportArea = 0.;
-    int32 Previous = INDEX_NONE;
     int32 FactionSlot = INDEX_NONE;
 
     bool SharesPack(const FOpponent& Other) const {
@@ -116,71 +112,106 @@ struct FOpponent {
 }
 
 struct FMythicNpcNeighbourhood {
+    /** Where the state of one NPC lies in memory. */
+    struct FReading {
+        const FMythicNpcFightFragment* Fight = nullptr;
+        const FMythicNpcAgentFragment* Route = nullptr;
+        const FMythicHabitatFragment* Kind = nullptr;
+        const FMythicIdentityFragment* Identity = nullptr;
+        bool bDecides = false;
+    };
+
     struct FPreferences {
         FMythicEncounterBias Bias;
         const FMythicNpcAssignment* Job = nullptr;
         float PeripheralCosine = -1.f;
+        int32 FactionPolicy = INDEX_NONE;
+    };
+    /** Kind, role, assignment and faction. */
+    using FPreferenceKey = TTuple<FGameplayTag, FGameplayTag, FGameplayTag, FMythicFactionId>;
+
+    /** What the shared lists are made from. It is small and in one piece, so reading what other threads wrote stays cheap. */
+    struct FPlace {
+        FIntPoint Cell = FIntPoint::ZeroValue;
+        uint32 IdHash = 0;
+        FMythicFactionId Faction;
+        int32 FactionSlot = INDEX_NONE;
+        /** False for a row that nobody who can take part in a fight has filled in. The rest of such a row is from an earlier decision. */
+        bool bFilled = false;
+        /** True for the first of its kind, whose preferences nobody has read yet. */
+        bool bNewKind = false;
     };
 
+    TArray<FPlace> Places;
+    TArray<FReading> Readings;
     TArray<FOpponent> Rows;
     TArray<FObserver> Observers;
-    TArray<FDecision> Alternatives;
-    TMap<FMythicEntityId, int32> ById;
+    FHashTable ById;
     TArray<FMythicFactionId> Factions;
     TArray<TPair<FMythicFactionId, const FMythicNpcAssignment*>> FactionPolicies;
     TArray<FMythicRegard> Standing;
     TArray<FGuid, TInlineAllocator<4>> Parties;
     TMap<FIntPoint, float> Memories;
-    TMap<TTuple<FGameplayTag, FGameplayTag, FGameplayTag>, FPreferences> Preferences;
+    TMap<FPreferenceKey, FPreferences> Preferences;
     FGameplayTagContainer Conditions;
-    TMap<FIntPoint, int32> ByCell;
+    FHashTable ByCell;
     double CellSize = 0.;
 
-    void Reset(double Size, const UWorld& World) {
+    /** Makes room for Slots rows that threads fill in. */
+    void Reset(double Size, const UMythicLivingWorldSubsystem& Living, int32 Slots = 0) {
         CellSize = Size;
-        Rows.Reset();
-        Observers.Reset();
-        ById.Reset();
-        ByCell.Reset();
+        Places.Reset();
+        Places.SetNum(Slots, EAllowShrinking::No);
+        Readings.SetNum(Slots, EAllowShrinking::No);
+        Rows.SetNum(Slots, EAllowShrinking::No);
+        Observers.SetNum(Slots, EAllowShrinking::No);
+        ById.Clear();
+        ByCell.Clear();
         Factions.Reset();
         FactionPolicies.Reset();
         Standing.Reset();
         Parties.Reset();
         Memories.Reset();
-        Preferences.Reset();
         Conditions.Reset();
-        if (const auto* Sky = World.GetSubsystem<UMythicEnvironmentSubsystem>()) {
+        if (const auto* Sky = Living.GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>()) {
             Conditions.AddTag(Sky->GetDayTimeTag());
             Conditions.AddTag(Sky->GetSeasonTag());
             Conditions.AddTag(Sky->GetWeather());
         }
+        // Everybody seen before is known by now, so threads can look these up without adding to them.
+        for (auto& [Key, Known] : Preferences) Known = ReadPreferences(Living, Key);
     }
 
-    const FPreferences& ReadPreferences(const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
-        const auto Key = MakeTuple(Identity.GetKindTag(), Identity.GetRoleTag(), Identity.GetAssignment());
-        if (const auto* Found = Preferences.Find(Key)) return *Found;
-        auto& Result = Preferences.Add(Key);
-        const auto* Kind = Living.FindKind(Identity.GetKindTag());
-        if (!Kind) return Result;
-        const auto* Job = Living.GetRoleCatalog().FindAssignment(Identity.GetAssignment());
-        if (Job) {
-            Result.Job = Job;
-            Result.PeripheralCosine = FMath::Cos(FMath::DegreesToRadians(Job->PeripheralVisionAngleDegrees));
+    static FPreferenceKey KeyFor(const FMythicIdentityFragment& Identity) {
+        return MakeTuple(Identity.GetKindTag(), Identity.GetRoleTag(), Identity.GetAssignment(), Identity.GetFaction());
+    }
+
+    FPreferences ReadPreferences(const UMythicLivingWorldSubsystem& Living, const FPreferenceKey& Key) {
+        const auto& [KindTag, Role, Assignment, Faction] = Key;
+        FPreferences Result;
+        if (const auto* Kind = Living.FindKind(KindTag)) {
+            Result.Job = Living.GetRoleCatalog().FindAssignment(Assignment);
+            if (Result.Job) Result.PeripheralCosine = FMath::Cos(FMath::DegreesToRadians(Result.Job->PeripheralVisionAngleDegrees));
+            Result.Bias = UMythicDecisionSettings::Get().EncounterBias(KindTag, Role,
+                Result.Job ? Result.Job->Traits : Kind->Traits, Conditions);
         }
-        Result.Bias = UMythicDecisionSettings::Get().EncounterBias(Identity.GetKindTag(), Identity.GetRoleTag(),
-            Job ? Job->Traits : Kind->Traits, Conditions);
+        if (Faction.IsValid()) Result.FactionPolicy = FactionPolicies.AddUnique({Faction, Result.Job});
         return Result;
     }
 
-    FObserver& Configure(int32 Index, const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
+    void Apply(int32 Index, const FPreferences& Known) {
         auto& Scan = Observers[Index];
-        const auto& Policy = ReadPreferences(Living, Identity);
-        Scan.Bias = Policy.Bias;
-        Scan.PeripheralCosine = Policy.PeripheralCosine;
-        if (Identity.GetFaction().IsValid()) {
-            Scan.FactionPolicy = FactionPolicies.AddUnique({Identity.GetFaction(), Policy.Job});
-        }
-        return Scan;
+        Scan.Bias = Known.Bias;
+        Scan.PeripheralCosine = Known.PeripheralCosine;
+        Scan.FactionPolicy = Known.FactionPolicy;
+    }
+
+    FObserver& Configure(int32 Index, const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
+        const auto Key = KeyFor(Identity);
+        const auto* Known = Preferences.Find(Key);
+        if (!Known) Known = &Preferences.Add(Key, ReadPreferences(Living, Key));
+        Apply(Index, *Known);
+        return Observers[Index];
     }
 
     void CaptureRelations(const UMythicLivingWorldSubsystem& Living, const FMassEntityManager& Manager, double Now) {
@@ -203,15 +234,15 @@ struct FMythicNpcNeighbourhood {
         if (!Graph || !Graph->GetTotalEdgeCount()) return;
         const auto& Law = UMythicRelationsAndLawSettings::Get();
         for (int32 i = 0; i < Rows.Num(); ++i) {
-            const auto Observer = Rows[i].Handle.Entity;
+            const auto Observer = Places[i].bFilled ? Rows[i].Handle.Entity : FMassEntityHandle();
             if (!Observer.IsSet()) continue;
             for (const auto& Contact : Graph->Outgoing(Observer)) {
                 if (!Manager.IsEntityActive(Contact.TargetEntity)) continue;
                 const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Contact.TargetEntity);
-                const auto* Other = Identity ? ById.Find(Identity->GetEntityId()) : nullptr;
-                if (!Other) continue;
+                const int32 Other = Identity ? Find(Identity->GetEntityId()) : INDEX_NONE;
+                if (Other == INDEX_NONE) continue;
                 const float Memory = Law.BondRegard(*Graph, Contact, Now);
-                if (Memory != 0.f) Memories.Add({i, *Other}, Memory);
+                if (Memory != 0.f) Memories.Add({i, Other}, Memory);
             }
         }
     }
@@ -227,7 +258,8 @@ struct FMythicNpcNeighbourhood {
         const auto* Followers = World->GetSubsystem<UMythicPartySubsystem>();
         if (Followers) {
             for (const auto& Member : Followers->PartyView(Key)) {
-                if (const auto* Slot = ById.Find(Member.PersistedEntityId)) Rows[*Slot].Party = Other.Party;
+                const int32 Slot = Find(Member.PersistedEntityId);
+                if (Slot != INDEX_NONE) Rows[Slot].Party = Other.Party;
             }
         }
         if (const auto* Known = Player.GetAcquaintanceComponent()) {
@@ -235,13 +267,15 @@ struct FMythicNpcNeighbourhood {
                 const float Warmth = Known->WarmthAt(Record, Now);
                 if (Warmth != 0.f) Memories.Add({Observer, Index}, Warmth / FMythicAcquaintanceRules::WarmthMax);
             };
-            if (Known->GetRelationCount() > ById.Num()) {
-                for (const auto& Pair : ById) {
-                    if (const auto* Contact = Known->FindContact(Pair.Key)) Remember(Pair.Value, *Contact);
+            if (Known->GetRelationCount() > Rows.Num()) {
+                for (int32 i = 0; i < Rows.Num(); ++i) {
+                    if (!Places[i].bFilled) continue;
+                    if (const auto* Contact = Known->FindContact(Rows[i].Handle.Id)) Remember(i, *Contact);
                 }
             } else {
                 for (const auto& Record : Known->GetRelations()) {
-                    if (const auto* Observer = ById.Find(Record.EntityId)) Remember(*Observer, Record);
+                    const int32 Observer = Find(Record.EntityId);
+                    if (Observer != INDEX_NONE) Remember(Observer, Record);
                 }
             }
         }
@@ -275,14 +309,32 @@ struct FMythicNpcNeighbourhood {
         return {FMath::FloorToInt32(Location.X / CellSize), FMath::FloorToInt32(Location.Y / CellSize)};
     }
 
+    FPlace PlaceFor(const FOpponent& Entry) const {
+        return {Cell(Entry.Bounds.Center), GetTypeHash(Entry.Handle.Id), Entry.Faction, INDEX_NONE, true};
+    }
+
+    /** Lets the others find a row that is filled in. */
+    void Index(int32 Row) {
+        auto& Place = Places[Row];
+        ByCell.Add(GetTypeHash(Place.Cell), Row);
+        ById.Add(Place.IdHash, Row);
+        if (Place.Faction.IsValid()) Place.FactionSlot = Factions.AddUnique(Place.Faction);
+    }
+
     int32 Add(FOpponent Entry) {
-        auto& Head = ByCell.FindOrAdd(Cell(Entry.Bounds.Center), INDEX_NONE);
-        Entry.Previous = Head;
-        if (Entry.Faction.IsValid()) Entry.FactionSlot = Factions.AddUnique(Entry.Faction);
-        ById.Add(Entry.Handle.Id, Rows.Num());
         Observers.AddDefaulted();
-        Head = Rows.Add(MoveTemp(Entry));
-        return Head;
+        Places.Add(PlaceFor(Entry));
+        const int32 Row = Rows.Add(MoveTemp(Entry));
+        Index(Row);
+        Rows[Row].FactionSlot = Places[Row].FactionSlot;
+        return Row;
+    }
+
+    int32 Find(const FMythicEntityId& Id) const {
+        for (uint32 i = ById.First(GetTypeHash(Id)); ById.IsValid(i); i = ById.Next(i)) {
+            if (Rows[i].Handle.Id == Id) return i;
+        }
+        return INDEX_NONE;
     }
 
     template<typename F>
@@ -291,8 +343,9 @@ struct FMythicNpcNeighbourhood {
         const auto Max = Cell(Center + FVector(Range));
         for (int32 X = Min.X; X <= Max.X; ++X) {
             for (int32 Y = Min.Y; Y <= Max.Y; ++Y) {
-                const int32* Head = ByCell.Find({X, Y});
-                for (int32 i = Head ? *Head : INDEX_NONE; i != INDEX_NONE; i = Rows[i].Previous) {
+                const FIntPoint Here(X, Y);
+                for (uint32 i = ByCell.First(GetTypeHash(Here)); ByCell.IsValid(i); i = ByCell.Next(i)) {
+                    if (Places[i].Cell != Here) continue;
                     const auto Distance = FVector::DistSquared(Center, Rows[i].Bounds.Center);
                     if (Distance <= FMath::Square(Range)) Callback(i, Rows[i], Distance);
                 }
@@ -442,11 +495,15 @@ bool Notices(const FOpponent& Self, const FObserver& Scan, const FOpponent& Othe
     return Dot >= Scan.PeripheralCosine * FMath::Sqrt(Self.Forward.SizeSquared2D() * Offset.SizeSquared2D());
 }
 
-FDecision EvaluateEncounter(const FOpponent& Self, const FObserver& Scan, const FOpponent& Other, int32 Index,
-    double DistanceSquared, FMythicRegard Regard, const FMythicKindRelations& Relations, const FMythicEncounterTuning& Tuning) {
-    const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
+/** What Index thinks of Other. Target is the row of Other, or none for somebody who has not arrived. */
+FDecision EvaluateEncounter(const FMythicNpcNeighbourhood& Targets, int32 Index, const FOpponent& Other, int32 Target,
+    double DistanceSquared, const FMythicKindRelations& Relations, const FMythicEncounterTuning& Tuning) {
+    const auto& Self = Targets.Rows[Index];
+    const auto& Scan = Targets.Observers[Index];
+    // Most of a crowd is out of sight or too far away, so this comes before everything that costs more.
     if (!Notices(Self, Scan, Other, DistanceSquared)) return {};
-    const auto Disposition = Relations.Resolve(Self.Kind, Other.Kind, Regard);
+    const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
+    const auto Disposition = Relations.Resolve(Self.Kind, Other.Kind, Targets.Regard(Index, Target, Other));
     const auto& Stance = Disposition.Weights;
     const bool bThreatening = Other.Pursuing == Self.Handle.Id;
     if (!bFocus && !bThreatening && !(Other.bShowsFire && Scan.Bias.FireRisk > 0.f) && Disposition.Grievance == 0.f && Stance.Threat <= 0.f
@@ -454,7 +511,7 @@ FDecision EvaluateEncounter(const FOpponent& Self, const FObserver& Scan, const 
     const auto Input = ReadFactors(Self, Scan, Other, DistanceSquared, Disposition, Tuning);
     const auto Choice = ChooseMythicEncounterUtility(Input, Tuning);
     if (Choice.Mode == EReaction::Idle || Choice.Mode == EReaction::Watch) return {};
-    return {Index, Choice.Mode, Choice.Utility, DistanceSquared};
+    return {Target, Choice.Mode, Choice.Utility, DistanceSquared};
 }
 
 #if WITH_GAMEPLAY_DEBUGGER
@@ -510,39 +567,35 @@ void RankCandidates(int32 Index, const FMythicNpcNeighbourhood& Targets, const F
     const auto& Rules = Tuning.Utility;
     if (Scan.bOrdered && Scan.bCanAttack) {
         // An active order names the target. A wall can interrupt the strike without cancelling the pursuit.
-        const auto* Ordered = Targets.ById.Find(Scan.Focus);
-        if (!Ordered || *Ordered == Index || Self.Handle.Id == Scan.Focus) return;
-        const auto Distance = FVector::DistSquared(Self.Bounds.Center, Targets.Rows[*Ordered].Bounds.Center);
+        const int32 Ordered = Targets.Find(Scan.Focus);
+        if (Ordered == INDEX_NONE || Ordered == Index || Self.Handle.Id == Scan.Focus) return;
+        const auto Distance = FVector::DistSquared(Self.Bounds.Center, Targets.Rows[Ordered].Bounds.Center);
         if (Distance <= FMath::Square(Scan.Pursuit * Rules.OrderedAwarenessScale)) {
-            const auto& Other = Targets.Rows[*Ordered];
-            const auto Next = EvaluateEncounter(Self, Scan, Other, *Ordered, Distance,
-                Targets.Regard(Index, *Ordered, Other), Relations, Tuning);
+            const auto Next = EvaluateEncounter(Targets, Index, Targets.Rows[Ordered], Ordered, Distance, Relations, Tuning);
             if (Next.Target != INDEX_NONE) Consider(Next);
         }
         return;
     }
-    Targets.Visit(Self.Bounds.Center, Scan.Pursuit, [&](int32 i, const FOpponent& Other, double DistanceSquared) {
+    // Only a target that the NPC already has can be farther away than it sees.
+    const bool bChases = Scan.Focus.IsValid() || Self.Pursuing.IsValid();
+    const double Range = bChases ? Scan.Pursuit : FMath::Min(Scan.Awareness, Scan.Pursuit);
+    Targets.Visit(Self.Bounds.Center, Range, [&](int32 i, const FOpponent& Other, double DistanceSquared) {
         if (i == Index || Self.Handle.Id == Other.Handle.Id) return;
-        const auto Next = EvaluateEncounter(Self, Scan, Other, i, DistanceSquared,
-            Targets.Regard(Index, i, Other), Relations, Tuning);
+        const auto Next = EvaluateEncounter(Targets, Index, Other, i, DistanceSquared, Relations, Tuning);
         if (Next.Target != INDEX_NONE) Consider(Next);
     });
 }
 
-FDecision VisibleResponse(const FMythicCombatSight& Sight, int32 Index, FMythicNpcNeighbourhood& Targets, const FMythicKindRelations& Relations,
-    const FMythicEncounterTuning& Tuning) {
-    if (Index == INDEX_NONE) return {};
-    const auto& Scan = Targets.Observers[Index];
-    const auto& Best = Scan.Choice;
-    if (!Scan.bBlocked) return Best;
+/** The best choice that Index can see, starting from the best one of all. Runs on many threads at once. */
+FDecision VisibleResponse(const FMythicCombatSight& Sight, int32 Index, const FDecision& Best, const FMythicNpcNeighbourhood& Targets,
+    const FMythicKindRelations& Relations, const FMythicEncounterTuning& Tuning) {
     const auto& Origin = Targets.Rows[Index].Bounds.Center;
     const auto& First = Targets.Rows[Best.Target];
     // A player can be the first blocker on the ray to their own centre.
-    if (const auto* Player = First.Handle.GetActor(); Player && Sight.Allows(Origin, First.Bounds.Center, Player)) return Best;
+    if (Sight.Allows(Origin, First.Bounds.Center, First.Handle.GetActor())) return Best;
 
-    // Only an occluded first choice needs the alternatives. Reuse one heap across the entire population.
-    auto& Options = Targets.Alternatives;
-    Options.Reset();
+    // Only an occluded first choice needs the alternatives.
+    TArray<FDecision, TInlineAllocator<32>> Options;
     RankCandidates(Index, Targets, Relations, Tuning, [&](FDecision Other) {
         if (Other.Target != Best.Target) Options.Add(Other);
     });
@@ -594,7 +647,7 @@ struct FMythicNpcArrivalQuery::FSurvey {
         Arrival.Kind = Relations.Find(UMythicIdentitySettings::Get().RoleKind);
         Arrival.Velocity = FVector::ZeroVector;
         const auto& Tuning = MythicEncounter::GetTuning();
-        Nearby.Reset(Tuning.Utility.PackSupportRadius, *Player.GetWorld());
+        Nearby.Reset(Tuning.Utility.PackSupportRadius, Living);
         if (const auto* ASC = Player.GetCombatComponent()) {
             FMythicEncounterVitals Vitals;
             Arrival.bShowsFire = UMythicTagComponent::Read(ASC).HasAny(UMythicDecisionSettings::Get().FireSignals);
@@ -683,9 +736,8 @@ bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximit
         const auto& Scan = Targets.Observers[Index];
         if (!bConcealed || !Scan.bCanAttack || DistanceSq > Range.DistanceSq || Range.DistanceSq <= 0.) return;
         if (!Range.bEngaged) {
-            const auto Response = EvaluateEncounter(Self, Scan, Other, Index, DistanceSq,
-                Targets.Regard(Index, INDEX_NONE, Other), Survey->Relations, Tuning);
-            if (Response.Target == INDEX_NONE || Response.Retreats()) return;
+            const auto Response = EvaluateEncounter(Targets, Index, Other, INDEX_NONE, DistanceSq, Survey->Relations, Tuning);
+            if (Response.Mood == EReaction::Idle || Response.Retreats()) return;
         }
         bConcealed = !Survey->Sight.Allows(Self.Bounds.Center, Center);
         Proximity = FMath::Max(Proximity, 1. - DistanceSq / Range.DistanceSq);
@@ -693,7 +745,7 @@ bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximit
     return bConcealed;
 }
 
-UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*this), Mounts(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
+UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Neighbours(MakeShared<FMythicNpcNeighbourhood>()) {
     ExecutionFlags = static_cast<uint8>(EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone);
     bRequiresGameThreadExecution = true;
     QueryBasedPruning = EMassQueryBasedPruning::Never;
@@ -702,11 +754,6 @@ UMythicNpcFightProcessor::UMythicNpcFightProcessor() : Agents(*this), Motion(*th
 }
 
 void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) {
-    UMythicNpcReplicationSubsystem::ConfigureMotion(Motion);
-    Mounts.AddTagRequirement<FMythicRiddenTag>(EMassFragmentPresence::All);
-    Mounts.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadWrite);
-    Mounts.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadWrite);
-    Mounts.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicEncounterRetirementFragment>(EMassFragmentAccess::None, EMassFragmentPresence::None);
     Agents.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadWrite);
@@ -719,6 +766,7 @@ void UMythicNpcFightProcessor::ConfigureQueries(const TSharedRef<FMassEntityMana
     Agents.AddRequirement<FMythicNpcFightFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadWrite);
     Agents.AddRequirement<FMassMoveTargetFragment>(EMassFragmentAccess::ReadWrite);
+    Agents.SetParallelCommandBufferEnabled(false);
 }
 
 void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) {
@@ -728,24 +776,22 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     auto* Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (!Living || !Brain || !Living->IsSystemActive()) return;
     auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-    // Publish this decision before the bubble samples the rank, including newly engaged agents.
-    ON_SCOPE_EXIT {
-        Living->GetDomesticPopulation()->FollowRiders(Manager);
-        if (Views) Views->Update(Motion, Context);
-    };
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
     if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, LastDecision)) return;
+    Brain->NoteFightDecision(Now);
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
     auto& Targets = *Neighbours;
     const auto& Tuning = MythicEncounter::GetTuning();
     const auto& Rules = Tuning.Utility;
     const auto& Relations = Living->GetKindRelations();
+    const auto& Decisions = UMythicDecisionSettings::Get();
+    const int32 Batch = FMath::Max(1, Decisions.Utility.MinParallelDecisions);
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcReadiness);
-        Targets.Reset(Rules.PackSupportRadius, World);
-        Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        Targets.Reset(Rules.PackSupportRadius, *Living, Views ? Views->GetInstances().Num() : 0);
+        Agents.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
             const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
             const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
             const bool bTrained = Chunk.DoesArchetypeHaveElement<FMythicSaddleFragment>();
@@ -768,21 +814,32 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto& Pose = Transforms[i].GetTransform();
                 const auto Center = Shapes[i].CenterAt(Pose.GetLocation());
                 const uint64 Pack = Kinds.IsEmpty() ? 0 : Kinds[i].PackId;
-                Fight.SightIndex = Targets.Add({{Entity, Ids[i].GetEntityId()}, View->Frame.Cover(),
+                Fight.SightIndex = View->Slot;
+                auto& Row = Targets.Rows[View->Slot];
+                Row = {{Entity, Ids[i].GetEntityId()}, View->Frame.Cover(),
                     Relations.Find(Ids[i].GetKindTag()), {Center, Shapes[i].Radius, Shapes[i].HalfHeight},
                     Pose.GetRotation().GetForwardVector(), Velocity[i].Value, Condition.Strength, Condition.Readiness,
-                    Ids[i].GetFaction(), Fight.Opponent, Pack, Groups.IsEmpty() ? 0 : Groups[i].GroupId});
-                Targets.Rows[Fight.SightIndex].bYoung = Fight.bYoung;
-                Targets.Rows[Fight.SightIndex].bShowsFire = Condition.bShowsFire;
-                auto& Scan = Targets.Configure(Fight.SightIndex, *Living, Ids[i]);
+                    Ids[i].GetFaction(), Fight.Opponent, Pack, Groups.IsEmpty() ? 0 : Groups[i].GroupId};
+                Row.bYoung = Fight.bYoung;
+                Row.bShowsFire = Condition.bShowsFire;
                 // A keeper's call outranks ambient threats. A hit can still interrupt the trip.
-                if (bRidden || (bTrained && Routes[i].bTravel && Now >= Fight.RememberUntil)) continue;
-                ReadIntent(Scan, Targets.Rows[Fight.SightIndex], Fight, Routes[i], Kinds.IsEmpty() ? nullptr : &Kinds[i], *Living, Now);
+                const bool bDecides = !bRidden && !(bTrained && Routes[i].bTravel && Now >= Fight.RememberUntil);
+                Targets.Readings[View->Slot] = {&Fight, &Routes[i], Kinds.IsEmpty() ? nullptr : &Kinds[i], &Ids[i], bDecides};
+                Targets.Observers[View->Slot] = {};
+                auto& Place = Targets.Places[View->Slot] = Targets.PlaceFor(Row);
+                const auto* Known = Targets.Preferences.Find(Targets.KeyFor(Ids[i]));
+                if (Known) Targets.Apply(View->Slot, *Known);
+                else Place.bNewKind = true;
             }
         });
+        // Everybody shares these lists, so they are filled in the order of the public rows.
+        for (int32 Slot = 0; Slot < Targets.Places.Num(); ++Slot) {
+            const auto& Place = Targets.Places[Slot];
+            if (!Place.bFilled) continue;
+            Targets.Index(Slot);
+            if (Place.bNewKind) Targets.Configure(Slot, *Living, *Targets.Readings[Slot].Identity);
+        }
     }
-    const auto& Decisions = UMythicDecisionSettings::Get();
-    const int32 Batch = FMath::Max(1, Decisions.Utility.MinParallelDecisions);
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRelationships);
         Targets.CaptureRelations(*Living, Manager, Now);
@@ -791,7 +848,15 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcGatherSupport);
         ParallelFor(TEXT("MythicNpcSupport"), Targets.Rows.Num(), Batch, [&](int32 Index) {
-            GatherSupport(Targets.Rows[Index], Targets, Rules);
+            if (!Targets.Places[Index].bFilled) return;
+            auto& Self = Targets.Rows[Index];
+            // Players come after everybody who has a reading.
+            if (Targets.Readings.IsValidIndex(Index)) {
+                const auto& Reading = Targets.Readings[Index];
+                Self.FactionSlot = Targets.Places[Index].FactionSlot;
+                if (Reading.bDecides) ReadIntent(Targets.Observers[Index], Self, *Reading.Fight, *Reading.Route, Reading.Kind, *Living, Now);
+            }
+            GatherSupport(Self, Targets, Rules);
         });
     }
     const FMythicCombatSight Sight(World);
@@ -799,12 +864,12 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRankTargets);
         ParallelFor(TEXT("MythicNpcScoring"), Targets.Rows.Num(), Batch, [&](int32 Index) {
             auto& Scan = Targets.Observers[Index];
-            if (Scan.Pursuit <= 0.f) return;
+            if (!Targets.Places[Index].bFilled || Scan.Pursuit <= 0.f) return;
             RankCandidates(Index, Targets, Relations, Tuning, [&](FDecision Next) {
                 if (Next < Scan.Choice) Scan.Choice = Next;
             });
             if (Scan.Choice.Target != INDEX_NONE && !(Scan.bOrdered && Scan.bCanAttack)) {
-                Scan.bBlocked = !Sight.Allows(Targets.Rows[Index].Bounds.Center, Targets.Rows[Scan.Choice.Target].Bounds.Center);
+                Scan.Choice = VisibleResponse(Sight, Index, Scan.Choice, Targets, Relations, Tuning);
             }
         });
     }
@@ -836,7 +901,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto& Shape = Shapes[i];
                 const FVector Center = Shape.CenterAt(Frame.GetLocation());
                 const auto* Kind = Kinds.IsEmpty() ? nullptr : &Kinds[i];
-                const auto Response = VisibleResponse(Sight, Fight.SightIndex, Targets, Relations, Tuning);
+                const auto Response = Fight.SightIndex == INDEX_NONE ? FDecision() : Targets.Observers[Fight.SightIndex].Choice;
 #if WITH_GAMEPLAY_DEBUGGER
                 if (bWatched) {
                     if (const auto Watch = FMythicLivingWorldDecisionHistory::Find(World, Attacker)) {

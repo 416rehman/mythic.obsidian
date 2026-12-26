@@ -9,6 +9,7 @@
 class UInventoryProfile;
 class UMythicContainerInventory;
 class UMythicContextActionDefinition;
+class UMythicLootTable;
 
 /** The goods that everybody can see in a container. */
 struct FMythicShelf {
@@ -62,8 +63,11 @@ public:
     /** True when each player has goods of their own here, left by their own work. Such a container has no deliveries. */
     virtual bool IsPrivate() const { return false; }
 
+    /** Goods that whoever works there now brings along besides the Stock. Null for nothing. */
+    virtual UMythicLootTable *FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const { return nullptr; }
+
     /** What a delivery brings now. */
-    virtual FMythicStockRules GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const { return Stock; }
+    FMythicStockRules GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const;
 
     /** The inventory that holds the goods while somebody looks into it. */
     virtual UMythicContainerInventory *MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const;

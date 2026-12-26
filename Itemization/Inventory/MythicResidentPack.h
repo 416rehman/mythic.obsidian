@@ -27,6 +27,9 @@ struct MYTHIC_API FMythicResidentPack {
     /** What the NPC carries and wears. Valid until its belongings change. Empty for somebody who is not in the world. */
     static TConstArrayView<FMythicCarriedStack> Read(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id);
 
+    /** The same, and it stays valid when the belongings change. Null for somebody who carries nothing. */
+    static TSharedPtr<const TArray<FMythicCarriedStack>> Hold(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id);
+
     /** False when the stack no longer holds that many. */
     static bool Remove(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, const FMythicCarriedStack &Stack, int32 Count);
 
@@ -65,6 +68,7 @@ private:
     friend struct FMythicResidentInventoryEdit;
 #endif
     using FEdit = TFunctionRef<bool(TArray<FMythicInventorySlotEntry> &Slots)>;
+    static const TArray<FMythicInventorySlotEntry> &GetSlots(UMythicLivingWorldSubsystem &Living);
     /** Saves the belongings only when Change returns true and the result fits the save limits. */
     static bool Edit(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, FEdit Change);
     static bool EditCondition(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, const FMythicCarriedStack &Stack,

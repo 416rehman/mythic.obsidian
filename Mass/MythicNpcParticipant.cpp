@@ -102,9 +102,10 @@ EMythicStandingTier FMythicNpcParticipant::GetStanding(FMythicFactionId Side) co
 }
 
 void FMythicNpcParticipant::VisitCarried(TFunctionRef<bool(const FMythicCarriedStack&)> Visit) const {
-    // A copy, because a visitor can change what is carried.
-    const TArray<FMythicCarriedStack> Stacks(FMythicResidentPack::Read(Living, GetId()));
-    for (const auto& Stack : Stacks) {
+    // A visitor can change what is carried.
+    const auto Stacks = FMythicResidentPack::Hold(Living, GetId());
+    if (!Stacks) return;
+    for (const auto& Stack : *Stacks) {
         if (!Visit(Stack)) return;
     }
 }

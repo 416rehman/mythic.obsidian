@@ -556,6 +556,18 @@ bool FCheckContactProxiesLatent::Update() {
     Test->TestTrue(TEXT("hysteresis band keeps active proxy"), ProxySub->HasProxyForEntity(Stationary));
     Test->TestEqual(TEXT("active proxy count remains 2"), ProxySub->GetActiveProxyCount(), 2);
 
+    const auto FindBody = [&](double Distance) {
+        Manager.GetFragmentDataChecked<FTransformFragment>(Stationary).SetTransform(FTransform(ViewerPos + FVector(Distance, 0.0, 0.0)));
+        RunMassProcessor(*World, Manager, Processor);
+        FTransform Body;
+        ProxySub->GetProxyTransform(Stationary, Body);
+        return Body.GetLocation().X - ViewerPos.X;
+    };
+    const double Nudge = Settings->ContactProxy.TransformUpdateThresholdCm + Settings->ContactProxy.TrailShare * HysteresisDist * 0.5;
+    Test->TestEqual(TEXT("A body far from every player may trail its NPC"), FindBody(HysteresisDist - Nudge), HysteresisDist, 0.1);
+    Test->TestEqual(TEXT("A body in reach of a player is where its NPC is"), FindBody(Radius), double(Radius), 0.1);
+    Test->TestEqual(TEXT("It follows every step there"), FindBody(Radius + Nudge), Radius + Nudge, 0.1);
+
     Manager.GetFragmentDataChecked<FTransformFragment>(Stationary).SetTransform(FTransform(ViewerPos + FVector(FarDist, 0.0, 0.0)));
     RunMassProcessor(*World, Manager, Processor);
     Test->TestFalse(TEXT("past deactivation threshold retires proxy"), ProxySub->HasProxyForEntity(Stationary));

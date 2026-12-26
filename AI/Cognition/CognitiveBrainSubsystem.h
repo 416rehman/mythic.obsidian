@@ -50,6 +50,9 @@ public:
     /** An NPC reached a closed door on its way. It tries the door before the next decisions. */
     void MeetDoor(const FMythicEntityId &Id, const FVector &Door) { DoorsMet.Add({Id, Door}); }
 
+    /** Tells the searches when NPCs last decided whom to fight. */
+    void NoteFightDecision(double Now) { FightsDecidedAt = Now; }
+
     /** What an NPC needs for the errands that it has planned after this one. */
     TConstArrayView<FMythicWant> FindWants(const FMythicEntityId &Id) const;
     /** What an NPC is doing and what for, for a debugging view. */
@@ -98,6 +101,8 @@ private:
     FMythicEngagementSlots Engagements;
     FDelegateHandle RetiredHandle;
     TPimplPtr<FMythicBrainBatch> Batch;
+    TOptional<double> FightsDecidedAt;
     double LastTime = 0.0;
     int32 Cursor = 0;
+    bool bSearchesWait = false;
 };

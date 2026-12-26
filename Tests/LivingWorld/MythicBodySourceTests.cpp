@@ -9,6 +9,7 @@
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "UI/Widgets/MythicVendorMenuWidget.h"
+#include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"

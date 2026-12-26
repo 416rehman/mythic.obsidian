@@ -135,6 +135,12 @@ const FMythicResidentRecord *FMythicResidentPack::Prepare(UMythicLivingWorldSubs
     return &Registry.TemporaryNpcInventories.Add(Id, MoveTemp(Record));
 }
 
+const FSlots &FMythicResidentPack::GetSlots(UMythicLivingWorldSubsystem &Living) {
+    auto &Empty = Living.GetPersistentNPCRegistry()->EmptyPack;
+    if (!Empty || Empty->IsEmpty()) Empty = MakeShared<FSlots>(MakeSlots());
+    return *Empty;
+}
+
 TConstArrayView<FMythicCarriedStack> FMythicResidentPack::Read(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) {
     check(IsInGameThread());
     auto &Registry = *Living.GetPersistentNPCRegistry();
@@ -145,7 +151,7 @@ TConstArrayView<FMythicCarriedStack> FMythicResidentPack::Read(UMythicLivingWorl
     auto &Game = *Living.GetWorld()->GetGameInstance();
     const auto *Items = Game.GetSubsystem<UItemizationSubsystem>();
     if (!Items || !Items->AreItemCreationClosuresPrewarmed()) return {};
-    auto Slots = MakeSlots();
+    auto Slots = GetSlots(Living);
     TArray<FMythicCarriedStack> Stacks;
     auto Possessions = Record->Possessions;
     if (Record->InventorySnapshot.IsEmpty() && !Possessions.IsEmpty()) {
@@ -172,6 +178,11 @@ TConstArrayView<FMythicCarriedStack> FMythicResidentPack::Read(UMythicLivingWorl
     return *Fresh->Carried;
 }
 
+TSharedPtr<const TArray<FMythicCarriedStack>> FMythicResidentPack::Hold(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) {
+    if (Read(Living, Id).IsEmpty()) return nullptr;
+    return Living.GetPersistentNPCRegistry()->FindNpcInventory(Id)->Carried;
+}
+
 bool FMythicResidentPack::Edit(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, FEdit Change) {
     check(IsInGameThread());
     auto &World = *Living.GetWorld();
@@ -188,7 +199,7 @@ bool FMythicResidentPack::Edit(UMythicLivingWorldSubsystem &Living, const FMythi
 
     const auto *Record = Registry.FindNpcInventory(Id);
     if (!Record || Record->bPossessionsClaimed) return false;
-    auto Slots = MakeSlots();
+    auto Slots = GetSlots(Living);
     TArray<FMythicInventoryRestoreSlot> Staged;
     FSerializedInventoryData Data;
     TArray<uint8> Snapshot;
@@ -309,7 +320,7 @@ int32 FMythicResidentPack::Add(UMythicLivingWorldSubsystem &Living, const FMythi
 
 bool FMythicResidentPack::HasRoom(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, const UItemDefinition &Definition) {
     const auto Carried = Read(Living, Id);
-    const auto Slots = MakeSlots();
+    const auto &Slots = GetSlots(Living);
     FGameplayTagContainer Types;
     UMythicItemInstance::AppendTypeTags(Types, {}, &Definition, {});
     const auto Find = [&Carried](int32 Slot) {
@@ -329,7 +340,7 @@ int32 FMythicResidentPack::FindWornGain(UMythicLivingWorldSubsystem &Living, con
     if (!Record || !WearsGear(Living, *Record)) return 0;
     FGameplayTagContainer Types;
     UMythicItemInstance::AppendTypeTags(Types, {}, &Definition, {});
-    return FindWornSlot(MakeSlots(), Definition, Types, [Carried](int32 Slot) {
+    return FindWornSlot(GetSlots(Living), Definition, Types, [Carried](int32 Slot) {
         const auto *Held = Carried.FindByPredicate([Slot](const auto &Stack) { return Stack.Index == Slot; });
         return Held ? Held->Definition : nullptr;
     }).Gain;

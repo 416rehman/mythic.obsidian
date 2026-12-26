@@ -982,7 +982,6 @@ struct FRun {
     int32 SentStacks = INDEX_NONE;
     int64 Stage = 0;
     int64 BubbleSamples = 0;
-    int64 Visited = 0;
     int64 Retained = 0;
     int64 LastCast = 0;
     TSharedPtr<FMassAbilityAuthority> Authority;
@@ -1574,8 +1573,8 @@ struct FRun {
             if (Setup.bSourceDeath && !bSourceRemoved) {
                 UE_LOG(LogAbilityStudy, Error, TEXT("AbilityStudy missed source death"));
             }
-            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy bubble_samples=%lld handled=%lld tracked=%lld"),
-                BubbleSamples, Visited, Retained);
+            UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy bubble_samples=%lld tracked=%lld"),
+                BubbleSamples, Retained);
             CSV_EVENT_GLOBAL(TEXT("MassAbilityExpired"));
             UE_LOG(LogAbilityStudy, Display, TEXT("AbilityStudy expired=%d deaths=%d excluded=%d cancelled_stacks=%d delivery_lag_ms=%.3f"),
                 Ended - Deaths - Excluded, Deaths, Excluded, RemovedStacks, (Time - FTimespan(Setup.Deadline(LastCast, 0))).GetTotalMilliseconds());
@@ -1616,7 +1615,6 @@ struct FRun {
                     if (!Subsystem->IsValidClientHandle(Client)) continue;
                     const auto &Info = Subsystem->GetClientReplicationInfoChecked(Client);
                     ++BubbleSamples;
-                    Visited += Info.HandledEntities.Num();
                     Retained += Info.AgentsData.Num();
                 }
             }

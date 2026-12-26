@@ -325,8 +325,16 @@ private:
 
     TMap<FMythicHarvestNodeId, FRuntimeNode> Nodes;
     TMap<TWeakObjectPtr<UMythicResourceISM>, TSet<FMythicHarvestNodeId>> NodesByProvider;
-    /** Loaded nodes by kind and square of ground, for finding the nearest one. */
-    TMap<TWeakObjectPtr<UMythicHarvestableDefinition>, TMultiMap<FIntPoint, FMythicHarvestNodeId>> SearchSquares;
+    struct FNodePlace {
+        FMythicHarvestNodeId Id;
+        FVector Location;
+    };
+    struct FNodesOfKind {
+        TWeakObjectPtr<UMythicHarvestableDefinition> Kind;
+        TArray<FNodePlace> Nodes;
+    };
+    /** Loaded nodes by square of ground and kind, for finding the nearest one. */
+    TMap<FIntPoint, TArray<FNodesOfKind, TInlineAllocator<2>>> SearchSquares;
 
     /** Client-only stable-id-to-component index used solely to apply replicated presentation deltas. */
     TMap<FMythicHarvestNodeId, TWeakObjectPtr<UMythicResourceISM>>

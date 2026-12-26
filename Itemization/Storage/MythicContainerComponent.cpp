@@ -20,6 +20,12 @@ FText UMythicContainerComponent::GetPlaceName(const UMythicLivingWorldSubsystem 
     return Cover ? Cover->PublicDisplayName : FText::GetEmpty();
 }
 
+FMythicStockRules UMythicContainerComponent::GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
+    auto Rules = Stock;
+    if (auto *Extra = FindExtraStock(Living, Id)) Rules.Tables.Insert(Extra, 0);
+    return Rules;
+}
+
 UMythicContainerInventory *UMythicContainerComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &,
     const FMythicEntityId &) const {
     return NewObject<UMythicContainerInventory>(&Host);

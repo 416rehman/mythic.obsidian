@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AI/Cognition/MythicErrandPlan.h"
+#include "Containers/RingBuffer.h"
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
@@ -25,8 +26,10 @@ public:
     void Advance(FMassEntityManager& Manager, double Now);
     /** Lets an NPC in front of a closed door open it, or remember that it is locked. */
     void TryDoor(FMassEntityManager& Manager, const FMythicEntityId& Id, const FVector& Door, double Now);
-    /** Lets an NPC that has just decided eat, use what it carries, or set out for something better than its intention. */
+    /** Lets an NPC that has just decided eat, use what it carries, or wait for its turn to look for something better than its intention. */
     void Consider(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, double Now);
+    /** Lets those whose turn it is look around and set out, as far as the looks of one frame go. */
+    void LookAround(FMassEntityManager& Manager, double Now);
     void Reset(FMassEntityManager& Manager);
 
     int32 Num() const { return Errands.Num(); }
@@ -75,9 +78,31 @@ private:
         TArray<FMythicNeededGoods, TInlineAllocator<1>> Key;
         float Worth = 0.f;
     };
-    enum class EStep : uint8 { Goes, Done, Fails };
+    /** Acts means that the NPC is where it wanted to be and starts on the next round. */
+    enum class EStep : uint8 { Goes, Acts, Done, Fails };
+    /** Something that an NPC looks at during a search. */
+    struct FSubject {
+        FMythicEntityId Id;
+        FVector Anchor = FVector::ZeroVector;
+        /** Set for somebody who can walk away before the search gets to them. */
+        FMassEntityHandle Person;
+        /** True for something that has a fixed place, so that people know about it. */
+        bool bStands = false;
+    };
+    /** An NPC that waits for its turn to search, or is in the middle of it. */
+    struct FSearch {
+        FMassEntityHandle Entity;
+        FMythicEntityId Id;
+        bool bBegun = false;
+        TArray<FSubject> Subjects;
+        int32 Next = 0;
+        TArray<FMythicOpportunity> Found;
+    };
+    /** What an NPC knows about itself while it looks around. */
+    struct FSeeker;
 
-    EStep Step(FMassEntityManager& Manager, const FMythicEntityId& Id, FErrand& Errand, double Now);
+    /** Sees how far the NPC has come. */
+    EStep Step(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand, double Now);
     /** Does the next round at the subject. */
     EStep Work(FMassEntityManager& Manager, const FMythicEntityId& Id, FErrand& Errand, double Now);
     void End(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand);
@@ -86,16 +111,21 @@ private:
     /** Residents leave what their settlement is short of where they live or work. */
     void HandIn(const FMassEntityView& View, const FMythicEntityId& Id, const FMythicWorthRules& Rules, const TArray<FMythicWant>& Kept);
     bool UseCarried(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, const FMythicWorthRules& Rules);
-    TArray<FMythicOpportunity> LookAround(const FMassEntityManager& Manager, const FMassEntityView& View, const FMythicParticipant& User,
-        const FMythicWorthRules& Rules, double Now) const;
+    TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const;
+    /** Adds what the NPC could do with Subject to Found. Returns how many offers it weighed. */
+    int32 LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    void AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    /** What lies behind a locked door is out of reach until somebody finds the key. */
+    void AddLocked(const FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    /** Looks at what is left and sets out for the best of it. False when the looks of this frame are used up first. */
+    bool FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, int32& LooksLeft);
     /** The mount that brings the NPC to Place sooner than its own legs, or null. */
     static const FMythicOpportunity* FindMount(TConstArrayView<FMythicOpportunity> Found, const FMassEntityView& View, const FVector& From,
         const FVector& Place);
     /** Sends the NPC to Row. False when somebody else is quicker. */
     bool Begin(const FMassEntityView& View, const FMythicParticipant& User, const FMythicOpportunity& Row, FErrand Errand, double Now);
-    /** Kept receives what the NPC should hold on to for later. */
-    bool SetOut(const FMassEntityManager& Manager, const FMassEntityView& View, const FMythicParticipant& User, const FMythicWorthRules& Rules,
-        float Bar, double Now, TArray<FMythicWant>& Kept);
+    /** Sends the NPC to the best of what it found. Kept receives what it should hold on to for later. */
+    bool SetOut(const FSeeker& Self, TConstArrayView<FMythicOpportunity> Found, float Bar, TArray<FMythicWant>& Kept);
     bool IsAvoided(const FMythicParticipant& User, const FMythicEntityId& Subject, double Now) const;
     void Avoid(const FMythicEntityId& Id, const FErrand& Errand, double Now);
 
@@ -103,5 +133,5 @@ private:
     TMap<FMythicEntityId, FErrand> Errands;
     /** What refused an NPC or could not be reached. */
     TMap<FMythicEntityId, TArray<FAvoided>> Avoided;
-    int32 SearchesLeft = 0;
+    TRingBuffer<FSearch> Searches;
 };

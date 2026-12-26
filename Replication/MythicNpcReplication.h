@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Character/Appearance/MythicAppearanceTypes.h"
-#include "Containers/HashTable.h"
 #include "HierarchicalHashGrid2D.h"
 #include "Mass/MythicNpcFlightPath.h"
 #include "Mass/MythicMassRowEvents.h"
@@ -15,6 +14,7 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Farming/MythicCropLook.h"
 #include "World/LivingWorld/NPCGeneration/MythicKindId.h"
+#include <atomic>
 #include "MythicNpcReplication.generated.h"
 
 struct FMythicCombatCapsule;
@@ -23,6 +23,7 @@ class UMythicLivingWorldSubsystem;
 struct FMythicNpcView;
 struct FMythicWorldSite;
 class UMythicNpcReplicationSubsystem;
+struct FMythicNpcSending;
 
 USTRUCT()
 struct FMythicNpcMotion {
@@ -191,28 +192,11 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out) const override;
     FMythicNpcBubbleHandler& Handler() { return Rows.Handler; }
 #if UE_REPLICATION_COMPILE_SERVER_CODE
-    struct FSendFrame {
-        const UMythicNpcReplicationSubsystem* Views = nullptr;
-        const FMythicMassViewer* Eye = nullptr;
-        const AController* Viewer = nullptr;
-        FVector Origin = FVector::ZeroVector;
-        uint64 Frame = MAX_uint64;
-        double Time = 0.;
-        double RangeSq = 0.;
-        float Lead = 0.f;
-        bool bHasViewer = false;
-        bool bUpdateRequested = false;
-    };
-
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    TArray<FMassEntityHandle> ReferenceHandled;
-#endif
-
-    const FSendFrame& PrepareSend(UWorld& World);
-    void RequestSend();
     void RemoveAgent(FMassReplicatedAgentHandle Handle);
 #endif
 
+    /** False until the client has this bubble, because a pose can arrive before it. */
+    bool ArePosesReady() const { return bPosesReady; }
     uint32 MotionSequence() const { return Sequence; }
     FMythicNpcPoseQueue Poses;
 
@@ -226,9 +210,6 @@ private:
     UFUNCTION(Client, Unreliable)
     void ClientPoses(uint32 Stamp, const TArray<FMythicNpcPoseUpdate>& Updates);
 
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-    FSendFrame SendFrame;
-#endif
     FDelegateHandle Dispatch;
     bool bPosesReady = false;
     uint32 Sequence = 1;
@@ -236,71 +217,10 @@ private:
     UPROPERTY(Replicated, Transient) FMythicNpcBubbleSerializer Rows;
 };
 
+/** Marks the rows of the NPC table in a Mass template. UMythicNpcSendProcessor sends them. */
 UCLASS()
 class MYTHIC_API UMythicNpcReplicator final : public UMassReplicatorBase {
     GENERATED_BODY()
-
-public:
-    virtual void AddRequirements(FMassEntityQuery& Query) override;
-    virtual void ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) override;
-};
-
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-struct FMythicNpcSelection {
-    TArray<FMassEntityHandle> Previous;
-    TArray<FMassArchetypeEntityCollection> Sets;
-    FMassClientHandle Owner;
-
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    static SIZE_T IndexBytes(const FHashTable& Seen) {
-        // Unreal includes the table itself and counts default buckets before the first allocation.
-        if (!Seen.GetIndexSize()) return 0;
-        return (SIZE_T(Seen.GetHashSize()) + Seen.GetIndexSize()) * sizeof(uint32);
-    }
-#endif
-
-    bool Matches(const TArray<FMassEntityHandle>& Candidates) const;
-    bool CanRetain(FMassClientHandle Client, const TArray<FMassEntityHandle>& Candidates) const;
-    void Rebuild(FMassEntityManager& Manager, TArray<FMassEntityHandle>& Candidates,
-        FMassClientHandle Client, FHashTable* Seen = nullptr);
-    void Reset();
-};
-#endif
-
-UCLASS()
-class UMythicNpcGatherProcessor final : public UMassReplicationProcessor {
-    GENERATED_BODY()
-
-public:
-    UMythicNpcGatherProcessor();
-
-private:
-    virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;
-    virtual void Execute(FMassEntityManager& Manager, FMassExecutionContext& Context) override;
-
-    FMassEntityQuery Rows;
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-    TArray<FViewerInfo> Viewers;
-    enum class ESelection : uint8 { Fresh, Shared, Retained };
-
-    TArray<FMassEntityHandle> Candidates;
-    TArray<FMythicNpcSelection> Selections;
-    int32 Current = INDEX_NONE;
-    TArray<FSetElementId> Slots;
-    TArray<TPair<FMassEntityHandle, FMassReplicatedAgentData>> NewAgents;
-    TArray<FMassEntityHandle> Withdrawn;
-
-    ESelection Gather(FMassEntityManager& Manager, const FMassClientReplicationInfo& Client, int32 Slot,
-        FMassClientHandle Owner, FHashTable* Seen);
-    void Select(FMassExecutionContext& Context, FMassClientReplicationInfo& Client);
-    void Send(FMassExecutionContext& Context, FMassClientReplicationInfo& Client, FMassReplicationContext& Replication);
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    FHashTable FirstVisits;
-    TArray<TPair<FMassEntityHandle, EMassLOD::Type>> Reference;
-    bool ReadReference(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client, FMassClientHandle Handle);
-    bool Matches(FMassExecutionContext& Context, const FMassClientReplicationInfo& Client);
-#endif
-#endif
 };
 
 UCLASS()
@@ -318,8 +238,40 @@ private:
     TArray<FMassEntityHandle> Removed;
 };
 
+/** What a pose is made from on the server. While it stays the same, so does the pose. */
+struct FMythicNpcStride {
+    FVector Location = FVector::ZeroVector;
+    FQuat Rotation = FQuat::Identity;
+    FVector Velocity = FVector::ZeroVector;
+    FVector3f Ground = FVector3f::UpVector;
+    bool bEngaged = false;
+    bool bAirborne = false;
+
+    bool operator==(const FMythicNpcStride& Other) const = default;
+};
+
+/**
+ * The part of a row that is read for everybody at once, such as by every connection in every update. It is small, so checking a thousand rows that have nothing
+ * new costs little on any processor.
+ */
+struct FMythicNpcBrief {
+    FVector Location = FVector::ZeroVector;
+    FMassEntityHandle Entity;
+    /** Changes with everything except the stride. No two rows ever share one. */
+    uint32 Revision = 0;
+    /** The same as in the view. */
+    int32 Detail = INDEX_NONE;
+    bool bPrivate = false;
+    bool bCharacter = false;
+    bool bMoves = false;
+    /** True for an NPC that jumps or strikes, which everybody nearby has to see at the full rate. */
+    bool bUrgent = false;
+};
+
 struct FMythicNpcView {
     FMythicNpcFrame Frame;
+    /** Unset until the server has read the first pose, and after the mesh moved against the body. */
+    TOptional<FMythicNpcStride> Stride;
     FTransform MeshOffset;
     /** Part of Mesh Offset that lifts a rider onto the mount. */
     FVector Seat = FVector::ZeroVector;
@@ -333,6 +285,8 @@ struct FMythicNpcView {
     uint32 VitalityRevision = 1;
     // Set while one player gets this row. Only the server knows it, and the site knows who.
     bool bPrivate = false;
+    // Where the distances and rates of its Mass template are in the subsystem's list. Without one it is never sent.
+    int32 Detail = INDEX_NONE;
 
     bool ApplyPose(uint32 Stamp, const FMythicNpcPoseUpdate& Update, double Now);
     bool ApplySnapshot(const FMythicNpcFrame& Update, double Now);
@@ -352,25 +306,16 @@ public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
 
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    struct FGatherStats {
-        int64 Batches = 0;
-        int64 Reused = 0;
-        int64 Verified = 0;
-        int64 Different = 0;
-        int64 Recipients = 0;
-        int64 Offscreen = 0;
-        int64 Retained = 0;
-        int64 SelectionBytes = 0;
-        int64 WorkBytes = 0;
-        int64 Raw = 0;
-        int64 Duplicates = 0;
-        int64 IndexBytes = 0;
-    };
-    FGatherStats GatherStats;
-#endif
-
     const auto& GetViews() const { return Views; }
+    /** The distances, limits and rates of every Mass template that has rows. Views name them by index. */
+    TConstArrayView<const FMassReplicationParameters*> GetDetails() const { return Details; }
+    /** One for each public row, in the order of their slots. Only the server keeps them current. */
+    TConstArrayView<FMythicNpcBrief> GetBriefs() const { return Briefs; }
+    /** The last one a row got. */
+    uint32 GetRevision() const { return LastRevision.load(std::memory_order_relaxed); }
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+    FMythicNpcSending& GetSending();
+#endif
     const FMythicNpcView* Find(FMassEntityHandle Entity) const { return Views.Find(Entity); }
     const FMythicNpcView* FindView(const FMythicEntityPresentationInstance& Instance, FMassEntityHandle* Entity = nullptr) const;
     /** Moves a body on this machine to where its fall ended. */
@@ -419,9 +364,22 @@ public:
     void Forget(TConstArrayView<FMassEntityHandle> Entities);
 
 private:
+    enum class ESlotState : uint8 { Missing, Present, Moved, Expired };
+    struct FGridMove {
+        FVector From;
+        FVector To;
+    };
+
+    /** Finds a row to change it. */
+    FMythicNpcView* Open(FMassEntityHandle Entity);
+    /** Other threads read the rows while they choose what connections get. Whatever changes a row waits for them first. */
+    void WaitForReaders() const;
     void MoveInGrid(FMassEntityHandle Entity, const FVector& From, const FVector& To);
+    int32 FindDetail(FMassEntityHandle Entity);
     TOptional<THierarchicalHashGrid2D<1, 4, FMassEntityHandle>> LocalGrid;
     void Index(FMassEntityHandle Entity, FMythicNpcView& View);
+    /** Tells every connection to look at the row again. Whatever changes more than the stride has to end with it. */
+    void Touch(FMassEntityHandle Entity, const FMythicNpcView& View);
     void ShowItem(FMassEntityHandle Entity, const FMythicNpcView& View);
     void Withdraw(FMassEntityHandle Entity);
     void ShowFall(const FMythicNpcFrame& Frame) const;
@@ -431,9 +389,16 @@ private:
     TArray<FMythicEntityPresentationInstance> Instances;
     // Placement sites use the same public table without a motion fragment.
     TBitArray<> MotionSlots;
-    TBitArray<> Missing;
+    // One entry for each slot, so threads that update different rows never write to the same one.
+    TArray<ESlotState> SlotStates;
+    TArray<FGridMove> GridMoves;
     TMap<FMassEntityHandle, FMythicNpcView> Views;
+    TArray<FMythicNpcBrief> Briefs;
+    // Threads that update different rows take their numbers from here.
+    std::atomic<uint32> LastRevision = 0;
+    TArray<const FMassReplicationParameters*> Details;
     TArray<FMassEntityHandle> Expired;
-    TSet<FMassEntityHandle> Retired;
+    // Stays empty on a client.
+    TSharedPtr<FMythicNpcSending> Sending;
     uint32 NextSequence = 1;
 };

@@ -6,6 +6,7 @@
 #include "Itemization/Conversion/MythicStationComponent.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
+#include "MassEntitySubsystem.h"
 #include "NavAreas/NavArea_Null.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Serialization/MemoryReader.h"

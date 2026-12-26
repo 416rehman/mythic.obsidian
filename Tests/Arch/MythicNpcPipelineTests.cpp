@@ -10,9 +10,13 @@
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "MassLODDistanceCollectorProcessor.h"
 #include "MassNavigationProcessors.h"
+#include "MassNavMeshNavigationBoundaryProcessor.h"
 #include "MassNavMeshNavigationProcessors.h"
+#include "MassReplicationGridProcessor.h"
+#include "MassReplicationProcessor.h"
 #include "MassSimulationLOD.h"
 #include "Movement/MassMovementProcessors.h"
+#include "Replication/MythicNpcSendProcessor.h"
 #include "SmoothOrientation/MassSmoothOrientationProcessors.h"
 #include "Steering/MassSteeringProcessors.h"
 
@@ -23,7 +27,10 @@ bool FMythicNpcPipelineTest::RunTest(const FString&) {
     const UMassProcessor* Replaced[] = {
         GetDefault<UMassSteerToMoveTargetProcessor>(), GetDefault<UMassApplyForceProcessor>(),
         GetDefault<UMassApplyMovementProcessor>(), GetDefault<UMassNavigationSmoothHeightProcessor>(),
-        GetDefault<UMassSmoothOrientationProcessor>()
+        GetDefault<UMassSmoothOrientationProcessor>(), GetDefault<UMassReplicationProcessor>(),
+        GetDefault<UMassReplicationGridProcessor>(), GetDefault<UMassNavMeshPathFollowProcessor>(),
+        GetDefault<UMassNavMeshNavigationBoundaryProcessor>(), GetDefault<UMassMovingAvoidanceProcessor>(),
+        GetDefault<UMassStandingAvoidanceProcessor>(), GetDefault<UMassOffLODNavigationProcessor>()
     };
     for (const auto* Processor : Replaced) {
         TestFalse(*Processor->GetName(), Processor->ShouldAutoAddToGlobalList());
@@ -31,8 +38,7 @@ bool FMythicNpcPipelineTest::RunTest(const FString&) {
 
     const UMassProcessor* Stock[] = {
         GetDefault<UMassLODDistanceCollectorProcessor>(), GetDefault<UMassSimulationLODProcessor>(),
-        GetDefault<UMassNavMeshPathFollowProcessor>(), GetDefault<UMassNavigationObstacleGridProcessor>(),
-        GetDefault<UMassMovingAvoidanceProcessor>(), GetDefault<UMassStandingAvoidanceProcessor>()
+        GetDefault<UMassNavigationObstacleGridProcessor>()
     };
     for (const auto* Processor : Stock) {
         TestTrue(*Processor->GetName(), Processor->ShouldAutoAddToGlobalList()
@@ -40,14 +46,16 @@ bool FMythicNpcPipelineTest::RunTest(const FString&) {
     }
 
     const UMassProcessor* Authority[] = {
-        GetDefault<UMythicNpcSteeringProcessor>(), GetDefault<UMythicNpcMovementProcessor>(),
-        GetDefault<UMythicNpcPathProcessor>()
+        GetDefault<UMythicNpcPathProcessor>(), GetDefault<UMythicNpcSteeringProcessor>(), GetDefault<UMythicNpcGroundProcessor>()
     };
     for (const auto* Processor : Authority) {
         TestTrue(*Processor->GetName(), Processor->ShouldAutoAddToGlobalList()
             && (Processor->GetExecutionFlags() & EProcessorExecutionFlags::AllNetModes)
                 == (EProcessorExecutionFlags::Server | EProcessorExecutionFlags::Standalone));
     }
+    const auto* Sender = GetDefault<UMythicNpcSendProcessor>();
+    TestTrue(TEXT("One step sends NPCs from the server and nobody else"), Sender->ShouldAutoAddToGlobalList()
+        && (Sender->GetExecutionFlags() & EProcessorExecutionFlags::AllNetModes) == EProcessorExecutionFlags::Server);
     return true;
 }
 

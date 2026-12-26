@@ -36,10 +36,12 @@ float FMythicVendorPricing::FindScarcity(const UItemDefinition *Goods) const {
     const auto Resource = GetDefault<UMythicWorldSimulationSettings>()->FindReserve(*Goods);
     const auto *Living = Resource ? World.GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
     const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
-    FMythicFactionData Side;
-    if (!Factions || !Factions->GetFaction(Faction, Side) || !Side.bHasEconomy) return 1.f;
-    return FMythicEconomyPricing::ComputeScarcityMultiplier(Side.Reserves.GetResource(*Resource), Side.Demand.GetResource(*Resource),
-        Side.Prices.GetResource(*Resource), *Resource, Terms.EconomyParams);
+    if (!Factions) return 1.f;
+    const UMythicFactionDatabase::FReadScope Sides(*Factions);
+    const auto *Side = Sides.Find(Faction);
+    if (!Side || !Side->bHasEconomy) return 1.f;
+    return FMythicEconomyPricing::ComputeScarcityMultiplier(Side->Reserves.GetResource(*Resource), Side->Demand.GetResource(*Resource),
+        Side->Prices.GetResource(*Resource), *Resource, Terms.EconomyParams);
 }
 
 float FMythicVendorPricing::FindBuyMultiplier(const FMythicPatron &Patron, const UItemDefinition *Goods) const {

@@ -40,6 +40,9 @@ public:
     /** Nothing for somebody who is not a living NPC with a body in the world. */
     static TOptional<FMythicWorthRules> Read(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id);
 
+    /** The most that food or a cure can be worth to the NPC now. It reads far less than the rest. */
+    static float FindNeed(const UMythicLivingWorldSubsystem& Living, const FMassEntityView& View, const FMythicEntityId& Id, double Now);
+
     /** What an effect is worth in this part of the day. */
     float Weigh(const FMythicActionEffect& Effect, EMythicSchedulePhase Phase) const;
     /** The reluctance to wrong whoever owns it. */
@@ -68,7 +71,16 @@ public:
     FString Describe() const;
 
 private:
+    /** What one kind of goods is worth for each reason that does not depend on where they lie. */
+    struct FGoodsWorth {
+        float Use = 0.f;
+        float Wear = 0.f;
+        float Want = 0.f;
+        float Supply = 0.f;
+    };
+
     FMythicWorthRules(UMythicLivingWorldSubsystem& InLiving, const FMythicEntityId& InId);
+    const FGoodsWorth& Judge(const UItemDefinition& Goods) const;
 
     void ReadShortage(const FMassEntityView& View);
     const FMythicWant* FindWant(const UItemDefinition& Goods) const;
@@ -100,4 +112,6 @@ private:
     bool bSupplies = false;
     /** True for somebody who goes hungry because a famine stops the meals at home. */
     bool bStarves = false;
+    /** The same goods lie in many places, so each kind is judged once. */
+    mutable TMap<const UItemDefinition*, FGoodsWorth> Judged;
 };

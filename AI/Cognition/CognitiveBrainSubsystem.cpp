@@ -47,6 +47,7 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "Async/ParallelFor.h"
 #include "MassSimulationSubsystem.h"
+#include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CountersTrace.h"
 
 DEFINE_LOG_CATEGORY(LogMythCognition);
@@ -494,6 +495,12 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     for (const auto &[Id, Door] : DoorsMet) Errands->TryDoor(Manager, Id, Door, Now);
     DoorsMet.Reset();
     Errands->Advance(Manager, Now);
+    // Fights and searches cost the most, so they take turns.
+    bSearchesWait = !bSearchesWait && FightsDecidedAt && UMythicClockSubsystem::IsCadenceDue(*World,
+        GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, *FightsDecidedAt);
+    ON_SCOPE_EXIT {
+        if (!bSearchesWait) Errands->LookAround(Manager, Now);
+    };
     if (!Batch) Batch = MakePimpl<FMythicBrainBatch>(Manager);
     auto &Work = *Batch;
     Work.Rows.Reset();
@@ -511,6 +518,7 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     FMythicBeliefSourcePass Pass(Cursor, Budget);
     FMassExecutionContext Context(Manager, DeltaSeconds, false);
     Work.Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_FindDue);
         const int32 Num = Chunk.GetNumEntities();
         const int32 Start = Pass.BeginChunk(Num);
         if (Start == Num || (!bRewind && Pass.Remaining <= 0)) return;
@@ -568,16 +576,19 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     if (Work.Rows.IsEmpty()) return;
 
     const double Start = Now - GetDefault<UMythicClockSettings>()->BeliefWindowSeconds;
-    const auto Reads = MakeArrayView(Work.Reads.GetData(), Work.CellSlots.Num());
-    Fabric->ReadCellsSince(Reads, Start, Now, BeliefMemory.MaxFabricQueriesPerThink);
-    for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
-        const auto &Recipient = Work.Recipients[Index];
-        const auto &Read = Reads[Recipient.ReadIndex];
-        auto *Memory = FindMemory(*People, Party, Recipient.Id);
-        if (!Memory && !Read.LastEventId && Read.Events.IsEmpty()) continue;
-        if (!Memory) Memory = &People->EditMemory(Recipient.Id);
-        Work.Rows[Index].UpdateBeliefs(Now, Read, *Memory, Rules, BeliefMemory);
-        TRACE_COUNTER_ADD_IF_NOT_ZERO(MythicDecisionExpired, Read.LostToRetention);
+    {
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_Beliefs);
+        const auto Reads = MakeArrayView(Work.Reads.GetData(), Work.CellSlots.Num());
+        Fabric->ReadCellsSince(Reads, Start, Now, BeliefMemory.MaxFabricQueriesPerThink);
+        for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
+            const auto &Recipient = Work.Recipients[Index];
+            const auto &Read = Reads[Recipient.ReadIndex];
+            auto *Memory = FindMemory(*People, Party, Recipient.Id);
+            if (!Memory && !Read.LastEventId && Read.Events.IsEmpty()) continue;
+            if (!Memory) Memory = &People->EditMemory(Recipient.Id);
+            Work.Rows[Index].UpdateBeliefs(Now, Read, *Memory, Rules, BeliefMemory);
+            TRACE_COUNTER_ADD_IF_NOT_ZERO(MythicDecisionExpired, Read.LostToRetention);
+        }
     }
     TRACE_COUNTER_ADD(MythicDecisionCells, Work.CellSlots.Num());
     TRACE_COUNTER_ADD(MythicDecisionRows, Work.Rows.Num());

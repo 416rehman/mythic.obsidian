@@ -8,6 +8,7 @@
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/Processors/MythicNpcMovementProcessors.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
+#include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
@@ -31,7 +32,10 @@
 #include "Misc/ScopeExit.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -418,7 +422,7 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     TestEqual(TEXT("Variable tick has storage on every promoted chunk"), WithTick, Count);
     constexpr float Step = 1.f / 6.f;
     for (const auto Entity : Patrol) Manager.GetFragmentDataChecked<FMassSimulationVariableTickFragment>(Entity).DeltaTime = Step;
-    UMassProcessor* Movement[] = {NewObject<UMythicNpcSteeringProcessor>(World), NewObject<UMythicNpcMovementProcessor>(World)};
+    UMassProcessor* Movement[] = {NewObject<UMythicNpcSteeringProcessor>(World), NewObject<UMythicNpcGroundProcessor>(World)};
     for (auto* Processor : Movement) {
         Processor->CallInitialize(World, Manager.AsShared());
         UE::Mass::FProcessingContext Context(Manager.AsShared(), Step);
@@ -461,5 +465,62 @@ bool FMythicDeferredPatrolTest::RunTest(const FString&) {
     TestEqual(TEXT("Retirement removes all patrol handles"), Census->GetTrackedEntityCount(), Tracked);
     return true;
 }
+
+namespace {
+/** A new group may cost Mass one new order of its steps. Thinking, coming near and dying then cost none. */
+bool ExerciseVersions(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    auto& Manager = *Fixture.Manager;
+    const auto& Rules = UMythicPopulationSettings::Get().Significance;
+    auto* Significance = NewObject<UMythicSignificanceProcessor>(Fixture.World);
+    Significance->CallInitialize(Fixture.World, Manager.AsShared());
+    FMythicNpcSpawnRequest Resident;
+    Resident.Role = MythicTestIdentity::GuardRole();
+    Resident.Cell = Fixture.Living->GetTerritoryGrid()->WorldToCell(FVector::ZeroVector);
+    FMythicNpcSpawnRequest Wild;
+    Wild.Purpose = EMythicNpcPurpose::Ecology;
+    Wild.Kind = FGameplayTag::RequestGameplayTag(TEXT("Npc.Kind.Wolf"));
+    Wild.Cell = Resident.Cell;
+    for (const auto& Request : {Resident, Wild}) {
+        FMythicNpcSpawn Spawn;
+        if (!Test.TestTrue(TEXT("Prepare the NPC"), MythicNpcSpawner::PrepareSpawn(*Fixture.Living, Request, Spawn))) return false;
+        const auto Created = MythicNpcSpawner::CreateNpcs(Manager, MakeArrayView(&Spawn, 1));
+        if (!Test.TestEqual(TEXT("Create the NPC"), Created.Num(), 1)) return false;
+        const auto Entity = Created[0];
+        Fixture.Entities.Add(Entity);
+        const uint32 Known = Manager.GetArchetypeDataVersion();
+
+        MythicNpcSpawner::ActivateAgents(Manager, *Fixture.Living, {{Entity, FVector::ZeroVector}});
+        const auto Approach = [&] {
+            Manager.SwapTagsForEntity(Entity, FMassLowLODTag::StaticStruct(), FMassMediumLODTag::StaticStruct());
+            Manager.SwapTagsForEntity(Entity, FMassMediumLODTag::StaticStruct(), FMassHighLODTag::StaticStruct());
+        };
+        Approach();
+        MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+
+        auto& State = Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity);
+        State.Score = Rules.PromotionThreshold + Rules.SignificanceHysteresisMargin;
+        State.bDirty = false;
+        for (int32 Pass = 0; Pass < 4 && !Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity); ++Pass) {
+            {
+                UE::Mass::FProcessingContext Context(Manager.AsShared(), 0.f);
+                UE::Mass::Executor::Run(*Significance, Context);
+            }
+            Manager.FlushCommands();
+            Fixture.AdvanceTo(UMythicClockSubsystem::Now(*Fixture.World) + 1.);
+        }
+        if (!Test.TestTrue(TEXT("The NPC thinks"), Manager.DoesEntityHaveElement<FMythicHydratedTag>(Entity))) return false;
+        MythicNpcSpawner::ActivateAgents(Manager, *Fixture.Living, {{Entity, FVector::ZeroVector}});
+        Approach();
+        Manager.AddTagToEntity(Entity, FMythicDeadTag::StaticStruct());
+        Test.TestEqual(TEXT("Nothing an NPC goes through is new to Mass"), Manager.GetArchetypeDataVersion(), Known);
+    }
+    return !Test.HasAnyErrors();
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcVersionsTest, "Mythic.LivingWorld.Mass.Agents.VersionsKnownAtOnce",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicNpcVersionsTest::RunTest(const FString&) { return RunNpcTest(*this, ExerciseVersions); }
 
 #endif

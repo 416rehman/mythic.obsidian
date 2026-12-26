@@ -28,6 +28,8 @@ ENUM_CLASS_FLAGS(EMythicNpcParts)
 
 namespace MythicNpcSpawner {
     bool PrepareTemplates(UWorld& World);
+    /** From now on, the first NPC of a new group registers every version of that group with Mass. */
+    void WatchNewGroups(UWorld& World);
 
     // The census reads the assigned cell as soon as Mass publishes the batch.
     TArray<FMassEntityHandle> CreateEntities(FMassEntityManager& Manager, EMythicNpcTemplate Template, int32 Count,

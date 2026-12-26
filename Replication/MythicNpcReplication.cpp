@@ -8,6 +8,7 @@
 #include "Itemization/Loot/MythicWorldItemVisualSubsystem.h"
 #include "Mass/MythicNpcPresentation.h"
 #include "Replication/MythicMassViewers.h"
+#include "Replication/MythicNpcSendProcessor.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -16,6 +17,7 @@
 #include "MassEntityView.h"
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
+#include "MassSimulationLOD.h"
 #include "MassSpawnerSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "PhysicsEngine/PhysicsSettings.h"
@@ -23,7 +25,6 @@
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #endif
-#include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseFallSubsystem.h"
@@ -56,11 +57,23 @@ uint16 CentimetersPerSecond(double Speed) {
     return static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Speed), 0, static_cast<int32>(MAX_uint16)));
 }
 
+bool Moves(const FMythicNpcFrame& Frame) {
+    return Frame.Vitality && (Frame.Motion.Flight || Frame.Motion.Speed > 0);
+}
+
+bool IsUrgent(const FMythicNpcFrame& Frame) {
+    return Frame.Motion.Flight || Frame.Motion.bHasSlot;
+}
+
 void ReadMotion(FMythicNpcView& View, const FTransformFragment& Pose, const FMassVelocityFragment& Velocity,
                 const FMythicNpcAgentFragment& Agent) {
-    const FTransform Mesh = View.MeshOffset * Pose.GetTransform();
-    auto& Motion = View.Frame.Motion;
+    const auto& Body = Pose.GetTransform();
     const bool bAirborne = Agent.IsAirborne();
+    const FMythicNpcStride Stride{Body.GetLocation(), Body.GetRotation(), Velocity.Value, Agent.Floor.Normal, Agent.bEngaged, bAirborne};
+    if (View.Stride && *View.Stride == Stride) return;
+    View.Stride = Stride;
+    const FTransform Mesh = View.MeshOffset * Body;
+    auto& Motion = View.Frame.Motion;
     if (!bAirborne) Motion.Flight.Reset();
     Motion.Location = Mesh.GetLocation().GridSnap(0.1);
     FQuat Facing = Mesh.GetRotation();
@@ -190,9 +203,6 @@ void AMythicNpcBubble::OnRep_Owner() {
 
 void AMythicNpcBubble::ServerConfirmBubble_Implementation() {
     bPosesReady = true;
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-    SendFrame.Frame = MAX_uint64;
-#endif
 }
 
 void FMythicNpcPoseQueue::Update(FMassNetworkID Id, const FMythicNpcFrame& Frame, double Deadline, bool bNewEvents) {
@@ -235,9 +245,6 @@ void FMythicNpcPoseQueue::TakePacket(int32 Bytes, TArray<FMythicNpcPoseUpdate>& 
 }
 
 void AMythicNpcBubble::SendPoses(float) {
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-    SendFrame.Frame = MAX_uint64;
-#endif
     if (const auto* Connection = GetNetConnection(); Connection && Connection->IsNetReady()) {
         Poses.TakePacket(Connection->GetMaxSingleBunchSizeBits() / 8, Batch);
         if (!Batch.IsEmpty()) ClientPoses(Sequence, Batch);
@@ -292,32 +299,6 @@ void FMythicNpcBubbleHandler::PostReplicatedChange(TArrayView<int32> Indices, in
 #endif
 
 #if UE_REPLICATION_COMPILE_SERVER_CODE
-const AMythicNpcBubble::FSendFrame& AMythicNpcBubble::PrepareSend(UWorld& World) {
-    const auto Now = World.GetRealTimeSeconds();
-    if (SendFrame.Frame == GFrameCounter && SendFrame.Time == Now) return SendFrame;
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcClientFrame);
-    const auto* Controller = Cast<APlayerController>(GetOwner());
-    const APawn* Viewer = Controller && bPosesReady ? Controller->GetPawn() : nullptr;
-    const auto& Settings = UMythicPopulationSettings::Get();
-    SendFrame.Frame = GFrameCounter;
-    SendFrame.Time = Now;
-    SendFrame.Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-    SendFrame.Eye = Viewer ? FMythicMassViewers::Read(World).Find(*Controller) : nullptr;
-    SendFrame.Viewer = Controller;
-    SendFrame.Origin = Viewer ? Viewer->GetActorLocation() : FVector::ZeroVector;
-    SendFrame.bHasViewer = Viewer != nullptr;
-    SendFrame.Lead = Settings.PreparationLookaheadSeconds + Settings.Presentation.RefreshIntervalSeconds;
-    SendFrame.RangeSq = FMath::Square(GetDefault<UMythicCombatSettings>()->ContactProxy.ActivationDistanceCm);
-    SendFrame.bUpdateRequested = false;
-    return SendFrame;
-}
-
-void AMythicNpcBubble::RequestSend() {
-    if (SendFrame.bUpdateRequested) return;
-    SendFrame.bUpdateRequested = true;
-    ForceNetUpdate();
-}
-
 void AMythicNpcBubble::RemoveAgent(FMassReplicatedAgentHandle Handle) {
     Poses.Remove(Handler().GetAgentItem(Handle).Agent.GetNetID());
     Handler().RemoveAgentChecked(Handle);
@@ -348,99 +329,6 @@ void UMythicNpcReplicationRemovalObserver::Execute(FMassEntityManager& Manager, 
     Views->Forget(Removed);
 }
 
-void UMythicNpcReplicator::AddRequirements(FMassEntityQuery& Query) {
-    Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly);
-}
-
-void UMythicNpcReplicator::ProcessClientReplication(FMassExecutionContext& Context, FMassReplicationContext& Replication) {
-#if UE_REPLICATION_COMPILE_SERVER_CODE
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcReplication);
-    const auto& Params = Context.GetConstSharedFragment<FMassReplicationParameters>();
-    auto& Shared = Context.GetMutableSharedFragment<FMassReplicationSharedFragment>();
-    auto& Bubble = Shared.GetTypedClientBubbleInfoChecked<AMythicNpcBubble>(Shared.CurrentClientHandle);
-    const auto& Client = Bubble.PrepareSend(Replication.World);
-    auto& Handler = Bubble.Handler();
-    auto Agents = Context.GetMutableFragmentView<FMassReplicatedAgentFragment>();
-    const auto Levels = Context.GetFragmentView<FMassReplicationLODFragment>();
-    const auto NetIds = Context.GetFragmentView<FMassNetworkIDFragment>();
-    const auto Templates = Context.GetFragmentView<FReplicationTemplateIDFragment>();
-    const double Time = Client.Time;
-    bool bDirty = false;
-
-    // Destruction is observed at the source, including when no chunk survives to replicate.
-    for (auto It = Context.CreateEntityIterator(); It; ++It) {
-        auto& Data = Agents[It].AgentData;
-        const EMassLOD::Type LOD = Levels[It].LOD;
-        const auto Entity = Context.GetEntity(It);
-        const auto* View = Client.Views && LOD < EMassLOD::Off ? Client.Views->Find(Entity) : nullptr;
-        if (!View || !Client.Views->IsFor(*View, Client.Viewer)) {
-            if (Data.Handle.IsValid()) {
-                Bubble.RemoveAgent(Data.Handle);
-                Data.Invalidate();
-                bDirty = true;
-            }
-            continue;
-        }
-
-        Data.LOD = LOD;
-        const auto& Frame = View->Frame;
-        if (!Data.Handle.IsValid()) {
-            FMythicNpcNetAgent Agent;
-            Agent.SetNetID(NetIds[It].NetID);
-            Agent.SetTemplateID(Templates[It].ID);
-            Agent.Snapshot.Publish(Frame, Bubble.MotionSequence());
-            Data.Handle = Handler.AddAgent(Entity, Agent);
-            Data.LastUpdateTime = Time;
-            bDirty = true;
-            continue;
-        }
-
-        auto& Last = Data.LastUpdateTime;
-        auto& Item = Handler.GetAgentItem(Data.Handle);
-        const auto& Prior = Item.Agent.Snapshot.Read();
-        const bool bNewInstance = Prior.Instance != Frame.Instance;
-        const bool bNewLook = !Prior.HasSameLook(Frame);
-        if (!bNewLook && Frame.IsSite()) continue;
-        const bool bEvents = Frame.Events.LatestSequence() != Prior.Events.LatestSequence()
-            || Prior.Events.Events.Num() != Frame.Events.Events.Num();
-        const bool bOutfit = Prior.Outfit.Revision != Frame.Outfit.Revision;
-        const bool bFlightChanged = Prior.Motion.Flight != Frame.Motion.Flight;
-        const bool bState = bNewLook || bEvents || bOutfit || bFlightChanged || Prior.Vitality != Frame.Vitality
-            || Prior.Motion.bHasSlot != Frame.Motion.bHasSlot;
-        const bool bFast = Client.bHasViewer && (Frame.Motion.Flight || Frame.Motion.bHasSlot
-            || FVector::DistSquared(Client.Origin, Frame.Motion.Location) < Client.RangeSq);
-        const bool bStreaming = bFast && Frame.Vitality && (Frame.Motion.Flight || Frame.Motion.Speed > 0);
-        const bool bEndStream = Item.bSentMotion && !bStreaming;
-        const float Interval = Params.UpdateInterval[bFast ? EMassLOD::High : LOD];
-        if (!bState && !bEndStream && Time >= Last && Time - Last < Interval) continue;
-        if (!bState && !bFast && !bEndStream && Client.Eye && Frame.CanDeferStride(Prior, *Client.Eye, Client.Lead)) continue;
-        Last = Time;
-        const auto NetId = Item.Agent.GetNetID();
-        const bool bNewEvents = Frame.Events.LatestSequence() > Prior.Events.LatestSequence();
-        const bool bUrgent = bNewEvents || bFlightChanged || bEndStream;
-        if (Client.bHasViewer && !bNewInstance && (bStreaming || bUrgent)) {
-            double Deadline = bUrgent ? Time : Time + Interval;
-            // The first path sample lets the viewer reconstruct the entire flight. Later samples keep their usual turn.
-            if (bFlightChanged && Frame.Motion.Flight) Deadline -= Frame.Motion.Flight->Duration;
-            Bubble.Poses.Update(NetId, Frame, Deadline, bNewEvents);
-        } else if (bNewInstance || bState || Prior.Motion != Frame.Motion) {
-            Bubble.Poses.Remove(NetId);
-        }
-        if (!bState && bStreaming) {
-            Item.bSentMotion = true;
-            continue;
-        }
-        // Commit the last position on stop or range exit even if the agent returned to its starting point.
-        if (!bState && !Item.bSentMotion && Prior.Motion == Frame.Motion) continue;
-        Item.Agent.Snapshot.Publish(Frame, Bubble.MotionSequence(), bEvents, bOutfit);
-        Item.bSentMotion = bStreaming;
-        Handler.MarkItemDirty(Item);
-        bDirty = true;
-    }
-    if (bDirty) Bubble.RequestSend();
-#endif
-}
-
 bool UMythicNpcReplicationSubsystem::DoesSupportWorldType(EWorldType::Type Type) const {
     return Type == EWorldType::Game || Type == EWorldType::PIE;
 }
@@ -463,24 +351,40 @@ void UMythicNpcReplicationSubsystem::Initialize(FSubsystemCollectionBase& Collec
 }
 
 void UMythicNpcReplicationSubsystem::Deinitialize() {
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-    if (GatherStats.Batches) {
-        UE_LOG(LogNet, Display, TEXT("NpcGather batches=%lld reuse=%lld verified=%lld different=%lld visits=%lld offscreen=%lld retained=%lld selection_bytes=%lld work_bytes=%lld raw=%lld duplicates=%lld index_bytes=%lld"),
-            GatherStats.Batches, GatherStats.Reused, GatherStats.Verified, GatherStats.Different, GatherStats.Recipients, GatherStats.Offscreen,
-            GatherStats.Retained, GatherStats.SelectionBytes, GatherStats.WorkBytes, GatherStats.Raw, GatherStats.Duplicates, GatherStats.IndexBytes);
-    }
-#endif
 #if UE_REPLICATION_COMPILE_CLIENT_CODE
     if (auto* Replication = GetWorld()->GetSubsystem<UMassReplicationSubsystem>()) Replication->GetOnRemovingMassAgent().RemoveAll(this);
 #endif
+    Sending.Reset();
     LocalGrid.Reset();
     Views.Reset();
+    Briefs.Reset();
     Instances.Reset();
     MotionSlots.Reset();
-    Missing.Reset();
+    SlotStates.Reset();
+    GridMoves.Reset();
+    Details.Reset();
     ByInstance.Reset();
     Expired.Reset();
     Super::Deinitialize();
+}
+
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+FMythicNpcSending& UMythicNpcReplicationSubsystem::GetSending() {
+    if (!Sending) Sending = MakeShared<FMythicNpcSending>();
+    return *Sending;
+}
+#endif
+
+void UMythicNpcReplicationSubsystem::WaitForReaders() const {
+#if UE_REPLICATION_COMPILE_SERVER_CODE
+    if (Sending) Sending->Wait();
+#endif
+}
+
+FMythicNpcView* UMythicNpcReplicationSubsystem::Open(FMassEntityHandle Entity) {
+    auto* View = Views.Find(Entity);
+    if (View) WaitForReaders();
+    return View;
 }
 
 FMassEntityHandle UMythicNpcReplicationSubsystem::Resolve(FMythicEntityPresentationInstance Instance) const {
@@ -505,14 +409,30 @@ void UMythicNpcReplicationSubsystem::MoveInGrid(FMassEntityHandle Entity, const 
     if (LocalGrid && (From.X != To.X || From.Y != To.Y)) LocalGrid->Move(Entity, FBox(From, From), FBox(To, To));
 }
 
+int32 UMythicNpcReplicationSubsystem::FindDetail(FMassEntityHandle Entity) {
+    const auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto Row = Mass ? FMassEntityView::TryMakeView(Mass->GetEntityManager(), Entity) : FMassEntityView();
+    const auto* Settings = Row.IsSet() ? Row.GetConstSharedFragmentDataPtr<FMassReplicationParameters>() : nullptr;
+    return Settings ? Details.AddUnique(Settings) : INDEX_NONE;
+}
+
 void UMythicNpcReplicationSubsystem::Index(FMassEntityHandle Entity, FMythicNpcView& View) {
+    View.Detail = FindDetail(Entity);
     View.Slot = Instances.Add(View.Frame.Instance);
+    Briefs.AddDefaulted();
+    Touch(Entity, View);
     MotionSlots.Add(!View.Frame.IsSite());
     ByInstance.Add(View.Frame.Instance, Entity);
     const auto& At = View.Frame.Motion.Location;
     if (LocalGrid) LocalGrid->Add(Entity, FBox(At, At));
     if (!View.Frame.Item.IsNone()) ShowItem(Entity, View);
     ShowFall(View.Frame);
+}
+
+void UMythicNpcReplicationSubsystem::Touch(FMassEntityHandle Entity, const FMythicNpcView& View) {
+    const auto& Frame = View.Frame;
+    Briefs[View.Slot] = {Frame.Motion.Location, Entity, LastRevision.fetch_add(1, std::memory_order_relaxed) + 1, View.Detail,
+        View.bPrivate, Frame.IsCharacter(), Moves(Frame), IsUrgent(Frame)};
 }
 
 void UMythicNpcReplicationSubsystem::ShowFall(const FMythicNpcFrame& Frame) const {
@@ -530,8 +450,9 @@ void UMythicNpcReplicationSubsystem::MoveBody(const FMythicEntityPresentationIns
     const auto* Handle = ByInstance.Find(Instance);
     auto* View = Handle ? Views.Find(*Handle) : nullptr;
     if (!View || !View->Frame.IsBody()) return;
+    WaitForReaders();
     const FVector Before = View->Frame.Motion.Location;
-    View->Frame.Motion.Location = Location;
+    View->Frame.Motion.Location = Briefs[View->Slot].Location = Location;
     View->Interval = 0.;
     MoveInGrid(*Handle, Before, Location);
 }
@@ -546,19 +467,26 @@ void UMythicNpcReplicationSubsystem::ShowItem(FMassEntityHandle Entity, const FM
 }
 
 void UMythicNpcReplicationSubsystem::Reveal(FMassEntityHandle Entity) {
-    auto* View = Views.Find(Entity);
+    auto* View = Open(Entity);
     if (!View || !View->bPrivate) return;
     const bool bShown = IsForLocalPlayers(*View);
     View->bPrivate = false;
+    Touch(Entity, *View);
     if (!bShown) ShowItem(Entity, *View);
 }
 
 void UMythicNpcReplicationSubsystem::MarkEmpty(FMassEntityHandle Entity) {
-    if (auto* View = Views.Find(Entity)) View->Frame.bEmpty = true;
+    auto* View = Open(Entity);
+    if (!View) return;
+    View->Frame.bEmpty = true;
+    Touch(Entity, *View);
 }
 
 void UMythicNpcReplicationSubsystem::ShowCrop(FMassEntityHandle Entity, const TOptional<FMythicCropLook>& Crop) {
-    if (auto* View = Views.Find(Entity)) View->Frame.Crop = Crop;
+    auto* View = Open(Entity);
+    if (!View) return;
+    View->Frame.Crop = Crop;
+    Touch(Entity, *View);
 }
 
 bool UMythicNpcReplicationSubsystem::IsFor(const FMythicNpcView& View, const AController* Viewer) const {
@@ -574,7 +502,7 @@ bool UMythicNpcReplicationSubsystem::IsForLocalPlayers(const FMythicNpcView& Vie
 }
 
 void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
-    auto* View = Views.Find(Entity);
+    auto* View = Open(Entity);
     if (!View) return;
     const auto& At = View->Frame.Motion.Location;
     if (LocalGrid) LocalGrid->Remove(Entity, FBox(At, At));
@@ -582,6 +510,7 @@ void UMythicNpcReplicationSubsystem::Withdraw(FMassEntityHandle Entity) {
     ByInstance.Remove(View->Frame.Instance);
     Instances.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
     MotionSlots.RemoveAtSwap(Slot);
+    Briefs.RemoveAtSwap(Slot, 1, EAllowShrinking::No);
     if (Instances.IsValidIndex(Slot)) Views.FindChecked(ByInstance.FindChecked(Instances[Slot])).Slot = Slot;
     if (View->Frame.IsLooseItem()) {
         if (auto* Items = GetWorld()->GetSubsystem<UMythicWorldItemVisualSubsystem>()) Items->Hide(Entity);
@@ -598,9 +527,11 @@ void UMythicNpcReplicationSubsystem::SetOutfit(FMassEntityHandle Entity, FMythic
     if (!View || View->Frame.IsStationary() || View->Frame.Rig != EMythicNpcRig::Modular) return;
     auto &Current = View->Frame.Outfit;
     if (Current.SameLook(Outfit)) return;
+    WaitForReaders();
     Outfit.Incarnation = Current.Incarnation;
     Outfit.Revision = Current.Revision + 1;
     Current = MoveTemp(Outfit);
+    Touch(Entity, *View);
 }
 
 void UMythicNpcReplicationSubsystem::SetVitality(FMassEntityHandle Entity, float Fraction) {
@@ -608,8 +539,10 @@ void UMythicNpcReplicationSubsystem::SetVitality(FMassEntityHandle Entity, float
     if (!View || !FMath::IsFinite(Fraction)) return;
     const uint8 Value = UMythicEntityPresentationComponent::QuantizePublicHealthFraction(Fraction);
     if (View->Frame.Vitality != Value) {
+        WaitForReaders();
         View->Frame.Vitality = Value;
         ++View->VitalityRevision;
+        Touch(Entity, *View);
     }
 }
 
@@ -713,6 +646,7 @@ void UMythicNpcReplicationSubsystem::Receive(FMassEntityHandle Entity, const FMy
 
 bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMythicEntityPresentationInstance Instance, const FMythicWorldSite& Site) {
     if (!Instance.IsValid() || !(Site.Body || Site.Identity.IsValid()) || !Entity.IsSet() || Views.Contains(Entity)) return false;
+    WaitForReaders();
     FMythicNpcView View;
     auto& Frame = View.Frame;
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
@@ -753,16 +687,10 @@ void UMythicNpcReplicationSubsystem::MoveAgents(FMassEntityHandle From, FMassEnt
 #if UE_REPLICATION_COMPILE_SERVER_CODE
     auto* Replication = GetWorld()->GetSubsystem<UMassReplicationSubsystem>();
     if (!Replication || GetWorld()->IsNetMode(NM_Standalone) || GetWorld()->IsNetMode(NM_Client)) return;
-    const auto Class = Replication->GetBubbleInfoClassHandle(AMythicNpcBubble::StaticClass());
     for (const auto Client : Replication->GetClientReplicationHandles()) {
         auto* Info = Replication->GetMutableClientReplicationInfo(Client);
-        if (!Info) continue;
-        if (FMassReplicatedAgentData Data; Info->AgentsData.RemoveAndCopyValue(From, Data)) Info->AgentsData.Add(To, Data);
-        if (auto* Handled = Info->HandledEntities.FindByKey(From)) *Handled = To;
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-        auto* Bubble = Replication->GetTypedClientBubble<AMythicNpcBubble>(Class, Client);
-        if (auto* Handled = Bubble ? Bubble->ReferenceHandled.FindByKey(From) : nullptr) *Handled = To;
-#endif
+        FMassReplicatedAgentData Data;
+        if (Info && Info->AgentsData.RemoveAndCopyValue(From, Data)) Info->AgentsData.Add(To, Data);
     }
 #endif
 }
@@ -823,6 +751,7 @@ void UMythicNpcReplicationSubsystem::Publish(FMassEntityManager& Manager, UMythi
     Frame.Instance = Registry->AllocateAuthorityInstance(Identity.GetEntityId());
     if (!Frame.Instance.IsValid()) return;
     ReadMotion(View, Row.GetFragmentData<FTransformFragment>(), Row.GetFragmentData<FMassVelocityFragment>(), *Agent);
+    WaitForReaders();
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
     if (const auto* Condition = Row.GetFragmentDataPtr<FMythicConditionFragment>();
         Condition && Condition->Values.MaxHealth > UE_SMALL_NUMBER && Condition->Values.Subject == Identity.GetEntityId()) {
@@ -836,6 +765,8 @@ void UMythicNpcReplicationSubsystem::ConfigureMotion(FMassEntityQuery& Query) {
     // A dying agent can shed its movement fragments before the last pose expires.
     Query.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     Query.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.AddChunkRequirement<FMassSimulationVariableTickChunkFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+    Query.SetParallelCommandBufferEnabled(false);
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -850,66 +781,91 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityManager& Manager) {
 void UMythicNpcReplicationSubsystem::Update(FMassEntityQuery& Query, FMassExecutionContext& Context) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPublicFrames);
     if (Views.IsEmpty()) return;
+    WaitForReaders();
     const double Now = GetWorld()->GetTimeSeconds();
     const auto* Brain = GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     const bool bFull = Context.GetEntityCollection().IsEmpty();
-    if (bFull) Missing = MotionSlots;
-    Expired.Reset();
-    Query.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+    SlotStates.Init(ESlotState::Missing, Instances.Num());
+    GridMoves.SetNumUninitialized(LocalGrid ? Instances.Num() : 0, EAllowShrinking::No);
+    // Every row belongs to one NPC, so chunks can update theirs at the same time.
+    Query.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         const bool bDead = Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
+        // Distant NPCs move only in some updates, and stand still in the others. A mount goes wherever its rider goes.
+        const bool bCanMove = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()
+            || FMassSimulationVariableTickChunkFragment::ShouldTickChunkThisFrame(Chunk);
         const auto Agents = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
         const auto Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();
         if (!bDead && (Transforms.IsEmpty() || Velocities.IsEmpty())) return;
         for (int32 I = 0; I < Chunk.GetNumEntities(); ++I) {
-            const auto Entity = Chunk.GetEntity(I);
-            auto* View = Views.Find(Entity);
+            auto* View = Views.Find(Chunk.GetEntity(I));
             if (!View || View->Frame.IsSite()) continue;
-            if (bFull) Missing[View->Slot] = false;
-            if (bDead) {
-                if (Now >= View->DeathExpires) Expired.Add(Entity);
-                continue;
-            }
+            SlotStates[View->Slot] = bDead && Now >= View->DeathExpires ? ESlotState::Expired : ESlotState::Present;
+            if (bDead || (!bCanMove && View->Stride)) continue;
             auto& Frame = View->Frame;
             const FVector Before = Frame.Motion.Location;
+            const bool bFlew = Frame.Motion.Flight.IsSet();
+            const bool bHadSlot = Frame.Motion.bHasSlot;
+            const int32 Events = Frame.Events.Events.Num();
             ReadMotion(*View, Transforms[I], Velocities[I], Agents[I]);
-            MoveInGrid(Entity, Before, Frame.Motion.Location);
             Frame.Motion.bHasSlot = Agents[I].bEngaged && Brain
                 && Brain->GetEngagements().Holds(Identities[I].GetEntityId());
             if (!Frame.Events.Events.IsEmpty()) {
                 const auto& Tuning = EventTuning(Frame);
                 Frame.Events.PruneExpired(static_cast<float>(Now), Tuning.EventRetentionSeconds, Tuning.DeathLingerSeconds);
             }
+            if (Frame.Motion.Flight.IsSet() != bFlew || Frame.Motion.bHasSlot != bHadSlot || Frame.Events.Events.Num() != Events) {
+                Touch(Chunk.GetEntity(I), *View);
+            } else {
+                auto& Brief = Briefs[View->Slot];
+                Brief.Location = Frame.Motion.Location;
+                Brief.bMoves = Moves(Frame);
+            }
+            if (LocalGrid && Before != Frame.Motion.Location) {
+                GridMoves[View->Slot] = {Before, Frame.Motion.Location};
+                SlotStates[View->Slot] = ESlotState::Moved;
+            }
         }
     });
-    // Only a whole-world pass proves that a previously published agent has gone away.
-    if (bFull) {
-        for (TConstSetBitIterator<> It(Missing); It; ++It) Expired.Add(ByInstance.FindChecked(Instances[It.GetIndex()]));
+
+    Expired.Reset();
+    for (int32 Slot = 0; Slot < SlotStates.Num(); ++Slot) {
+        const auto State = SlotStates[Slot];
+        // Only a whole-world pass proves that a previously published agent has gone away.
+        if (State == ESlotState::Expired || (State == ESlotState::Missing && bFull && MotionSlots[Slot])) {
+            Expired.Add(ByInstance.FindChecked(Instances[Slot]));
+        }
+        if (State == ESlotState::Moved) {
+            MoveInGrid(ByInstance.FindChecked(Instances[Slot]), GridMoves[Slot].From, GridMoves[Slot].To);
+        }
     }
     Forget(Expired);
 }
 
 void UMythicNpcReplicationSubsystem::SetSeat(FMassEntityHandle Entity, const TOptional<FVector>& Seat) {
-    auto* View = Views.Find(Entity);
+    auto* View = Open(Entity);
     if (!View) return;
     const FVector Lift = Seat.Get(FVector::ZeroVector);
     View->MeshOffset.AddToTranslation(Lift - View->Seat);
     View->Seat = Lift;
+    View->Stride.Reset();
     View->Frame.bSeated = Seat.IsSet();
+    Touch(Entity, *View);
 }
 
 void UMythicNpcReplicationSubsystem::BeginFlight(FMassEntityHandle Entity, const FMythicNpcFlightPath& Path, const FTransform& Pose) {
-    if (auto* View = Views.Find(Entity)) {
+    if (auto* View = Open(Entity)) {
         const FVector Offset = Pose.TransformVector(View->MeshOffset.GetLocation());
         auto& Flight = View->Frame.Motion.Flight.Emplace(Path);
         Flight.Start += Offset;
         Flight.End += Offset;
+        Touch(Entity, *View);
     }
 }
 
 bool UMythicNpcReplicationSubsystem::Record(FMassEntityHandle Entity, EMythicMassRowEventKind Kind, uint8 Variant, float Duration) {
-    auto* View = Views.Find(Entity);
+    auto* View = Open(Entity);
     if (!View || View->Frame.Events.HasKind(EMythicMassRowEventKind::Death)) return false;
     const auto& Tuning = EventTuning(View->Frame);
     const double Now = GetWorld()->GetTimeSeconds();
@@ -926,6 +882,7 @@ bool UMythicNpcReplicationSubsystem::Record(FMassEntityHandle Entity, EMythicMas
         View->Frame.Motion.bHasSlot = false;
         View->DeathExpires = Now + Tuning.DeathLingerSeconds;
     }
+    Touch(Entity, *View);
     return true;
 }
 
@@ -936,6 +893,7 @@ bool UMythicNpcReplicationSubsystem::Lingers(FMassEntityHandle Entity) const {
 
 void UMythicNpcReplicationSubsystem::Forget(TConstArrayView<FMassEntityHandle> Entities) {
     if (Entities.IsEmpty()) return;
+    WaitForReaders();
     auto* Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
     for (const auto Entity : Entities) {
         if (auto* View = Views.Find(Entity)) {
@@ -948,9 +906,6 @@ void UMythicNpcReplicationSubsystem::Forget(TConstArrayView<FMassEntityHandle> E
     auto* Replication = GetWorld()->GetSubsystem<UMassReplicationSubsystem>();
     if (!Replication || GetWorld()->IsNetMode(NM_Standalone) || GetWorld()->IsNetMode(NM_Client)) return;
     const auto Class = Replication->GetBubbleInfoClassHandle(AMythicNpcBubble::StaticClass());
-    Retired.Reset();
-    Retired.Reserve(Entities.Num());
-    for (const auto Entity : Entities) Retired.Add(Entity);
     for (const auto Client : Replication->GetClientReplicationHandles()) {
         auto* Info = Replication->GetMutableClientReplicationInfo(Client);
         if (!Info) continue;
@@ -958,16 +913,11 @@ void UMythicNpcReplicationSubsystem::Forget(TConstArrayView<FMassEntityHandle> E
         bool bDirty = false;
         for (const auto Entity : Entities) {
             FMassReplicatedAgentData Data;
-            if (Info->AgentsData.RemoveAndCopyValue(Entity, Data) && Data.Handle.IsValid() && Bubble) {
+            if (Info->AgentsData.RemoveAndCopyValue(Entity, Data) && Bubble) {
                 Bubble->RemoveAgent(Data.Handle);
                 bDirty = true;
             }
         }
-        const auto Removed = [this](FMassEntityHandle Entity) { return Retired.Contains(Entity); };
-        Info->HandledEntities.RemoveAllSwap(Removed, EAllowShrinking::No);
-#if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
-        if (Bubble) Bubble->ReferenceHandled.RemoveAllSwap(Removed, EAllowShrinking::No);
-#endif
         if (bDirty) Bubble->ForceNetUpdate();
     }
 #endif

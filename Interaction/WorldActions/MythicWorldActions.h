@@ -21,6 +21,8 @@ public:
     void Gather(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const;
     /** Everything that User could choose between with an action on Subject. */
     void GatherChoices(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const;
+    /** Both in one go, for somebody who compares everything around them. */
+    void GatherAll(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const;
 
     /**
      * Checks the action again and carries it out once. A claim on the subject ends whether or not it works, unless the action

@@ -12,6 +12,7 @@ class UMythicLivingWorldSubsystem;
 
 struct FMythicIssuedItem;
 struct FMythicCreateItemRequest;
+struct FMythicInventorySlotEntry;
 enum class EMythicEntityIdentityRetention : uint8 {
     None = 0,
     LearnedDossier = 1 << 0,
@@ -263,6 +264,8 @@ private:
     TMap<FMythicEntityId, FMythicNpcMemory> Memories;
     TMap<FMythicEntityId, FMythicResidentRecord> Residents;
     TMap<FMythicEntityId, FMythicResidentRecord> TemporaryNpcInventories;
+    // The slots of an NPC that carries nothing. FMythicResidentPack fills it in, and the Living World keeps their definitions loaded.
+    TSharedPtr<const TArray<FMythicInventorySlotEntry>> EmptyPack;
 
     // Inventory commits can broadcast callbacks that add other deaths. Keep the active receipt stable.
     TMap<FMythicEntityId, TUniquePtr<FMythicPendingPossessions>> PendingPossessions;

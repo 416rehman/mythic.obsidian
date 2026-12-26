@@ -11,10 +11,12 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityConfigAsset.h"
+#include "MassEntitySubsystem.h"
 #include "MassEntityTemplate.h"
 #include "MassEntityTemplateRegistry.h"
 #include "MassEntityUtils.h"
 #include "MassLODFragments.h"
+#include "MassLODUtils.h"
 #include "MassMovementFragments.h"
 #include "MassNavigationFragments.h"
 #include "MassNavigationSubsystem.h"
@@ -167,22 +169,56 @@ float RoamRadius(const UMythicTerritoryGrid& Grid) {
     return UMythicPopulationSettings::Get().Agents.RoamCells * Grid.GetCellSize();
 }
 
+/** What an NPC gains when players come near. */
+FMassElementBitSet AgentElements(const FMassEntityTemplate& Definition) {
+    auto Elements = Definition.GetCompositionDescriptor().GetElementsBitSet();
+    // An initially Off row would lose its obstacle before the first viewer distance update.
+    Elements.Remove<FMassOffLODTag>();
+    Elements.Add<FMassLowLODTag>();
+    Elements.Add<FMassInNavigationObstacleGridTag>();
+    return Elements;
+}
+
+/** What an NPC gains when UMythicSignificanceProcessor lets it think. */
+FMassElementBitSet MindElements(const FMassElementBitSet& Record) {
+    FMassElementBitSet Mind;
+    Mind.Add<FMythicHydratedTag>();
+    if (Record.Contains<FMythicScheduleFragment>()) {
+        Mind.Add<FMythicPsychodynamicFragment>();
+        Mind.Add<FMythicPersonalityFragment>();
+        Mind.Add<FMythicSocialFragment>();
+    }
+    return Mind;
+}
+
+/** Registers every version that a group can have: far or near, thinking or not, at each distance level, and dead. */
+void RegisterVersions(FMassEntityManager& Manager, const FMassElementBitSet& Record, const FMassElementBitSet& Agent) {
+    if (!Record.Contains<FMythicNPCTag>() || !Record.Contains<FMythicSignificanceFragment>() || Record.Contains<FMythicHydratedTag>()
+        || Record.Contains<FMythicNpcAgentFragment>() || Record.Contains<FMythicDeadTag>()) return;
+    const FMassElementBitSet Thinking = Record + MindElements(Record);
+    Manager.CreateArchetype(Thinking);
+    for (const auto* Far : {&Record, &Thinking}) {
+        for (const auto Level : {EMassLOD::Low, EMassLOD::Medium, EMassLOD::High}) {
+            FMassElementBitSet Near = *Far + Agent;
+            Near.Remove<FMassLowLODTag>();
+            Near.Add(UE::MassLOD::GetLODTagFromLOD(Level));
+            Manager.CreateArchetype(Near);
+            Near.Add<FMythicDeadTag>();
+            Manager.CreateArchetype(Near);
+        }
+    }
+}
+
 void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntityHandle> Entities,
     const FMassEntityTemplate& Definition, const UMythicNpcKindDefinition* Kind) {
-    const auto& Movement = Definition.GetCompositionDescriptor().GetElementsBitSet();
     FMassElementBitSet Add, Remove;
     if (Kind) {
-        // An initially Off row would lose its obstacle before the first viewer distance update.
-        Add = Movement;
-        Add.Remove<FMassOffLODTag>();
-        Add.Add<FMassLowLODTag>();
-        Add.Add<FMassInNavigationObstacleGridTag>();
+        Add = AgentElements(Definition);
     } else {
-        Remove = Movement;
+        Remove = Definition.GetCompositionDescriptor().GetElementsBitSet();
         Remove.Add<FMassHighLODTag>();
         Remove.Add<FMassMediumLODTag>();
         Remove.Add<FMassLowLODTag>();
-        Remove.Add<FMassInReplicationGridTag>();
         Remove.Add<FMassInNavigationObstacleGridTag>();
     }
     TArray<FMassArchetypeEntityCollection> Collections;
@@ -211,6 +247,17 @@ void SetAgentComposition(FMassEntityManager& Manager, TConstArrayView<FMassEntit
 }
 
 namespace MythicNpcSpawner {
+void WatchNewGroups(UWorld& World) {
+    auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto& Definition = UMythicPopulationSettings::Get().Agents.Template.Get()->GetOrCreateEntityTemplate(World);
+    // Mass sorts all of its steps again in the update after it meets a new combination of data, which can take milliseconds.
+    // One group brings more than ten of them, so they arrive together.
+    Manager.GetOnNewArchetypeEvent().AddWeakLambda(&World,
+        [&Manager, Agent = AgentElements(Definition)](const FMassArchetypeHandle& New) {
+            RegisterVersions(Manager, Manager.GetArchetypeComposition(New).GetElementsBitSet(), Agent);
+        });
+}
+
 bool CanIntroduce(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living,
     FMassEntityHandle Entity, const FMythicIdentityFragment& Identity, const FVector& Feet) {
     auto* World = Living.GetWorld();

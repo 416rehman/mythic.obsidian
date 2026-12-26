@@ -212,14 +212,16 @@ TArray<FMythicOfferedGoods> UMythicWorldStorage::FindGoods(const FMythicParticip
         }
         return Goods;
     }
-    const auto Stock = Settings.GetStock(*Living, Site);
-    for (const auto &Table : Stock.Tables) {
-        if (!Table) continue;
+    const auto Expect = [&Goods, &Settings](const UMythicLootTable *Table) {
+        if (!Table) return;
+        Goods.Reserve(Goods.Num() + Table->Entries.Num());
         for (const auto &Row : Table->Entries) {
-            const float Chance = Table->DropChance * (Row.OverrideDropChance > 0.f ? Row.OverrideDropChance : Stock.DefaultRowChance);
+            const float Chance = Table->DropChance * (Row.OverrideDropChance > 0.f ? Row.OverrideDropChance : Settings.Stock.DefaultRowChance);
             if (Row.Item) Goods.Add({Row.Item, Chance});
         }
-    }
+    };
+    Expect(Settings.FindExtraStock(*Living, Site));
+    for (const auto &Table : Settings.Stock.Tables) Expect(Table);
     return Goods;
 }
 

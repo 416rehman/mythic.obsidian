@@ -189,7 +189,7 @@ void UMythicWorldSites::Hide(FMassEntityManager& Manager, TConstArrayView<FMassE
 }
 
 void UMythicWorldSites::Update(FMassEntityManager& Manager, TConstArrayView<FVector> Eyes) {
-    // Only sector crossings create or retire rows. The stock replication grid handles per-connection relevance.
+    // Only sector crossings create or retire rows. The send step picks from them for each connection.
     auto& Next = NextSectors;
     Next.Reset();
     for (const FVector& Eye : Eyes) {

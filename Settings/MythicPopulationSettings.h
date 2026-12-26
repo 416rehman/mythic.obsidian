@@ -616,6 +616,11 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
     int32 EquipmentPerFrame = 0;
 
+    /** Maximum NPCs that a thread steers or moves before it takes the next ones, above zero. Lower it to share a crowd more evenly between
+     * threads. Every part costs a little extra, so very small ones make the server slower. */
+    UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1"))
+    int32 BlockSize = 0;
+
     /** Travel in cm between floor samples. Shorter distances fit uneven ground more closely and increase navigation work. */
     UPROPERTY(EditAnywhere, Category = "Agents", meta = (ClampMin = "1", Units = "cm"))
     float FloorStride = 0.f;
@@ -653,7 +658,7 @@ struct MYTHIC_API FMythicNpcAgentSettings {
     float RoamCells = 0.f;
 
     bool IsValid() const {
-        return !Template.IsNull() && ProjectionsPerFrame > 0 && EquipmentPerFrame > 0
+        return !Template.IsNull() && ProjectionsPerFrame > 0 && EquipmentPerFrame > 0 && BlockSize > 0
             && PathsPerFrame > 0 && PathsInFlight >= PathsPerFrame
             && FloorStride >= 1.f && FloorChecksPerFrame > 0 && FloorTolerance >= 1.f && BlockedSeconds > 0.f
             && RetrySeconds > 0.f && RestSeconds >= 0.f && RoamCells > 0.f;

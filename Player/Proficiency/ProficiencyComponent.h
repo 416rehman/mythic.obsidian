@@ -11,6 +11,7 @@
 #include "ProficiencyComponent.generated.h"
 
 struct FMilestone;
+class AMythicPlayerController;
 class UProficiencyDefinition;
 
 /** Replication-safe, presentation-ready snapshot of one player's proficiency progress. */

@@ -31,7 +31,7 @@ public:
         const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const override;
     virtual bool ShowsGoods() const override { return true; }
     virtual bool IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
-    virtual FMythicStockRules GetStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
+    virtual UMythicLootTable *FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
     virtual UMythicContainerInventory *MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
 
 #if WITH_EDITOR

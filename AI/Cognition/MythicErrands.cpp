@@ -13,12 +13,12 @@
 #include "Itemization/Inventory/MythicItemBenefit.h"
 #include "Itemization/Inventory/MythicResidentPack.h"
 #include "Mass/MythicNpcAgent.h"
-#include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntityView.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
@@ -35,6 +35,7 @@
 
 TRACE_DECLARE_INT_COUNTER(MythicErrandCount, TEXT("Mythic/Decision/Errands"));
 TRACE_DECLARE_INT_COUNTER(MythicErrandSearches, TEXT("Mythic/Decision/ErrandSearches"));
+TRACE_DECLARE_INT_COUNTER(MythicErrandLooks, TEXT("Mythic/Decision/ErrandLooks"));
 
 namespace {
 /** True when the routine itself is something to do: a beat to walk, or a way to go. */
@@ -85,14 +86,63 @@ FString NameDeed(const FMythicOpportunity& Row) {
 bool CanSetOut(const FMassEntityView& View) {
     const auto* Agent = View.GetFragmentDataPtr<FMythicNpcAgentFragment>();
     return Agent && View.GetFragmentDataPtr<FMythicNpcFightFragment>() && !Agent->bConversing && !Agent->IsAirborne()
-        && !View.HasTag<FMythicRiddenTag>();
+        && !View.HasTag<FMythicRiddenTag>() && !View.HasTag<FMythicDeadTag>();
 }
 }
+
+struct FMythicErrands::FSeeker {
+    FSeeker(UMythicLivingWorldSubsystem& InLiving, const FMassEntityView& InView, const FMythicParticipant& InUser,
+        const FMythicWorthRules& InRules, double InNow)
+        : Living(InLiving), View(InView), User(InUser), Rules(InRules), Fight(InView.GetFragmentData<FMythicNpcFightFragment>()),
+          Now(InNow), Center(InUser.GetLocation()), Held(FMythicResidentPack::Hold(InLiving, InUser.GetId())) {
+        if (Held) Carried = *Held;
+        const auto& Tuning = UMythicDecisionSettings::Get().Errands;
+        const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
+        const bool bAwayFromWork = Schedule.Phase == EMythicSchedulePhase::Work
+            && View.GetFragmentData<FMythicIdentityFragment>().Cell != Schedule.WorkCell;
+        Phase = bAwayFromWork ? EMythicSchedulePhase::Travel : Schedule.Phase;
+        Eyes = View.GetFragmentData<FMythicCombatCapsuleFragment>().EyesAt(
+            View.GetFragmentData<FTransformFragment>().GetTransform().GetLocation());
+        Speed = View.GetFragmentData<FMythicNpcAgentFragment>().Pace(Rules.IsThreatened());
+        // Nobody goes far in the middle of a fight, and somebody who cannot walk goes nowhere.
+        Reach = Speed <= 0. ? 0. : Rules.IsThreatened() ? Fight.Awareness : FMath::Max(Tuning.FamiliarRange, Fight.Awareness);
+    }
+
+    float FindCost(double Distance, float Seconds) const {
+        return UMythicDecisionSettings::Get().Errands.TravelCost * static_cast<float>((Distance + Seconds * Speed) / Reach);
+    }
+
+    bool HasRoom(const UItemDefinition* Goods) {
+        const auto* Known = Fits.Find(Goods);
+        return Known ? *Known : Fits.Add(Goods, FMythicResidentPack::HasRoom(Living, User.GetId(), *Goods));
+    }
+
+    bool IsNear(const FVector& Anchor) const { return FVector::DistSquaredXY(Center, Anchor) <= FMath::Square(Fight.Awareness); }
+
+    UMythicLivingWorldSubsystem& Living;
+    const FMassEntityView& View;
+    const FMythicParticipant& User;
+    const FMythicWorthRules& Rules;
+    const FMythicNpcFightFragment& Fight;
+    double Now;
+    FVector Center;
+    FVector Eyes;
+    EMythicSchedulePhase Phase;
+    double Speed;
+    /** How far the NPC goes for something. */
+    double Reach;
+    TSharedPtr<const TArray<FMythicCarriedStack>> Held;
+    TConstArrayView<FMythicCarriedStack> Carried;
+    /** The same goods lie in many places, so the pack is asked once. */
+    TMap<const UItemDefinition*, bool> Fits;
+    TArray<FMythicWorldActionOffer> Offers;
+};
 
 void FMythicErrands::Reset(FMassEntityManager& Manager) {
     for (const auto& [Id, Errand] : Errands) End(Manager, Id, Errand);
     Errands.Reset();
     Avoided.Reset();
+    Searches.Reset();
 }
 
 TConstArrayView<FMythicWant> FMythicErrands::FindWants(const FMythicEntityId& Id) const {
@@ -127,7 +177,10 @@ TArray<FString> FMythicErrands::Explain(const FMassEntityManager& Manager, FMass
         Lines.Add(FString::Printf(TEXT("Carries %d %s"), Stack.Quantity, *Stack.Definition->GetName()));
     }
 
-    const auto Found = LookAround(Manager, View, *User, *Rules, Now);
+    FSeeker Self(Living, View, *User, *Rules, Now);
+    TArray<FMythicOpportunity> Found;
+    for (const auto& Subject : FindSubjects(Manager, Self)) LookAt(Manager, Subject, Self, Found);
+    AddLocked(Self, Found);
     const FMythicErrandPlan Plan(Found, FMythicResidentPack::Read(Living, Id), Bar, Settings.Errands);
     TArray<int32> Order;
     for (int32 I = 0; I < Found.Num(); ++I) Order.Add(I);
@@ -202,7 +255,7 @@ FMythicErrands::EStep FMythicErrands::Work(FMassEntityManager& Manager, const FM
     return EStep::Goes;
 }
 
-FMythicErrands::EStep FMythicErrands::Step(FMassEntityManager& Manager, const FMythicEntityId& Id, FErrand& Errand, double Now) {
+FMythicErrands::EStep FMythicErrands::Step(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand, double Now) {
     auto& Actions = *Living.GetWorldActions();
     auto* Agent = Manager.IsEntityActive(Errand.Entity) ? Manager.GetFragmentDataPtr<FMythicNpcAgentFragment>(Errand.Entity) : nullptr;
     const auto User = Agent ? FMythicParticipant::Find(*Living.GetWorld(), Id) : nullptr;
@@ -210,7 +263,7 @@ FMythicErrands::EStep FMythicErrands::Step(FMassEntityManager& Manager, const FM
     if (Errand.bInPlace) {
         if (!Actions.IsUsing(Id, Errand.Subject)) return EStep::Done;
         if (Now < Errand.GiveUpAt) return EStep::Goes;
-        return Errand.RoundsLeft > 0 ? Work(Manager, Id, Errand, Now) : EStep::Done;
+        return Errand.RoundsLeft > 0 ? EStep::Acts : EStep::Done;
     }
     const auto* Claim = Actions.FindClaim(Id);
     const auto Place = Claim && *Claim == Errand.Subject ? Actions.FindClaimedPlace(Id) : TOptional<FVector>();
@@ -220,7 +273,7 @@ FMythicErrands::EStep FMythicErrands::Step(FMassEntityManager& Manager, const FM
     const bool bArrived = !Agent->bTravel || FVector::DistSquaredXY(User->GetLocation(), *Place) <= FMath::Square(Errand.Reach);
     if (bArrived) {
         Living.GetDomesticPopulation()->Dismount(Manager, Errand.Entity);
-        return Work(Manager, Id, Errand, Now);
+        return EStep::Acts;
     }
     if (FVector::DistSquaredXY(Agent->Destination, *Place) > FMath::Square(Errand.Reach)) {
         // Somebody walked away.
@@ -232,15 +285,17 @@ FMythicErrands::EStep FMythicErrands::Step(FMassEntityManager& Manager, const FM
 
 void FMythicErrands::Advance(FMassEntityManager& Manager, double Now) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_Advance);
-    SearchesLeft = UMythicDecisionSettings::Get().Errands.SearchesPerFrame;
     TArray<FMythicEntityId> Ids;
     Errands.GenerateKeyArray(Ids);
     for (const auto& Id : Ids) {
         // Carrying out an action can end other errands.
         const auto* Found = Errands.Find(Id);
         if (!Found) continue;
+        auto Result = Step(Manager, Id, *Found, Now);
+        if (Result == EStep::Goes) continue;
+        // It stays in the list while the NPC acts, because what it wants decides what it takes.
         auto Errand = *Found;
-        const auto Result = Step(Manager, Id, Errand, Now);
+        if (Result == EStep::Acts) Result = Work(Manager, Id, Errand, Now);
         if (Result == EStep::Goes) {
             Errands.Add(Id, MoveTemp(Errand));
             continue;
@@ -250,6 +305,30 @@ void FMythicErrands::Advance(FMassEntityManager& Manager, double Now) {
         if (Result == EStep::Fails) Avoid(Id, Errand, Now);
     }
     TRACE_COUNTER_SET(MythicErrandCount, Errands.Num());
+}
+
+void FMythicErrands::LookAround(FMassEntityManager& Manager, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_LookAround);
+    int32 LooksLeft = UMythicDecisionSettings::Get().Errands.LooksPerFrame;
+    while (LooksLeft > 0 && !Searches.IsEmpty()) {
+        auto Search = Searches.PopFrontValue();
+        const auto View = FMassEntityView::TryMakeView(Manager, Search.Entity);
+        if (!View.IsSet() || !CanSetOut(View) || Errands.Contains(Search.Id)) continue;
+        const auto Rules = FMythicWorthRules::Read(Living, Search.Id);
+        const auto User = Rules ? FMythicParticipant::Find(*Living.GetWorld(), Search.Id) : nullptr;
+        if (!User) continue;
+        FSeeker Self(Living, View, *User, *Rules, Now);
+        if (!Search.bBegun) {
+            TRACE_COUNTER_INCREMENT(MythicErrandSearches);
+            Search.Subjects = FindSubjects(Manager, Self);
+            Search.bBegun = true;
+            LooksLeft -= 1 + Search.Subjects.Num();
+        }
+        if (!FinishSearch(Manager, Search, Self, LooksLeft)) {
+            Searches.AddFront(MoveTemp(Search));
+            return;
+        }
+    }
 }
 
 void FMythicErrands::TryDoor(FMassEntityManager& Manager, const FMythicEntityId& Id, const FVector& Door, double Now) {
@@ -299,10 +378,13 @@ bool FMythicErrands::EatAtHome(FMassEntityManager& Manager, const FMassEntityVie
     const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
     if (Schedule.Phase == EMythicSchedulePhase::Work || Identity.Cell != Schedule.HomeCell) return false;
     float Hunger = 0.f, Thirst = 0.f;
-    FMythicFactionData Side;
     if (!Living.ReadNpcNeeds(View, Id, Now, Hunger, Thirst)
-        || FMath::Max(Hunger, Thirst) < UMythicDecisionSettings::Get().Errands.MealHunger
-        || !Living.GetFactionDatabase()->GetFaction(Identity.GetAllegiance(), Side) || Side.bFamineActive) return false;
+        || FMath::Max(Hunger, Thirst) < UMythicDecisionSettings::Get().Errands.MealHunger) return false;
+    {
+        const UMythicFactionDatabase::FReadScope Sides(*Living.GetFactionDatabase());
+        const auto* Side = Sides.Find(Identity.GetAllegiance());
+        if (!Side || Side->bFamineActive) return false;
+    }
     const auto& Values = UMythicValuesSettings::Get();
     return Living.MassCombat().Feed(Manager, {View.GetEntity(), Id}, 0.f, Hunger * Values.NourishmentCapacity, Thirst * Values.HydrationCapacity);
 }
@@ -331,145 +413,139 @@ void FMythicErrands::HandIn(const FMassEntityView& View, const FMythicEntityId& 
     const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
     if (Identity.Cell != Schedule.HomeCell && Identity.Cell != Schedule.WorkCell) return;
     const float PerUnit = GetDefault<UMythicWorldSimulationSettings>()->Trading.DeliveryUnitsToReservePerUnit;
-    // A copy, because handing something in changes what is carried.
-    const TArray<FMythicCarriedStack> Carried(FMythicResidentPack::Read(Living, Id));
-    for (const auto& Spare : Rules.FindSpare(Carried, Kept)) {
-        if (!FMythicResidentPack::Remove(Living, Id, Carried[Spare.Stack], Spare.Count)) continue;
+    // Handing something in changes what is carried.
+    const auto Carried = FMythicResidentPack::Hold(Living, Id);
+    if (!Carried) return;
+    for (const auto& Spare : Rules.FindSpare(*Carried, Kept)) {
+        if (!FMythicResidentPack::Remove(Living, Id, (*Carried)[Spare.Stack], Spare.Count)) continue;
         Living.EnqueueResourceDelta(Identity.GetAllegiance(), Spare.Reserve, PerUnit * Spare.Count);
     }
 }
 
-TArray<FMythicOpportunity> FMythicErrands::LookAround(const FMassEntityManager& Manager, const FMassEntityView& View,
-    const FMythicParticipant& User, const FMythicWorthRules& Rules, double Now) const {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_LookAround);
-    const auto& World = User.GetWorld();
-    const auto& Id = User.GetId();
-    const auto& Tuning = UMythicDecisionSettings::Get().Errands;
-    const auto& Identity = View.GetFragmentData<FMythicIdentityFragment>();
-    const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
-    const auto& Fight = View.GetFragmentData<FMythicNpcFightFragment>();
-    const bool bAwayFromWork = Schedule.Phase == EMythicSchedulePhase::Work && Identity.Cell != Schedule.WorkCell;
-    const auto Phase = bAwayFromWork ? EMythicSchedulePhase::Travel : Schedule.Phase;
-    const FVector Center = User.GetLocation();
-    const FVector Eyes = View.GetFragmentData<FMythicCombatCapsuleFragment>().EyesAt(
-        View.GetFragmentData<FTransformFragment>().GetTransform().GetLocation());
-    const double Speed = View.GetFragmentData<FMythicNpcAgentFragment>().Pace(Rules.IsThreatened());
-    // Nobody goes far in the middle of a fight, and somebody who cannot walk goes nowhere.
-    const double Reach = Speed <= 0. ? 0. : Rules.IsThreatened() ? Fight.Awareness : FMath::Max(Tuning.FamiliarRange, Fight.Awareness);
+TArray<FMythicErrands::FSubject> FMythicErrands::FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_FindSubjects);
+    TArray<FSubject> Subjects;
+    if (Self.Reach <= 0.) return Subjects;
+    const auto& World = Self.User.GetWorld();
+    const auto& Id = Self.User.GetId();
     const auto& Actions = *Living.GetWorldActions();
-    TMap<const UItemDefinition*, bool> Fits;
-    const auto HasRoom = [&](const UItemDefinition* Goods) {
-        const auto* Known = Fits.Find(Goods);
-        return Known ? *Known : Fits.Add(Goods, FMythicResidentPack::HasRoom(Living, Id, *Goods));
-    };
-    const auto FindCost = [&](double Distance, float Seconds) {
-        return Tuning.TravelCost * static_cast<float>((Distance + Seconds * Speed) / Reach);
-    };
-
-    const TArray<FMythicCarriedStack> Carried(FMythicResidentPack::Read(Living, Id));
-    TArray<FMythicOpportunity> Found;
-    TArray<FMythicWorldActionOffer> Offers;
-    const auto Look = [&](const FMythicEntityId& Subject, const FVector& Anchor, bool bStands) {
-        const double Distance = FVector::Dist2D(Center, Anchor);
-        const bool bNear = Distance <= Fight.Awareness;
-        if (Subject == Id || Distance > Reach || (!bStands && !bNear) || IsAvoided(User, Subject, Now)) return;
-        Offers.Reset();
-        Actions.Gather(User, Subject, Offers);
-        const int32 Plain = Offers.Num();
-        Actions.GatherChoices(User, Subject, Offers);
-        TOptional<bool> bSeen;
-        for (int32 I = 0; I < Offers.Num(); ++I) {
-            auto& Offer = Offers[I];
-            auto& Effect = Offer.Effect;
-            if (!Offer.IsAvailable() && !Offer.NeedsOnlyGoods()) continue;
-            // A place at work is worth the same whatever is made there.
-            if (I >= Plain) Effect.bTakesPlace = false;
-            Effect.Goods.RemoveAll([&](const auto& Goods) { return !HasRoom(Goods.Definition); });
-            const float Worth = Rules.Weigh(Effect, Phase);
-            if (Worth <= 0.f && Effect.Carries <= 0.f && (Effect.Goods.IsEmpty() || Effect.bLater)) continue;
-            // People know what stands around their home and what their own side owns. Everything else has to be seen.
-            const bool bKnown = bStands && (!Effect.Wrongs.IsOwned() || Rules.Shares(Effect.Wrongs.OwnerFactionTag));
-            if (!bKnown && !bSeen) {
-                bSeen = bNear && !UMythicMovingPartSubsystem::BlocksSight(World, Eyes, Anchor, ECC_Visibility,
-                    FCollisionQueryParams(SCENE_QUERY_STAT(MythicErrandSight)));
-            }
-            if (!bKnown && !*bSeen) continue;
-            auto& Row = Found.AddDefaulted_GetRef();
-            Row.Subject = Subject;
-            Row.Anchor = Anchor;
-            Row.Action = Offer.Definition->ActionTag;
-            Row.Choice = Offer.Choice;
-            Row.Revision = Offer.Revision;
-            Row.Reach = Offer.Definition->MaximumRangeCentimeters;
-            Row.Seconds = Effect.Seconds;
-            Row.Rounds = Effect.Rounds;
-            Row.Worth = Worth;
-            Row.Carries = Effect.Carries;
-            Row.Cost = Rules.WeighWrong(Effect) + Rules.WeighLoss(Effect, Offer.Needs, Carried)
-                + FindCost(Distance, Effect.Seconds * Effect.Rounds);
-            if (!Effect.bLater) Row.Goods = MoveTemp(Effect.Goods);
-            Row.Missing = MoveTemp(Offer.Missing);
-            Row.Needs = MoveTemp(Offer.Needs);
+    const auto Add = [&](const FMythicEntityId& Subject, const FVector& Anchor, FMassEntityHandle Person, bool bStands) {
+        if (Subject != Id && (bStands || Self.IsNear(Anchor)) && !IsAvoided(Self.User, Subject, Self.Now)) {
+            Subjects.Add({Subject, Anchor, Person, bStands});
         }
     };
-    if (Reach <= 0.) return Found;
-    Living.GetSites()->VisitNear(Center, Reach, [&](const FMythicEntityId& Subject, const FMythicWorldSite& Site) {
+    Living.GetSites()->VisitNear(Self.Center, Self.Reach, [&](const FMythicEntityId& Subject, const FMythicWorldSite& Site) {
         // A body is news to whoever has not seen it.
-        Look(Subject, Site.Anchor, Site.Settings.IsValid() && !Site.Body);
+        Add(Subject, Site.Anchor, {}, Site.Settings.IsValid() && !Site.Body);
         return true;
     });
     if (const auto* Resources = World.GetSubsystem<UMythicHarvestWorldSubsystem>()) {
-        const auto IsFree = [&](const FMythicEntityId& Subject) { return !IsAvoided(User, Subject, Now) && !Actions.IsTaken(Subject, Id); };
-        Resources->VisitNearest(Center, Reach, IsFree, [&](const FMythicEntityId& Subject, const FVector& Anchor) { Look(Subject, Anchor, true); });
+        const auto IsFree = [&](const FMythicEntityId& Subject) {
+            return !IsAvoided(Self.User, Subject, Self.Now) && !Actions.IsTaken(Subject, Id);
+        };
+        Resources->VisitNearest(Self.Center, Self.Reach, IsFree, [&](const FMythicEntityId& Subject, const FVector& Anchor) {
+            Add(Subject, Anchor, {}, true);
+        });
     }
     for (auto It = World.GetPlayerControllerIterator(); It; ++It) {
         const APawn* Pawn = It->IsValid() ? (*It)->GetPawn() : nullptr;
-        if (Pawn) Look(MythicCurrency::ResolveEntityId(Pawn), Pawn->GetActorLocation(), false);
+        if (Pawn) Add(MythicCurrency::ResolveEntityId(Pawn), Pawn->GetActorLocation(), {}, false);
     }
-    TArray<FMassEntityHandle> Others;
-    World.GetSubsystem<UMythicPopulationCensusSubsystem>()->QueryCellRange(Identity.Cell,
-        FMath::CeilToInt32(Fight.Awareness / Living.GetTerritoryGrid()->GetCellSize()), Others);
-    for (const auto Other : Others) {
-        const auto Row = FMassEntityView::TryMakeView(Manager, Other);
-        const auto* Shape = Row.IsSet() && Row.GetFragmentDataPtr<FMythicNpcAgentFragment>() ? Row.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr;
-        if (!Shape) continue;
-        const auto& Person = Row.GetFragmentData<FMythicIdentityFragment>();
-        const FVector Anchor = Shape->CenterAt(Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation());
-        Look(Person.GetEntityId(), Anchor, false);
+    // Most of a town is out of sight, so this reads where people are before it opens anybody's record.
+    for (const auto& Other : World.GetSubsystem<UMythicNpcReplicationSubsystem>()->GetBriefs()) {
+        if (!Other.bCharacter || !Self.IsNear(Other.Location)) continue;
+        const auto Row = FMassEntityView::TryMakeView(Manager, Other.Entity);
+        if (!Row.IsSet() || Row.HasTag<FMythicDeadTag>() || !Row.GetFragmentDataPtr<FMythicNpcAgentFragment>()
+            || !Row.GetFragmentDataPtr<FMythicCombatCapsuleFragment>()) continue;
+        Add(Row.GetFragmentData<FMythicIdentityFragment>().GetEntityId(), Other.Location, Other.Entity, false);
+    }
+    return Subjects;
+}
 
-        // Whatever a kill leaves behind makes it prey. People and somebody's herd are not.
-        const auto* Kind = Living.FindKind(Person.GetKindTag());
-        const auto* Habitat = Row.GetFragmentDataPtr<FMythicHabitatFragment>();
-        const double Distance = FVector::Dist2D(Center, Anchor);
-        if (!Kind || Kind->HasHands() || Kind->Profile.HarvestYields.IsEmpty() || (Habitat && Habitat->IsDomestic())
-            || Rules.IsThreatened() || Distance > Fight.Awareness || IsAvoided(User, Person.GetEntityId(), Now)) continue;
-        FMythicOpportunity Prey;
-        for (const auto& Yield : Kind->Profile.HarvestYields) {
-            if (Yield.Item && HasRoom(Yield.Item)) Prey.Goods.Add({Yield.Item, 1.f, Yield.Quantity});
+int32 FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
+    const auto Person = FMassEntityView::TryMakeView(Manager, Subject.Person);
+    const auto* Shape = Person.IsSet() ? Person.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr;
+    if (Subject.Person.IsSet() && !Shape) return 0;
+    const FVector Anchor = Shape ? Shape->CenterAt(Person.GetFragmentData<FTransformFragment>().GetTransform().GetLocation()) : Subject.Anchor;
+    const double Distance = FVector::Dist2D(Self.Center, Anchor);
+    const bool bNear = Self.IsNear(Anchor);
+    // The NPC may have come under attack since the search began.
+    if (Distance > Self.Reach || (!Subject.bStands && !bNear)) return 0;
+    const auto& Rules = Self.Rules;
+    Self.Offers.Reset();
+    Living.GetWorldActions()->GatherAll(Self.User, Subject.Id, Self.Offers);
+    TOptional<bool> bSeen;
+    for (auto& Offer : Self.Offers) {
+        auto& Effect = Offer.Effect;
+        if (!Offer.IsAvailable() && !Offer.NeedsOnlyGoods()) continue;
+        // A place at work is worth the same whatever is made there.
+        if (Offer.Choice.IsValid()) Effect.bTakesPlace = false;
+        Effect.Goods.RemoveAll([&Self](const auto& Goods) { return !Self.HasRoom(Goods.Definition); });
+        const float Worth = Rules.Weigh(Effect, Self.Phase);
+        if (Worth <= 0.f && Effect.Carries <= 0.f && (Effect.Goods.IsEmpty() || Effect.bLater)) continue;
+        // People know what stands around their home and what their own side owns. Everything else has to be seen.
+        const bool bKnown = Subject.bStands && (!Effect.Wrongs.IsOwned() || Rules.Shares(Effect.Wrongs.OwnerFactionTag));
+        if (!bKnown && !bSeen) {
+            bSeen = bNear && !UMythicMovingPartSubsystem::BlocksSight(Self.User.GetWorld(), Self.Eyes, Anchor, ECC_Visibility,
+                FCollisionQueryParams(SCENE_QUERY_STAT(MythicErrandSight)));
         }
-        if (Prey.Goods.IsEmpty()) continue;
-        Prey.Subject = Person.GetEntityId();
-        Prey.Anchor = Anchor;
-        Prey.Worth = Rules.Weigh(FMythicActionEffect::Gives(Prey.Goods), Phase);
-        Prey.Cost = Tuning.RiskAversion * Rules.FindRisk(Prey.Subject, true) + FindCost(Distance, 0.f);
-        Prey.bPrey = true;
-        if (Fight.Reach <= 0.f) {
-            Prey.Missing.Add({[this, Id](const FMythicCarriedStack& Stack) { return FMythicResidentPack::CanWield(Living, Id, *Stack.Definition); }, 1, true});
-            Prey.Needs = Prey.Missing;
-        }
-        Found.Add(MoveTemp(Prey));
+        if (!bKnown && !*bSeen) continue;
+        auto& Row = Found.AddDefaulted_GetRef();
+        Row.Subject = Subject.Id;
+        Row.Anchor = Anchor;
+        Row.Action = Offer.Definition->ActionTag;
+        Row.Choice = Offer.Choice;
+        Row.Revision = Offer.Revision;
+        Row.Reach = Offer.Definition->MaximumRangeCentimeters;
+        Row.Seconds = Effect.Seconds;
+        Row.Rounds = Effect.Rounds;
+        Row.Worth = Worth;
+        Row.Carries = Effect.Carries;
+        Row.Cost = Rules.WeighWrong(Effect) + Rules.WeighLoss(Effect, Offer.Needs, Self.Carried)
+            + Self.FindCost(Distance, Effect.Seconds * Effect.Rounds);
+        if (!Effect.bLater) Row.Goods = MoveTemp(Effect.Goods);
+        Row.Missing = MoveTemp(Offer.Missing);
+        Row.Needs = MoveTemp(Offer.Needs);
     }
-    // What lies behind a locked door is out of reach until somebody finds the key.
-    if (const auto* Rows = Avoided.Find(Id)) {
-        for (const auto& Row : *Rows) {
-            if (Row.Key.IsEmpty() || !IsAvoided(User, Row.Subject, Now)) continue;
-            auto& Locked = Found.AddDefaulted_GetRef();
-            Locked.Subject = Row.Subject;
-            Locked.Missing = Locked.Needs = Row.Key;
-            Locked.Worth = Row.Worth;
-        }
+    if (Shape && !Rules.IsThreatened()) AddPrey(Person, {Subject.Id, Anchor}, Self, Found);
+    return Self.Offers.Num();
+}
+
+void FMythicErrands::AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
+    // Whatever a kill leaves behind makes it prey. People and somebody's herd are not.
+    const auto* Kind = Living.FindKind(Person.GetFragmentData<FMythicIdentityFragment>().GetKindTag());
+    const auto* Habitat = Person.GetFragmentDataPtr<FMythicHabitatFragment>();
+    if (!Kind || Kind->HasHands() || Kind->Profile.HarvestYields.IsEmpty() || (Habitat && Habitat->IsDomestic())) return;
+    FMythicOpportunity Prey;
+    for (const auto& Yield : Kind->Profile.HarvestYields) {
+        if (Yield.Item && Self.HasRoom(Yield.Item)) Prey.Goods.Add({Yield.Item, 1.f, Yield.Quantity});
     }
-    return Found;
+    if (Prey.Goods.IsEmpty()) return;
+    Prey.Subject = Subject.Id;
+    Prey.Anchor = Subject.Anchor;
+    Prey.Worth = Self.Rules.Weigh(FMythicActionEffect::Gives(Prey.Goods), Self.Phase);
+    Prey.Cost = UMythicDecisionSettings::Get().Errands.RiskAversion * Self.Rules.FindRisk(Prey.Subject, true)
+        + Self.FindCost(FVector::Dist2D(Self.Center, Subject.Anchor), 0.f);
+    Prey.bPrey = true;
+    if (Self.Fight.Reach <= 0.f) {
+        Prey.Missing.Add({[this, Id = Self.User.GetId()](const FMythicCarriedStack& Stack) {
+            return FMythicResidentPack::CanWield(Living, Id, *Stack.Definition);
+        }, 1, true});
+        Prey.Needs = Prey.Missing;
+    }
+    Found.Add(MoveTemp(Prey));
+}
+
+void FMythicErrands::AddLocked(const FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
+    const auto* Rows = Avoided.Find(Self.User.GetId());
+    if (!Rows) return;
+    for (const auto& Row : *Rows) {
+        if (Row.Key.IsEmpty() || !IsAvoided(Self.User, Row.Subject, Self.Now)) continue;
+        auto& Locked = Found.AddDefaulted_GetRef();
+        Locked.Subject = Row.Subject;
+        Locked.Missing = Locked.Needs = Row.Key;
+        Locked.Worth = Row.Worth;
+    }
 }
 
 const FMythicOpportunity* FMythicErrands::FindMount(TConstArrayView<FMythicOpportunity> Found, const FMassEntityView& View, const FVector& From,
@@ -529,13 +605,12 @@ bool FMythicErrands::Begin(const FMassEntityView& View, const FMythicParticipant
     return true;
 }
 
-bool FMythicErrands::SetOut(const FMassEntityManager& Manager, const FMassEntityView& View, const FMythicParticipant& User,
-    const FMythicWorthRules& Rules, float Bar, double Now, TArray<FMythicWant>& Kept) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_Search);
-    TRACE_COUNTER_INCREMENT(MythicErrandSearches);
-    const auto& Id = User.GetId();
-    const auto Found = LookAround(Manager, View, User, Rules, Now);
-    const FMythicErrandPlan Plan(Found, FMythicResidentPack::Read(Living, Id), Bar, UMythicDecisionSettings::Get().Errands);
+bool FMythicErrands::SetOut(const FSeeker& Self, TConstArrayView<FMythicOpportunity> Found, float Bar, TArray<FMythicWant>& Kept) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_SetOut);
+    const auto& View = Self.View;
+    const auto& User = Self.User;
+    const double Now = Self.Now;
+    const FMythicErrandPlan Plan(Found, Self.Carried, Bar, UMythicDecisionSettings::Get().Errands);
     Kept = Plan.FindKept();
     for (const auto& Choice : Plan.GetSteps()) {
         const auto& Row = Found[Choice.Index];
@@ -563,29 +638,41 @@ bool FMythicErrands::SetOut(const FMassEntityManager& Manager, const FMassEntity
     return Mount && Begin(View, User, *Mount, MoveTemp(Way), Now);
 }
 
+bool FMythicErrands::FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, int32& LooksLeft) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_Look);
+    while (Search.Next < Search.Subjects.Num()) {
+        if (LooksLeft <= 0) return false;
+        TRACE_COUNTER_INCREMENT(MythicErrandLooks);
+        LooksLeft -= 1 + LookAt(Manager, Search.Subjects[Search.Next++], Self, Search.Found);
+    }
+    AddLocked(Self, Search.Found);
+    const auto& Settings = UMythicDecisionSettings::Get().Errands;
+    TArray<FMythicWant> Kept;
+    if (SetOut(Self, Search.Found, FMath::Max(FindIntention(Living, Self.View, Self.Now), Settings.MinUtility), Kept)) return true;
+    Self.View.GetFragmentData<FMythicSocialFragment>().NextSearch = Self.Now + Settings.SearchSeconds;
+    const auto& Agent = Self.View.GetFragmentData<FMythicNpcAgentFragment>();
+    if (!Agent.bEngaged && !Agent.bEscaping) HandIn(Self.View, Self.User.GetId(), Self.Rules, Kept);
+    return true;
+}
+
 void FMythicErrands::Consider(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_Consider);
     const auto View = FMassEntityView::TryMakeView(Manager, Entity);
     if (!View.IsSet() || EatAtHome(Manager, View, Id, Now)) return;
     if (!CanSetOut(View)) return;
     const auto& Settings = UMythicDecisionSettings::Get();
-    auto& Mind = View.GetFragmentData<FMythicSocialFragment>();
-    const float Wants = FindIntention(Living, View, Now);
     if (const auto* Errand = Errands.Find(Id)) {
-        if (Errand->bUrgent || Wants <= Errand->Utility + Settings.Cognition.DesireHysteresis) return;
+        if (Errand->bUrgent || FindIntention(Living, View, Now) <= Errand->Utility + Settings.Cognition.DesireHysteresis) return;
         const auto Dropped = *Errand;
         Errands.Remove(Id);
         End(Manager, Id, Dropped);
         return;
     }
-    const auto Rules = FMythicWorthRules::Read(Living, Id);
-    if (!Rules || UseCarried(Manager, Entity, Id, *Rules) || Mind.NextSearch > Now || SearchesLeft <= 0) return;
-    if (IsOnPost(View)) return;
-    const auto User = FMythicParticipant::Find(*Living.GetWorld(), Id);
-    if (!User) return;
-    --SearchesLeft;
-    TArray<FMythicWant> Kept;
-    if (SetOut(Manager, View, *User, *Rules, FMath::Max(Wants, Settings.Errands.MinUtility), Now, Kept)) return;
-    Mind.NextSearch = Now + Settings.Errands.SearchSeconds;
-    const auto& Agent = View.GetFragmentData<FMythicNpcAgentFragment>();
-    if (!Agent.bEngaged && !Agent.bEscaping) HandIn(View, Id, *Rules, Kept);
+    const bool bSearches = View.GetFragmentData<FMythicSocialFragment>().NextSearch <= Now && !IsOnPost(View);
+    // Most people are fed and well, and look into their pack only to set out for something.
+    if (FMythicWorthRules::FindNeed(Living, View, Id, Now) > Settings.Errands.MinUtility && !FMythicResidentPack::Read(Living, Id).IsEmpty()) {
+        const auto Rules = FMythicWorthRules::Read(Living, Id);
+        if (!Rules || UseCarried(Manager, Entity, Id, *Rules)) return;
+    }
+    if (bSearches && !Algo::AnyOf(Searches, [&Id](const FSearch& Other) { return Other.Id == Id; })) Searches.Add({Entity, Id});
 }

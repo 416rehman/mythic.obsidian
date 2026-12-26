@@ -40,7 +40,10 @@ bool FMythicCombatSight::Allows(const FVector& From, const FVector& To, const AA
     if (From.ContainsNaN() || To.ContainsNaN()) return false;
     if (!Target) return !World.LineTraceTestByChannel(From, To, ECC_Visibility, Params);
     FHitResult Hit;
-    return !World.LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params) || Hit.GetActor() == Target;
+    if (!World.LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params)) return true;
+    // The actor handle of a hit may only be read on the game thread.
+    const auto* Blocker = Hit.GetComponent();
+    return Blocker && Blocker->GetOwner() == Target;
 }
 
 namespace {

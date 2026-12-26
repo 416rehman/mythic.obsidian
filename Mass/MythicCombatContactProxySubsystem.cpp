@@ -206,7 +206,6 @@ void UMythicCombatContactProxySubsystem::SyncCandidates(TConstArrayView<FMythicC
                                                         const FMythicContactProxySettings &Settings) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_SyncContactProxies);
 
-    const float MoveThreshold = FMath::Max(0.f, Settings.TransformUpdateThresholdCm);
     bool bPrepared = false;
     for (const auto& Candidate : Candidates) {
         auto* Existing = ActiveSlots.Find(Candidate.MassEntity);
@@ -219,7 +218,10 @@ void UMythicCombatContactProxySubsystem::SyncCandidates(TConstArrayView<FMythicC
         Slot.bSeen = true;
         Slot.EntityId = Candidate.EntityId;
         const bool bActive = Existing && ProxyISM->IsValidId(Slot.InstanceId);
-        if (bActive && Candidate.Center.Equals(Slot.LastCenter, MoveThreshold)
+        // Moving a body in physics is the expensive part. Taking a player to be as wide as the NPC keeps bodies in reach exact.
+        const float Gap = FMath::Max(0.f, FMath::Sqrt(Candidate.ViewerDistanceSq) - 2.f * Candidate.Radius);
+        const float Trail = Settings.TransformUpdateThresholdCm + Settings.TrailShare * Gap;
+        if (bActive && Candidate.Center.Equals(Slot.LastCenter, Trail)
             && Candidate.Radius == Slot.LastRadius && Candidate.HalfHeight == Slot.LastHalfHeight) continue;
 
         const FTransform Transform = FMythicContactProxyRules::ComputeProxyTransform(

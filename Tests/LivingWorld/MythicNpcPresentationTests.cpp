@@ -334,11 +334,11 @@ bool FMythicNpcJumpTest::RunTest(const FString&) {
     Packet.Motion.Location = Site.Position;
     TestTrue(TEXT("Ground motion retires the path"), Remote.ApplyPose(3, Packet, 12.) && !Remote.Frame.Motion.Flight);
 
-    Agent.Floor.bPending = true;
+    Agent.Floor.Check = EMythicFloorCheck::Queued;
     Agent.Floor.NavigationZ = Start.Z;
     Arc.Landing.SetFloor(Agent.Floor);
     TestTrue(TEXT("Landing restores physical contact while a queued check is still waiting"),
-        Agent.Floor.bSampled && Agent.Floor.bPrecise && Agent.Floor.bPending
+        Agent.Floor.bSampled && Agent.Floor.bPrecise && Agent.Floor.Check == EMythicFloorCheck::Queued
         && Agent.Floor.Contact == Site.Position && Agent.Floor.NavigationZ == Site.Position.Z);
     TestNearlyEqual(TEXT("First stride uses the destination slope"),
         Agent.Floor.HeightAt(Site.Position + FVector(4., 0., 0.)), Site.Position.Z + 3., 1.e-5);

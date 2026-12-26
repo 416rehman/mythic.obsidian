@@ -69,6 +69,10 @@ struct MYTHIC_API FMythicContactProxySettings {
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm"))
     float TransformUpdateThresholdCm = 0.0f;
 
+    /** How far a body may trail its NPC, as a share of the gap to the nearest player. 0.05 allows 50 cm at 10 m and nothing at arm's length. Raising it saves server time in large fights; lowering it helps players who teleport into a crowd. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float TrailShare = 0.0f;
+
     /** Maximum movement speed in cm per second at which an unengaged Mass agent still receives a contact proxy. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Contact Proxy", meta = (ClampMin = "0.0", Units = "cm/s"))
     float StationarySpeedThresholdCmPerSec = 0.0f;

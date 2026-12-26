@@ -230,6 +230,10 @@ uint64 UMythicClockSubsystem::RegisterWorldCadence(const UWorld *World, FName Ca
     return Clock ? Clock->RegisterCadence(CadenceId, Seed, MoveTemp(Callback)) : 0;
 }
 
+bool UMythicClockSubsystem::IsCadenceDue(const UWorld &World, FName CadenceId, double LastRunTime) {
+    return TryStepCadence(&World, CadenceId, LastRunTime);
+}
+
 bool UMythicClockSubsystem::TryStepCadence(const UWorld *World, FName CadenceId, double &InOutLastRunTime,
                                            double *OutNow, float *OutElapsed, double MinInterval) {
     const UMythicClockSubsystem *Clock = World ? World->GetSubsystem<UMythicClockSubsystem>() : nullptr;
