@@ -304,6 +304,7 @@ class MYTHIC_API UMythicNpcReplicationSubsystem final : public UWorldSubsystem {
 public:
     virtual bool DoesSupportWorldType(EWorldType::Type Type) const override;
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
+    virtual void OnWorldBeginPlay(UWorld& World) override;
     virtual void Deinitialize() override;
 
     const auto& GetViews() const { return Views; }

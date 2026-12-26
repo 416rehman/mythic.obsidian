@@ -307,10 +307,14 @@ void FMythicErrands::Advance(FMassEntityManager& Manager, double Now) {
     TRACE_COUNTER_SET(MythicErrandCount, Errands.Num());
 }
 
-void FMythicErrands::LookAround(FMassEntityManager& Manager, double Now) {
+void FMythicErrands::LookAround(FMassEntityManager& Manager, double Now, double FightSeconds) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_LookAround);
-    int32 LooksLeft = UMythicDecisionSettings::Get().Errands.LooksPerFrame;
-    while (LooksLeft > 0 && !Searches.IsEmpty()) {
+    const double Left = FTimespan::FromMicroseconds(UMythicDecisionSettings::Get().Errands.SearchMicroseconds).GetTotalSeconds() - FightSeconds;
+    // Searches wait for one update at most, so they come to an end on the slowest machine too.
+    bWaited = Left <= 0. && !bWaited;
+    if (bWaited) return;
+    const double StopAt = FPlatformTime::Seconds() + Left;
+    while (!Searches.IsEmpty()) {
         auto Search = Searches.PopFrontValue();
         const auto View = FMassEntityView::TryMakeView(Manager, Search.Entity);
         if (!View.IsSet() || !CanSetOut(View) || Errands.Contains(Search.Id)) continue;
@@ -322,12 +326,12 @@ void FMythicErrands::LookAround(FMassEntityManager& Manager, double Now) {
             TRACE_COUNTER_INCREMENT(MythicErrandSearches);
             Search.Subjects = FindSubjects(Manager, Self);
             Search.bBegun = true;
-            LooksLeft -= 1 + Search.Subjects.Num();
         }
-        if (!FinishSearch(Manager, Search, Self, LooksLeft)) {
+        if (!FinishSearch(Manager, Search, Self, StopAt)) {
             Searches.AddFront(MoveTemp(Search));
             return;
         }
+        if (FPlatformTime::Seconds() >= StopAt) return;
     }
 }
 
@@ -462,15 +466,15 @@ TArray<FMythicErrands::FSubject> FMythicErrands::FindSubjects(const FMassEntityM
     return Subjects;
 }
 
-int32 FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
+void FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
     const auto Person = FMassEntityView::TryMakeView(Manager, Subject.Person);
     const auto* Shape = Person.IsSet() ? Person.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr;
-    if (Subject.Person.IsSet() && !Shape) return 0;
+    if (Subject.Person.IsSet() && !Shape) return;
     const FVector Anchor = Shape ? Shape->CenterAt(Person.GetFragmentData<FTransformFragment>().GetTransform().GetLocation()) : Subject.Anchor;
     const double Distance = FVector::Dist2D(Self.Center, Anchor);
     const bool bNear = Self.IsNear(Anchor);
     // The NPC may have come under attack since the search began.
-    if (Distance > Self.Reach || (!Subject.bStands && !bNear)) return 0;
+    if (Distance > Self.Reach || (!Subject.bStands && !bNear)) return;
     const auto& Rules = Self.Rules;
     Self.Offers.Reset();
     Living.GetWorldActions()->GatherAll(Self.User, Subject.Id, Self.Offers);
@@ -508,7 +512,6 @@ int32 FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& 
         Row.Needs = MoveTemp(Offer.Needs);
     }
     if (Shape && !Rules.IsThreatened()) AddPrey(Person, {Subject.Id, Anchor}, Self, Found);
-    return Self.Offers.Num();
 }
 
 void FMythicErrands::AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
@@ -638,12 +641,12 @@ bool FMythicErrands::SetOut(const FSeeker& Self, TConstArrayView<FMythicOpportun
     return Mount && Begin(View, User, *Mount, MoveTemp(Way), Now);
 }
 
-bool FMythicErrands::FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, int32& LooksLeft) {
+bool FMythicErrands::FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, double StopAt) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_Look);
     while (Search.Next < Search.Subjects.Num()) {
-        if (LooksLeft <= 0) return false;
         TRACE_COUNTER_INCREMENT(MythicErrandLooks);
-        LooksLeft -= 1 + LookAt(Manager, Search.Subjects[Search.Next++], Self, Search.Found);
+        LookAt(Manager, Search.Subjects[Search.Next++], Self, Search.Found);
+        if (FPlatformTime::Seconds() >= StopAt && Search.Next < Search.Subjects.Num()) return false;
     }
     AddLocked(Self, Search.Found);
     const auto& Settings = UMythicDecisionSettings::Get().Errands;

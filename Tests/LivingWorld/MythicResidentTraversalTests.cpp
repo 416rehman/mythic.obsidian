@@ -767,9 +767,18 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
     auto& Combat = Living->MassCombat();
     TStrongObjectPtr<UMythicNpcFightProcessor> Processor(NewObject<UMythicNpcFightProcessor>(World));
     Processor->CallInitialize(World, Manager.AsShared());
-    const auto Decide = [Processor, &Manager] {
+    const auto Update = [Processor, &Manager] {
         UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
         UE::Mass::Executor::Run(*Processor, Context);
+    };
+    // NPCs look around in one update, choose whom to fight in the next and act on it in the third.
+    const auto Choose = [Update] {
+        Update();
+        Update();
+    };
+    const auto Decide = [Choose, Update] {
+        Choose();
+        Update();
     };
     if (bWild) {
         auto& Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf);
@@ -789,6 +798,14 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         // A fixed post keeps nobody from running.
         Escape.RoamRadius = 0.f;
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::ForwardVector * Escape.TopSpeed();
+
+        Choose();
+        Manager.AddTagToEntity(Prey, FMythicDeadTag::StaticStruct());
+        Update();
+        Test.TestFalse(TEXT("Nobody attacks what died since the choice"), Combat.IsStriking(Wolf, Hunter, Target)
+            || Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Wolf).bEngaged);
+        Manager.RemoveTagFromEntity(Prey, FMythicDeadTag::StaticStruct());
+        Clock->Restore(Clock->GetWorldTime() + .25);
     }
     Decide();
     if (!Test.TestTrue(TEXT("The hungry wolf begins its swing on Mass"),

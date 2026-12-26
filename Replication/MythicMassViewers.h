@@ -36,7 +36,8 @@ struct MYTHIC_API FMythicMassViewer {
 
 class MYTHIC_API FMythicMassViewers {
 public:
-    /** Borrow until the end of this world frame. Clients receive only their own stock viewers. */
+    /** Borrow until the end of this world frame. Clients receive only their own stock viewers. Other threads can read them once the game
+     * thread has in the same frame. */
     static const FMythicMassViewers &Read(const UWorld &World);
     /** Mass detail selection needs the original views, including cameras with no pawn. */
     static void CollectForReplication(const UMassLODSubsystem &LOD, TConstArrayView<FMassViewerHandle> Handles, TArray<FViewerInfo> &Out);

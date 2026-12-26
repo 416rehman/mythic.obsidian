@@ -23,12 +23,12 @@ bool FMythicMassViewer::Intersects(const FVector &Point, double Radius) const {
 }
 
 const FMythicMassViewers &FMythicMassViewers::Read(const UWorld &World) {
-    check(IsInGameThread());
     static const FMythicMassViewers Empty;
     auto *Players = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
     if (!Players) return Empty;
     auto &Projection = Players->MassViewers;
     if (Projection.Frame != GFrameCounter) {
+        check(IsInGameThread());
         if (auto *LOD = World.GetSubsystem<UMassLODSubsystem>()) {
             Projection.Capture(World, *Players, *LOD);
         } else {

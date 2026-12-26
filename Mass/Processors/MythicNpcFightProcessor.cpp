@@ -12,6 +12,7 @@
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicNpcBlocks.h"
 #include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -40,6 +41,8 @@
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+
+#include <atomic>
 
 namespace {
 using EReaction = EMythicEncounterMode;
@@ -99,6 +102,8 @@ struct FOpponent {
     float Support = 0.f;
     double SupportArea = 0.;
     int32 FactionSlot = INDEX_NONE;
+    /** Unset until somebody acts on this row. False for one that died or went away since the ranking. */
+    TOptional<bool> bStands;
 
     bool SharesPack(const FOpponent& Other) const {
         return Pack && Pack == Other.Pack && Kind == Other.Kind;
@@ -112,7 +117,7 @@ struct FOpponent {
 }
 
 struct FMythicNpcNeighbourhood {
-    /** Where the state of one NPC lies in memory. */
+    /** Where the state of one NPC lies in memory, for as long as an update lasts. */
     struct FReading {
         const FMythicNpcFightFragment* Fight = nullptr;
         const FMythicNpcAgentFragment* Route = nullptr;
@@ -123,7 +128,6 @@ struct FMythicNpcNeighbourhood {
 
     struct FPreferences {
         FMythicEncounterBias Bias;
-        const FMythicNpcAssignment* Job = nullptr;
         float PeripheralCosine = -1.f;
         int32 FactionPolicy = INDEX_NONE;
     };
@@ -143,16 +147,20 @@ struct FMythicNpcNeighbourhood {
     };
 
     TArray<FPlace> Places;
+    /** Only filled in for the first of a kind. */
     TArray<FReading> Readings;
     TArray<FOpponent> Rows;
     TArray<FObserver> Observers;
     FHashTable ById;
     TArray<FMythicFactionId> Factions;
-    TArray<TPair<FMythicFactionId, const FMythicNpcAssignment*>> FactionPolicies;
+    /** Each faction with an assignment of its members. */
+    TArray<TPair<FMythicFactionId, FGameplayTag>> FactionPolicies;
     TArray<FMythicRegard> Standing;
     TArray<FGuid, TInlineAllocator<4>> Parties;
     TMap<FIntPoint, float> Memories;
+    /** Everybody seen before is in here, so threads can look these up without adding to them. */
     TMap<FPreferenceKey, FPreferences> Preferences;
+    /** The time of day, season and weather that Preferences are for. */
     FGameplayTagContainer Conditions;
     FHashTable ByCell;
     double CellSize = 0.;
@@ -168,17 +176,19 @@ struct FMythicNpcNeighbourhood {
         ById.Clear();
         ByCell.Clear();
         Factions.Reset();
-        FactionPolicies.Reset();
         Standing.Reset();
         Parties.Reset();
         Memories.Reset();
-        Conditions.Reset();
+        FGameplayTagContainer Current;
         if (const auto* Sky = Living.GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>()) {
-            Conditions.AddTag(Sky->GetDayTimeTag());
-            Conditions.AddTag(Sky->GetSeasonTag());
-            Conditions.AddTag(Sky->GetWeather());
+            Current.AddTag(Sky->GetDayTimeTag());
+            Current.AddTag(Sky->GetSeasonTag());
+            Current.AddTag(Sky->GetWeather());
         }
-        // Everybody seen before is known by now, so threads can look these up without adding to them.
+        // Designers change settings and roles in the editor only.
+        if (!GIsEditor && Current == Conditions) return;
+        Conditions = MoveTemp(Current);
+        FactionPolicies.Reset();
         for (auto& [Key, Known] : Preferences) Known = ReadPreferences(Living, Key);
     }
 
@@ -190,12 +200,12 @@ struct FMythicNpcNeighbourhood {
         const auto& [KindTag, Role, Assignment, Faction] = Key;
         FPreferences Result;
         if (const auto* Kind = Living.FindKind(KindTag)) {
-            Result.Job = Living.GetRoleCatalog().FindAssignment(Assignment);
-            if (Result.Job) Result.PeripheralCosine = FMath::Cos(FMath::DegreesToRadians(Result.Job->PeripheralVisionAngleDegrees));
+            const auto* Job = Living.GetRoleCatalog().FindAssignment(Assignment);
+            if (Job) Result.PeripheralCosine = FMath::Cos(FMath::DegreesToRadians(Job->PeripheralVisionAngleDegrees));
             Result.Bias = UMythicDecisionSettings::Get().EncounterBias(KindTag, Role,
-                Result.Job ? Result.Job->Traits : Kind->Traits, Conditions);
+                Job ? Job->Traits : Kind->Traits, Conditions);
         }
-        if (Faction.IsValid()) Result.FactionPolicy = FactionPolicies.AddUnique({Faction, Result.Job});
+        if (Faction.IsValid()) Result.FactionPolicy = FactionPolicies.AddUnique({Faction, Assignment});
         return Result;
     }
 
@@ -223,9 +233,10 @@ struct FMythicNpcNeighbourhood {
             const UMythicFactionDatabase::FReadScope Snapshot(*Database);
             for (int32 i = 0; i < Width; ++i) {
                 const auto& Policy = FactionPolicies[i];
+                const auto* Job = Living.GetRoleCatalog().FindAssignment(Policy.Value);
                 Standing[Factions.Num() * Width + i].Faction = Snapshot.RegardFor(Policy.Key, nullptr);
                 for (int32 j = 0; j < Factions.Num(); ++j) {
-                    Standing[j * Width + i] = Database->RegardBetween(Policy.Key, Factions[j], Policy.Value);
+                    Standing[j * Width + i] = Database->RegardBetween(Policy.Key, Factions[j], Job);
                 }
             }
         }
@@ -328,6 +339,26 @@ struct FMythicNpcNeighbourhood {
         Index(Row);
         Rows[Row].FactionSlot = Places[Row].FactionSlot;
         return Row;
+    }
+
+    /** False for somebody who came, or came back to life, after the ranking. */
+    bool Holds(int32 Row, FMassEntityHandle Entity) const {
+        return Places.IsValidIndex(Row) && Places[Row].bFilled && Rows[Row].Handle.Entity == Entity;
+    }
+
+    /** Reads the bodies that somebody chose again, because they have moved since the ranking. */
+    void FollowTargets(const UWorld& World) {
+        for (const auto& Scan : Observers) {
+            if (Scan.Choice.Target == INDEX_NONE) continue;
+            auto& Target = Rows[Scan.Choice.Target];
+            if (!Target.bStands) Target.bStands = Target.Handle.Resolve(World, Target.Bounds);
+        }
+    }
+
+    /** What the NPC of Row chose, once FollowTargets has run. */
+    FDecision ChoiceOf(int32 Row) const {
+        const auto& Choice = Observers[Row].Choice;
+        return Choice.Target != INDEX_NONE && Rows[Choice.Target].bStands.Get(false) ? Choice : FDecision();
     }
 
     int32 Find(const FMythicEntityId& Id) const {
@@ -775,23 +806,49 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
     auto* Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     auto* Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (!Living || !Brain || !Living->IsSystemActive()) return;
-    auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
     const double Now = UMythicClockSubsystem::Now(World);
     auto &Combat = Living->MassCombat();
     Combat.Advance(Manager, *Brain, Now);
-    if (!UMythicClockSubsystem::TryStepCadence(&World, GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, LastDecision)) return;
-    Brain->NoteFightDecision(Now);
+    const auto Cadence = GetDefault<UMythicClockSettings>()->NpcCombatCadenceId;
+    const auto Cost = [this](EStage Which) -> double& { return StageSeconds[static_cast<int32>(Which)]; };
+    // A crowd decides over three updates, so that none of them gets long. A slow server does what is left at once.
+    const bool bLate = UMythicClockSubsystem::IsCadenceDue(World, Cadence, LastDecision);
+    while (Stage != EStage::Read || UMythicClockSubsystem::TryStepCadence(&World, Cadence, LastDecision)) {
+        const double Start = FPlatformTime::Seconds();
+        const auto Current = Stage;
+        switch (Current) {
+        case EStage::Read:
+            Read(Context, *Living, Now);
+            Stage = EStage::Rank;
+            break;
+        case EStage::Rank:
+            Rank(Manager, *Living, Now);
+            Stage = EStage::Act;
+            break;
+        default:
+            Act(Manager, Context, Living, Brain, Now);
+            Stage = EStage::Read;
+        }
+        Cost(Current) = FPlatformTime::Seconds() - Start;
+        if (Current == EStage::Read || !bLate) break;
+    }
+    Brain->ExpectFights(LastDecision, Stage == EStage::Read ? 0. : Cost(Stage), Cost(EStage::Read));
+}
+
+void UMythicNpcFightProcessor::Read(FMassExecutionContext& Context, const UMythicLivingWorldSubsystem& Living, double Now) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
+    auto* Views = Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
     auto& Targets = *Neighbours;
     const auto& Tuning = MythicEncounter::GetTuning();
     const auto& Rules = Tuning.Utility;
-    const auto& Relations = Living->GetKindRelations();
-    const auto& Decisions = UMythicDecisionSettings::Get();
-    const int32 Batch = FMath::Max(1, Decisions.Utility.MinParallelDecisions);
+    const auto& Relations = Living.GetKindRelations();
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcReadiness);
-        Targets.Reset(Rules.PackSupportRadius, *Living, Views ? Views->GetInstances().Num() : 0);
-        Agents.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcPreferences);
+            Targets.Reset(Rules.PackSupportRadius, Living, Views ? Views->GetInstances().Num() : 0);
+        }
+        FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcReadiness"), Agents, Context, [&](FMassExecutionContext& Chunk) {
             const auto Routes = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
             const bool bRidden = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>();
             const bool bTrained = Chunk.DoesArchetypeHaveElement<FMythicSaddleFragment>();
@@ -809,7 +866,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const auto Entity = Chunk.GetEntity(i);
                 const auto* View = Views ? Views->Find(Entity) : nullptr;
                 if (!View) continue;
-                const auto Condition = ReadReadiness(*Living, Entity, Conditions[i], Ids[i].GetEntityId(), Fight, Now, Tuning, Views);
+                const auto Condition = ReadReadiness(Living, Entity, Conditions[i], Ids[i].GetEntityId(), Fight, Now, Tuning, Views);
                 if (!View->Frame.IsCharacter() || Condition.Readiness <= 0.f) continue;
                 const auto& Pose = Transforms[i].GetTransform();
                 const auto Center = Shapes[i].CenterAt(Pose.GetLocation());
@@ -824,38 +881,52 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 Row.bShowsFire = Condition.bShowsFire;
                 // A keeper's call outranks ambient threats. A hit can still interrupt the trip.
                 const bool bDecides = !bRidden && !(bTrained && Routes[i].bTravel && Now >= Fight.RememberUntil);
-                Targets.Readings[View->Slot] = {&Fight, &Routes[i], Kinds.IsEmpty() ? nullptr : &Kinds[i], &Ids[i], bDecides};
-                Targets.Observers[View->Slot] = {};
+                const auto* Kind = Kinds.IsEmpty() ? nullptr : &Kinds[i];
+                auto& Scan = Targets.Observers[View->Slot] = {};
                 auto& Place = Targets.Places[View->Slot] = Targets.PlaceFor(Row);
-                const auto* Known = Targets.Preferences.Find(Targets.KeyFor(Ids[i]));
-                if (Known) Targets.Apply(View->Slot, *Known);
-                else Place.bNewKind = true;
+                if (const auto* Known = Targets.Preferences.Find(Targets.KeyFor(Ids[i]))) {
+                    Targets.Apply(View->Slot, *Known);
+                    if (bDecides) ReadIntent(Scan, Row, Fight, Routes[i], Kind, Living, Now);
+                } else {
+                    Place.bNewKind = true;
+                    Targets.Readings[View->Slot] = {&Fight, &Routes[i], Kind, &Ids[i], bDecides};
+                }
             }
         });
+        TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcIndex);
         // Everybody shares these lists, so they are filled in the order of the public rows.
         for (int32 Slot = 0; Slot < Targets.Places.Num(); ++Slot) {
             const auto& Place = Targets.Places[Slot];
             if (!Place.bFilled) continue;
             Targets.Index(Slot);
-            if (Place.bNewKind) Targets.Configure(Slot, *Living, *Targets.Readings[Slot].Identity);
+            if (!Place.bNewKind) continue;
+            const auto& First = Targets.Readings[Slot];
+            auto& Scan = Targets.Configure(Slot, Living, *First.Identity);
+            if (First.bDecides) ReadIntent(Scan, Targets.Rows[Slot], *First.Fight, *First.Route, First.Kind, Living, Now);
         }
     }
+}
+
+void UMythicNpcFightProcessor::Rank(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
+    UWorld& World = *Living.GetWorld();
+    auto& Targets = *Neighbours;
+    const auto& Tuning = MythicEncounter::GetTuning();
+    const auto& Rules = Tuning.Utility;
+    const auto& Relations = Living.GetKindRelations();
+    const int32 Batch = FMath::Max(1, UMythicDecisionSettings::Get().Utility.MinParallelDecisions);
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRelationships);
-        Targets.CaptureRelations(*Living, Manager, Now);
-        GatherPlayers(World, *Living, Targets, Now);
+        Targets.CaptureRelations(Living, Manager, Now);
+        GatherPlayers(World, Living, Targets, Now);
     }
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcGatherSupport);
         ParallelFor(TEXT("MythicNpcSupport"), Targets.Rows.Num(), Batch, [&](int32 Index) {
             if (!Targets.Places[Index].bFilled) return;
             auto& Self = Targets.Rows[Index];
-            // Players come after everybody who has a reading.
-            if (Targets.Readings.IsValidIndex(Index)) {
-                const auto& Reading = Targets.Readings[Index];
-                Self.FactionSlot = Targets.Places[Index].FactionSlot;
-                if (Reading.bDecides) ReadIntent(Targets.Observers[Index], Self, *Reading.Fight, *Reading.Route, Reading.Kind, *Living, Now);
-            }
+            // Players have theirs already.
+            if (const int32 Side = Targets.Places[Index].FactionSlot; Side != INDEX_NONE) Self.FactionSlot = Side;
             GatherSupport(Self, Targets, Rules);
         });
     }
@@ -873,15 +944,39 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             }
         });
     }
-    Contenders.Reset();
+}
+
+void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionContext& Context, UMythicLivingWorldSubsystem* Living,
+    UMythicCognitiveBrainSubsystem* Brain, double Now) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
+    UWorld& World = *Manager.GetWorld();
+    auto& Combat = Living->MassCombat();
+    auto& Targets = *Neighbours;
+    const auto& Rules = MythicEncounter::GetTuning().Utility;
+    const auto& Decisions = UMythicDecisionSettings::Get();
     const float Facing = GetDefault<UMythicCombatSettings>()->NpcStrikeMinFacingDot;
-#if WITH_GAMEPLAY_DEBUGGER
-    const bool bWatched = FMythicLivingWorldDecisionHistory::HasWatches(World);
-#endif
     const auto& Navigation = UMythicPopulationSettings::Get().Agents;
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcChoose);
-        Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+        Targets.FollowTargets(World);
+#if WITH_GAMEPLAY_DEBUGGER
+        if (FMythicLivingWorldDecisionHistory::HasWatches(World)) {
+            Agents.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+                const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+                const auto Fights = Chunk.GetFragmentView<FMythicNpcFightFragment>();
+                for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
+                    const auto Watch = FMythicLivingWorldDecisionHistory::Find(World, Identities[i].GetEntityId());
+                    if (!Watch) continue;
+                    const int32 Row = Targets.Holds(Fights[i].SightIndex, Chunk.GetEntity(i)) ? Fights[i].SightIndex : INDEX_NONE;
+                    DescribeEncounter(*Watch, Row, Row == INDEX_NONE ? FDecision() : Targets.ChoiceOf(Row), Targets,
+                        Living->GetKindRelations(), MythicEncounter::GetTuning());
+                }
+            });
+        }
+#endif
+        Contenders.SetNumUninitialized(Agents.GetNumMatchingEntities(), EAllowShrinking::No);
+        std::atomic<int32> NumContenders = 0;
+        FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcChoice"), Agents, Context, [&](FMassExecutionContext& Chunk) {
             if (Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()) return;
             const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
             const auto Kinds = Chunk.GetFragmentView<FMythicHabitatFragment>();
@@ -892,23 +987,17 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
                 auto& Fight = Fights[i];
                 auto& Agent = Routes[i];
+                const auto Entity = Chunk.GetEntity(i);
+                if (!Targets.Holds(Fight.SightIndex, Entity)) Fight.SightIndex = INDEX_NONE;
                 if (Agent.bUrgent || (Fight.SightIndex == INDEX_NONE && !Agent.bEngaged && !Agent.bEscaping)) continue;
                 Fight.bAssessed = true;
-                const auto Entity = Chunk.GetEntity(i);
                 const auto& Identity = Identities[i];
                 const auto& Attacker = Identity.GetEntityId();
                 const auto& Frame = Transforms[i].GetTransform();
                 const auto& Shape = Shapes[i];
                 const FVector Center = Shape.CenterAt(Frame.GetLocation());
                 const auto* Kind = Kinds.IsEmpty() ? nullptr : &Kinds[i];
-                const auto Response = Fight.SightIndex == INDEX_NONE ? FDecision() : Targets.Observers[Fight.SightIndex].Choice;
-#if WITH_GAMEPLAY_DEBUGGER
-                if (bWatched) {
-                    if (const auto Watch = FMythicLivingWorldDecisionHistory::Find(World, Attacker)) {
-                        DescribeEncounter(*Watch, Fight.SightIndex, Response, Targets, Relations, Tuning);
-                    }
-                }
-#endif
+                const auto Response = Fight.SightIndex == INDEX_NONE ? FDecision() : Targets.ChoiceOf(Fight.SightIndex);
                 const int32 Selected = Response.Target;
                 Fight.Reaction = Response.Mood;
                 if (Selected == INDEX_NONE || Response.Retreats()) {
@@ -916,8 +1005,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                         Fight.Opponent.Reset();
                         Agent.bEngaged = Agent.bHold = false;
                         Agent.bReplan = true;
-                        Combat.Cancel(Entity);
-                        Brain->ReleaseStrike(Attacker);
+                        Contenders[NumContenders++] = {.Entity = Entity, .Attacker = Attacker, .bGivesUpTurn = true};
                     }
                     if (Response.Retreats() && Agent.GaitSpeed() > 0.f) {
                         Retreat(Agent, Fight, Kind, Targets.Rows[Fight.SightIndex], Targets.Rows[Selected], Response.Mood, Now);
@@ -934,20 +1022,26 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
                 const double DistanceSquared = Offset.SizeSquared();
                 const bool bCanAct = Living->CanRespond(FMassEntityView(Manager, Entity), Attacker, Now);
                 const bool bStriking = bCanAct && Combat.IsStriking(Entity, Attacker, Target.Handle);
-                if (!bCanAct) Combat.Cancel(Entity);
-                else if (!bStriking) Combat.CancelStrike(Entity);
-                bool bReserved = bStriking || Brain->GetEngagements().Holds(Attacker);
-                if (bReserved && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil)) {
-                    Brain->ReleaseStrike(Attacker);
-                    Fight.LastStrikeTurn = Now;
-                    bReserved = false;
-                }
+                const bool bHeldTurn = bStriking || Brain->GetEngagements().Holds(Attacker);
+                const bool bGivesUpTurn = bHeldTurn && !bStriking && (Fight.Opponent != Target.Handle.Id || Now >= Fight.ApproachUntil);
+                if (bGivesUpTurn) Fight.LastStrikeTurn = Now;
+                const bool bReserved = bHeldTurn && !bGivesUpTurn;
                 Fight.Opponent = Target.Handle.Id;
                 const bool bRecent = Fight.LastStrikeTurn > 0. && Now - Fight.LastStrikeTurn < Decisions.StrikeRotationSeconds;
                 const auto Role = FMythicEngagementSlots::RoleFor(Fight.bRanged, Offset, Target.Forward);
-                Contenders.Add({Entity, DistanceSquared, Selected, bStriking, bReserved, !bReserved && bRecent, Role, bCanAct});
+                Contenders[NumContenders++] = {Entity, Attacker, DistanceSquared, Selected, bStriking, bGivesUpTurn, bReserved,
+                    !bReserved && bRecent, Role, bCanAct};
             }
         });
+        Contenders.SetNum(NumContenders, EAllowShrinking::No);
+        // Strikes and turns are shared, so they change after everybody has read them.
+        for (int32 i = Contenders.Num() - 1; i >= 0; --i) {
+            const auto& Candidate = Contenders[i];
+            if (!Candidate.bCanAct) Combat.Cancel(Candidate.Entity);
+            else if (!Candidate.bStriking) Combat.CancelStrike(Candidate.Entity);
+            if (Candidate.bGivesUpTurn) Brain->ReleaseStrike(Candidate.Attacker);
+            if (Candidate.Target == INDEX_NONE) Contenders.RemoveAtSwap(i, EAllowShrinking::No);
+        }
     }
 
     {
@@ -962,9 +1056,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             for (auto& Candidate : Contenders) {
                 if (Candidate.bRecent != bRecent) continue;
                 const auto& Target = Targets.Rows[Candidate.Target];
-                const auto& Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Candidate.Entity).GetEntityId();
                 Candidate.Action = Candidate.bStriking ? EMythicEngagementAction::Strike
-                    : Brain->RequestStrike(Id, Target.Handle.Id, Candidate.Role, Target.Definition, Candidate.bCanAct);
+                    : Brain->RequestStrike(Candidate.Attacker, Target.Handle.Id, Candidate.Role, Target.Definition, Candidate.bCanAct);
             }
         }
     }
@@ -973,8 +1066,8 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
         for (const auto& Candidate : Contenders) {
             const auto Entity = Candidate.Entity;
             auto& Target = Targets.Rows[Candidate.Target];
+            const auto& Attacker = Candidate.Attacker;
             const FMassEntityView Row(Manager, Entity);
-            const auto& Attacker = Row.GetFragmentData<FMythicIdentityFragment>().GetEntityId();
             const auto& Frame = Row.GetFragmentData<FTransformFragment>().GetTransform();
             const auto& Shape = Row.GetFragmentData<FMythicCombatCapsuleFragment>();
             auto& Fight = Row.GetFragmentData<FMythicNpcFightFragment>();

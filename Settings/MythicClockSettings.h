@@ -225,6 +225,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName AreaCadenceId;
 
+    /** Cadence row that closes the gaps which NPCs leave in memory when they go away or change. Lower it to keep crowds packed tightly, or raise it to save time on servers and players' machines. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName StorageCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;

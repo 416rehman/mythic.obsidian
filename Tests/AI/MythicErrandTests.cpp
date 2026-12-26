@@ -82,6 +82,8 @@ struct FErrandStudy {
         Tuning.TemptingCoins = 1.f;
         Tuning.TravelCost = 0.05f;
         Tuning.SearchSeconds = 0.f;
+        // What they find must not depend on the speed of this machine.
+        Tuning.SearchMicroseconds = MAX_int32;
     }
 
     /** Somebody with empty pockets, the first one in the middle of the map and the others beside them. */
@@ -245,12 +247,14 @@ bool ExerciseMaking(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     return Test.TestEqual(TEXT("The bench is free again"), Fixture.Living->GetWorldActions()->CountClaims(), 0);
 }
 
-/** A crowd shares the looks of a frame. A search that does not fit into one goes on in the next, and finds the same. */
+/** A crowd shares the time of a frame. A search that does not fit into one goes on in the next, and finds the same. */
 bool ExerciseLongSearch(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     FErrandStudy Study(Fixture);
     const auto Npc = Study.Spawn();
     if (!Test.TestTrue(TEXT("Somebody looks around"), Npc.IsSet())) return false;
-    Study.Tuning.LooksPerFrame = 1;
+    // Fights that take longer than a frame has for searches leave them one look in every second frame.
+    Study.Tuning.SearchMicroseconds = 1000;
+    Study.Brain.ExpectFights(UMythicClockSubsystem::Now(*Fixture.World), 1., 0.);
     for (int32 Index = 0; Index < 4; ++Index) Study.Drop(TimberFile, 1, FVector(200. + 50. * Index, 300., 0.));
     const auto Sword = Study.Drop(SwordFile, 1, FVector(600., -100., 0.));
     if (!Test.TestTrue(TEXT("A sword among other things"), Sword.IsValid())) return false;

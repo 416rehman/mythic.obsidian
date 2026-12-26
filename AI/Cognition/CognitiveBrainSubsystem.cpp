@@ -495,12 +495,10 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     for (const auto &[Id, Door] : DoorsMet) Errands->TryDoor(Manager, Id, Door, Now);
     DoorsMet.Reset();
     Errands->Advance(Manager, Now);
-    // Fights and searches cost the most, so they take turns.
-    bSearchesWait = !bSearchesWait && FightsDecidedAt && UMythicClockSubsystem::IsCadenceDue(*World,
-        GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, *FightsDecidedAt);
-    ON_SCOPE_EXIT {
-        if (!bSearchesWait) Errands->LookAround(Manager, Now);
-    };
+    // Fights and searches cost the most, so searches get the time that the fights of this update leave.
+    const bool bNextDue = UMythicClockSubsystem::IsCadenceDue(*World, GetDefault<UMythicClockSettings>()->NpcCombatCadenceId, Fights.DecidedAt);
+    const double FightSeconds = Fights.Seconds + (bNextDue ? Fights.NextSeconds : 0.);
+    ON_SCOPE_EXIT { Errands->LookAround(Manager, Now, FightSeconds); };
     if (!Batch) Batch = MakePimpl<FMythicBrainBatch>(Manager);
     auto &Work = *Batch;
     Work.Rows.Reset();

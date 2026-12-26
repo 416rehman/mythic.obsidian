@@ -6,6 +6,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicNpcBlocks.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassCommonTypes.h"
@@ -18,6 +19,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include <atomic>
 
 UMythicCombatContactProxyProcessor::UMythicCombatContactProxyProcessor()
     : EntityQuery(*this) {
@@ -73,10 +75,12 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
 
     FMemMark Mark(FMemStack::Get());
     TArray<FMythicContactProxyCandidate, TMemStackAllocator<>> Candidates;
+    Candidates.SetNumUninitialized(EntityQuery.GetNumMatchingEntities());
+    std::atomic<int32> NumCandidates = 0;
     const float MaxRangeSq = FMath::Square(Range);
     const double Now = UMythicClockSubsystem::Now(*World);
     const UMythicActionEventSubsystem *ActionEvents = World->GetSubsystem<UMythicActionEventSubsystem>();
-    EntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+    FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcContacts"), EntityQuery, Context, [&](FMassExecutionContext &Chunk) {
         const TConstArrayView<FTransformFragment> Transforms = Chunk.GetFragmentView<FTransformFragment>();
         const TConstArrayView<FMythicIdentityFragment> Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const TConstArrayView<FMythicCombatCapsuleFragment> Capsules = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
@@ -133,10 +137,10 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
                 bHasRadii ? &Radii[EntityIt] : nullptr,
                 QuerySettings);
 
-            Candidates.Add({MassEntity, Identity.GetEntityId(), Capsule.Center, Capsule.Radius, Capsule.HalfHeight,
-                static_cast<float>(ViewerDistSq), bEngaged, SpeedSquared});
+            Candidates[NumCandidates++] = {MassEntity, Identity.GetEntityId(), Capsule.Center, Capsule.Radius, Capsule.HalfHeight,
+                static_cast<float>(ViewerDistSq), bEngaged, SpeedSquared};
         }
     });
 
-    ProxySubsystem->SyncCandidates(Candidates, ProxySettings);
+    ProxySubsystem->SyncCandidates(MakeArrayView(Candidates.GetData(), NumCandidates), ProxySettings);
 }

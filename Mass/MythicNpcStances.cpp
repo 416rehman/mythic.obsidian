@@ -1,5 +1,6 @@
 #include "Mass/MythicNpcStances.h"
 
+#include "Mass/MythicNpcBlocks.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntityQuery.h"
@@ -41,7 +42,7 @@ void FMythicNpcStances::Capture(FMassEntityQuery& Everyone, FMassExecutionContex
     });
     Rows.SetNum(Limit);
     ++Pass;
-    Everyone.ParallelForEachEntityChunk(Context, [this](FMassExecutionContext& Chunk) {
+    FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcStances"), Everyone, Context, [this](FMassExecutionContext& Chunk) {
         const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
         const auto Radii = Chunk.GetFragmentView<FAgentRadiusFragment>();
         const auto Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();

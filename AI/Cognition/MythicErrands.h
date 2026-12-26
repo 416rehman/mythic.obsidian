@@ -28,8 +28,8 @@ public:
     void TryDoor(FMassEntityManager& Manager, const FMythicEntityId& Id, const FVector& Door, double Now);
     /** Lets an NPC that has just decided eat, use what it carries, or wait for its turn to look for something better than its intention. */
     void Consider(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, double Now);
-    /** Lets those whose turn it is look around and set out, as far as the looks of one frame go. */
-    void LookAround(FMassEntityManager& Manager, double Now);
+    /** Lets those whose turn it is look around and set out, in the time that the fights of this frame leave. */
+    void LookAround(FMassEntityManager& Manager, double Now, double FightSeconds = 0.);
     void Reset(FMassEntityManager& Manager);
 
     int32 Num() const { return Errands.Num(); }
@@ -112,13 +112,13 @@ private:
     void HandIn(const FMassEntityView& View, const FMythicEntityId& Id, const FMythicWorthRules& Rules, const TArray<FMythicWant>& Kept);
     bool UseCarried(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, const FMythicWorthRules& Rules);
     TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const;
-    /** Adds what the NPC could do with Subject to Found. Returns how many offers it weighed. */
-    int32 LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    /** Adds what the NPC could do with Subject to Found. */
+    void LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
     void AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
     /** What lies behind a locked door is out of reach until somebody finds the key. */
     void AddLocked(const FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
-    /** Looks at what is left and sets out for the best of it. False when the looks of this frame are used up first. */
-    bool FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, int32& LooksLeft);
+    /** Looks at what is left and sets out for the best of it. False when StopAt, in the seconds of FPlatformTime, comes first. */
+    bool FinishSearch(FMassEntityManager& Manager, FSearch& Search, FSeeker& Self, double StopAt);
     /** The mount that brings the NPC to Place sooner than its own legs, or null. */
     static const FMythicOpportunity* FindMount(TConstArrayView<FMythicOpportunity> Found, const FMassEntityView& View, const FVector& From,
         const FVector& Place);
@@ -134,4 +134,6 @@ private:
     /** What refused an NPC or could not be reached. */
     TMap<FMythicEntityId, TArray<FAvoided>> Avoided;
     TRingBuffer<FSearch> Searches;
+    /** True when fights took all the time of the last update. */
+    bool bWaited = false;
 };

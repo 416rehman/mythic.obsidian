@@ -346,11 +346,11 @@ USTRUCT()
 struct FMythicErrandTuning {
     GENERATED_BODY()
 
-    /** How much all NPCs together may look at in one frame while they search for something to do. Finding a place, looking at it and weighing one
-     * thing to do there each count as one, so a full chest takes longer than a rock. A search that needs more goes on in the next frame, and
-     * searches wait while fights are decided. Raise it to let crowds react sooner or lower it to save time on the game thread. */
-    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "1"))
-    int32 LooksPerFrame = 1;
+    /** Microseconds in which all NPCs together may look for something to do in one frame. The time that fights take in a frame comes off it, and
+     * searches wait for one frame at most when nothing is left. A search that needs longer goes on in the next frame, so a slow machine spreads
+     * searches over more frames instead of stalling. Raise it to let crowds react sooner or lower it to save time on the game thread. */
+    UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0", Units = "us"))
+    int32 SearchMicroseconds = 0;
 
     /** World seconds before an NPC that found nothing looks again. Raise it to save time or lower it for more attentive NPCs. */
     UPROPERTY(EditAnywhere, Category = "Search", meta = (ClampMin = "0", Units = "s"))

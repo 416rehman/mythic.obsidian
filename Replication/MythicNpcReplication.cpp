@@ -10,6 +10,7 @@
 #include "Replication/MythicMassViewers.h"
 #include "Replication/MythicNpcSendProcessor.h"
 #include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicNpcBlocks.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -18,6 +19,7 @@
 #include "MassExecutionContext.h"
 #include "MassMovementFragments.h"
 #include "MassSimulationLOD.h"
+#include "MassSimulationSettings.h"
 #include "MassSpawnerSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "PhysicsEngine/PhysicsSettings.h"
@@ -25,6 +27,7 @@
 #include "Iris/ReplicationSystem/ReplicationSystem.h"
 #include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #endif
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Death/MythicCorpseFallSubsystem.h"
@@ -348,6 +351,17 @@ void UMythicNpcReplicationSubsystem::Initialize(FSubsystemCollectionBase& Collec
         if (Collection.InitializeDependency<UMassSpawnerSubsystem>()) MythicNpcSpawner::PrepareTemplates(World);
     }
 #endif
+}
+
+void UMythicNpcReplicationSubsystem::OnWorldBeginPlay(UWorld& World) {
+    Super::OnWorldBeginPlay(World);
+    // Unreal would do this before every update, and looking for gaps costs more than they do.
+    UMythicClockSubsystem::RegisterWorldCadence(&World, GetDefault<UMythicClockSettings>()->StorageCadenceId, {},
+        FSimpleDelegate::CreateWeakLambda(this, [&World] {
+            TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcStorage);
+            World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager().DoEntityCompaction(
+                GetDefault<UMassSimulationSettings>()->DesiredEntityCompactionTimeSlicePerTick);
+        }));
 }
 
 void UMythicNpcReplicationSubsystem::Deinitialize() {
@@ -787,8 +801,8 @@ void UMythicNpcReplicationSubsystem::Update(FMassEntityQuery& Query, FMassExecut
     const bool bFull = Context.GetEntityCollection().IsEmpty();
     SlotStates.Init(ESlotState::Missing, Instances.Num());
     GridMoves.SetNumUninitialized(LocalGrid ? Instances.Num() : 0, EAllowShrinking::No);
-    // Every row belongs to one NPC, so chunks can update theirs at the same time.
-    Query.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+    // Every row belongs to one NPC, so threads can update theirs at the same time.
+    FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcPublicFrames"), Query, Context, [&](FMassExecutionContext& Chunk) {
         const bool bDead = Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
         // Distant NPCs move only in some updates, and stand still in the others. A mount goes wherever its rider goes.
         const bool bCanMove = Chunk.DoesArchetypeHaveTag<FMythicRiddenTag>()

@@ -50,8 +50,11 @@ public:
     /** An NPC reached a closed door on its way. It tries the door before the next decisions. */
     void MeetDoor(const FMythicEntityId &Id, const FVector &Door) { DoorsMet.Add({Id, Door}); }
 
-    /** Tells the searches when NPCs last decided whom to fight. */
-    void NoteFightDecision(double Now) { FightsDecidedAt = Now; }
+    /**
+     * Fights and searches share the time of an update, so fights say what they expect to need in the next one. Seconds is for
+     * the decision under way, and NextSeconds for the start of another when it is due by then.
+     */
+    void ExpectFights(double DecidedAt, double Seconds, double NextSeconds) { Fights = {DecidedAt, Seconds, NextSeconds}; }
 
     /** What an NPC needs for the errands that it has planned after this one. */
     TConstArrayView<FMythicWant> FindWants(const FMythicEntityId &Id) const;
@@ -85,6 +88,11 @@ private:
         FMythicEntityId Speaker;
         TArray<FListener, TInlineAllocator<1>> Listeners;
     };
+    struct FFightTime {
+        double DecidedAt = 0.;
+        double Seconds = 0.;
+        double NextSeconds = 0.;
+    };
 
     virtual void GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
         TArray<FMythicWorldActionOffer> &Offers) const override;
@@ -101,8 +109,7 @@ private:
     FMythicEngagementSlots Engagements;
     FDelegateHandle RetiredHandle;
     TPimplPtr<FMythicBrainBatch> Batch;
-    TOptional<double> FightsDecidedAt;
+    FFightTime Fights;
     double LastTime = 0.0;
     int32 Cursor = 0;
-    bool bSearchesWait = false;
 };

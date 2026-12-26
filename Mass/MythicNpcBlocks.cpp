@@ -27,3 +27,10 @@ void FMythicNpcBlocks::ForEach(const TCHAR* Name, TFunctionRef<void(FMassExecuti
         Work(Block, Index);
     });
 }
+
+void FMythicNpcBlocks::ForEachChunk(const TCHAR* Name, FMassEntityQuery& Query, FMassExecutionContext& InContext,
+    TFunctionRef<void(FMassExecutionContext& Chunk)> Work) {
+    FMythicNpcBlocks(Query, InContext).ForEach(Name, [&Query, &Work](FMassExecutionContext& Block, int32) {
+        Query.ForEachEntityChunk(Block, [&Work](FMassExecutionContext& Chunk) { Work(Chunk); });
+    });
+}

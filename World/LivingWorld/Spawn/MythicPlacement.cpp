@@ -51,8 +51,9 @@ constexpr float GoldenAngleRadians = UE_TWO_PI / (UE_GOLDEN_RATIO * UE_GOLDEN_RA
 
 bool IsSolidCover(const FHitResult& Hit) {
     const UPrimitiveComponent* Component = Hit.GetComponent();
-    const AActor* Actor = Hit.GetActor();
-    if (!Component || !Actor || Actor->IsHidden()) {
+    // Unreal looks the actor of a hit up on the game thread only, and this runs on others too.
+    const AActor* Actor = Component ? Component->GetOwner() : nullptr;
+    if (!Actor || Actor->IsHidden()) {
         return false;
     }
 

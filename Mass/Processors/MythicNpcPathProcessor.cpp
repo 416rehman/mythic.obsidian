@@ -217,7 +217,16 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
     const auto* Data = Nav.GetDefaultNavDataInstance();
     if (!Data) return;
     const double WalkableZ = FMath::Cos(MaxSlope(*Data));
+    struct FArrival {
+        FMassEntityHandle Entity;
+        FVector Point;
+        const FMythicIdentityFragment* Record;
+        FHitResult Floor;
+        bool bAtAnchor;
+        bool bFits = false;
+    };
     TArray<MythicNpcSpawner::FAgentSite> Sites;
+    TArray<FArrival, TInlineAllocator<16>> Arrivals;
     int32 Remaining = Settings.Agents.ProjectionsPerFrame;
     while (Remaining-- > 0 && NextCandidate < Candidates.Num()) {
         const auto Entity = Candidates[NextCandidate++];
@@ -231,11 +240,17 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
             Sites.Add({Entity, Point});
             continue;
         }
-        FHitResult Floor;
-        if (FindSupport(*Data, Point, Placement.NavProjectionExtent, Settings.Agents.FloorTolerance, WalkableZ, Floor)) {
-            if (!bAtAnchor && !MythicNpcSpawner::CanIntroduce(Manager, Population, Entity, Record, Floor.ImpactPoint)) continue;
-            Sites.Add({Entity, Floor.ImpactPoint, FVector3f(Floor.ImpactNormal), SupportingLandscape(Floor)});
-        }
+        Arrivals.Add({Entity, Point, &Record, {}, bAtAnchor});
+    }
+    // Room and cover take many traces, and nobody appears before all of them are done.
+    ParallelFor(TEXT("MythicNpcAdmission"), Arrivals.Num(), 1, [&](int32 Index) {
+        auto& Arrival = Arrivals[Index];
+        Arrival.bFits = FindSupport(*Data, Arrival.Point, Placement.NavProjectionExtent, Settings.Agents.FloorTolerance, WalkableZ, Arrival.Floor)
+            && (Arrival.bAtAnchor || MythicNpcSpawner::CanIntroduce(Manager, Population, Arrival.Entity, *Arrival.Record, Arrival.Floor.ImpactPoint));
+    });
+    for (const auto& Arrival : Arrivals) {
+        const auto& Floor = Arrival.Floor;
+        if (Arrival.bFits) Sites.Add({Arrival.Entity, Floor.ImpactPoint, FVector3f(Floor.ImpactNormal), SupportingLandscape(Floor)});
     }
     if (!Sites.IsEmpty()) {
         Context.Defer().PushCommand<FMassDeferredChangeCompositionCommand>([Sites = MoveTemp(Sites)](FMassEntityManager& Entities) {
@@ -415,7 +430,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
     Notices.SetNumUninitialized(Agents.GetNumMatchingEntities(), EAllowShrinking::No);
     std::atomic<int32> NumNotices = 0;
     const bool bActive = Nav && Viewers.NumPlayers();
-    Agents.ParallelForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
+    FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcRoutes"), Agents, Context, [&](FMassExecutionContext& Chunk) {
         const bool bDead = Chunk.DoesArchetypeHaveTag<FMythicDeadTag>();
         if (!bActive || bDead) {
             for (const auto Entity : Chunk.GetEntities()) {
@@ -764,11 +779,9 @@ void UMythicNpcGroundProcessor::Execute(FMassEntityManager& Manager, FMassExecut
             if (Agent.WantsJump() || Agent.Floor.Check == EMythicFloorCheck::Wanted) Asking[NumAsking++] = Chunk.GetEntity(i);
         }
     };
-    FMythicNpcBlocks(Moving, Context).ForEach(TEXT("MythicNpcWalk"), [&](FMassExecutionContext& Block, int32) {
-        Moving.ForEachEntityChunk(Block, [&](FMassExecutionContext& Chunk) {
-            MythicNpcSpawner::MoveAgents(Chunk, Now);
-            if (Data) FindFloor(Chunk);
-        });
+    FMythicNpcBlocks::ForEachChunk(TEXT("MythicNpcWalk"), Moving, Context, [&](FMassExecutionContext& Chunk) {
+        MythicNpcSpawner::MoveAgents(Chunk, Now);
+        if (Data) FindFloor(Chunk);
     });
     for (int32 i = Flights.Num() - 1; i >= 0; --i) {
         const auto& Flight = Flights[i];

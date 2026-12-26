@@ -477,7 +477,8 @@ bool FCheckPlayerAdmission::Update() {
     auto* Processor = NewObject<UMythicNpcFightProcessor>(World);
     Processor->CallInitialize(World, Manager.AsShared());
     UE::Mass::FProcessingContext Context(Manager.AsShared(), Cadence->IntervalSeconds);
-    UE::Mass::Executor::Run(*Processor, Context);
+    // The hunters look around in the first update, choose whom to fight in the second and act on it in the third.
+    for (int32 Update = 0; Update < 3; ++Update) UE::Mass::Executor::Run(*Processor, Context);
 
     Test->TestEqual(TEXT("Fights spawn no NPC pawns"), MythicTestIdentity::CountNpcPawns(*World), 0);
     int32 Reserved = 0;
