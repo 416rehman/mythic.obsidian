@@ -27,6 +27,7 @@
 #include "AI/Cognition/CognitiveTypes.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicKnowledgeSettings.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -607,84 +608,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FLivingWorldBeliefHopCapTest::RunTest(const FString &Parameters) {
-    const int32 MaxHops = 3;
-
-    {
-        FMythicBelief Weak;
-        Weak.Confidence = 0.29f;
-        Weak.PropagationHops = 0;
-        TestFalse(TEXT("confidence below 0.3 → not shared"),
-                  UMythicPartySubsystem::ShouldShareBelief(Weak, MaxHops));
-    }
-
-    {
-        FMythicBelief Fresh;
-        Fresh.Confidence = 0.9f;
-        Fresh.PropagationHops = 0;
-        TestTrue(TEXT("strong hop-0 belief → shared"),
-                 UMythicPartySubsystem::ShouldShareBelief(Fresh, MaxHops));
-    }
-
-    {
-        FMythicBelief BelowCap;
-        BelowCap.Confidence = 0.9f;
-        BelowCap.PropagationHops = 2;
-        TestTrue(TEXT("hops below MaxHops → shared"),
-                 UMythicPartySubsystem::ShouldShareBelief(BelowCap, MaxHops));
-
-        FMythicBelief AtCap;
-        AtCap.Confidence = 0.9f;
-        AtCap.PropagationHops = 3;
-        TestFalse(TEXT("hops == MaxHops → not shared (cap reached)"),
-                  UMythicPartySubsystem::ShouldShareBelief(AtCap, MaxHops));
-
-        FMythicBelief PastCap;
-        PastCap.Confidence = 0.9f;
-        PastCap.PropagationHops = 5;
-        TestFalse(TEXT("hops beyond MaxHops → not shared"),
-                  UMythicPartySubsystem::ShouldShareBelief(PastCap, MaxHops));
-    }
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldBeliefSerializeTest,
-    "Mythic.LivingWorld.Party.BeliefSerializeRoundTrip",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldBeliefSerializeTest::RunTest(const FString &Parameters) {
-    FMythicBelief Original;
-    Original.Confidence = 0.77f;
-    Original.FormationTime = 123.5;
-    Original.Cell = FMythicCellCoord(5, 7);
-    Original.InvolvedFaction.Index = 3;
-    Original.LastDecayTime = 100.0;
-    Original.PropagationHops = 2;
-    Original.SourceEventId = 42;
-
-    {
-        TArray<uint8> Bytes;
-        {
-            FMemoryWriter Writer(Bytes);
-            UMythicPartySubsystem::SerializeBelief(Writer, Original);
-        }
-        FMythicBelief Loaded;
-        FMemoryReader Reader(Bytes);
-        UMythicPartySubsystem::SerializeBelief(Reader, Loaded);
-
-        TestFalse(TEXT("stream fully consumed (no over-read)"), Reader.IsError());
-        TestEqual(TEXT("Confidence round-trips"), Loaded.Confidence, 0.77f);
-        TestEqual(TEXT("Cell.X round-trips"), Loaded.Cell.X, 5);
-        TestEqual(TEXT("Cell.Y round-trips"), Loaded.Cell.Y, 7);
-        TestEqual(TEXT("InvolvedFaction round-trips"), Loaded.InvolvedFaction.Index, 3);
-        TestEqual(TEXT("PropagationHops round-trips (hop cap survives save/load)"), (int32)Loaded.PropagationHops, 2);
-        TestEqual(TEXT("SourceEventId round-trips"), (int32)Loaded.SourceEventId, 42);
-        TestTrue(TEXT("LastDecayTime round-trips"), FMath::IsNearlyEqual(Loaded.LastDecayTime, 100.0));
-        TestTrue(TEXT("FormationTime round-trips"), FMath::IsNearlyEqual(Loaded.FormationTime, 123.5));
-    }
-
+    const auto &Rules = UMythicKnowledgeSettings::Get();
+    FMythicBelief Fact;
+    Fact.Confidence = Rules.MinConfidenceToTell;
+    TestTrue(TEXT("People tell what they are sure enough of"), Fact.IsNews(0.));
+    Fact.Confidence *= 0.9f;
+    TestFalse(TEXT("They keep a mere suspicion to themselves"), Fact.IsNews(0.));
+    Fact.Confidence = 1.f;
+    Fact.PropagationHops = Rules.MaxBeliefPropagationHops - 1;
+    TestTrue(TEXT("A story is retold for a while"), Fact.IsNews(0.));
+    Fact.PropagationHops = Rules.MaxBeliefPropagationHops;
+    TestFalse(TEXT("Then it is no news any more"), Fact.IsNews(0.));
     return true;
 }
 
@@ -723,30 +657,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FLivingWorldBeliefDecayTest::RunTest(const FString &Parameters) {
-    const float Rate = 0.005f;
+    const auto &Rules = UMythicKnowledgeSettings::Get().BeliefMemory;
+    FMythicBelief Fact;
+    Fact.Confidence = 0.8f;
+    Fact.FormationTime = 100.;
+    TestEqual(TEXT("Half of it is left after the half-life"), Fact.Recall(100. + Rules.HalfLifeSeconds), 0.4f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("A quarter after twice as long"), Fact.Recall(100. + 2. * Rules.HalfLifeSeconds), 0.2f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("Going back in time makes nobody surer"), Fact.Recall(0.), 0.8f);
+    Fact.bPersonal = true;
+    TestEqual(TEXT("What concerns them stays for longer"), Fact.Recall(100. + Rules.PersonalHalfLifeSeconds), 0.4f, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("The alarm passes before the memory"), Fact.FindAlarm(100. + Rules.HalfLifeSeconds) < Fact.Recall(100. + Rules.HalfLifeSeconds));
 
-    {
-        const float OneStep = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 300.0);
-        const float StepA = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 120.0);
-        const float TwoStep = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(StepA, Rate, 180.0);
-        TestTrue(TEXT("decay telescopes: 120s + 180s == 300s"), FMath::IsNearlyEqual(OneStep, TwoStep, 1e-4f));
-    }
-
-    {
-        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(0.8f, Rate, -100.0);
-        TestEqual(TEXT("negative delta is a no-op (no amplification)"), Result, 0.8f);
-    }
-
-    {
-        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(0.8f, 0.0f, 9999.0);
-        TestEqual(TEXT("zero rate preserves confidence"), Result, 0.8f);
-    }
-
-    {
-        const float Result = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.0f, Rate, 100.0);
-        TestTrue(TEXT("positive decay reduces confidence below the original"), Result < 1.0f && Result > 0.0f);
-    }
-
+    FMythicFeelings Felt;
+    Felt[EMythicPressureChannel::Threat] = Felt[EMythicPressureChannel::Grief] = 4.f;
+    const auto &Rates = UMythicDecisionSettings::Get().Pressure.HalfLifeSeconds;
+    Felt.Fade(Rates[EMythicPressureChannel::Threat]);
+    TestEqual(TEXT("Fear passes at its own rate"), Felt[EMythicPressureChannel::Threat], 2.f, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("Grief stays for longer"), Felt[EMythicPressureChannel::Grief] > 2.f);
     return true;
 }
 
@@ -2466,16 +2393,16 @@ bool FLivingWorldDespairStateTest::RunTest(const FString &Parameters) {
     const float Thr = 10.0f;
 
     TestTrue(TEXT("enters despair at the threshold"),
-             UMythicPressureProcessor::ComputeDespairState(10.0f, Thr, false));
+             UMythicDecisionSettings::Get().Pressure.IsDespair(10.0f, Thr, false));
     TestFalse(TEXT("no despair below the threshold (not previously despaired)"),
-              UMythicPressureProcessor::ComputeDespairState(9.9f, Thr, false));
+              UMythicDecisionSettings::Get().Pressure.IsDespair(9.9f, Thr, false));
 
     TestTrue(TEXT("stays despaired within the hysteresis band"),
-             UMythicPressureProcessor::ComputeDespairState(8.0f, Thr, true));
+             UMythicDecisionSettings::Get().Pressure.IsDespair(8.0f, Thr, true));
     TestFalse(TEXT("recovers once pressure drops below the band"),
-              UMythicPressureProcessor::ComputeDespairState(7.0f, Thr, true));
+              UMythicDecisionSettings::Get().Pressure.IsDespair(7.0f, Thr, true));
     TestFalse(TEXT("in-band but not previously despaired → not despaired"),
-              UMythicPressureProcessor::ComputeDespairState(8.0f, Thr, false));
+              UMythicDecisionSettings::Get().Pressure.IsDespair(8.0f, Thr, false));
 
     return true;
 }
@@ -3351,39 +3278,23 @@ bool FLivingWorldSocialGraphAddEdgeTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, 0.05f, 0.001f);
 
-    FMassEntityHandle EntityA;
-    EntityA.Index = 1;
-    EntityA.SerialNumber = 1;
-    FMassEntityHandle EntityB;
-    EntityB.Index = 2;
-    EntityB.SerialNumber = 1;
-    FMassEntityHandle EntityC;
-    EntityC.Index = 3;
-    EntityC.SerialNumber = 1;
-    FMythicFactionId FactionA = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto EntityA = MythicTestIdentity::MakePerson(1);
+    const auto EntityB = MythicTestIdentity::MakePerson(2);
+    const auto EntityC = MythicTestIdentity::MakePerson(3);
 
     const double Now = 1000.0;
 
-    Graph->AddOrStrengthenEdge(EntityA, EntityB, EMythicSocialRelation::Friend, 0.8f, Now, FactionA);
+    Graph->AddOrStrengthenEdge(EntityA, EntityB, EMythicSocialRelation::Friend, 0.8f, Now);
     TestEqual(TEXT("Should have 1 edge"), Graph->GetTotalEdgeCount(), 1);
     TestEqual(TEXT("Should have 1 entity with edges"), Graph->GetEntityCount(), 1);
 
-    Graph->AddOrStrengthenEdge(EntityA, EntityC, EMythicSocialRelation::Rival, 0.6f, Now, FactionA);
+    Graph->AddOrStrengthenEdge(EntityA, EntityC, EMythicSocialRelation::Rival, 0.6f, Now);
     TestEqual(TEXT("Should have 2 edges"), Graph->GetTotalEdgeCount(), 2);
 
-    TArray<FMythicSocialEdge> Edges;
-    int32 Count = Graph->GetEdges(EntityA, Now, Edges);
-    TestEqual(TEXT("EntityA should have 2 outgoing edges"), Count, 2);
-
-    FMythicSocialEdge FoundEdge;
-    bool bHasEdge = Graph->HasEdge(EntityA, EntityB, Now, FoundEdge);
-    TestTrue(TEXT("A→B edge should exist"), bHasEdge);
-    TestEqual(TEXT("A→B relation should be Friend"),
-              FoundEdge.Relation, EMythicSocialRelation::Friend);
-
-    TArray<FMythicSocialEdge> BEdges;
-    Count = Graph->GetEdges(EntityB, Now, BEdges);
-    TestEqual(TEXT("EntityB should have 0 outgoing edges"), Count, 0);
+    TestEqual(TEXT("EntityA should have 2 outgoing edges"), Graph->Outgoing(EntityA).Num(), 2);
+    const auto *Found = Graph->FindEdge(EntityA, EntityB);
+    TestTrue(TEXT("A→B relation should be Friend"), Found && Found->Relation == EMythicSocialRelation::Friend);
+    TestEqual(TEXT("EntityB should have 0 outgoing edges"), Graph->Outgoing(EntityB).Num(), 0);
 
     return true;
 }
@@ -3397,23 +3308,17 @@ bool FLivingWorldSocialGraphStrengthenTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, 0.05f, 0.001f);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.3f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.3f, 200.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.3f, 100.0);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.3f, 200.0);
 
     TestEqual(TEXT("Should still be 1 edge after strengthen"), Graph->GetTotalEdgeCount(), 1);
 
-    FMythicSocialEdge Edge;
-    Graph->HasEdge(A, B, 200.0, Edge);
-    TestTrue(TEXT("Strengthened edge should have higher strength"), Edge.Strength > 0.3f);
-    TestEqual(TEXT("Last interaction time should be updated"), Edge.LastInteractionTime, 200.0);
+    const auto *Edge = Graph->FindEdge(A, B);
+    TestTrue(TEXT("Strengthened edge should have higher strength"), Edge && Edge->Strength > 0.3f);
+    TestTrue(TEXT("Last interaction time should be updated"), Edge && Edge->LastInteractionTime == 200.0);
 
     return true;
 }
@@ -3427,19 +3332,12 @@ bool FLivingWorldSocialGraphRemoveEdgeTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, 0.05f, 0.001f);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMassEntityHandle C;
-    C.Index = 3;
-    C.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    const auto C = MythicTestIdentity::MakePerson(3);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Rival, 0.6f, 100.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0);
+    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Rival, 0.6f, 100.0);
 
     bool bRemoved = Graph->RemoveEdge(A, B);
     TestTrue(TEXT("RemoveEdge should return true"), bRemoved);
@@ -3460,27 +3358,17 @@ bool FLivingWorldSocialGraphRemoveAllTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, 0.05f, 0.001f);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMassEntityHandle C;
-    C.Index = 3;
-    C.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    const auto C = MythicTestIdentity::MakePerson(3);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Family, 0.9f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(B, A, EMythicSocialRelation::Friend, 0.7f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(C, A, EMythicSocialRelation::Family, 0.9f, 100.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0);
+    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Family, 0.9f, 100.0);
+    Graph->AddOrStrengthenEdge(B, A, EMythicSocialRelation::Friend, 0.7f, 100.0);
+    Graph->AddOrStrengthenEdge(C, A, EMythicSocialRelation::Family, 0.9f, 100.0);
 
-    TArray<FMassEntityHandle> SeveredConnections;
-    Graph->RemoveAllEdges(A, SeveredConnections);
-
+    Graph->RemoveAllEdges(A);
     TestEqual(TEXT("All edges involving A should be removed"), Graph->GetTotalEdgeCount(), 0);
-    TestTrue(TEXT("Severed connections should include B and C"), SeveredConnections.Num() >= 2);
 
     return true;
 }
@@ -3494,31 +3382,19 @@ bool FLivingWorldSocialGraphRelationFilterTest::RunTest(const FString &Parameter
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, 0.05f, 0.001f);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMassEntityHandle C;
-    C.Index = 3;
-    C.SerialNumber = 1;
-    FMassEntityHandle D;
-    D.Index = 4;
-    D.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    const auto C = MythicTestIdentity::MakePerson(3);
+    const auto D = MythicTestIdentity::MakePerson(4);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Rival, 0.7f, 100.0, Faction);
-    Graph->AddOrStrengthenEdge(A, D, EMythicSocialRelation::Friend, 0.6f, 100.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.8f, 100.0);
+    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Rival, 0.7f, 100.0);
+    Graph->AddOrStrengthenEdge(A, D, EMythicSocialRelation::Friend, 0.6f, 100.0);
 
-    TArray<FMythicSocialEdge> Friends;
-    TestEqual(TEXT("A should have 2 Friend edges"),
-              Graph->GetEdgesByRelation(A, EMythicSocialRelation::Friend, 100.0, Friends), 2);
-
-    TArray<FMythicSocialEdge> Rivals;
-    TestEqual(TEXT("A should have 1 Rival edge"),
-              Graph->GetEdgesByRelation(A, EMythicSocialRelation::Rival, 100.0, Rivals), 1);
+    const auto Strengths = Graph->CaptureStrengths(A, 100.0);
+    TestEqual(TEXT("A's closest friend counts"), Strengths.Get(EMythicSocialRelation::Friend), 0.8f);
+    TestEqual(TEXT("A's rival counts apart"), Strengths.Get(EMythicSocialRelation::Rival), 0.7f);
+    TestFalse(TEXT("A has no family"), Strengths.Has(EMythicSocialRelation::Family));
 
     return true;
 }
@@ -3533,35 +3409,23 @@ bool FLivingWorldSocialGraphMaxEdgesTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(MaxEdges, 0.05f, 0.001f);
 
-    FMassEntityHandle Source;
-    Source.Index = 1;
-    Source.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto Source = MythicTestIdentity::MakePerson(1);
 
     for (int32 i = 0; i < MaxEdges; ++i) {
-        FMassEntityHandle Target;
-        Target.Index = 10 + i;
-        Target.SerialNumber = 1;
+        const auto Target = MythicTestIdentity::MakePerson(10 + i);
         Graph->AddOrStrengthenEdge(Source, Target, EMythicSocialRelation::Associate,
-                                   0.3f + 0.1f * i, 100.0, Faction);
+                                   0.3f + 0.1f * i, 100.0);
     }
     TestEqual(TEXT("Should have MaxEdges"), Graph->GetTotalEdgeCount(), MaxEdges);
 
-    FMassEntityHandle NewTarget;
-    NewTarget.Index = 99;
-    NewTarget.SerialNumber = 1;
-    Graph->AddOrStrengthenEdge(Source, NewTarget, EMythicSocialRelation::Friend, 0.9f, 100.0, Faction);
+    const auto NewTarget = MythicTestIdentity::MakePerson(99);
+    Graph->AddOrStrengthenEdge(Source, NewTarget, EMythicSocialRelation::Friend, 0.9f, 100.0);
     TestEqual(TEXT("Should still have MaxEdges after eviction"), Graph->GetTotalEdgeCount(), MaxEdges);
 
-    FMythicSocialEdge FoundEdge;
-    TestTrue(TEXT("New high-strength edge should exist"),
-             Graph->HasEdge(Source, NewTarget, 100.0, FoundEdge));
+    TestNotNull(TEXT("New high-strength edge should exist"), Graph->FindEdge(Source, NewTarget));
 
-    FMassEntityHandle WeakestTarget;
-    WeakestTarget.Index = 10;
-    WeakestTarget.SerialNumber = 1;
-    TestFalse(TEXT("Weakest edge should be evicted"),
-              Graph->HasEdge(Source, WeakestTarget, 100.0, FoundEdge));
+    const auto WeakestTarget = MythicTestIdentity::MakePerson(10);
+    TestNull(TEXT("Weakest edge should be evicted"), Graph->FindEdge(Source, WeakestTarget));
 
     return true;
 }
@@ -3578,19 +3442,12 @@ bool FLivingWorldSocialGraphPruneTest::RunTest(const FString &Parameters) {
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, PruneThreshold, TestDecayRate);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMassEntityHandle C;
-    C.Index = 3;
-    C.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    const auto C = MythicTestIdentity::MakePerson(3);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.5f, 0.0, Faction);
-    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Friend, 0.5f, 0.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.5f, 0.0);
+    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Friend, 0.5f, 0.0);
 
     int32 Pruned = Graph->PruneStaleEdges(100.0, 100);
     TestEqual(TEXT("Both heavily decayed edges should be pruned"), Pruned, 2);
@@ -3610,27 +3467,19 @@ bool FLivingWorldSocialGraphPruneSelectiveTest::RunTest(const FString &Parameter
     auto *Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(8, PruneThreshold, TestDecayRate);
 
-    FMassEntityHandle A;
-    A.Index = 1;
-    A.SerialNumber = 1;
-    FMassEntityHandle B;
-    B.Index = 2;
-    B.SerialNumber = 1;
-    FMassEntityHandle C;
-    C.Index = 3;
-    C.SerialNumber = 1;
-    FMythicFactionId Faction = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    const auto C = MythicTestIdentity::MakePerson(3);
 
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.5f, 0.0, Faction);
-    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Friend, 0.5f, 290.0, Faction);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 0.5f, 0.0);
+    Graph->AddOrStrengthenEdge(A, C, EMythicSocialRelation::Friend, 0.5f, 290.0);
 
     int32 Pruned = Graph->PruneStaleEdges(300.0, 100);
     TestEqual(TEXT("Only old edge should be pruned"), Pruned, 1);
     TestEqual(TEXT("Recent edge should survive"), Graph->GetTotalEdgeCount(), 1);
 
-    FMythicSocialEdge Edge;
-    TestTrue(TEXT("A→C should still exist"), Graph->HasEdge(A, C, 300.0, Edge));
-    TestFalse(TEXT("A→B should be pruned"), Graph->HasEdge(A, B, 300.0, Edge));
+    TestNotNull(TEXT("A→C should still exist"), Graph->FindEdge(A, C));
+    TestNull(TEXT("A→B should be pruned"), Graph->FindEdge(A, B));
 
     return true;
 }

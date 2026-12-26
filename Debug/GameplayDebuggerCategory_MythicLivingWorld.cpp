@@ -42,6 +42,7 @@
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
@@ -1128,11 +1129,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     int32 SpyCount = 0;
     int32 VisGroupCount = 0;
     int32 DespairedCount = 0;
-    int32 MobOnPlayerCount = 0;
     uint32 SumRelevantEvents = 0;
     TMap<FName, int32> RoleCounts;
     TMap<FName, int32> KindCounts;
-    TMap<FMassEntityHandle, FMythicCellCoord> EntityCellMap;
+    TMap<FMythicEntityId, TPair<FMassEntityHandle, FMythicCellCoord>> People;
     TSet<FGameplayTag> MatchingKinds;
     int32 MatchingTiers[TierCount] = {};
     const int32 DetailRows = FMath::Max(1, Pop.Inspection.DetailRows);
@@ -1193,7 +1193,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
         Totals.Agents += Agent != nullptr;
         if (bShowRelationships) {
-            EntityCellMap.Add(Entity, Identity.Cell);
+            People.Add(Identity.GetEntityId(), {Entity, Identity.Cell});
         }
         bool bExact = false;
         const FVector Location = Identity.GetSimulatedPosition(*Grid, Agent, &bExact);
@@ -1221,7 +1221,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         FMassEntityQuery Q(EMPtr);
         FMythicInspectionRows::Configure(Q);
         Q.AddRequirement<FMythicHabitatFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-        Q.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
+        Q.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
         FMassExecutionContext Ctx(EM);
         Q.ForEachEntityChunk(Ctx, [&](FMassExecutionContext &C) {
             const bool bDebugNpcs = C.DoesArchetypeHaveTag<FMythicDebugNpcTag>();
@@ -1230,24 +1230,20 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const FMythicInspectionRows Rows(C);
             const auto Significance = C.GetFragmentView<FMythicSignificanceFragment>();
             const auto Ecology = C.GetFragmentView<FMythicHabitatFragment>();
-            const auto Moods = C.GetFragmentView<FMythicPsychodynamicFragment>();
+            const auto Thinkers = C.GetFragmentView<FMythicSocialFragment>();
             for (int32 Index = 0; Index < C.GetNumEntities(); ++Index) {
                 const auto& Identity = Rows.Identities[Index];
                 const auto View = CollectRepresentation(C.GetEntity(Index), Identity, Significance[Index], bHydrated,
                     Positions.IsEmpty() ? nullptr : &Positions[Index]);
                 const auto* Schedule = Rows.Schedules.IsEmpty() ? nullptr : &Rows.Schedules[Index];
                 const auto* Habitat = Ecology.IsEmpty() ? nullptr : &Ecology[Index];
-                const auto* Mood = Moods.IsEmpty() ? nullptr : &Moods[Index];
                 if (!Rows.Fights.IsEmpty()) {
                     const auto &Fight = Rows.Fights[Index];
                     WithOpponent += Fight.Opponent.IsValid();
                     WithOrder += Fight.bOrdered;
                 }
                 if (Schedule) ++Phase[FMath::Clamp(static_cast<int32>(Schedule->Phase), 0, 4)];
-                if (Mood) {
-                    DespairedCount += Mood->bDespaired;
-                    MobOnPlayerCount += Mood->FightTargetEntity.IsSet();
-                }
+                if (!Thinkers.IsEmpty()) DespairedCount += (Thinkers[Index].Emotions & MythicBrain::Despair) != 0;
                 SpyCount += Identity.IsSpy();
                 VisGroupCount += Identity.VisibilityGroup != 0;
                 ++KindCounts.FindOrAdd(Identity.GetKindTag().GetTagName());
@@ -1269,12 +1265,10 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (bDebugNpcs) RecordDebugNpc(View, *Profile.Describe());
                 const FMassEntityMarker Candidate{View, Profile};
                 if (bReadDetails) KeepNearest(Nearest, Candidate, DetailRows);
-                if (bReadSocial && bHydrated && Mood) KeepNearest(Social, Candidate, DetailRows);
-                if (bShowPressure && (Mood || Habitat)) {
-                    float Pressure = Habitat ? Habitat->EncounterPressure() : 0.f;
-                    if (Mood) {
-                        for (float Value : Mood->Pressure) Pressure += Value;
-                    }
+                if (bReadSocial && !Thinkers.IsEmpty()) KeepNearest(Social, Candidate, DetailRows);
+                if (bShowPressure) {
+                    const float Pressure = LW->GetMinds()->ReadFeelings(Identity.GetEntityId(), RecordTime).Total()
+                        + (Habitat ? Habitat->EncounterPressure() : 0.f);
                     if (Pressure > 0.f) KeepNearest(Pressures, Candidate, OverlayRows);
                 }
                 if (MarkerBudget) {
@@ -1404,25 +1398,27 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     for (const auto& Entry : Pressures) {
         if (ShapesDrawn >= GMaxShapes) break;
         const auto& View = Entry.Representation;
-        const auto* Mood = EM.GetFragmentDataPtr<FMythicPsychodynamicFragment>(View.Entity);
+        const auto& Identity = EM.GetFragmentDataChecked<FMythicIdentityFragment>(View.Entity);
+        const auto Feelings = LW->GetMinds()->ReadFeelings(Identity.GetEntityId(), RecordTime);
+        const auto* Thinker = EM.GetFragmentDataPtr<FMythicSocialFragment>(View.Entity);
+        const bool bDespaired = Thinker && (Thinker->Emotions & MythicBrain::Despair);
         FString Label;
         if (bShowEntityLabels) {
             Label = Entry.Profile.Describe();
-            if (Mood) {
+            if (!Feelings.IsZero()) {
                 int32 Dominant = 0;
                 for (int32 i = 1; i < PressureChannelCount; ++i) {
-                    if (Mood->Pressure[i] > Mood->Pressure[Dominant]) Dominant = i;
+                    if (Feelings.Values[i] > Feelings.Values[Dominant]) Dominant = i;
                 }
-                Label.Appendf(TEXT(" | %s %.2f"), PressureChannelName(Dominant), Mood->Pressure[Dominant]);
+                Label.Appendf(TEXT(" | %s %.2f"), PressureChannelName(Dominant), Feelings.Values[Dominant]);
             }
             if (const auto* Habitat = EM.GetFragmentDataPtr<FMythicHabitatFragment>(View.Entity)) {
                 Label.Appendf(TEXT(" | ecology %.2f | herd %.2f"), Habitat->EcologicalPressure, Habitat->HerdThreat);
             }
         }
         const FVector Point = (View.bExact ? View.Location : GroundCell(View.Cell)) + FVector(0., 0., 160.);
-        const auto& Identity = EM.GetFragmentDataChecked<FMythicIdentityFragment>(View.Entity);
         PickMarkers.Add({Point, {Identity.GetEntityId(), View.Entity, nullptr}});
-        AddWorldLabel(Point, Mood && Mood->bDespaired ? FColor::Red : FColor::Orange, MoveTemp(Label), true);
+        AddWorldLabel(Point, bDespaired ? FColor::Red : FColor::Orange, MoveTemp(Label), true);
         ++ShapesDrawn;
         ++PressureMarkers;
     }
@@ -1473,9 +1469,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
     Header += FString::Printf(
         TEXT("{white}Encounter members {yellow}%d{white}\n")
-        TEXT("{white}Spies {yellow}%d{white} VisGroups {yellow}%d{white} Despaired {red}%d{white} mobbing {yellow}%d{white}  sumRelevantEvents {grey}%u{white}\n"),
+        TEXT("{white}Spies {yellow}%d{white} VisGroups {yellow}%d{white} Despaired {red}%d{white}  sumRelevantEvents {grey}%u{white}\n"),
         EncOwnedTagCount,
-        SpyCount, VisGroupCount, DespairedCount, MobOnPlayerCount, SumRelevantEvents);
+        SpyCount, VisGroupCount, DespairedCount, SumRelevantEvents);
 
     if (bHasPlayerCell) {
         Header += FString::Printf(TEXT("\n{cyan}Local area\n{white}PlayerCell ({yellow}%d,%d{white}) Biome: {green}%s{white}\n"),
@@ -1681,21 +1677,20 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                 if (ShapesDrawn >= GMaxShapes) {
                     break;
                 }
-                TArray<FMythicSocialEdge> Edges;
-                G->GetEdges(Src.Entity, RecordTime, Edges);
+                const auto& SourceId = EM.GetFragmentDataChecked<FMythicIdentityFragment>(Src.Entity).GetEntityId();
                 const FVector SrcPos = (Src.bExact ? Src.Location : GroundCell(Src.Cell)) + FVector(0., 0., 140.);
-                for (const FMythicSocialEdge &E : Edges) {
+                for (const FMythicSocialEdge &E : G->Outgoing(SourceId)) {
                     if (ShapesDrawn >= GMaxShapes) {
                         break;
                     }
-                    if (const FMythicCellCoord *TCell = EntityCellMap.Find(E.TargetEntity)) {
+                    if (const auto *Target = People.Find(E.Target)) {
                         const int32 R = FMath::Clamp(static_cast<int32>(E.Relation), 0, static_cast<int32>(EMythicSocialRelation::COUNT) - 1);
-                            const auto* Agent = EM.GetFragmentDataPtr<FTransformFragment>(E.TargetEntity);
-                            const FVector TargetPos = (Agent ? Agent->GetTransform().GetLocation() : GroundCell(*TCell)) + FVector(0., 0., 140.);
+                            const auto* Agent = EM.GetFragmentDataPtr<FTransformFragment>(Target->Key);
+                            const FVector TargetPos = (Agent ? Agent->GetTransform().GetLocation() : GroundCell(Target->Value)) + FVector(0., 0., 140.);
                         const FVector Relationship[] = {SrcPos, TargetPos};
                         RememberMarker((SrcPos + TargetPos) * 0.5, TEXT("Social relationship"),
                             FString::Printf(TEXT("%s | strength %.2f | source %d | target %d"),
-                                *UEnum::GetValueAsString(E.Relation), E.Strength, Src.Entity.Index, E.TargetEntity.Index), Relationship);
+                                *UEnum::GetValueAsString(E.Relation), G->StrengthAt(E, RecordTime), Src.Entity.Index, Target->Key.Index), Relationship);
                         AddShape(FGameplayDebuggerShape::MakeSegment(SrcPos, TargetPos, 2.0f, RelCol[R], TEXT("")));
                         ++ShapesDrawn;
                     }
@@ -1939,14 +1934,11 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     }
     case SocialPane: {
         Detail += FString::Printf(TEXT("{cyan}Social graph (ent {yellow}%d{white} edges {yellow}%d{white}){white}\n"), SocialEntities, SocialEdges);
-        if (const UMythicSocialGraph *G = LW->GetSocialGraph()) {
-            static const TCHAR *RelName[] = {TEXT("Friend"), TEXT("Family"), TEXT("Rival"), TEXT("Debt"), TEXT("Associate"), TEXT("Subordinate")};
+        if (LW->GetSocialGraph()) {
             for (const auto& Entry : Social) {
                 const auto& Src = Entry.Representation;
-                TArray<FMythicSocialEdge> Edges;
-                const int32 NumE = G->GetEdges(Src.Entity, RecordTime, Edges);
-                Detail.Appendf(TEXT("{white}NPC %d (%d,%d) T%d %.2f %s | {green}%d contacts{white}"),
-                    Src.Entity.Index, Src.Cell.X, Src.Cell.Y, static_cast<int32>(Src.Tier), Src.Score, *Entry.Profile.Describe(), NumE);
+                Detail.Appendf(TEXT("{white}NPC %d (%d,%d) T%d %.2f %s"),
+                    Src.Entity.Index, Src.Cell.X, Src.Cell.Y, static_cast<int32>(Src.Tier), Src.Score, *Entry.Profile.Describe());
                 if (const auto* Personality = EM.GetFragmentDataPtr<FMythicPersonalityFragment>(Src.Entity)) {
                     int32 Vent = 0;
                     for (int32 v = 1; v < VentChannelCount; ++v) {
@@ -1954,17 +1946,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                     }
                     Detail.Appendf(TEXT(" | vent %s %.2f"), VentChannelName(Vent), Personality->VentWeights[Vent]);
                 }
-                const auto& Mood = EM.GetFragmentDataChecked<FMythicPsychodynamicFragment>(Src.Entity);
-                if (Mood.FightTargetEntity.IsSet()) {
-                    Detail.Appendf(TEXT(" | target %s %.0fs"), *Mood.FightTargetEntity.DebugGetDescription(), RecordTime - Mood.LastEventTime);
-                }
                 Detail += TEXT("\n");
-                for (const FMythicSocialEdge &E : Edges) {
-                    const int32 R = FMath::Clamp(static_cast<int32>(E.Relation), 0, static_cast<int32>(EMythicSocialRelation::COUNT) - 1);
-                    const double Age = RecordTime - E.LastInteractionTime;
-                    Detail += FString::Printf(TEXT("  {white}%s->i:%d F%d str {yellow}%.2f{white} age {grey}%.0fs{white}\n"),
-                                              RelName[R], E.TargetEntity.Index, E.TargetFaction.Index, E.Strength, Age);
-                }
+                const auto& Id = EM.GetFragmentDataChecked<FMythicIdentityFragment>(Src.Entity).GetEntityId();
+                for (const auto& Line : LW->GetMinds()->Describe(Id, RecordTime)) Detail.Appendf(TEXT("  {white}%s\n"), *Line);
             }
             if (Social.IsEmpty()) {
                 Detail += TEXT("{grey}(no nearby hydrated NPCs)\n");
@@ -2106,13 +2090,14 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             }
             for (int32 i = 0; i < Members.Num(); ++i) {
                 const FMythicPartyMember &M = Members[i];
+                const auto *Mind = LW->GetMinds()->Find(M.PersistedEntityId);
                 const auto *Fight = EM.IsEntityActive(M.SourceEntity) ? EM.GetFragmentDataPtr<FMythicNpcFightFragment>(M.SourceEntity) : nullptr;
                 const TCHAR *LoyalCol = (M.LoyaltyScore >= 0.6f) ? TEXT("{green}") : (M.LoyaltyScore >= 0.15f ? TEXT("{yellow}") : TEXT("{red}"));
                 const TCHAR *BetrayCol = (M.BetrayalPressure >= 5.0f) ? TEXT("{red}") : (M.BetrayalPressure >= 3.0f ? TEXT("{yellow}") : TEXT("{grey}"));
                 Detail += FString::Printf(TEXT("  [%d] %s{white} | Loyalty %s%.2f{white} | Betrayal %s%.2f{white}/5.0 | Beliefs {yellow}%d{white} | OrigFac {grey}%d{white} | %s\n"),
                                           i, *M.CachedDisplayName.ToString(),
                                           LoyalCol, M.LoyaltyScore, BetrayCol, M.BetrayalPressure,
-                                          M.Memory.Beliefs.Num(), M.OriginalFaction.Index, M.bFollowing ? TEXT("follow") : TEXT("hold"));
+                                          Mind ? Mind->Beliefs.Num() : 0, M.OriginalFaction.Index, M.bFollowing ? TEXT("follow") : TEXT("hold"));
 
                 if (Fight) {
                     const FVector Loc = M.Position;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AI/Cognition/CognitiveTypes.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "UObject/Interface.h"
 #include "World/Entity/MythicEntityId.h"
@@ -50,6 +51,8 @@ struct MYTHIC_API FMythicActionEffect {
     FGuid Moves;
     /** Somebody who is helped by it. */
     FMythicEntityId Helps;
+    /** What the user learns by it. Unset when it says nothing about the world. */
+    FMythicBelief Lesson;
     /** True when the user hears what somebody knows. */
     bool bTellsNews = false;
     /** True for an action that takes a place for a while, such as a workbench or a guard post. */
@@ -73,7 +76,7 @@ struct MYTHIC_API FMythicActionEffect {
     /** True for goods that somebody already put away, so moving them adds nothing to what a settlement has. */
     bool bStored = false;
 
-    /** For an action that leaves its user as they were, such as reading a gravestone. */
+    /** For an action that leaves its user as they were, such as looking into a pack. */
     static FMythicActionEffect ChangesNothing() { return {}; }
     static FMythicActionEffect Gives(const UItemDefinition* Definition, int32 Count = 1);
     static FMythicActionEffect Gives(const FRewardsToGive& Rewards);
@@ -83,6 +86,8 @@ struct MYTHIC_API FMythicActionEffect {
     static FMythicActionEffect MovesSwitch(const FGuid& Switch);
     static FMythicActionEffect HelpsEntity(const FMythicEntityId& Entity);
     static FMythicActionEffect TellsNews();
+    /** For something that can be read, such as a gravestone or tracks. */
+    static FMythicActionEffect Teaches(const FMythicBelief& Lesson);
     static FMythicActionEffect TakesPlace();
     static FMythicActionEffect LaysToRest(FMythicFactionId Side);
     static FMythicActionEffect MendsGear(int32 Coins);

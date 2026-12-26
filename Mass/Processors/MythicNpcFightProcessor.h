@@ -52,7 +52,7 @@ private:
     /** Notes the state of everybody who can take part in a fight. */
     void Read(FMassExecutionContext& Context, const UMythicLivingWorldSubsystem& Living, double Now);
     /** Finds out for every NPC whom it would fight, flee or avoid. */
-    void Rank(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living, double Now);
+    void Rank(const UMythicLivingWorldSubsystem& Living, double Now);
     /** Lets every NPC act on what the ranking found. */
     void Act(FMassEntityManager& Manager, FMassExecutionContext& Context, UMythicLivingWorldSubsystem* Living,
         UMythicCognitiveBrainSubsystem* Brain, double Now);

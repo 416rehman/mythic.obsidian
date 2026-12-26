@@ -9,7 +9,6 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "World/LivingWorld/Social/SocialGraph.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -623,10 +622,6 @@ bool UMythicEncounterDirector::RetireMembers(FMythicActiveEncounter& Encounter) 
                 }
             } else {
                 MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
-                if (auto* Graph = LivingWorld->GetSocialGraph()) {
-                    TArray<FMassEntityHandle> Neighbors;
-                    Graph->RemoveAllEdges(Entity, Neighbors);
-                }
                 Manager.DestroyEntity(Entity);
             }
         }

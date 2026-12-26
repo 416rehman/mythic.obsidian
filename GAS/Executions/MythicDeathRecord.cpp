@@ -44,6 +44,7 @@
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
@@ -118,7 +119,10 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMyt
     const FMythicDeathImpact Impact{VictimRole, bAffectsFaction};
     if (!Living.SubmitWorldEvent(Event, nullptr, bPlayer ? nullptr : &Impact, Claim)) return false;
     WorldTime = Event.WorldTime;
-    return bPlayer || Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime);
+    if (bPlayer) return true;
+    if (!Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime)) return false;
+    Living.GetMinds()->Mourn(VictimId, FMythicBelief::About(Event, 1.f), WorldTime);
+    return true;
 }
 
 void FMythicDeathRecord::FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living) {
@@ -222,7 +226,8 @@ void FMythicDeathRecord::NotifyMemory(UWorld *World, const FMythicCorpseIdentity
                     : (Killer ? MythicCurrency::ResolveEntityId(Killer) : FMythicEntityId()));
     const uint32 KillerNameHash = MythicCurrency::EntityKeyHash(ResolvedKillerId);
 
-    if (Living && FMythicCemeteryRules::IsNotableDeath(VictimRole, Significance, GetDefault<UMythicWorldSimulationSettings>()->Cemetery)) {
+    if (Living && (Living->GetMinds()->IsDear(VictimId, WorldTime)
+        || FMythicCemeteryRules::IsNotableDeath(VictimRole, Significance, GetDefault<UMythicWorldSimulationSettings>()->Cemetery))) {
         UMythicGraves::FRecord Grave;
         Grave.Name = Name;
         Grave.Role = VictimRole;
@@ -465,6 +470,8 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
         KillAction.PerpFactionOverride = Source
             ? MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr)
             : MythicCurrency::ResolveNpcFaction(*World, KillerId);
+        // An NPC has no player key or pawn, so without this nobody could tell who the killer was.
+        KillAction.PerpetratorId = KillerId;
         if (bRecorded) Actions->ObserveViolence(KillAction);
         else Actions->SubmitAction(KillAction);
         if (!KillerKey.IsEmpty()) {

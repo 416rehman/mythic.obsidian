@@ -30,6 +30,8 @@ struct FMythicOpportunity {
     float Carries = 0.f;
     /** True for prey that has to be killed first. */
     bool bPrey = false;
+    /** True for something out of sight, as the NPC remembers it or was told. It can have changed since. */
+    bool bRemembered = false;
 };
 
 /** Goods that an NPC wants because of what it means to do with them. */

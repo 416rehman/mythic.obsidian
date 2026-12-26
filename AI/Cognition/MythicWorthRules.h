@@ -8,6 +8,7 @@ class UItemDefinition;
 class UMythicLivingWorldSubsystem;
 struct FMassEntityView;
 struct FMythicActionEffect;
+struct FMythicBelief;
 struct FMythicCarriedStack;
 struct FMythicErrandTuning;
 struct FMythicItemBenefit;
@@ -88,6 +89,8 @@ private:
     /** What something that fills a need of the body is worth. Missing and Gives are in the same units. */
     float WeighFill(float Need, float Missing, float Gives) const;
     float WeighHelp(const FMythicEntityId& Other) const;
+    /** What reading something is worth: news to the curious, and comfort to somebody at the grave of a person they miss. */
+    float WeighLesson(const FMythicBelief& Lesson) const;
 
     UMythicLivingWorldSubsystem& Living;
     const FMythicErrandTuning& Tuning;

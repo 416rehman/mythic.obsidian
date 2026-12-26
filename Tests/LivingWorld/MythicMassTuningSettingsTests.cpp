@@ -49,11 +49,9 @@ bool FMythicMassTuningAuthoredSettingsTest::RunTest(const FString&) {
         && Pressure.MagicThreatScale > 0.0f && Pressure.EnvironmentThreatScale > 0.0f
         && Pressure.DefaultThreatScale > 0.0f && Pressure.GuardAssistShare > 0.0f
         && Pressure.FleeContagionShare > 0.0f && Pressure.PostVentRetainFraction > 0.0f
-        && Pressure.MobWrathBoost > 0.0f && Pressure.MobThreatRetainFraction > 0.0f
         && Pressure.MaxDeferredBoostsPerFrame > 0);
-    TestTrue(TEXT("ComputeDespairState applies authored hysteresis"),
-        UMythicPressureProcessor::ComputeDespairState(80.0f, 100.0f, true)
-        && !UMythicPressureProcessor::ComputeDespairState(80.0f, 100.0f, false));
+    TestTrue(TEXT("Despair lasts until somebody has recovered a little"),
+        Pressure.IsDespair(80.0f, 100.0f, true) && !Pressure.IsDespair(80.0f, 100.0f, false));
 
     const FMythicEncounterUtilityTuning &Utility = MythicEncounter::GetTuning().Utility;
     TestTrue(TEXT("Encounter reaction and roam delays authored"),

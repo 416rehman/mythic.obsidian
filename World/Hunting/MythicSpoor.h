@@ -43,6 +43,8 @@ private:
     TOptional<FVector> FindNext(const FMythicEntityId& Id, const FTrail& Trail, const FVector& From) const;
     void Show(const FMythicEntityId& Id, FTrail& Trail, const FVector& Tracks);
     TOptional<FVector> FindQuarry(const FTrail& Trail) const;
+    /** What the tracks say about the quarry and where it went. */
+    FMythicBelief FindLesson(const FTrail& Trail) const;
     void Fade();
     void ScheduleFade();
 

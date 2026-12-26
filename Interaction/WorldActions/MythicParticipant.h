@@ -16,6 +16,7 @@ class UProficiencyDefinition;
 class USoundBase;
 class UWorld;
 struct FGameplayCueParameters;
+struct FMythicBelief;
 struct FMythicOwnership;
 struct FMythicSecretDef;
 struct FRewardsToGive;
@@ -51,8 +52,6 @@ struct FMythicSpentItem {
 
 /** How a piece of news reads to a player. */
 enum class EMythicNews : uint8 {
-    /** Words found in the world, such as an epitaph. */
-    Reading,
     Progress,
     /** Something that went on while the user was busy elsewhere. */
     Report,
@@ -143,6 +142,8 @@ public:
     virtual bool TalkTo(const FMythicEntityId& Speaker) = 0;
 
     virtual void Tell(const FText& News, EMythicNews Manner, const FText& Detail = {}) = 0;
+    /** Reads something in the world, such as an epitaph. A player sees the words. An NPC takes in Lesson, which says the same. */
+    virtual void Read(const FText& Words, const FMythicBelief& Lesson) = 0;
     virtual void Hear(USoundBase& Sound, float Volume = 1.f, float Pitch = 1.f) = 0;
     /** Plays a stroke with what is in the participant's hands. */
     virtual void Swing(float Seconds) = 0;

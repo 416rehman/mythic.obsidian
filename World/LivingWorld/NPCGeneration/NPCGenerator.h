@@ -7,6 +7,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 
 namespace MythicNpcSpawner { struct FRole; }
+class UMythicLivingWorldSubsystem;
 class UMythicPersistentNPCRegistry;
 
 class MYTHIC_API FMythicNPCGenerator {
@@ -28,4 +29,6 @@ public:
         uint32 NameHash,
         const FMythicIdeologyProfile& Ideology,
         const MythicNpcSpawner::FRole* Role);
+    /** Follows from where somebody comes from, so changing sides or work later does not change who they are. */
+    static FMythicPersonalityFragment FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity);
 };

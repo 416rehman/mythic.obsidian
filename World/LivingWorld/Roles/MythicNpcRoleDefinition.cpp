@@ -29,6 +29,7 @@ void UMythicNpcRoleDefinition::Validate(TArray<FString>& Errors, bool bLoadItems
             Reject(TEXT("Choose a valid response and a weight between -1 and 1."));
         }
     }
+    if (Ties) Ties->Validate(GetPathName(), Errors);
     if (!Levels.IsValid()) Reject(TEXT("Choose a positive combat level range with minimum no higher than maximum."));
     if (AnchorPurpose != EMythicSpawnPointPurpose::Civilian && AnchorPurpose != EMythicSpawnPointPurpose::Guard
         && AnchorPurpose != EMythicSpawnPointPurpose::Enemy) {

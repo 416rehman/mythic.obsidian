@@ -58,6 +58,10 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity")
     bool bProtectedResident = false;
 
+    /** Whom an NPC in this role knows from the start, in place of the settlement's rules. Turn it on for people who live differently, such as soldiers without a family in their barracks. */
+    UPROPERTY(EditDefaultsOnly, Category = "Relations")
+    TOptional<FMythicTieRules> Ties;
+
     /** Bounds on this role's starting combat level. The kind supplies the outer limits for every role. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
     FMythicNpcLevelBand Levels;

@@ -13,7 +13,9 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCompanionRoutesTest, "Mythic.Party.Mass.OrdersAndRestore",
@@ -54,6 +56,11 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
         const auto Id = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
         if (!TestTrue(TEXT("a visible NPC joins"), Parties->AddCompanion(Key, Id))) return false;
         TestFalse(TEXT("duplicate recruitment refused"), Parties->AddCompanion(Key, Id));
+        FMythicBelief Fact;
+        Fact.EventTag = MythicTestIdentity::GuardRole();
+        Fact.Subject = Id;
+        Fact.Confidence = 1.f;
+        Living->GetMinds()->Learn(Id, Fact, World->GetSubsystemChecked<UMythicClockSubsystem>()->GetWorldTime());
         Ids.Add(Id);
         Original.Add(Entity);
     }
@@ -91,8 +98,9 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
             && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Ids[i]
             && Parties->IsCompanionEntity(Entity) && Member.PersistedEntityId == Ids[i])) return false;
         const auto *Owner = Parties->FindLeaderKey(Ids[i]);
+        const auto *Mind = Living->GetMinds()->Find(Ids[i]);
         TestTrue(TEXT("restored membership, intention and memory"), Owner && *Owner == Key && !Member.bFollowing
-            && Member.RallyPoint.Equals(Destination) && !Member.Memory.Beliefs.IsEmpty());
+            && Member.RallyPoint.Equals(Destination) && Mind && !Mind->Beliefs.IsEmpty());
         const MythicNpcSpawner::FAgentSite Site{Entity, Member.Position};
         MythicNpcSpawner::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
     }

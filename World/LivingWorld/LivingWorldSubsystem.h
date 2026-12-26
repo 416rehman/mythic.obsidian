@@ -51,6 +51,7 @@ class UMythicCorpses;
 class UMythicGraves;
 class UMythicSpoor;
 class UMythicFarms;
+class UMythicNpcMinds;
 class UMythicSwitches;
 class UMythicWorldActions;
 class UMythicWorldItems;
@@ -128,6 +129,7 @@ public:
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
+    UMythicNpcMinds *GetMinds() const { return Minds; }
 
     UMythicSchemeEngine *GetSchemeEngine() const { return SchemeEngine; }
 
@@ -424,6 +426,12 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicSocialGraph> SocialGraph;
+
+    UPROPERTY()
+    TObjectPtr<UMythicNpcMinds> Minds;
+
+    uint64 NewsCadence = 0;
+    void SpreadNews();
 
     UPROPERTY()
     TObjectPtr<UMythicSchemeEngine> SchemeEngine;

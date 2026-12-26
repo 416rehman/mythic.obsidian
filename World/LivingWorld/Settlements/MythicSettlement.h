@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "Engine/DataAsset.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/Social/MythicTieRules.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicSettlement.generated.h"
 
@@ -188,6 +189,9 @@ struct MYTHIC_API FMythicSettlementData {
     UPROPERTY(BlueprintReadOnly, Category = "Population", Transient)
     TArray<FMythicSpawnPoint> SpawnPoints;
 
+    /** Whom a new resident knows from the start. Unset to follow Mythic Knowledge. */
+    TOptional<FMythicTieRules> Ties;
+
     int32 GetCellCount() const { return RasterizedCells.Num(); }
 
     int32 GetSpawnPointCount() const { return SpawnPoints.Num(); }
@@ -260,6 +264,10 @@ public:
      */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population")
     bool bIsHostileCamp = false;
+
+    /** Whom each new resident knows from the start, in place of the rules in Mythic Knowledge. Turn it on for a place where people live differently, such as a mining camp without families. */
+    UPROPERTY(EditInstanceOnly, Category = "Population")
+    TOptional<FMythicTieRules> Ties;
 
     /** Optional candidate positions in settlement-local coordinates. Navigation is checked when a body is requested. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settlement | Population")

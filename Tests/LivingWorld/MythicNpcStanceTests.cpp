@@ -65,17 +65,11 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto& Law = UMythicRelationsAndLawSettings::Get();
     auto* Graph = NewObject<UMythicSocialGraph>();
     Graph->Initialize(Knowledge.SocialMaxEdgesPerEntity, Knowledge.SocialPruneStrengthThreshold, Knowledge.SocialEdgeDecayRate);
-    auto Manager = MakeShared<FMassEntityManager>(NewObject<UWorld>());
-    FMassEntityManagerStorageInitParams Params(TInPlaceType<FMassEntityManager_InitParams_Concurrent>{},
-        FMassEntityManager_InitParams_Concurrent{1024, 64});
-    Manager->Initialize(Params);
-    const UScriptStruct* Composition[] = {FMythicIdentityFragment::StaticStruct()};
-    const auto Archetype = Manager->CreateArchetype(MakeArrayView(Composition));
-    const auto A = Manager->CreateEntity(Archetype);
-    const auto B = Manager->CreateEntity(Archetype);
-    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 1.f, 0., {});
-    Graph->AddOrStrengthenEdge(B, A, EMythicSocialRelation::Rival, 1.f, 0., {});
-    const auto Memory = [&](FMassEntityHandle Observer, double Time) {
+    const auto A = MythicTestIdentity::MakePerson(1);
+    const auto B = MythicTestIdentity::MakePerson(2);
+    Graph->AddOrStrengthenEdge(A, B, EMythicSocialRelation::Friend, 1.f, 0.);
+    Graph->AddOrStrengthenEdge(B, A, EMythicSocialRelation::Rival, 1.f, 0.);
+    const auto Memory = [&](const FMythicEntityId& Observer, double Time) {
         const auto Edges = Graph->Outgoing(Observer);
         return Edges.Num() == 1 ? Law.BondRegard(*Graph, Edges[0], Time) : 0.f;
     };
@@ -84,9 +78,6 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     const auto Rival = Stance(Human, Human, {0.f, Memory(B, 0.)});
     TestTrue(TEXT("An individual grudge can outlast a truce"), Rival.Layer == ELayer::Memory && Rival.Grievance > 0.f);
     TestTrue(TEXT("A grievance fades with the underlying memory"), Memory(B, 0.) < Memory(B, Knowledge.SocialPruneIntervalSeconds));
-    Manager->DestroyEntity(A);
-    Manager->DestroyEntity(B);
-    Manager->Deinitialize();
 
     const auto* Settings = UMythicWorldSimulationSettings::Get().FactionSettings.LoadSynchronous();
     if (!TestNotNull(TEXT("Faction data"), Settings)) return false;

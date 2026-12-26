@@ -31,6 +31,7 @@
 #include "Mass/EntityFragments.h"
 #include "MassExecutionContext.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "Settings/MythicPopulationSettings.h"
@@ -40,6 +41,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -160,13 +162,9 @@ void AppendDecisions(FString& Text, const AActor* Actor, FMassEntityHandle Handl
         AddLine(Text, FString::Printf(TEXT("%s | home (%d,%d) | work (%d,%d)"), *EnumLabel(Schedule->Phase),
             Schedule->HomeCell.X, Schedule->HomeCell.Y, Schedule->WorkCell.X, Schedule->WorkCell.Y));
     }
-    if (const auto* Psy = Fragment<FMythicPsychodynamicFragment>(Mass, Handle)) {
-        AddLine(Text, FString::Printf(TEXT("Pressure | despaired %s | last event %.1fs | fight target %s"),
-            YesNo(Psy->bDespaired), Psy->LastEventTime,
-            Psy->FightTargetEntity.IsSet() ? *Psy->FightTargetEntity.DebugGetDescription() : TEXT("none")));
-        for (int32 Channel = 0; Channel < PressureChannelCount; ++Channel) {
-            AddLine(Text, FString::Printf(TEXT("  %s %.2f"), *EnumLabel(static_cast<EMythicPressureChannel>(Channel)), Psy->Pressure[Channel]));
-        }
+    if (Identity) {
+        const double Now = UMythicClockSubsystem::Now(*LW.GetWorld());
+        for (auto& Line : LW.GetMinds()->Describe(Identity->GetEntityId(), Now)) AddLine(Text, MoveTemp(Line));
     }
     if (const auto* Fight = Fragment<FMythicNpcFightFragment>(Mass, Handle)) {
         AddLine(Text, FString::Printf(TEXT("Opponent %s | ordered %s | focus %s"),

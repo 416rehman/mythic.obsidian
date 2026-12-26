@@ -1,5 +1,6 @@
 
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -74,6 +75,16 @@ uint8 FMythicNPCGenerator::GenerateVisualArchetype(uint32 NameHash) {
     const int32 Count = UMythicIdentitySettings::Get().VisualArchetypeCount;
     if (!ensure(Count > 0 && Count <= MAX_uint8 + 1)) return 0;
     return static_cast<uint8>(HashStep(NameHash ^ 0xCAFEBABE) % Count);
+}
+
+FMythicPersonalityFragment FMythicNPCGenerator::FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
+    const auto* Registry = Living.GetPersistentNPCRegistry();
+    const auto* Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
+    const bool bRecorded = Record && Record->Origin.IsSet();
+    const UMythicFactionDatabase::FReadScope Factions(*Living.GetFactionDatabase());
+    const auto* Faction = Factions.Find(bRecorded ? Record->Origin.Faction : Identity.GetFaction());
+    return GeneratePersonality(Identity.GetNameSeed(), Faction ? Faction->Ideology : FMythicIdeologyProfile(),
+        Living.GetRoleCatalog().Find(bRecorded ? Record->Origin.Role : Identity.GetRoleTag()));
 }
 
 FMythicPersonalityFragment FMythicNPCGenerator::GeneratePersonality(

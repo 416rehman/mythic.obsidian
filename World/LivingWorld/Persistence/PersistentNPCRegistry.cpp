@@ -322,7 +322,6 @@ bool UMythicPersistentNPCRegistry::ReleaseUnreferencedEntityIdentity(
 
     const int32 RemovedIndex = *FoundIndex;
     const int32 LastIndex = IdentityRecords.Num() - 1;
-    Memories.Remove(EntityId);
     DiscardTemporaryNpcInventory(EntityId);
     IdentityRecordIndex.Remove(EntityId);
     if (RemovedIndex != LastIndex) {
@@ -366,7 +365,6 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     }
 
     if (Identity.Habitat.IsValidId()) Habitats.Get(Identity.Habitat).Value.LostAt = DeathTime;
-    Memories.Remove(EntityId);
     Identity.Retention |= EMythicEntityIdentityRetention::PermanentDeath;
     ++PermanentDeathCount;
     if (const auto *Resident = Residents.Find(EntityId)) {
@@ -394,7 +392,6 @@ int32 UMythicPersistentNPCRegistry::AllocateNameSeedSerial() {
 }
 
 void UMythicPersistentNPCRegistry::ResetSerializedState() {
-    Memories.Reset();
     TemporaryNpcInventories.Reset();
     PendingPossessions.Reset();
     PossessionOrder.Reset();
@@ -485,7 +482,6 @@ bool UMythicPersistentNPCRegistry::SerializePossessions(FArchive &Ar) {
 
 void UMythicPersistentNPCRegistry::InstallCheckpoint(UMythicPersistentNPCRegistry &Pending) {
     check(CanReplaceCheckpoint());
-    Memories.Reset();
     TemporaryNpcInventories.Reset();
     Habitats = MoveTemp(Pending.Habitats);
     IdentityRecords = MoveTemp(Pending.IdentityRecords);
@@ -608,7 +604,6 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         return;
     }
     if (Ar.IsLoading()) {
-        Memories.Reset();
         TemporaryNpcInventories.Reset();
         PendingPossessions.Reset();
         PossessionOrder.Reset();

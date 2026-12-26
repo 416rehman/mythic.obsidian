@@ -4,6 +4,7 @@
 #include "GameplayTagContainer.h"
 #include "Engine/DeveloperSettings.h"
 #include "UObject/SoftObjectPtr.h"
+#include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicDecisionSettings.generated.h"
 
 
@@ -63,6 +64,10 @@ struct FMythicDecisionUtility {
     UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
     float TendRelevance = 0;
 
+    /** World seconds after which news alarms people half as much, above zero. They can remember it for far longer. Raise it to keep a town on edge for longer after an attack. */
+    UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "1", Units = "s"))
+    float AlarmHalfLifeSeconds = 1.f;
+
     /** Minimum relevance points for a local belief, zero or higher. Raise for more selective memories or lower for broader recall. */
     UPROPERTY(EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
     float MinRelevance = 0;
@@ -99,7 +104,7 @@ struct FMythicDecisionUtility {
     UPROPERTY(EditAnywhere, Category = "Revenge", meta = (ClampMin = "0"))
     float WrathWeight = 0;
 
-    /** Revenge weight per point of grief, zero or higher. Raise to seek revenge after loss or lower to resist it. */
+    /** Revenge weight per point of grief, zero or higher. It counts only while the deed is fresh and the NPC knows who did it. Raise to seek revenge after a loss or lower to resist it. */
     UPROPERTY(EditAnywhere, Category = "Revenge", meta = (ClampMin = "0"))
     float GriefWeight = 0;
 
@@ -186,88 +191,91 @@ struct FMythicEngagementLimits {
     int32 Flank = 0;
 };
 
-/** Pressure accumulation, venting, mob rally, and despair hysteresis rules for witness processing. */
+/** How NPCs come to feel something, how long it lasts and what they do when it gets too much. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicPressureTuning {
     GENERATED_BODY()
 
-    /** Fraction of DespairThreshold below which total pressure must fall before a despaired NPC recovers, from zero to one. Lower widens hysteresis so despaired NPCs stay broken longer. Read by UMythicPressureProcessor. */
+    /** Fraction of DespairThreshold below which total pressure must fall before a despaired NPC recovers, from zero to one. Lower widens hysteresis so despaired NPCs stay broken longer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float DespairRecoveryFraction = 0.f;
 
-    /** Base severity multiplier applied to witnessed Disapprove events before channel routing, zero or more. Raise to make minor offenses push NPCs faster. Read by UMythicPressureProcessor. */
+    /** Base severity multiplier applied to witnessed Disapprove events before channel routing, zero or more. Raise to make minor offenses push NPCs faster. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DisapproveSeverityScale = 0.f;
 
-    /** Base severity multiplier applied to witnessed Condemn events before channel routing, zero or more. Raise to heighten pressure spikes from condemned acts. Read by UMythicPressureProcessor. */
+    /** Base severity multiplier applied to witnessed Condemn events before channel routing, zero or more. Raise to heighten pressure spikes from condemned acts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float CondemnSeverityScale = 0.f;
 
-    /** Base severity multiplier applied to witnessed Hostile events before channel routing, zero or more. Raise to amplify pressure from hostile actions. Read by UMythicPressureProcessor. */
+    /** Base severity multiplier applied to witnessed Hostile events before channel routing, zero or more. Raise to amplify pressure from hostile actions. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float HostileSeverityScale = 0.f;
 
-    /** Share of Combat severity added to Wrath alongside full Threat gain, zero or more. Raise to provoke angry retaliation from combat witnesses. Read by UMythicPressureProcessor. */
+    /** Share of Combat severity added to Wrath alongside full Threat gain, zero or more. Raise to provoke angry retaliation from combat witnesses. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float CombatWrathScale = 0.f;
 
-    /** Multiplier on Death severity added to Grief, zero or more. Raise to deepen bereavement pressure when nearby deaths are witnessed. Read by UMythicPressureProcessor. */
+    /** Multiplier on Death severity added to Grief, zero or more. Raise to deepen bereavement pressure when nearby deaths are witnessed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DeathGriefScale = 0.f;
 
-    /** Multiplier on Magic severity added to Threat, zero or more. Raise to make NPCs more fearful of witnessed sorcery. Read by UMythicPressureProcessor. */
+    /** Multiplier on Magic severity added to Threat, zero or more. Raise to make NPCs more fearful of witnessed sorcery. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float MagicThreatScale = 0.f;
 
-    /** Multiplier on Environment severity added to Threat, zero or more. Raise to make hazards drive stronger flight or alarm. Read by UMythicPressureProcessor. */
+    /** Multiplier on Environment severity added to Threat, zero or more. Raise to make hazards drive stronger flight or alarm. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float EnvironmentThreatScale = 0.f;
 
-    /** Fallback multiplier on uncategorized event severity added to Threat, zero or more. Raise to heighten reactions to miscellaneous alarms. Read by UMythicPressureProcessor. */
+    /** Fallback multiplier on uncategorized event severity added to Threat, zero or more. Raise to heighten reactions to miscellaneous alarms. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DefaultThreatScale = 0.f;
 
-    /** Fraction of peak pressure broadcast as Injustice boost to same-faction neighbors when Enforce venting triggers, zero or more. Raise to rally guards farther and harder. Read by UMythicPressureProcessor. */
+    /** Fraction of peak pressure broadcast as Injustice boost to same-faction neighbors when Enforce venting triggers, zero or more. Raise to rally guards farther and harder. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float GuardAssistShare = 0.f;
 
-    /** Fraction of peak pressure broadcast as Threat contagion to nearby NPCs when Flee venting triggers, zero or more. Raise to spread panic through crowds. Read by UMythicPressureProcessor. */
+    /** Fraction of peak pressure broadcast as Threat contagion to nearby NPCs when Flee venting triggers, zero or more. Raise to spread panic through crowds. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float FleeContagionShare = 0.f;
 
-    /** Fraction of the peak pressure channel retained after venting triggers, from zero to one. Lower drains vented emotion faster. Read by UMythicPressureProcessor. */
+    /** Fraction of the peak pressure channel retained after venting triggers, from zero to one. Lower drains vented emotion faster. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PostVentRetainFraction = 0.f;
 
-    /** Flat Wrath pressure added per frame to fighters attacking a shared target at or above MobFormationThreshold, zero or more. Raise to embolden mob attacks. Read by UMythicPressureProcessor. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
-    float MobWrathBoost = 0.f;
+    /** Grief over the death of somebody dear, above zero. The strength of the tie and the regard for that kind of tie scale it, so a cousin is mourned less than a wife. Above Grief Threshold people show it. Raise it so that deaths weigh on more people for longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.1"))
+    float LossGrief = 1.f;
 
-    /** Fraction of Threat retained when rallying in a mob at or above MobFormationThreshold, from zero to one. Lower calms fear faster inside a crowd. Read by UMythicPressureProcessor. */
+    /** Share of their grief that people keep after they stood at the grave, from zero to one. Lower it so that a visit helps more. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MobThreatRetainFraction = 0.f;
+    float GraveGriefShare = 1.f;
 
-    /** Maximum deferred neighbor pressure boost writes applied per frame across hydrated entities, at least one. Raise to propagate large riots faster or lower to bound tick work. Read by UMythicPressureProcessor. */
+    /** World seconds in which each feeling loses half its strength. Every feeling needs a row above zero. Raise a value for a feeling that stays with people for longer, such as grief that lasts for days. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "1"))
+    TMap<EMythicPressureChannel, float> HalfLifeSeconds;
+
+    /** Strength below which a feeling is gone, above zero. Raise it so that people get over things sooner and fewer rows are saved. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.001"))
+    float LeastFeeling = 0.001f;
+
+    /** Maximum deferred neighbor pressure boost writes applied per frame across hydrated entities, at least one. Raise to propagate large riots faster or lower to bound tick work. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "1"))
     int32 MaxDeferredBoostsPerFrame = 0;
+
+    /** Whether all feelings together break somebody. Whoever is broken recovers only well below the threshold. */
+    bool IsDespair(float Total, float Threshold, bool bWas) const { return Total >= Threshold * (bWas ? DespairRecoveryFraction : 1.f); }
 };
 
-/** Witness hearing range, emotional pressure decay, venting, and crowd reaction thresholds for Living World NPCs. */
+/** How NPCs act on strong feelings: when they give in to one, when they despair and how far it spreads to others. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcBehaviorConfig {
     GENERATED_BODY()
 
-    /** Exponential decay rate per second for emotional pressure channels, 0.001 to 0.1. Lower lengthens emotional memory while higher lets NPCs recover faster. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.001", ClampMax = "0.1"))
-    float PressureDecayRate = 0.01f;
-
     /** Pressure level above which an NPC vents through personality-driven actions, 0.1 to 10. Lower makes NPCs more reactive while higher delays behavioral outbursts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.1", ClampMax = "10.0"))
     float VentThreshold = 1.0f;
-
-    /** Maximum emotional pressure evaluations processed per game frame, 1 to 200. Raise to clear pressure backlogs faster or lower to cap per-frame CPU time. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1", ClampMax = "200"))
-    int32 MaxPressureEvalsPerFrame = 64;
 
     /** Total accumulated pressure across all channels that triggers Despair state, 1 to 50. Lower induces despair sooner while higher increases resilience before collapse. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "50.0"))
@@ -280,10 +288,6 @@ struct MYTHIC_API FMythicNpcBehaviorConfig {
     /** Territory cell radius for Threat spread when nearby NPCs flee, 1 to 5 cells. Raise for wider crowd panic or lower to contain flight contagion. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "5.0"))
     float EmotionalContagionRadius = 2.0f;
-
-    /** Minimum NPCs targeting the same foe before forming a mob with Wrath bonus, 2 to 20. Lower forms mobs easily while higher requires larger crowds. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "2", ClampMax = "20"))
-    int32 MobFormationThreshold = 3;
 };
 
 /** Decision timing and the utility margin for changing course on scheduled NPCs. */
@@ -420,6 +424,14 @@ struct FMythicErrandTuning {
     /** Worth of helping a party leader, from 0 to 1. A stranger of the same faction gets the part that the NPC's Tend weight allows. */
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
     float HelpWeight = 0.f;
+
+    /** Worth of reading something new, such as tracks or a stake stone, in leisure hours, from 0 to 1. Raise it for more curious people. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float CuriosityWeight = 0.f;
+
+    /** Worth of a visit to the grave of somebody dear at the height of grief, from 0 to 1. It falls with the grief. Raise it to see more people at the graves of their dead. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float MourningWeight = 0.f;
 
     /** Worth of hearing somebody's news in leisure hours, from 0 to 1. The NPC's Tend weight scales it. Raise it to spread rumors faster. */
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
@@ -640,15 +652,15 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Flight", meta = (ClampMin = "0", ClampMax = "1"))
     float ProtectFlightScale;
 
-    /** Emotional pressure accumulation, venting contagion, mob rally, and despair hysteresis rules read by witness pressure processing. */
+    /** How strongly NPCs feel about what they see and lose, and how soon each feeling passes. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pressure")
     FMythicPressureTuning Pressure;
 
-    /** Witness hearing radius, pressure decay, venting contagion, and mob rally thresholds read by witness and emotional processing. */
+    /** Strength at which NPCs act on a feeling or despair, and how many cells away others are drawn in. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Behavior")
     FMythicNpcBehaviorConfig Behavior;
 
-    /** Cognitive brain think cadence, desire hysteresis, belief capacity, and fabric query budgets for embodied NPCs. */
+    /** How often NPCs near players think, and how much better something else has to be before they change their mind. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Cognitive")
     FMythicNpcCognitionConfig Cognition;
 
@@ -673,4 +685,7 @@ public:
     }
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

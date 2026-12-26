@@ -128,6 +128,12 @@ EDataValidationResult AMythicSettlement::IsDataValid(FDataValidationContext& Con
         }
         Seen.Add(Anchor.PlacementId);
     }
+    TArray<FString> Errors;
+    if (Ties) Ties->Validate(GetActorNameOrLabel(), Errors);
+    for (const auto& Error : Errors) {
+        Context.AddError(FText::FromString(Error));
+        Result = EDataValidationResult::Invalid;
+    }
     return Result;
 }
 
@@ -230,6 +236,7 @@ void AMythicSettlement::BeginPlay() {
     SettlementData.bIsCapital = bIsCapital;
     SettlementData.Economy = Economy;
     SettlementData.bIsHostileCamp = bIsHostileCamp;
+    SettlementData.Ties = Ties;
 
     if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
         if (InitialFactionTag.IsValid()) {

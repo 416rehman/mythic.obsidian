@@ -260,8 +260,7 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 for (const auto &Data : SpawnData) LWS->TryRetireEntityIdentity(Data.NpcRow.Identity.GetEntityId());
                 return;
             }
-            UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph();
-            if (!SocialGraph) return;
+            UMythicSocialGraph &SocialGraph = *LWS->GetSocialGraph();
             for (const FMythicGroupSpan &Span : GroupSpans) {
                 const int32 End = Span.Start + Span.Count;
                 const bool bSubordinate = Span.Relation == EMythicSocialRelation::Subordinate;
@@ -269,8 +268,8 @@ void UMythicGroupSpawnerProcessor::Execute(FMassEntityManager &EntityManager, FM
                 for (int32 From = Span.Start; From < End; ++From) {
                     for (int32 To = Span.Start; To < TargetEnd; ++To) {
                         if (From == To) continue;
-                        SocialGraph->AddOrStrengthenEdge(Spawned[From], Spawned[To], Span.Relation,
-                            Span.EdgeStrength, WorldTime, SpawnData[To].NpcRow.Identity.GetFaction());
+                        SocialGraph.AddOrStrengthenEdge(SpawnData[From].NpcRow.Identity.GetEntityId(),
+                            SpawnData[To].NpcRow.Identity.GetEntityId(), Span.Relation, Span.EdgeStrength, WorldTime);
                     }
                 }
             }

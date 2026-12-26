@@ -156,7 +156,6 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
     uint16 RelevantEventCount = 0;
 
     uint8 bDirty : 1;
-    uint16 UnsharedWitnesses = 0;
 
     FMythicSignificanceFragment() : bDirty(true) {}
 
@@ -165,32 +164,7 @@ struct MYTHIC_API FMythicSignificanceFragment : public FMassFragment {
         bDirty = true;
     }
 
-    // Only first-hand events can start a report. A listener must never echo one back as a new witness.
-    void RecordWitness() {
-        AddRelevantEvents(1);
-        if (UnsharedWitnesses < MAX_uint16) {
-            ++UnsharedWitnesses;
-        }
-    }
-
-    void ClearEvents() {
-        RelevantEventCount = 0;
-        UnsharedWitnesses = 0;
-    }
-};
-
-
-USTRUCT()
-struct MYTHIC_API FMythicPsychodynamicFragment : public FMassFragment {
-    GENERATED_BODY()
-
-    float Pressure[PressureChannelCount] = {};
-
-    double LastEventTime = 0.0;
-
-    FMassEntityHandle FightTargetEntity;
-
-    bool bDespaired = false;
+    void ClearEvents() { RelevantEventCount = 0; }
 };
 
 
@@ -257,10 +231,9 @@ struct MYTHIC_API FMythicSocialFragment : public FMassFragment {
     FMythicIntention Intention;
     float ThinkInterval = 0.f;
     uint8 Emotions = 0;
-
-    // A budget can split one witness's contacts over several simulation steps.
-    int32 NextContact = 0;
-    uint16 ReportsInFlight = 0;
+    /** The last entry of the World Record around their home that they thought about, and the record it belongs to. */
+    uint32 LastObservedRecord = 0;
+    uint64 RecordEpoch = 0;
 };
 
 USTRUCT()

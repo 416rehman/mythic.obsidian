@@ -865,6 +865,16 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
                 && !Stock->Find(Id).IsSet() && Living->GetPersistentNPCRegistry()->IsPermaDead(Id));
             Test.TestTrue(TEXT("The kill feeds the wolf"), Remaining < Hunger);
         }
+        if (bWild) {
+            auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
+            Clock->Restore(Clock->GetWorldTime() + .25);
+            Decide();
+            Manager.AddTagToEntity(Wolf, FMythicDeadTag::StaticStruct());
+            Views->Forget(MakeArrayView(&Prey, 1));
+            Clock->Restore(Clock->GetWorldTime() + .25);
+            Decide();
+            Test.TestEqual(TEXT("NPCs decide on with a dead hunter whose prey is gone"), Views->GetInstances().Num(), 1);
+        }
         return true;
     }));
     return true;

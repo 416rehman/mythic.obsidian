@@ -68,17 +68,12 @@ FMassEntityHandle SpawnNpc(UMythicLivingWorldSubsystem& Living, FGameplayTag Rol
 }
 
 FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction, TOptional<FVector> Position) {
-    FMythicFactionData Data;
-    if (!Living.GetFactionDatabase()->GetFaction(Faction, Data)) return {};
     const auto Entity = SpawnNpc(Living, Role, Faction, Position);
     if (!Entity.IsSet()) return {};
     auto& Manager = Living.GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
-    const auto& Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-    const auto Traits = FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Data.Ideology,
-        Living.GetRoleCatalog().Find(Identity.GetRoleTag()));
-    Manager.Defer().PushCommand<FMassCommandAddFragmentInstances<FMythicPsychodynamicFragment,
-        FMythicPersonalityFragment, FMythicSocialFragment, FMythicHydratedTag>>(
-        Entity, FMythicPsychodynamicFragment(), Traits, FMythicSocialFragment(), FMythicHydratedTag());
+    const auto Traits = FMythicNPCGenerator::FindPersonality(Living, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity));
+    Manager.Defer().PushCommand<FMassCommandAddFragmentInstances<FMythicPersonalityFragment, FMythicSocialFragment, FMythicHydratedTag>>(
+        Entity, Traits, FMythicSocialFragment(), FMythicHydratedTag());
     Manager.FlushCommands();
     return Entity;
 }

@@ -17,6 +17,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Engine/World.h"
@@ -49,9 +50,9 @@ TOptional<FVector> FindCulpritFace(const UWorld& World, const FMythicPendingActi
     return Pose ? Shape->EyesAt(Pose->GetTransform().GetLocation()) : TOptional<FVector>();
 }
 
-int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living,
-    const FMythicPendingActionEvent& Pending, float Range, const FMythicMoralAction& Act,
-    FMythicCrimeRecord& Crime, TArray<FMythicCombatQueryHit>& Nearby) {
+/** Calls Visit for everybody who sees both the deed and who does it. Returns how many people were close enough to be checked. */
+int32 VisitEyewitnesses(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Living, const FMythicPendingActionEvent& Pending,
+    float Range, TArray<FMythicCombatQueryHit>& Nearby, TFunctionRef<void(const FMythicIdentityFragment&)> Visit) {
     auto& World = *Living.GetWorld();
     const auto Culprit = FindCulpritFace(World, Pending);
     if (!Culprit || Range <= 0.f) return 0;
@@ -100,22 +101,25 @@ int32 CollectReports(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& L
             return !UMythicMovingPartSubsystem::BlocksSight(World, Eye, Point, ECC_Visibility, Query);
         };
         if ((!bVictim && !Sees(Pending.IncidentLocation)) || !Sees(Face)) continue;
-        if (!bDefense) {
-            auto Severity = EMythicMoralSeverity::Condemn;
-            if (!bAssault) {
-                FMythicFactionMoralProfile Profile;
-                const auto Faction = Identity->GetFaction().IsValid() ? Identity->GetFaction() : Crime.ViolatedFaction;
-                if (!Living.GetFactionDatabase()->GetFactionMoralProfile(Faction, Profile)) continue;
-                Severity = JudgeAct(Act, Profile);
-                if (Severity < EMythicMoralSeverity::Condemn) continue;
-            }
-            ++Crime.DirectWitnessCount;
-            Crime.Severity = FMath::Max(Crime.Severity, Severity);
-        }
-        if (bVictim) Crime.bVictimReported = true;
-        else Crime.BystanderWitnessIds.Add(Hit.EntityId);
+        Visit(*Identity);
     }
     return Nearby.Num();
+}
+
+void AddReport(const UMythicFactionDatabase& Factions, const FMythicIdentityFragment& Witness, const FMythicMoralAction& Act,
+    FMythicCrimeRecord& Crime) {
+    auto Severity = EMythicMoralSeverity::Condemn;
+    if (Crime.Kind != EMythicCrimeKind::Assault) {
+        FMythicFactionMoralProfile Profile;
+        const auto Faction = Witness.GetFaction().IsValid() ? Witness.GetFaction() : Crime.ViolatedFaction;
+        if (!Factions.GetFactionMoralProfile(Faction, Profile)) return;
+        Severity = JudgeAct(Act, Profile);
+        if (Severity < EMythicMoralSeverity::Condemn) return;
+    }
+    ++Crime.DirectWitnessCount;
+    Crime.Severity = FMath::Max(Crime.Severity, Severity);
+    if (Witness.GetEntityId() == Crime.SubjectEntityId) Crime.bVictimReported = true;
+    else Crime.BystanderWitnessIds.Add(Witness.GetEntityId());
 }
 }
 
@@ -218,9 +222,20 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
         const bool bCrimeCandidate = Crime.Kind != EMythicCrimeKind::None && Crime.ViolatedFaction.IsValid()
             && HasCulprit(Crime.PerpPlayerKey, Crime.PerpEntityId);
         const bool bDefense = PendingEvent.DefenseFaction.IsValid();
-        if (bCrimeCandidate || bDefense) {
+        // Whoever sees a killing remembers the killer, whether it was a crime or not.
+        const bool bKilling = (Act.CategoryFlags & EMythicEventCategory::Death) && Act.PerpEntityId.IsValid();
+        if (bCrimeCandidate || bDefense || bKilling) {
             const auto Range = ComputeStealthPerceptionRange(PendingEvent.WitnessRadius * PerceptionMul, PendingEvent.StealthPerceptionScale);
-            WitnessBudget -= CollectReports(EntityManager, *LWS, PendingEvent, Range, EvaluatedVector, Crime, Nearby);
+            auto Seen = FMythicBelief::About(Act, 1.f);
+            Seen.Culprit = Act.PerpEntityId;
+            WitnessBudget -= VisitEyewitnesses(EntityManager, *LWS, PendingEvent, Range, Nearby, [&](const FMythicIdentityFragment& Witness) {
+                if (bDefense) {
+                    Crime.BystanderWitnessIds.Add(Witness.GetEntityId());
+                    return;
+                }
+                LWS->GetMinds()->Learn(Witness.GetEntityId(), Seen, Act.WorldTime);
+                if (bCrimeCandidate) AddReport(*FactionDB, Witness, EvaluatedVector, Crime);
+            });
         }
         if (bDefense) {
             PendingEvent.bFullyProcessed = true;
@@ -286,7 +301,7 @@ void UMythicWitnessPerceptionProcessor::Execute(FMassEntityManager &EntityManage
                 continue;
             }
 
-            SigPtr->RecordWitness();
+            SigPtr->AddRelevantEvents(1);
 
             FMythicWitnessResult Result;
             Result.WitnessEntity = WitnessEntity;

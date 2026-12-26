@@ -135,6 +135,17 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
                 Catalog.Errors.Add(FString::Printf(TEXT("Invalid proficiency on %s."), *Row.Assignment.ToString()));
             }
         }
+        for (const auto& Tie : Row.Ties) {
+            const auto* Other = Catalog.Assignments.FindByPredicate([&Tie](const auto& Job) { return Job.Assignment == Tie.Person; });
+            if (!Other || Other == &Row || Row.bPracticeTarget || Other->bPracticeTarget) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s has a tie to %s. Choose the assignment of another living person."),
+                    *Row.Assignment.ToString(), Tie.Person.IsValid() ? *Tie.Person.ToString() : TEXT("nobody")));
+            }
+            if (!(Tie.Strength > 0.f && Tie.Strength <= 1.f)) {
+                Catalog.Errors.Add(FString::Printf(TEXT("The tie from %s to %s needs a strength above 0 and up to 1."),
+                    *Row.Assignment.ToString(), *Tie.Person.ToString()));
+            }
+        }
         if (!(Row.SightRadius >= 0.f && Row.LoseSightRadius >= Row.SightRadius) || !FMath::IsFinite(Row.LoseSightRadius)
             || !FMath::IsWithinInclusive(Row.PeripheralVisionAngleDegrees, 0.f, 180.f)) {
             Catalog.Errors.Add(FString::Printf(TEXT("Invalid sight distances or angle on %s."), *Row.Assignment.ToString()));
@@ -329,6 +340,7 @@ FRoleCatalog CompileRoleCatalog(const UMythicFactionDatabaseSettings* Factions,
         Role.Anchor = Asset->AnchorPurpose;
         Role.bProtectedResident = Asset->bProtectedResident;
         Role.DutyHours = Asset->DutyHours;
+        Role.Ties = Asset->Ties;
         Role.TradeStock.Reset(Asset->TradeStock.Get());
         Role.Possessions = Asset->Possessions;
         Catalog.Possessions += Role.Possessions.Num();

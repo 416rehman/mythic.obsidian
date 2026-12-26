@@ -14,7 +14,6 @@ class AMythicPlayerState;
 enum class EMythicPartyOffer : uint8 { None, Standing, NeedsTags, Invite, Dismiss };
 class APawn;
 struct FMythicMoralAction;
-struct FMythicBelief;
 
 class UMythicPersistentNPCRegistry;
 
@@ -47,11 +46,9 @@ public:
 
     /** Borrow the existing leader key until the next roster edit. */
     const FString *FindLeaderKey(const FMythicEntityId &CompanionEntityId) const;
-    FMythicNpcMemory *FindMemory(const FMythicEntityId &Id);
     uint64 GetBindingRevision() const { return BindingRevision; }
 
     TConstArrayView<FMythicPartyMember> PartyView(const FString &PlayerKey) const;
-    static bool ShouldShareBelief(const FMythicBelief &Belief, int32 MaxHops);
 
     static float ComputeLoyaltyDelta(EMythicMoralSeverity Severity, float MercyAxisValue, float TendWeight);
 
@@ -59,8 +56,6 @@ public:
     static float ComputeDecayedBetrayal(float CurrentPressure, float Decay);
 
     static float ComputeBetrayalPressureGain(float LoyaltyDelta, float TriggerDelta, float Multiplier);
-
-    static void SerializeBelief(FArchive &Ar, FMythicBelief &Belief);
 
     APawn *GetLeaderPawn(const FString &PlayerKey) const;
 
@@ -81,7 +76,7 @@ public:
     void ExitRestPhase(const FString &PlayerKey);
 
 
-    static constexpr int32 SaveVersion = 7;
+    static constexpr int32 SaveVersion = 8;
     virtual void Serialize(FArchive &Ar) override;
 
     using FCheckpoint = TMap<FString, TArray<FMythicPartyMember>>;
@@ -94,7 +89,8 @@ private:
     void OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewDayTime);
     TWeakObjectPtr<UMythicClockSubsystem> BoundClock;
 
-    void PropagateBeliefs(const FString &PlayerKey);
+    /** Everybody in the party tells the others what they know. */
+    void ShareNews(TConstArrayView<FMythicPartyMember> Party);
 
     float EvaluateLoyaltyImpact(const FMythicPartyMember &Member, const FMythicMoralAction &MoralAction) const;
 
@@ -133,10 +129,6 @@ private:
     float ForcedComplianceScale = 2.0f;
 
     float CompanionCommentaryLoyaltyDelta = 0.15f;
-
-    float BeliefPropagationDecay = 0;
-
-    int32 MaxBeliefPropagationHops = 0;
 
 
     UPROPERTY()

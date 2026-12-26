@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "CognitiveTypes.generated.h"
 
@@ -43,32 +44,55 @@ enum class EMythicDesireType : uint8 {
 static constexpr int32 DesireTypeCount = static_cast<int32>(EMythicDesireType::COUNT);
 
 
-USTRUCT()
-struct FMythicBelief {
-    GENERATED_BODY()
+/** How strongly somebody feels each thing. */
+struct MYTHIC_API FMythicFeelings {
+    float Values[PressureChannelCount] = {};
 
-    FGameplayTag EventTag;
+    float &operator[](EMythicPressureChannel Feeling) { return Values[static_cast<int32>(Feeling)]; }
+    float operator[](EMythicPressureChannel Feeling) const { return Values[static_cast<int32>(Feeling)]; }
 
-    FMythicCellCoord Cell;
-
-    FMythicFactionId InvolvedFaction;
-
-    float Confidence = 1.0f;
-
-    double FormationTime = 0.0;
-
-    double LastDecayTime = 0.0;
-
-    uint8 PropagationHops = 0;
-
-    uint32 SourceEventId = 0;
+    void Add(const FMythicFeelings &Other);
+    float Total() const;
+    bool IsZero() const;
+    /** Each feeling weakens at its own authored rate. */
+    void Fade(double Seconds);
 };
 
-// A companion takes the same memories into the party save and brings them back on leaving.
-struct FMythicNpcMemory {
-    TArray<FMythicBelief> Beliefs;
-    uint64 RecordEpoch = 0;
-    uint32 LastObservedRecord = 0;
+struct FMythicWorldEvent;
+
+/** Something that somebody saw or was told. */
+struct MYTHIC_API FMythicBelief {
+    FGameplayTag EventTag;
+    /** Whom it happened to. Unset for news about a place or a faction. */
+    FMythicEntityId Subject;
+    /** Who did it. Unset for somebody who does not know. */
+    FMythicEntityId Culprit;
+    FMythicCellCoord Cell;
+    FMythicFactionId InvolvedFaction;
+    /** How sure they were when they learned it. */
+    float Confidence = 1.0f;
+    /** World time at which they learned it. */
+    double FormationTime = 0.0;
+    /** World time at which it happened. Zero until they learn it, for something that is happening then. */
+    double HappenedAt = 0.0;
+    uint32 SourceEventId = 0;
+    uint8 PropagationHops = 0;
+    /** True when it concerns somebody they know, or themselves. They remember that for longer. */
+    bool bPersonal = false;
+
+    /** What Event says to somebody who did not see who did it. */
+    static FMythicBelief About(const FMythicWorldEvent &Event, float Confidence);
+
+    bool IsSet() const { return EventTag.IsValid(); }
+    bool IsSame(const FMythicBelief &Other) const;
+    /** How sure they still are at Now. */
+    float Recall(double Now) const;
+    /** How much it still alarms them. That passes sooner than the memory, and nobody is alarmed by something long ago. */
+    float FindAlarm(double Now) const;
+    /** True while it is worth telling somebody else. */
+    bool IsNews(double Now) const;
+    /** Takes over what Other knows better. True when that names a culprit who was unknown until now. */
+    bool Merge(const FMythicBelief &Other);
 };
 
 namespace MythicBrain {

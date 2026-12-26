@@ -3,7 +3,6 @@
 
 #include "CoreMinimal.h"
 #include "Mass/EntityHandle.h"
-#include "AI/Cognition/CognitiveTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicPartyTypes.generated.h"
@@ -21,8 +20,6 @@ struct FMythicPartyMember {
     float LoyaltyScore = 0.5f;
 
     float BetrayalPressure = 0.0f;
-
-    FMythicNpcMemory Memory;
 
     double JoinTime = 0.0;
 

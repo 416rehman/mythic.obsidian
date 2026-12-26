@@ -64,6 +64,12 @@ FMythicActionEffect FMythicActionEffect::TellsNews() {
     return Effect;
 }
 
+FMythicActionEffect FMythicActionEffect::Teaches(const FMythicBelief& Lesson) {
+    FMythicActionEffect Effect;
+    Effect.Lesson = Lesson;
+    return Effect;
+}
+
 FMythicActionEffect FMythicActionEffect::TakesPlace() {
     FMythicActionEffect Effect;
     Effect.bTakesPlace = true;

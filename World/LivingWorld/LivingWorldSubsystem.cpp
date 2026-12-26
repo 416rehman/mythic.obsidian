@@ -39,6 +39,8 @@
 #include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "World/LivingWorld/Social/MythicBirthTies.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -145,6 +147,8 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     Sites->Start();
     Areas->Start();
     Farms->Start();
+    NewsCadence = UMythicClockSubsystem::RegisterWorldCadence(World, GetDefault<UMythicClockSettings>()->NewsCadenceId, {},
+        FSimpleDelegate::CreateUObject(this, &ThisClass::SpreadNews));
     DesignerSpawnerRegistry->Start();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
@@ -161,6 +165,13 @@ void UMythicLivingWorldSubsystem::PreDeinitialize() {
     Super::PreDeinitialize();
 }
 
+void UMythicLivingWorldSubsystem::SpreadNews() {
+    const auto &Settings = *GetDefault<UMythicClockSettings>();
+    const auto &World = *GetWorld();
+    const auto *Cadence = Settings.GetCadence(Settings.NewsCadenceId);
+    if (Cadence) Minds->SpreadNews(Cadence->BudgetFor(World.GetNetMode()), UMythicClockSubsystem::Now(World));
+}
+
 void UMythicLivingWorldSubsystem::ReleaseWorld() {
     ResetVitalEffects();
     if (!SimulationWorld.IsValid() && !SimThread) return;
@@ -168,6 +179,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (Sites) Sites->Stop();
     if (Areas) Areas->Stop();
     if (Farms) Farms->Stop();
+    UMythicClockSubsystem::CancelHandle(GetWorld(), NewsCadence);
     if (DesignerSpawnerRegistry) DesignerSpawnerRegistry->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
@@ -177,7 +189,8 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (CausalFabric) {
         CausalFabric->BindWorld(nullptr);
     }
-    SocialGraph->ResetForLivingWorldRestore();
+    SocialGraph->Reset();
+    Minds->Reset();
     ClearConditionDeadlines();
     Combat.Reset();
     SimulationWorld.Reset();
@@ -304,6 +317,7 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     TerritoryGrid = nullptr;
     SettlementRegistry = nullptr;
     SocialGraph = nullptr;
+    Minds = nullptr;
     SchemeEngine = nullptr;
     FactionConfig = nullptr;
     TerritoryConfig = nullptr;
@@ -528,6 +542,8 @@ void UMythicLivingWorldSubsystem::StoreBodyCondition(FMassEntityHandle Entity, F
         FMythicCondition &&Saved, bool bLive) {
     check(Row.StatusSpill == INDEX_NONE);
     Row.Values = Saved;
+    // A save names the owner of every body. One that nothing has happened to has none until its first change.
+    if (!Saved.IsSet() && Saved.Life.IsAlive()) Row.Values.Subject = {};
     if (bLive) CancelConditionDeadline(Saved.Subject);
     else if (auto *Pending = ConditionDeadlines.Find(Saved.Subject)) Pending->Entity = Entity;
     else ArmConditionDeadline(Entity, Saved);
@@ -925,6 +941,8 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
         return EMythicEntityRetirementResult::Dormant;
     }
     if (!PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)) return EMythicEntityRetirementResult::RejectedInvalid;
+    SocialGraph->RemoveAllEdges(EntityId);
+    Minds->Remove(EntityId);
     DropDetached();
     return EMythicEntityRetirementResult::Retired;
 }
@@ -938,7 +956,9 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
 
     if (PersistentNPCRegistry->FindResident(EntityId)
         || (Resident.Faction.IsValid() && !FMythicResidentPack::Roll(GetRoleCatalog(), Identity->NameSeed, Resident))) return false;
-    return PersistentNPCRegistry->AddResident(EntityId, Resident);
+    if (!PersistentNPCRegistry->AddResident(EntityId, Resident)) return false;
+    MythicBirthTies::Tie(*this, EntityId, UMythicClockSubsystem::Now(*GetWorld()));
+    return true;
 }
 
 EMythicEntityRetirementResult
@@ -1150,6 +1170,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     SocialGraph = NewObject<UMythicSocialGraph>(this);
     const auto *Knowledge = GetDefault<UMythicKnowledgeSettings>();
     SocialGraph->Initialize(Knowledge->SocialMaxEdgesPerEntity, Knowledge->SocialPruneStrengthThreshold, Knowledge->SocialEdgeDecayRate);
+    Minds = NewObject<UMythicNpcMinds>(this);
+    Minds->Initialize(*this);
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, WorldSim.Schemes);
@@ -1360,9 +1382,8 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
         }
     }
 
-    if (SocialGraph) {
-        SocialGraph->ResetForLivingWorldRestore();
-    }
+    SocialGraph->Reset();
+    Minds->Reset();
     if (UMythicEncounterDirector *EncounterDirector =
             World->GetSubsystem<UMythicEncounterDirector>()) {
         EncounterDirector->ResetForLivingWorldRestore();
@@ -1460,7 +1481,9 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Graves, Living.Graves.Get(), Graves)
             && Visit(EId::Areas, Living.Areas.Get(), Areas)
             && Visit(EId::Switches, Living.Switches.Get(), Switches)
-            && Visit(EId::Farms, Living.Farms.Get(), Farms);
+            && Visit(EId::Farms, Living.Farms.Get(), Farms)
+            && Visit(EId::Ties, Living.SocialGraph.Get(), Ties)
+            && Visit(EId::Minds, Living.Minds.Get(), Minds);
     }
 
     template <typename T, typename Storage>
@@ -1564,7 +1587,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             using T = std::remove_pointer_t<decltype(Owner)>;
             if constexpr (std::is_same_v<T, FMythicWeatherSimulation::FCheckpoint>
                 || std::is_same_v<T, UMythicPartySubsystem> || std::is_same_v<T, UMythicFactionDatabase>) {
-                // Weather resolves asset paths, Party reads live beliefs and factions serialize localized text.
+                // Weather resolves asset paths. The party and the factions serialize localized text.
                 const int64 Begin = Frozen.Tell();
                 if (!FSections::Write(Frozen, Id, Owner)) {
                     if constexpr (std::is_same_v<T, FMythicWeatherSimulation::FCheckpoint>) {
@@ -1677,6 +1700,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicAreas::FCheckpoint Areas;
     UMythicSwitches::FCheckpoint Switches;
     UMythicFarms::FCheckpoint Farms;
+    UMythicSocialGraph::FCheckpoint Ties;
+    UMythicNpcMinds::FCheckpoint Minds;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

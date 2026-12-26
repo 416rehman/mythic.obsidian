@@ -2398,6 +2398,8 @@ bool ExerciseHunterNeeds(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     Clock->Restore(Clock->GetWorldTime() + Interval);
     for (const auto Member : Group) Fixture.Activate(Member);
     Test.TestEqual(TEXT("Appetite grows with time alone"), Hunger(), Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
+    Fixture.ReloadBody(Entity);
+    Test.TestEqual(TEXT("A healthy body from a save still gets hungry"), Hunger(), Initial.Hunger(Interval), UE_KINDA_SMALL_NUMBER);
 
     TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
     const float Tap = GetDefault<UMythicCombatSettings>()->MinChipDamage;

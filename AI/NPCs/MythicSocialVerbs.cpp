@@ -104,8 +104,7 @@ bool UMythicSocialVerbLibrary::Respond(AMythicPlayerState &Player, const FMythic
     auto *Database = Living->GetFactionDatabase();
     if (!Database || !Database->GetFaction(Faction, Data)) return false;
     const auto *Traits = Row.GetFragmentDataPtr<FMythicPersonalityFragment>();
-    const auto Personality = Traits ? *Traits : FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(),
-        Data.Ideology, Living->GetRoleCatalog().Find(Identity.GetRoleTag()));
+    const auto Personality = Traits ? *Traits : FMythicNPCGenerator::FindPersonality(*Living, Identity);
     Result = ResolveReaction(Verb, Personality, Standing->GetStanding(Faction),
                              Standing->GetHostileThreshold(), Standing->GetFriendlyThreshold());
 

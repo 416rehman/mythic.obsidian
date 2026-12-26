@@ -24,6 +24,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 namespace {
 constexpr double DefaultSpawnDistance = 600.0;
@@ -39,7 +40,7 @@ void PrintNpcSpawnHelp() {
 #if WITH_EDITOR
     UE_LOG(Myth, Display, TEXT("MythSpawnNpc compare reports moving server/client position differences in single-process PIE."));
 #endif
-    UE_LOG(Myth, Display, TEXT("MythSpawnNpc inspect checks drawn agents against the ground and combat queries."));
+    UE_LOG(Myth, Display, TEXT("MythSpawnNpc inspect [count] checks drawn agents against the ground and combat queries, and lists whom the nearest people know, what they feel and what they remember."));
     UE_LOG(Myth, Display, TEXT("MythSpawnNpc why [count] lists what the nearest people could go and do, what each thing is worth to them and what it costs."));
     UE_LOG(Myth, Display, TEXT("Cheat spawns can appear in view. LivingWorld still checks navigation and clearance."));
 }
@@ -77,11 +78,12 @@ void PrintNpcSpawnCatalog(const UMythicLivingWorldSubsystem &LivingWorld) {
     }
 }
 
-void ExplainErrands(const UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count) {
-    const auto* Mass = World.GetSubsystem<UMassEntitySubsystem>();
-    const auto* Live = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
-    const auto* Minds = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
-    if (!Mass || !Live || !Minds) return;
+/** Calls Visit for up to Count people, the closest to Viewer first. */
+void VisitNearestPeople(const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count,
+    TFunctionRef<void(const FMythicIdentityFragment&, double Distance)> Visit) {
+    const auto* Mass = Living.GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto* Live = Living.GetWorld()->GetSubsystem<UMythicNpcReplicationSubsystem>();
+    if (!Mass || !Live) return;
     struct FPerson {
         FMassEntityHandle Entity;
         double Distance;
@@ -95,10 +97,27 @@ void ExplainErrands(const UWorld& World, const UMythicLivingWorldSubsystem& Livi
     for (int32 I = 0; I < FMath::Min(Count, People.Num()); ++I) {
         const auto Row = FMassEntityView::TryMakeView(Mass->GetEntityManager(), People[I].Entity);
         const auto* Identity = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
-        if (!Identity) continue;
-        UE_LOG(Myth, Display, TEXT("Why %s %s at %.0f m"), *Identity->GetEntityId().ToDebugString(), *Identity->GetRoleTag().ToString(), People[I].Distance / 100.);
-        for (const auto& Line : Minds->ExplainErrands(Identity->GetEntityId())) UE_LOG(Myth, Display, TEXT("Why   %s"), *Line);
+        if (Identity) Visit(*Identity, People[I].Distance);
     }
+}
+
+void ExplainErrands(const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count) {
+    const auto* Brains = Living.GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (!Brains) return;
+    VisitNearestPeople(Living, Viewer, Count, [Brains](const FMythicIdentityFragment& Identity, double Distance) {
+        const auto& Id = Identity.GetEntityId();
+        UE_LOG(Myth, Display, TEXT("Why %s %s at %.0f m"), *Id.ToDebugString(), *Identity.GetRoleTag().ToString(), Distance / 100.);
+        for (const auto& Line : Brains->ExplainErrands(Id)) UE_LOG(Myth, Display, TEXT("Why   %s"), *Line);
+    });
+}
+
+void DescribeMinds(const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count) {
+    const double Now = UMythicClockSubsystem::Now(*Living.GetWorld());
+    VisitNearestPeople(Living, Viewer, Count, [&](const FMythicIdentityFragment& Identity, double Distance) {
+        const auto& Id = Identity.GetEntityId();
+        UE_LOG(Myth, Display, TEXT("Mind %s %s at %.0f m"), *Id.ToDebugString(), *Living.GetMinds()->NamePerson(Id), Distance / 100.);
+        for (const auto& Line : Living.GetMinds()->Describe(Id, Now)) UE_LOG(Myth, Display, TEXT("Mind   %s"), *Line);
+    });
 }
 
 void InspectAgents(UWorld& World, const UMythicLivingWorldSubsystem& Living, const APawn& Viewer) {
@@ -339,13 +358,17 @@ void UMythicCheatManager::MythSpawnNpc(const FString &Options) {
         return;
     }
 #endif
-    if (Text.Equals(TEXT("inspect"), ESearchCase::IgnoreCase)) {
-        InspectAgents(*World, *LivingWorld, *Pawn);
-        return;
-    }
-    if (FString Count; Text.StartsWith(TEXT("why"), ESearchCase::IgnoreCase)) {
+    const bool bInspect = Text.StartsWith(TEXT("inspect"), ESearchCase::IgnoreCase);
+    if (bInspect || Text.StartsWith(TEXT("why"), ESearchCase::IgnoreCase)) {
+        FString Count;
         Text.Split(TEXT(" "), nullptr, &Count);
-        ExplainErrands(*World, *LivingWorld, *Pawn, FMath::Max(1, FCString::Atoi(*Count)));
+        const int32 People = FMath::Max(1, FCString::Atoi(*Count));
+        if (bInspect) {
+            InspectAgents(*World, *LivingWorld, *Pawn);
+            DescribeMinds(*LivingWorld, *Pawn, People);
+        } else {
+            ExplainErrands(*LivingWorld, *Pawn, People);
+        }
         return;
     }
 

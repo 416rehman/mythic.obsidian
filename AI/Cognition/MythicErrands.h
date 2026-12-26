@@ -54,6 +54,8 @@ private:
         float Utility = 0.f;
         float Seconds = 0.f;
         int32 RoundsLeft = 1;
+        /** Where the NPC remembers the subject. Unset once it is there and has seen that nothing changed. */
+        TOptional<FVector> Spot;
         /** Where the NPC roamed before, so it goes back there. */
         FVector Anchor = FVector::ZeroVector;
         /** Where the routine was going, so it goes on afterwards. */
@@ -88,6 +90,8 @@ private:
         FMassEntityHandle Person;
         /** True for something that has a fixed place, so that people know about it. */
         bool bStands = false;
+        /** True for something that the NPC remembers. */
+        bool bRemembered = false;
     };
     /** An NPC that waits for its turn to search, or is in the middle of it. */
     struct FSearch {
@@ -103,6 +107,8 @@ private:
 
     /** Sees how far the NPC has come. */
     EStep Step(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand, double Now);
+    /** Looks whether something remembered is still as it was. The NPC forgets about it when it is not. */
+    bool FindAgain(const FMythicEntityId& Id, FErrand& Errand);
     /** Does the next round at the subject. */
     EStep Work(FMassEntityManager& Manager, const FMythicEntityId& Id, FErrand& Errand, double Now);
     void End(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand);
@@ -114,6 +120,8 @@ private:
     TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const;
     /** Adds what the NPC could do with Subject to Found. */
     void LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    /** Adds what the NPC remembers of Subject, which is out of its sight. */
+    void Recall(const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
     void AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
     /** What lies behind a locked door is out of reach until somebody finds the key. */
     void AddLocked(const FSeeker& Self, TArray<FMythicOpportunity>& Found) const;

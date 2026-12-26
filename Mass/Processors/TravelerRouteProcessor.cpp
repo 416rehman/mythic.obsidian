@@ -16,6 +16,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Social/MythicBirthTies.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Engine/World.h"
@@ -107,6 +108,7 @@ void UMythicTravelerRouteProcessor::Execute(FMassEntityManager &EntityManager, F
                         Resident.VisualArchetype = Identity.GetVisualArchetype();
                         Resident.DemographicFlags = Identity.GetDemographicFlags();
                         if (!PersistentRegistry->AddResident(Identity.GetEntityId(), Resident)) continue;
+                        MythicBirthTies::Tie(*LWS, Identity.GetEntityId(), UMythicClockSubsystem::Now(*LWS->GetWorld()));
                     }
                     Schedule.Phase = EMythicSchedulePhase::Idle;
                     Schedule.HomeCell = Identity.Cell;

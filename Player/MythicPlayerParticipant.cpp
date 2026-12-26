@@ -236,11 +236,17 @@ void FMythicPlayerParticipant::Tell(const FText& News, EMythicNews Manner, const
     Notice.Text = News;
     Notice.Detail = Detail;
     switch (Manner) {
-    case EMythicNews::Reading: Notice.Kind = EMythicNoticeKind::Dialogue; break;
     case EMythicNews::Progress: Notice.Kind = EMythicNoticeKind::Progression; break;
     case EMythicNews::Report: Notice.Kind = EMythicNoticeKind::Status; break;
     case EMythicNews::Trouble: Notice.Kind = EMythicNoticeKind::Warning; break;
     }
+    Player.ClientRaiseHudNotice(Notice);
+}
+
+void FMythicPlayerParticipant::Read(const FText& Words, const FMythicBelief&) {
+    FMythicHudNotice Notice;
+    Notice.Text = Words;
+    Notice.Kind = EMythicNoticeKind::Dialogue;
     Player.ClientRaiseHudNotice(Notice);
 }
 

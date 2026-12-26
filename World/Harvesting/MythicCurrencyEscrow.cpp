@@ -16,6 +16,7 @@
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
 
@@ -66,12 +67,21 @@ void UMythicHarvestRewardEscrowComponent::RemoveStone(const FMythicEntityId &Rec
 
 void UMythicHarvestRewardEscrowComponent::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
     TArray<FMythicWorldActionOffer> &Offers) const {
-    if (!Stakes.ContainsByPredicate([&Subject](const FLiveStake &Stake) { return Stake.Reservation.Receipt == Subject; })) return;
+    const auto *Stake = Stakes.FindByPredicate([&Subject](const FLiveStake &Row) { return Row.Reservation.Receipt == Subject; });
+    const auto *Living = StakeEconomy(GetWorld());
+    if (!Stake || !Living) return;
+    const auto Owner = CastChecked<AMythicPlayerState>(GetOwner())->GetPersistentEntityId();
     const auto &Rules = GetDefault<UMythicLootSettings>()->DeathStake;
     if (!CanRecover(User.GetId())) {
-        if (auto *Read = Rules.ReadAction.Get()) Offers.Emplace(*Read, FMythicActionEffect::ChangesNothing());
+        auto *Read = Rules.ReadAction.Get();
+        if (!Read) return;
+        FMythicBelief Lesson;
+        Lesson.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
+        Lesson.Subject = Owner;
+        Lesson.Cell = Living->GetTerritoryGrid()->WorldToCell(Stake->Reservation.Site.GetLocation());
+        if (Stake->Deadline > 0.) Lesson.HappenedAt = Stake->Deadline - Rules.GravestoneLifetimeSeconds;
+        Offers.Emplace(*Read, FMythicActionEffect::Teaches(Lesson));
     } else if (auto *Recover = Rules.RecoverAction.Get(); Recover && User.HasHands()) {
-        const auto Owner = CastChecked<AMythicPlayerState>(GetOwner())->GetPersistentEntityId();
         Offers.Emplace(*Recover, FMythicActionEffect::HelpsEntity(Owner));
     }
 }
@@ -85,7 +95,7 @@ bool UMythicHarvestRewardEscrowComponent::Perform(FMythicParticipant &User, cons
         return false;
     }
     const auto Name = FText::FromString(CastChecked<AMythicPlayerState>(GetOwner())->GetPlayerName());
-    User.Tell(FText::FormatNamed(Rules.Epitaph, TEXT("name"), Name), EMythicNews::Reading);
+    User.Read(FText::FormatNamed(Rules.Epitaph, TEXT("name"), Name), Offer.Effect.Lesson);
     return true;
 }
 

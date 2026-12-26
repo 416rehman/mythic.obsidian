@@ -7,6 +7,7 @@
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/MythicNpcTemplates.h"
 #include "Mass/Processors/MythicNpcMovementProcessors.h"
+#include "Mass/Processors/MythicNpcPathProcessor.h"
 #include "Mass/MythicPopulationCensusSubsystem.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"

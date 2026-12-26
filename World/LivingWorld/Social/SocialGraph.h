@@ -1,8 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Mass/EntityHandle.h"
-#include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include "SocialGraph.generated.h"
 
 UENUM(BlueprintType)
@@ -22,12 +21,14 @@ enum class EMythicSocialRelation : uint8 {
     COUNT UMETA(Hidden)
 };
 
+/** What one person is to another, as the first one sees it. */
 struct FMythicSocialEdge {
-    FMassEntityHandle TargetEntity;
-    EMythicSocialRelation Relation = EMythicSocialRelation::Friend;
-    FMythicFactionId TargetFaction;
-    float Strength = 0.0f;
+    FMythicEntityId Target;
     double LastInteractionTime = 0.0;
+    float Strength = 0.0f;
+    EMythicSocialRelation Relation = EMythicSocialRelation::Friend;
+    /** True for a tie that never fades, such as kinship. */
+    bool bLasting = false;
 };
 
 struct FMythicSocialStrengths {
@@ -46,54 +47,57 @@ private:
     uint32 Present = 0;
 };
 
-/** The game thread owns every handle and link. Workers receive only captured strengths. */
+/**
+ * Who knows whom. Ties belong to permanent people, so they hold while somebody is far away or the server restarts.
+ * Only the game thread changes them. Other threads may read them while it waits.
+ */
 UCLASS()
 class MYTHIC_API UMythicSocialGraph : public UObject {
     GENERATED_BODY()
 
 public:
+    static constexpr int32 SaveVersion = 1;
+
+    struct FCheckpoint {
+        /** Each person with the number of their ties, which follow one another in Edges. */
+        TArray<TPair<FMythicEntityId, int32>> Sources;
+        TArray<FMythicSocialEdge> Edges;
+    };
+
     void Initialize(int32 InMaxEdgesPerEntity, float InPruneStrengthThreshold, float InEdgeDecayRate);
 
-    TConstArrayView<FMythicSocialEdge> Outgoing(FMassEntityHandle Source) const;
-    float StrengthAt(const FMythicSocialEdge &Edge, double WorldTime) const { return ApplyDecay(Edge, WorldTime, EdgeDecayRate); }
-    FMythicSocialStrengths CaptureStrengths(FMassEntityHandle Source, double WorldTime) const;
+    TConstArrayView<FMythicSocialEdge> Outgoing(const FMythicEntityId& Source) const;
+    /** Calls Visit for everybody who has a tie to Target, with that tie. */
+    void VisitIncoming(const FMythicEntityId& Target,
+        TFunctionRef<void(const FMythicEntityId&, const FMythicSocialEdge&)> Visit) const;
+    float StrengthAt(const FMythicSocialEdge& Edge, double WorldTime) const { return ApplyDecay(Edge, WorldTime, EdgeDecayRate); }
+    FMythicSocialStrengths CaptureStrengths(const FMythicEntityId& Source, double WorldTime) const;
 
-    void AddOrStrengthenEdge(
-        FMassEntityHandle Source,
-        FMassEntityHandle Target,
-        EMythicSocialRelation Relation,
-        float InitStrength,
-        double WorldTime,
-        FMythicFactionId TargetFaction);
+    /** A lasting tie stays lasting. When Source knows as many people as it can, the weakest passing tie makes room. */
+    void AddOrStrengthenEdge(const FMythicEntityId& Source, const FMythicEntityId& Target, EMythicSocialRelation Relation,
+        float InitStrength, double WorldTime, bool bLasting = false);
+    bool RemoveEdge(const FMythicEntityId& Source, const FMythicEntityId& Target);
+    /** For somebody who is gone for good, with nobody left to miss them. */
+    void RemoveAllEdges(const FMythicEntityId& Person);
+    /** For somebody who died. The ties to them stay for a while, and fade from now on. */
+    void PartWith(const FMythicEntityId& Person, double WorldTime);
 
-    bool RemoveEdge(FMassEntityHandle Source, FMassEntityHandle Target);
-
-    void RemoveAllEdges(FMassEntityHandle Entity, TArray<FMassEntityHandle> &OutSeveredConnections);
-
-    int32 GetEdges(FMassEntityHandle Source, double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const;
-
-    int32 GetEdgesByRelation(
-        FMassEntityHandle Source,
-        EMythicSocialRelation Relation,
-        double WorldTime,
-        TArray<FMythicSocialEdge> &OutEdges) const;
-
-    bool HasEdge(FMassEntityHandle Source, FMassEntityHandle Target, double WorldTime, FMythicSocialEdge &OutEdge) const;
-
+    const FMythicSocialEdge* FindEdge(const FMythicEntityId& Source, const FMythicEntityId& Target) const;
     int32 GetTotalEdgeCount() const;
-
     int32 GetEntityCount() const;
+    void Reset();
 
-    /** Clears every Mass-handle edge during an in-place world restore before old entity handles are destroyed. */
-    void ResetForLivingWorldRestore();
-
-    void PruneDue(double WorldTime, const class UMythicKnowledgeSettings &Settings);
+    void PruneDue(double WorldTime, const class UMythicKnowledgeSettings& Settings);
     int32 PruneStaleEdges(double WorldTime, int32 MaxEntitiesPerCall);
-    static float ApplyDecay(const FMythicSocialEdge &Edge, double WorldTime, float DecayRate);
+    static float ApplyDecay(const FMythicSocialEdge& Edge, double WorldTime, float DecayRate);
+
+    bool CaptureCheckpoint(FCheckpoint& Pending) const;
+    static void SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending);
+    void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
     struct FSourceRow {
-        FMassEntityHandle Source;
+        FMythicEntityId Source;
         int32 Count = 0;
     };
 
@@ -102,17 +106,16 @@ private:
         int32 Next = INDEX_NONE;
     };
 
-    int32 CopyEdges(FMassEntityHandle Source, TOptional<EMythicSocialRelation> Relation,
-                    double WorldTime, TArray<FMythicSocialEdge> &OutEdges) const;
+    void RemoveOutgoing(const FMythicEntityId& Person);
     void DetachIncoming(int32 Slot);
     void MoveSlot(int32 From, int32 To);
     void RemoveSlot(int32 Slot);
 
     // Fixed-width rows let a decision read all neighbours without chasing the reverse links.
-    TMap<FMassEntityHandle, int32> RowBySource;
+    TMap<FMythicEntityId, int32> RowBySource;
     TArray<FSourceRow> Sources;
     TArray<FMythicSocialEdge> Edges;
-    TMap<FMassEntityHandle, int32> FirstIncoming;
+    TMap<FMythicEntityId, int32> FirstIncoming;
     TArray<FIncomingLink> Incoming;
 
     int32 EdgeCount = 0;

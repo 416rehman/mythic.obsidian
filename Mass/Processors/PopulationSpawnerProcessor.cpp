@@ -22,7 +22,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
-#include "World/LivingWorld/Social/SocialGraph.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 
@@ -250,10 +249,6 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
             }
             if (!UMythicLivingWorldSubsystem::AuthorizesLogicalEntityDestruction(LWS->TryRetireEntityIdentity(Id))) {
                 continue;
-            }
-            if (UMythicSocialGraph *SocialGraph = LWS->GetSocialGraph()) {
-                TArray<FMassEntityHandle> Connections;
-                SocialGraph->RemoveAllEdges(Entity, Connections);
             }
             Context.Defer().DestroyEntity(Entity);
             --RemovalBudget;

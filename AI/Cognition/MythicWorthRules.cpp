@@ -25,6 +25,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 namespace {
 float ReadStrength(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id, bool bWithWeapon) {
@@ -246,6 +247,16 @@ float FMythicWorthRules::WeighHelp(const FMythicEntityId& Other) const {
     return Side.IsValid() && Side == Faction ? Kindness * Tuning.HelpWeight : 0.f;
 }
 
+float FMythicWorthRules::WeighLesson(const FMythicBelief& Lesson) const {
+    const auto& Minds = *Living.GetMinds();
+    const float News = Minds.Knows(Id, Lesson) ? 0.f : Tuning.CuriosityWeight;
+    const double Now = UMythicClockSubsystem::Now(*Living.GetWorld());
+    const float Loss = Minds.FindLoss(Id, Lesson.Subject, Now);
+    if (Loss <= 0.f) return News;
+    const float Grief = Minds.ReadFeelings(Id, Now)[EMythicPressureChannel::Grief];
+    return FMath::Max(News, Tuning.MourningWeight * Loss * FMath::Min(1.f, Grief / UMythicDecisionSettings::Get().Pressure.LossGrief));
+}
+
 float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedulePhase Phase) const {
     const FSource Source{Shares(Effect.Wrongs.OwnerFactionTag), Effect.bStored, Effect.bLater};
     float Worth = Effect.Helps.IsValid() ? WeighHelp(Effect.Helps) : 0.f;
@@ -253,7 +264,10 @@ float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedul
     if (bThreatened) return Worth;
     if (Effect.Buries.IsValid() && Effect.Buries == Faction) Worth = FMath::Max(Worth, Kindness * Tuning.HelpWeight);
     Worth = FMath::Max(Worth, WeighCoins(Effect.Mends, Tuning.WearWeight));
-    if (Effect.bTellsNews && Phase == EMythicSchedulePhase::Social) Worth = FMath::Max(Worth, Kindness * Tuning.ChatWeight);
+    if (Phase == EMythicSchedulePhase::Social) {
+        if (Effect.bTellsNews) Worth = FMath::Max(Worth, Kindness * Tuning.ChatWeight);
+        Worth = FMath::Max(Worth, WeighLesson(Effect.Lesson));
+    }
     if (Effect.bTakesPlace && bLabors && Phase == EMythicSchedulePhase::Work) {
         Worth = FMath::Max(Worth, UMythicDecisionSettings::Get().Utility.WorkScheduled + Tuning.WorkplaceAppeal);
     }

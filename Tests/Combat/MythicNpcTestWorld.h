@@ -60,6 +60,8 @@ struct FMythicNpcTestWorld {
     FMythicEntityId LayBody(const FVector &Location = FVector::ZeroVector);
     /** Lays this NPC down where it stands. Only the body is left afterwards. */
     FMythicEntityId LayBody(FMassEntityHandle Dying);
+    /** Puts the condition of this NPC back the way loading a save does. */
+    void ReloadBody(FMassEntityHandle Entity);
     const UMythicStatusEffectDefinition *FindStatus(EMythicStatusMeter Meter) const;
 };
 

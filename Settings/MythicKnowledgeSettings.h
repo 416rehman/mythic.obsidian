@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/Social/MythicTieRules.h"
 #include "MythicKnowledgeSettings.generated.h"
 
 class UMythicCodexLibrary;
@@ -35,11 +36,15 @@ struct MYTHIC_API FMythicBeliefMemoryConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "1", ClampMax = "20"))
     int32 MaxFabricQueriesPerThink = 8;
 
-    /** Per-second exponential decay rate for NPC belief confidence, 0 to 1. Raise so NPCs forget rumors sooner or lower to keep past grievances and events in mind longer. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float BeliefConfidenceDecayRate = 0.005f;
+    /** World seconds after which people are half as sure of news about strangers, above zero. Raise it so that a town talks about things for longer. NPCs then hold more memories at a time. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "1", Units = "s"))
+    float HalfLifeSeconds = 1.f;
 
-    /** Confidence threshold below which decayed beliefs are pruned from an NPC brain, 0 to 1. Must stay below initial belief seed confidence so new memories survive to propagate. */
+    /** World seconds after which people are half as sure of what happened to themselves or to somebody they know, above zero. Raise it for longer grudges and for relatives who remember a killer for more days. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "1", Units = "s"))
+    float PersonalHalfLifeSeconds = 1.f;
+
+    /** How sure somebody has to be to remember something at all, from 0 to 1. Keep it below the confidence of fresh news. Raise it to forget sooner and save memory. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beliefs", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BeliefPruneThreshold = 0.05f;
 };
@@ -72,7 +77,11 @@ public:
     FMythicBeliefMemoryConfig BeliefMemory;
 
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
-    /** Outgoing contacts per NPC, from 1 to 32. Raise for more varied relationships or lower to reduce memory and decision work. */
+    /** Whom a new resident knows from the start. A settlement can have rules of its own, and a role can too, which count for everybody with that role. Raise the numbers for closer towns, where news, grief and grudges reach more people. */
+    UPROPERTY(Config, EditAnywhere, Category = "Relationships")
+    FMythicTieRules BirthTies;
+
+    /** People that one NPC can know at a time, from 1 to 32. The weakest acquaintance makes room for a new one, and family always stays. Raise it for more varied relationships or lower it to save memory and decision work. */
     UPROPERTY(Config, EditAnywhere, Category = "Relationships", meta = (ClampMin = "1", ClampMax = "32"))
     int32 SocialMaxEdgesPerEntity;
 
@@ -88,7 +97,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Relationships", meta = (ClampMin = "0", ClampMax = "0.01"))
     float SocialEdgeDecayRate;
 
-    /** NPC rows per pruning step, from 1 to 50. Raise to finish sweeps sooner or lower to spread work over more frames. */
+    /** NPCs whose faded ties and memories are cleared away per step, from 1 to 50. Raise it to finish sweeps sooner or lower it to spread the work over more frames. */
     UPROPERTY(Config, EditAnywhere, Category = "Relationships", meta = (ClampMin = "1", ClampMax = "50"))
     int32 SocialPruneEntitiesPerTick;
 
@@ -100,17 +109,20 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0", ClampMax = "0.9"))
     float BeliefPropagationDecay;
 
-    /** Reports shared per simulation step, from 1 to 64. Raise for faster crowd reactions or lower to limit frame cost. */
-    UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "1", ClampMax = "64"))
-    int32 MaxBeliefPropagationsPerTick;
-
-    /** Maximum retellings of a party belief, from 1 to 10. Raise for farther reach or lower to favour first-hand accounts. */
+    /** How often a piece of news can be passed on, from 1 to 10. Raise it to carry news farther from where it happened or lower it to keep it among the witnesses and their friends. */
     UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "1", ClampMax = "10"))
     int32 MaxBeliefPropagationHops;
 
-    /** Minimum total pressure to share a witnessed event, zero or higher. Raise for fewer reports or lower to let calmer NPCs speak. */
-    UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0"))
-    float BeliefPropagationPressureThreshold;
+    /** How sure somebody has to be of news before they pass it on, from 0 to 1. Raise it for fewer rumours or lower it to let people repeat what they hardly remember. */
+    UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "0", ClampMax = "1"))
+    float MinConfidenceToTell;
+
+    /** World seconds for which somebody remembers a useful place that they came across, such as a chest or goods on the ground, above zero. Raise it to send people back to places they saw longer ago, where more has changed since. */
+    UPROPERTY(Config, EditAnywhere, Category = "Beliefs", meta = (ClampMin = "1", Units = "s"))
+    float PlaceMemorySeconds;
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

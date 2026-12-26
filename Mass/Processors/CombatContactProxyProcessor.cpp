@@ -40,7 +40,6 @@ void UMythicCombatContactProxyProcessor::ConfigureQueries(const TSharedRef<FMass
     EntityQuery.AddRequirement<FMassVelocityFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicNpcAgentFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
-    EntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddRequirement<FMythicSaddleFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     EntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
 }
@@ -88,14 +87,12 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
         const TConstArrayView<FMassVelocityFragment> Velocities = Chunk.GetFragmentView<FMassVelocityFragment>();
         const TConstArrayView<FMythicConditionFragment> Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
         const auto Agents = Chunk.GetFragmentView<FMythicNpcAgentFragment>();
-        const TConstArrayView<FMythicPsychodynamicFragment> Psychodynamics = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
         const auto Saddles = Chunk.GetFragmentView<FMythicSaddleFragment>();
 
         const bool bHasCapsules = !Capsules.IsEmpty();
         const bool bHasRadii = !Radii.IsEmpty();
         const bool bHasVelocities = !Velocities.IsEmpty();
         const bool bHasConditions = !Conditions.IsEmpty();
-        const bool bHasPsychodynamics = !Psychodynamics.IsEmpty();
 
         for (int32 EntityIt = 0; EntityIt < Chunk.GetNumEntities(); ++EntityIt) {
             const FVector EntityLocation = Transforms[EntityIt].GetTransform().GetLocation();
@@ -125,8 +122,7 @@ void UMythicCombatContactProxyProcessor::Execute(FMassEntityManager &EntityManag
 
             const bool bEngaged = (!Agents.IsEmpty() && Agents[EntityIt].bEngaged)
                 || (bHasConditions && Conditions[EntityIt].Values.Life.InCombatUntil > Now)
-                || (LifeStoreState && LifeStoreState->InCombatUntil > Now)
-                || (bHasPsychodynamics && Psychodynamics[EntityIt].FightTargetEntity.IsSet());
+                || (LifeStoreState && LifeStoreState->InCombatUntil > Now);
             const float SpeedSquared = bHasVelocities
                 ? static_cast<float>(Velocities[EntityIt].Value.SizeSquared())
                 : 0.0f;

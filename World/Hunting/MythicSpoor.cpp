@@ -2,6 +2,7 @@
 
 #include "GameplayEffectTypes.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
+#include "Mass/Fragments/MythicMassFragments.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -13,7 +14,9 @@
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/Hunting/MythicTags_Hunting.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicSpoor)
@@ -51,6 +54,19 @@ TOptional<FVector> UMythicSpoor::FindQuarry(const FTrail& Trail) const {
     if (!Mass || !Mass->GetEntityManager().IsEntityActive(Trail.Quarry)) return {};
     const auto* Pose = Mass->GetEntityManager().GetFragmentDataPtr<FTransformFragment>(Trail.Quarry);
     return Pose ? Pose->GetTransform().GetLocation() : TOptional<FVector>();
+}
+
+FMythicBelief UMythicSpoor::FindLesson(const FTrail& Trail) const {
+    FMythicBelief Lesson;
+    Lesson.EventTag = TAG_LIVINGWORLD_EVENT_TRACKS;
+    Lesson.Cell = Living->GetTerritoryGrid()->WorldToCell(Trail.Tracks);
+    const auto* Mass = GetWorld()->GetSubsystem<UMassEntitySubsystem>();
+    const auto* Identity = Mass && Mass->GetEntityManager().IsEntityActive(Trail.Quarry)
+        ? Mass->GetEntityManager().GetFragmentDataPtr<FMythicIdentityFragment>(Trail.Quarry) : nullptr;
+    if (!Identity) return Lesson;
+    Lesson.Subject = Identity->GetEntityId();
+    Lesson.InvolvedFaction = Identity->GetFaction();
+    return Lesson;
 }
 
 TOptional<FVector> UMythicSpoor::FindNext(const FMythicEntityId& Id, const FTrail& Trail, const FVector& From) const {
@@ -102,10 +118,11 @@ void UMythicSpoor::ScheduleFade() {
 }
 
 void UMythicSpoor::GatherActions(const FMythicParticipant&, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
-    if (ReadAction && Trails.Contains(Subject)) Offers.Emplace(*ReadAction, FMythicActionEffect::ChangesNothing());
+    const auto* Trail = ReadAction ? Trails.Find(Subject) : nullptr;
+    if (Trail) Offers.Emplace(*ReadAction, FMythicActionEffect::Teaches(FindLesson(*Trail)));
 }
 
-bool UMythicSpoor::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer&, FGameplayTag&) {
+bool UMythicSpoor::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer, FGameplayTag&) {
     auto& Trail = Trails.FindChecked(Subject);
     const auto& Rules = UMythicDirectorSettings::Get().Spoor;
     const auto Quarry = FindQuarry(Trail);
@@ -115,12 +132,12 @@ bool UMythicSpoor::Perform(FMythicParticipant& User, const FMythicEntityId& Subj
     Living->GetSites()->Remove(Subject);
     if (const auto Next = bClose ? TOptional<FVector>() : FindNext(Subject, Trail, Trail.Tracks)) {
         Show(Subject, Trail, *Next);
-        User.Tell(Rules.LeadsOn, EMythicNews::Reading);
+        User.Read(Rules.LeadsOn, FindLesson(Trail));
         User.Show(TAG_GameplayCue_Hunting_Spoor_Revealed, Cue);
     } else {
         Trails.Remove(Subject);
         ScheduleFade();
-        User.Tell(bClose ? Rules.QuarryClose : Rules.GoneCold, EMythicNews::Reading);
+        User.Read(bClose ? Rules.QuarryClose : Rules.GoneCold, Offer.Effect.Lesson);
         User.Show(bClose ? TAG_GameplayCue_Hunting_Spoor_TrailEnd : TAG_GameplayCue_Hunting_Spoor_Faded, Cue);
     }
     return true;

@@ -12,11 +12,11 @@ USTRUCT(BlueprintType)
 struct FMythicCemeteryConfig {
     GENERATED_BODY()
 
-    /** NPC roles that always receive a grave in the Cemetery regardless of combat significance, matched inclusively down the tag hierarchy. Adding a role commemorates more townsfolk while clearing it relies only on the significance gate below. */
+    /** NPC roles that receive a grave in the Cemetery even when nobody misses them, matched inclusively down the tag hierarchy. Everybody with a friend or relative gets a grave anyway. Adding a role also commemorates its loners, while clearing it relies on friends and the significance gate below. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Notability", meta = (Categories = "NPC.Role"))
     FGameplayTagContainer NotableRoleTags;
 
-    /** Minimum combat significance tier at or above which an NPC death creates a grave in the Cemetery, nonnegative. Raise to reserve graves for bosses or lower to memorialize lesser champions and fighters. */
+    /** Minimum combat significance tier at or above which an NPC gets a grave in the Cemetery even when nobody misses them, nonnegative. Raise to reserve such graves for bosses or lower to memorialize lesser champions and fighters. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Cemetery|Notability", meta = (ClampMin = "0.0"))
     float NotabilityGate = 0.0f;
 

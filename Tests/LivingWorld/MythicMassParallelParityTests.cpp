@@ -220,7 +220,6 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
         Sig.Score = 0.0f;
         Sig.bDirty = false;
 
-        Manager.AddFragmentToEntity(E, FMythicPsychodynamicFragment::StaticStruct());
         Manager.AddFragmentToEntity(E, FMythicPersonalityFragment::StaticStruct());
         Manager.AddFragmentToEntity(E, FMythicSocialFragment::StaticStruct());
         Manager.AddTagToEntity(E, FMythicHydratedTag::StaticStruct());
@@ -255,7 +254,6 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
             ++PromotedCount;
             TestTrue(TEXT("Promoted entity received full batched hydration composition"),
                 bHydrated
-                && Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(E) != nullptr
                 && Manager.GetFragmentDataPtr<FMythicPersonalityFragment>(E) != nullptr
                 && Manager.GetFragmentDataPtr<FMythicSocialFragment>(E) != nullptr);
         } else {
@@ -273,7 +271,6 @@ bool FMythicMassParallelSignificanceTest::RunTest(const FString&) {
             ++DemotedCount;
             TestTrue(TEXT("Demoted entity stripped all hydrated fragments and tag in one command"),
                 !Manager.DoesEntityHaveElement<FMythicHydratedTag>(E)
-                && Manager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(E) == nullptr
                 && Manager.GetFragmentDataPtr<FMythicPersonalityFragment>(E) == nullptr
                 && Manager.GetFragmentDataPtr<FMythicSocialFragment>(E) == nullptr);
         } else {

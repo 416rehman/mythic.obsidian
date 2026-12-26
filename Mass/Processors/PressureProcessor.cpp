@@ -1,18 +1,60 @@
 
 #include "Mass/Processors/PressureProcessor.h"
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
-#include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "MassExecutionContext.h"
-#include "MassCommandBuffer.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Algo/MaxElement.h"
 #include "Engine/World.h"
+
+namespace {
+/** A strong feeling that takes hold of those around. */
+struct FSpreadingFeeling {
+    FMythicCellCoord Cell;
+    /** Unset when it takes hold of everybody. */
+    FMythicFactionId Faction;
+    FMythicFeelings Felt;
+    int32 Radius = 0;
+
+    bool Reaches(const FMythicIdentityFragment &Identity) const {
+        return FMath::Abs(Identity.Cell.X - Cell.X) + FMath::Abs(Identity.Cell.Y - Cell.Y) <= Radius
+            && (!Faction.IsValid() || Identity.GetFaction() == Faction);
+    }
+};
+
+FMythicFeelings FindReaction(const FMythicWitnessResult &Seen, const FMythicPressureTuning &Rules) {
+    float Severity = 0.f;
+    switch (Seen.Severity) {
+    case EMythicMoralSeverity::Disapprove: Severity = Rules.DisapproveSeverityScale; break;
+    case EMythicMoralSeverity::Condemn: Severity = Rules.CondemnSeverityScale; break;
+    case EMythicMoralSeverity::Hostile: Severity = Rules.HostileSeverityScale; break;
+    default: return {};
+    }
+    Severity *= Seen.EventSignificance;
+
+    FMythicFeelings Felt;
+    auto &Threat = Felt[EMythicPressureChannel::Threat];
+    const auto Is = [&Seen](uint16 Category) { return (Seen.EventCategoryFlags & Category) != 0; };
+    if (Is(EMythicEventCategory::Combat)) {
+        Threat += Severity;
+        Felt[EMythicPressureChannel::Wrath] += Severity * Rules.CombatWrathScale;
+    }
+    if (Is(EMythicEventCategory::Crime)) Felt[EMythicPressureChannel::Injustice] += Severity;
+    if (Is(EMythicEventCategory::Death)) Felt[EMythicPressureChannel::Grief] += Severity * Rules.DeathGriefScale;
+    if (Is(EMythicEventCategory::Magic)) Threat += Severity * Rules.MagicThreatScale;
+    if (Is(EMythicEventCategory::Environment)) Threat += Severity * Rules.EnvironmentThreatScale;
+    if (Felt.IsZero()) Threat += Severity * Rules.DefaultThreatScale;
+    return Felt;
+}
+}
 
 UMythicPressureProcessor::UMythicPressureProcessor() {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
@@ -28,22 +70,9 @@ UMythicPressureProcessor::UMythicPressureProcessor() {
 void UMythicPressureProcessor::ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) {
     HydratedEntityQuery.AddTagRequirement<FMythicDeadTag>(EMassFragmentPresence::None);
     HydratedEntityQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    HydratedEntityQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadWrite);
     HydratedEntityQuery.AddRequirement<FMythicPersonalityFragment>(EMassFragmentAccess::ReadOnly);
     HydratedEntityQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
     HydratedEntityQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
-}
-
-bool UMythicPressureProcessor::ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired) {
-    const float RecoveryFraction = GetDefault<UMythicDecisionSettings>()->Pressure.DespairRecoveryFraction;
-    return ComputeDespairState(TotalPressure, DespairThreshold, bWasDespaired, RecoveryFraction);
-}
-
-bool UMythicPressureProcessor::ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired, float RecoveryFraction) {
-    if (!bWasDespaired) {
-        return TotalPressure >= DespairThreshold;
-    }
-    return TotalPressure >= DespairThreshold * RecoveryFraction;
 }
 
 void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
@@ -57,253 +86,67 @@ void UMythicPressureProcessor::Execute(FMassEntityManager &EntityManager, FMassE
     if (!CachedActionSubsystem.IsValid()) {
         CachedActionSubsystem = World->GetSubsystem<UMythicActionEventSubsystem>();
     }
-
-    UMythicActionEventSubsystem *ActionSub = CachedActionSubsystem.Get();
-    if (!ActionSub) {
+    auto *ActionSub = CachedActionSubsystem.Get();
+    if (!ActionSub || ActionSub->GetPendingWitnessResults().IsEmpty()) {
+        return;
+    }
+    auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !Living->IsSystemActive()) {
         return;
     }
 
-    TArray<FMythicWitnessResult> &WitnessResults = ActionSub->GetPendingWitnessResults();
-    if (WitnessResults.Num() == 0) {
-        return;
-    }
+    const auto &Settings = UMythicDecisionSettings::Get();
+    const auto &Behavior = Settings.Behavior;
+    const auto &Rules = Settings.Pressure;
+    const double Now = UMythicClockSubsystem::Now(*World);
+    auto &Minds = *Living->GetMinds();
 
+    TMap<FMassEntityHandle, FMythicFeelings> Reactions;
+    for (const auto &Seen : ActionSub->GetPendingWitnessResults()) Reactions.FindOrAdd(Seen.WitnessEntity).Add(FindReaction(Seen, Rules));
 
-    UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(World);
-    if (!LWS || !LWS->IsSystemActive()) {
-        return;
-    }
+    TArray<FSpreadingFeeling> Spreading;
+    for (const auto &[Entity, Felt] : Reactions) {
+        const auto Row = FMassEntityView::TryMakeView(EntityManager, Entity);
+        if (!Row.IsSet() || Row.HasTag<FMythicDeadTag>()) continue;
+        const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
+        const auto &Id = Identity.GetEntityId();
+        Minds.Feel(Id, Felt, Now);
+        Row.GetFragmentData<FMythicSignificanceFragment>().bDirty = true;
 
-    const UMythicDecisionSettings &DecisionSettings = UMythicDecisionSettings::Get();
-    const FMythicNpcBehaviorConfig &Behavior = DecisionSettings.Behavior;
-    const float DecayRate = Behavior.PressureDecayRate;
-    const float VentThreshold = Behavior.VentThreshold;
-    const float DespairThreshold = Behavior.DespairThreshold;
-    const float GuardAssistRadius = Behavior.GuardAssistRadius;
-    const float EmotionalContagionRadius = Behavior.EmotionalContagionRadius;
-    const int32 MobFormationThreshold = Behavior.MobFormationThreshold;
-    int32 PressureBudget = Behavior.MaxPressureEvalsPerFrame;
-    const FMythicPressureTuning &PressureTuning = DecisionSettings.Pressure;
-    const double CurrentWorldTime = UMythicClockSubsystem::Now(*World);
-
-    const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);
-    const int32 InjusticeIdx = static_cast<int32>(EMythicPressureChannel::Injustice);
-    const int32 GriefIdx = static_cast<int32>(EMythicPressureChannel::Grief);
-    const int32 WrathIdx = static_cast<int32>(EMythicPressureChannel::Wrath);
-    const int32 ShameIdx = static_cast<int32>(EMythicPressureChannel::Shame);
-    const int32 DesireIdx = static_cast<int32>(EMythicPressureChannel::Desire);
-
-    const int32 EnforceVent = static_cast<int32>(EMythicVentChannel::Enforce);
-    const int32 FightVent = static_cast<int32>(EMythicVentChannel::Fight);
-    const int32 FleeVent = static_cast<int32>(EMythicVentChannel::Flee);
-
-    TMap<FMassEntityHandle, TArray<const FMythicWitnessResult *>> EntityWitnessMap;
-    EntityWitnessMap.Reserve(WitnessResults.Num());
-
-    const int32 MaxToProcess = FMath::Min(WitnessResults.Num(), PressureBudget);
-    for (int32 i = 0; i < MaxToProcess; ++i) {
-        EntityWitnessMap.FindOrAdd(WitnessResults[i].WitnessEntity).Add(&WitnessResults[i]);
-    }
-
-    struct FDeferredPressureBoost {
-        FMythicCellCoord Cell;
-        FMythicFactionId Faction;
-        int32 PressureChannel;
-        float Amount;
-        int32 Radius;
-    };
-    TArray<FDeferredPressureBoost> DeferredBoosts;
-    DeferredBoosts.Reserve(FMath::Max(1, PressureTuning.MaxDeferredBoostsPerFrame));
-
-    TMap<FMassEntityHandle, int32> FightTargetCounts;
-
-    HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-        if (PressureBudget <= 0) {
-            return;
+        const auto *Personality = Row.GetFragmentDataPtr<FMythicPersonalityFragment>();
+        if (!Personality) continue;
+        const auto Feelings = Minds.ReadFeelings(Id, Now);
+        auto Strongest = EMythicPressureChannel::COUNT;
+        for (int32 Index = 0; Index < PressureChannelCount; ++Index) {
+            const auto Feeling = static_cast<EMythicPressureChannel>(Index);
+            // Nobody gets over a loss by acting on it.
+            if (Feeling == EMythicPressureChannel::Grief || Felt[Feeling] <= 0.f) continue;
+            if (Strongest == EMythicPressureChannel::COUNT || Feelings[Feeling] > Feelings[Strongest]) Strongest = Feeling;
         }
+        if (Strongest == EMythicPressureChannel::COUNT || Feelings[Strongest] < Behavior.VentThreshold) continue;
 
-        const int32 NumEntities = ChunkContext.GetNumEntities();
-        const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        auto PsychoView = ChunkContext.GetMutableFragmentView<FMythicPsychodynamicFragment>();
-        const auto PersonalityView = ChunkContext.GetFragmentView<FMythicPersonalityFragment>();
-        auto SignificanceView = ChunkContext.GetMutableFragmentView<FMythicSignificanceFragment>();
-
-        for (int32 i = 0; i < NumEntities && PressureBudget > 0; ++i) {
-            const FMassEntityHandle Entity = ChunkContext.GetEntity(i);
-            const TArray<const FMythicWitnessResult *> *Results = EntityWitnessMap.Find(Entity);
-            if (!Results) {
-                continue;
-            }
-
-            const FMythicIdentityFragment &Identity = IdentityView[i];
-            FMythicPsychodynamicFragment &Psycho = PsychoView[i];
-            const FMythicPersonalityFragment &Personality = PersonalityView[i];
-            FMythicSignificanceFragment &Significance = SignificanceView[i];
-
-            const double Elapsed = CurrentWorldTime - Psycho.LastEventTime;
-            if (Elapsed > 0.0 && Psycho.LastEventTime > 0.0) {
-                const float DecayMultiplier = FMath::Exp(-DecayRate * static_cast<float>(Elapsed));
-                for (int32 c = 0; c < PressureChannelCount; ++c) {
-                    Psycho.Pressure[c] *= DecayMultiplier;
-                }
-            }
-
-            for (const FMythicWitnessResult *Result : *Results) {
-                --PressureBudget;
-
-                float SeverityMagnitude = 0.0f;
-                switch (Result->Severity) {
-                case EMythicMoralSeverity::Disapprove:
-                    SeverityMagnitude = PressureTuning.DisapproveSeverityScale * Result->EventSignificance;
-                    break;
-                case EMythicMoralSeverity::Condemn:
-                    SeverityMagnitude = PressureTuning.CondemnSeverityScale * Result->EventSignificance;
-                    break;
-                case EMythicMoralSeverity::Hostile:
-                    SeverityMagnitude = PressureTuning.HostileSeverityScale * Result->EventSignificance;
-                    break;
-                default:
-                    continue;
-                }
-
-                const bool bIsCombat = (Result->EventCategoryFlags & EMythicEventCategory::Combat) != 0;
-                const bool bIsCrime = (Result->EventCategoryFlags & EMythicEventCategory::Crime) != 0;
-                const bool bIsDeath = (Result->EventCategoryFlags & EMythicEventCategory::Death) != 0;
-                const bool bIsMagic = (Result->EventCategoryFlags & EMythicEventCategory::Magic) != 0;
-                const bool bIsEnvironment = (Result->EventCategoryFlags & EMythicEventCategory::Environment) != 0;
-
-                if (bIsCombat) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude;
-                    Psycho.Pressure[WrathIdx] += SeverityMagnitude * PressureTuning.CombatWrathScale;
-                }
-                if (bIsCrime) {
-                    Psycho.Pressure[InjusticeIdx] += SeverityMagnitude;
-                }
-                if (bIsDeath) {
-                    Psycho.Pressure[GriefIdx] += SeverityMagnitude * PressureTuning.DeathGriefScale;
-                }
-                if (bIsMagic) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.MagicThreatScale;
-                }
-                if (bIsEnvironment) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.EnvironmentThreatScale;
-                }
-                if (!bIsCombat && !bIsCrime && !bIsDeath && !bIsMagic && !bIsEnvironment) {
-                    Psycho.Pressure[ThreatIdx] += SeverityMagnitude * PressureTuning.DefaultThreatScale;
-                }
-            }
-
-            Psycho.LastEventTime = CurrentWorldTime;
-
-            float TotalPressure = 0.0f;
-            for (int32 c = 0; c < PressureChannelCount; ++c) {
-                TotalPressure += Psycho.Pressure[c];
-            }
-            const bool bNowDespaired = ComputeDespairState(TotalPressure, DespairThreshold, Psycho.bDespaired, PressureTuning.DespairRecoveryFraction);
-            if (bNowDespaired != Psycho.bDespaired) {
-                Psycho.bDespaired = bNowDespaired;
-                UE_LOG(LogMythLivingWorld, Verbose, TEXT("Despair: Entity in cell %s %s (total=%.2f, threshold=%.2f)"),
-                       *Identity.Cell.ToString(),
-                       bNowDespaired ? TEXT("reached despair") : TEXT("recovered from despair"),
-                       TotalPressure, DespairThreshold);
-            }
-
-            float MaxPressure = 0.0f;
-            int32 MaxPressureChannel = -1;
-            for (int32 c = 0; c < PressureChannelCount; ++c) {
-                if (Psycho.Pressure[c] > MaxPressure) {
-                    MaxPressure = Psycho.Pressure[c];
-                    MaxPressureChannel = c;
-                }
-            }
-
-            if (MaxPressure >= VentThreshold && MaxPressureChannel >= 0) {
-                float BestVentWeight = -1.0f;
-                int32 BestVentChannel = 0;
-                for (int32 v = 0; v < VentChannelCount; ++v) {
-                    if (Personality.VentWeights[v] > BestVentWeight) {
-                        BestVentWeight = Personality.VentWeights[v];
-                        BestVentChannel = v;
-                    }
-                }
-
-                if (BestVentChannel == EnforceVent) {
-                    FDeferredPressureBoost Boost;
-                    Boost.Cell = Identity.Cell;
-                    Boost.Faction = Identity.GetFaction();
-                    Boost.PressureChannel = InjusticeIdx;
-                    Boost.Amount = MaxPressure * PressureTuning.GuardAssistShare;
-                    Boost.Radius = FMath::RoundToInt(GuardAssistRadius);
-                    DeferredBoosts.Add(Boost);
-                }
-
-                if (BestVentChannel == FleeVent) {
-                    FDeferredPressureBoost Boost;
-                    Boost.Cell = Identity.Cell;
-                    Boost.Faction = FMythicFactionId();
-                    Boost.PressureChannel = ThreatIdx;
-                    Boost.Amount = MaxPressure * PressureTuning.FleeContagionShare;
-                    Boost.Radius = FMath::RoundToInt(EmotionalContagionRadius);
-                    DeferredBoosts.Add(Boost);
-                }
-
-                if (BestVentChannel == FightVent && Psycho.FightTargetEntity.IsSet()) {
-                    FightTargetCounts.FindOrAdd(Psycho.FightTargetEntity)++;
-                }
-
-                Psycho.Pressure[MaxPressureChannel] *= PressureTuning.PostVentRetainFraction;
-
-                UE_LOG(LogMythLivingWorld, Verbose, TEXT("Pressure vent: Entity vented via channel %d (pressure=%.2f, threshold=%.2f)"),
-                       BestVentChannel, MaxPressure, VentThreshold);
-            }
-
-            Significance.bDirty = true;
+        const auto Weights = MakeArrayView(Personality->VentWeights);
+        const auto Outlet = static_cast<EMythicVentChannel>(Algo::MaxElement(Weights) - Weights.GetData());
+        if (Outlet == EMythicVentChannel::Enforce) {
+            auto &Call = Spreading.Add_GetRef({Identity.Cell, Identity.GetFaction()});
+            Call.Felt[EMythicPressureChannel::Injustice] = Feelings[Strongest] * Rules.GuardAssistShare;
+            Call.Radius = FMath::RoundToInt32(Behavior.GuardAssistRadius);
+        } else if (Outlet == EMythicVentChannel::Flee) {
+            auto &Panic = Spreading.Add_GetRef({Identity.Cell});
+            Panic.Felt[EMythicPressureChannel::Threat] = Feelings[Strongest] * Rules.FleeContagionShare;
+            Panic.Radius = FMath::RoundToInt32(Behavior.EmotionalContagionRadius);
         }
-    });
-
-    if (FightTargetCounts.Num() > 0) {
-        HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-            const int32 NumEntities = ChunkContext.GetNumEntities();
-            auto PsychoView = ChunkContext.GetMutableFragmentView<FMythicPsychodynamicFragment>();
-
-            for (int32 i = 0; i < NumEntities; ++i) {
-                FMythicPsychodynamicFragment &Psycho = PsychoView[i];
-                if (!Psycho.FightTargetEntity.IsSet()) {
-                    continue;
-                }
-
-                const int32 *Count = FightTargetCounts.Find(Psycho.FightTargetEntity);
-                if (Count && *Count >= MobFormationThreshold) {
-                    Psycho.Pressure[WrathIdx] += PressureTuning.MobWrathBoost;
-                    Psycho.Pressure[ThreatIdx] *= PressureTuning.MobThreatRetainFraction;
-                }
-            }
-        });
+        Minds.Relieve(Id, Strongest, Rules.PostVentRetainFraction, Now);
     }
 
-    if (DeferredBoosts.Num() > 0) {
-        int32 DeferredBudget = PressureTuning.MaxDeferredBoostsPerFrame;
-        HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &ChunkContext) {
-            if (DeferredBudget <= 0) {
-                return;
-            }
-            const int32 NumEntities = ChunkContext.GetNumEntities();
-            const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-            auto PsychoView = ChunkContext.GetMutableFragmentView<FMythicPsychodynamicFragment>();
-
-            for (int32 i = 0; i < NumEntities && DeferredBudget > 0; ++i) {
-                const FMythicIdentityFragment &Identity = IdentityView[i];
-                for (const FDeferredPressureBoost &Boost : DeferredBoosts) {
-                    const int32 Dist = FMath::Abs(Identity.Cell.X - Boost.Cell.X)
-                        + FMath::Abs(Identity.Cell.Y - Boost.Cell.Y);
-                    if (Dist > Boost.Radius) {
-                        continue;
-                    }
-                    if (Boost.Faction.IsValid() && Identity.GetFaction().Index != Boost.Faction.Index) {
-                        continue;
-                    }
-                    PsychoView[i].Pressure[Boost.PressureChannel] += Boost.Amount;
-                    --DeferredBudget;
+    if (int32 Left = Rules.MaxDeferredBoostsPerFrame; !Spreading.IsEmpty()) {
+        HydratedEntityQuery.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
+            const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
+            for (int32 Index = 0; Index < Identities.Num() && Left > 0; ++Index) {
+                for (const auto &Feeling : Spreading) {
+                    if (Left <= 0 || !Feeling.Reaches(Identities[Index])) continue;
+                    Minds.Feel(Identities[Index].GetEntityId(), Feeling.Felt, Now);
+                    --Left;
                 }
             }
         });

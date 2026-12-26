@@ -16,6 +16,11 @@ int32 CountNpcPawns(const UWorld& World);
 FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
                                TOptional<FVector> Position = {});
 
+    /** Somebody who is in no register. */
+    inline FMythicEntityId MakePerson(uint32 Number) {
+        return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid(Number, 0, 0, 1));
+    }
+
     inline FGameplayTag WildHunter() {
         const auto& Catalog = MythicNpcSpawner::GetKinds();
         for (const auto& Kind : Catalog.Definitions) {

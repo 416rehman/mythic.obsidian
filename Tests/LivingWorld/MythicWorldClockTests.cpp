@@ -52,6 +52,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/Trading/MythicTags_Trading.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 
@@ -439,7 +440,7 @@ bool FMythicClockSimEventReachesBeliefTest::RunTest(const FString &Parameters) {
     if (!Brain) return false;
     Manager.GetFragmentDataChecked<FMythicSocialFragment>(Resident).NextDecision = Server.Clock->GetWorldTime();
     Brain->RunDue(0.f);
-    const auto* Memory = Server.Living->GetPersistentNPCRegistry()->FindMemory(Identity.GetEntityId());
+    const auto* Memory = Server.Living->GetMinds()->Find(Identity.GetEntityId());
     TestTrue(TEXT("the guard remembers the scheme by its record id"),
              Memory && Memory->Beliefs.ContainsByPredicate([SchemeId](const FMythicBelief &Belief) {
                  return Belief.SourceEventId == SchemeId && Belief.EventTag == TAG_LIVINGWORLD_EVENT_SCHEME_COMPLETED;

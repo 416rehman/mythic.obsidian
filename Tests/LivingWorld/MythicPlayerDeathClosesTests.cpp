@@ -31,6 +31,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerDeathClosesTest, "Mythic.Combat.Incident.PlayerDeathCloses",
@@ -44,11 +45,12 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
         float Health = 0.f;
         EMythicSchedulePhase Routine = EMythicSchedulePhase::Work;
 
-        bool Remembers(const AMythicPlayerState& Player, const FMassEntityManager& Manager) const {
+        bool Remembers(const AMythicPlayerState& Player, const UMythicLivingWorldSubsystem& Living, uint32 Deed) const {
+            const auto* Mind = Living.GetMinds()->Find(Id);
             FMythicNpcRelation Relation;
             return Player.GetAcquaintanceComponent()->GetRelation(Id, Relation)
                 && Relation.HasFlag(EMythicNpcRelationFlags::Wronged)
-                && Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Entity).RelevantEventCount > 0;
+                && Mind && Mind->Beliefs.ContainsByPredicate([Deed](const auto& Fact) { return Fact.SourceEventId == Deed; });
         }
     };
 
@@ -88,7 +90,8 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
         Test.TestTrue(TEXT("faction hostility persists"), Standing <= Relations->GetHostileThreshold());
         auto& World = *Game->GetWorld();
         auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
-        const auto Deed = World.GetSubsystemChecked<UMythicLivingWorldSubsystem>()->GetCausalFabric()->GetEvent(Record);
+        const auto& Living = *World.GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+        const auto Deed = Living.GetCausalFabric()->GetEvent(Record);
         Test.TestTrue(TEXT("the earlier crime still names the player"), Deed && Deed->PerpEntityId == Death.VictimId);
         Test.TestEqual(TEXT("a late alarm cannot reopen pursuit of a corpse"),
             UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(World, Avatar->GetActorLocation(), Death.VictimId, Faction), 0);
@@ -102,7 +105,7 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
                 && Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Guard.Entity).Phase == Guard.Routine);
             Test.TestEqual(TEXT("closing the incident leaves the guard's health alone"),
                 Manager.GetFragmentDataChecked<FMythicConditionFragment>(Guard.Entity).Values.Health.Value, Guard.Health);
-            Test.TestTrue(TEXT("the witness keeps the report and grudge"), Guard.Remembers(*Player, Manager));
+            Test.TestTrue(TEXT("the witness keeps the report and grudge"), Guard.Remembers(*Player, Living, Record));
         }
         const auto& Other = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(OtherFight);
         Test.TestTrue(TEXT("a separate pursuit continues without the obsolete order"),
@@ -190,8 +193,8 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     if (!Test.TestEqual(TEXT("all three guards receive the order"), Responders, 3)) return false;
     S.Guards[1].Routine = EMythicSchedulePhase::Rest;
     for (const auto& Guard : S.Guards) {
-        Manager.GetFragmentDataChecked<FMythicSignificanceFragment>(Guard.Entity).RecordWitness();
-        if (!Test.TestTrue(TEXT("the guard remembers the attack"), Guard.Remembers(*S.Player, Manager))) return false;
+        Living->GetMinds()->Learn(Guard.Id, FMythicBelief::About(*Record, 1.f), Record->WorldTime);
+        if (!Test.TestTrue(TEXT("the guard remembers the attack"), Guard.Remembers(*S.Player, *Living, S.Record))) return false;
         Manager.GetFragmentDataChecked<FMythicScheduleFragment>(Guard.Entity).Phase = Guard.Routine;
         Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard.Entity).Opponent = PlayerId;
         Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard.Entity).Pursue(S.Avatar->GetActorLocation(), 0.f, true);

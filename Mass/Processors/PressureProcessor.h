@@ -8,15 +8,13 @@
 
 class UMythicActionEventSubsystem;
 
+/** Turns what NPCs witnessed into feelings, and lets strong feelings spread to those around them. */
 UCLASS()
 class MYTHIC_API UMythicPressureProcessor : public UMassProcessor {
     GENERATED_BODY()
 
 public:
     UMythicPressureProcessor();
-
-    static bool ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired);
-    static bool ComputeDespairState(float TotalPressure, float DespairThreshold, bool bWasDespaired, float RecoveryFraction);
 
 protected:
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager> &EntityManager) override;

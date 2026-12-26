@@ -28,6 +28,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
 FMythicNpcParticipant::FMythicNpcParticipant(UMythicLivingWorldSubsystem& InLiving, UWorld& World, const FMythicEntityId& Id)
@@ -245,6 +246,15 @@ bool FMythicNpcParticipant::Visit(UMythicContainerInventory& Container) {
 bool FMythicNpcParticipant::TalkTo(const FMythicEntityId& Speaker) {
     auto* Minds = GetWorld().GetSubsystem<UMythicCognitiveBrainSubsystem>();
     return Minds && Minds->ShareNews(GetId(), Speaker);
+}
+
+void FMythicNpcParticipant::Read(const FText&, const FMythicBelief& Lesson) {
+    const double Now = UMythicClockSubsystem::Now(GetWorld());
+    auto& Minds = *Living.GetMinds();
+    Minds.Learn(GetId(), Lesson, Now);
+    if (Minds.FindLoss(GetId(), Lesson.Subject, Now) > 0.f) {
+        Minds.Relieve(GetId(), EMythicPressureChannel::Grief, UMythicDecisionSettings::Get().Pressure.GraveGriefShare, Now);
+    }
 }
 
 void FMythicNpcParticipant::Swing(float Seconds) {

@@ -157,7 +157,10 @@ struct FMythicNpcNeighbourhood {
     TArray<TPair<FMythicFactionId, FGameplayTag>> FactionPolicies;
     TArray<FMythicRegard> Standing;
     TArray<FGuid, TInlineAllocator<4>> Parties;
+    /** How well each NPC knows a player who dealt with it. */
     TMap<FIntPoint, float> Memories;
+    /** What each row feels about everybody it has a tie to. */
+    TArray<TArray<TPair<FMythicEntityId, float>, TInlineAllocator<8>>> Bonds;
     /** Everybody seen before is in here, so threads can look these up without adding to them. */
     TMap<FPreferenceKey, FPreferences> Preferences;
     /** The time of day, season and weather that Preferences are for. */
@@ -224,7 +227,7 @@ struct FMythicNpcNeighbourhood {
         return Observers[Index];
     }
 
-    void CaptureRelations(const UMythicLivingWorldSubsystem& Living, const FMassEntityManager& Manager, double Now) {
+    void CaptureRelations(const UMythicLivingWorldSubsystem& Living) {
         const auto* Database = Living.GetFactionDatabase();
         // Two members of one faction may weigh the same opponent differently.
         const int32 Width = FactionPolicies.Num();
@@ -240,21 +243,16 @@ struct FMythicNpcNeighbourhood {
                 }
             }
         }
+    }
 
-        const auto* Graph = Living.GetSocialGraph();
-        if (!Graph || !Graph->GetTotalEdgeCount()) return;
+    /** Each row can have its own thread. The ties can change before the NPCs act, so this copies them. */
+    void CaptureBonds(const UMythicSocialGraph& Graph, int32 Index, double Now) {
+        auto& Known = Bonds[Index];
+        Known.Reset();
         const auto& Law = UMythicRelationsAndLawSettings::Get();
-        for (int32 i = 0; i < Rows.Num(); ++i) {
-            const auto Observer = Places[i].bFilled ? Rows[i].Handle.Entity : FMassEntityHandle();
-            if (!Observer.IsSet()) continue;
-            for (const auto& Contact : Graph->Outgoing(Observer)) {
-                if (!Manager.IsEntityActive(Contact.TargetEntity)) continue;
-                const auto* Identity = Manager.GetFragmentDataPtr<FMythicIdentityFragment>(Contact.TargetEntity);
-                const int32 Other = Identity ? Find(Identity->GetEntityId()) : INDEX_NONE;
-                if (Other == INDEX_NONE) continue;
-                const float Memory = Law.BondRegard(*Graph, Contact, Now);
-                if (Memory != 0.f) Memories.Add({i, Other}, Memory);
-            }
+        for (const auto& Tie : Graph.Outgoing(Rows[Index].Handle.Id)) {
+            const float Warmth = Law.BondRegard(Graph, Tie, Now);
+            if (Warmth != 0.f) Known.Emplace(Tie.Target, Warmth);
         }
     }
 
@@ -313,6 +311,8 @@ struct FMythicNpcNeighbourhood {
         }
         Result.bPack = Self.SharesPack(Other);
         if (!Memories.IsEmpty()) Result.Memory = Memories.FindRef({Index, Target});
+        const auto* Bond = Bonds[Index].FindByPredicate([&Other](const auto& Row) { return Row.Key == Other.Handle.Id; });
+        if (Bond) Result.Memory += Bond->Value;
         return Result;
     }
 
@@ -348,9 +348,10 @@ struct FMythicNpcNeighbourhood {
 
     /** Reads the bodies that somebody chose again, because they have moved since the ranking. */
     void FollowTargets(const UWorld& World) {
-        for (const auto& Scan : Observers) {
-            if (Scan.Choice.Target == INDEX_NONE) continue;
-            auto& Target = Rows[Scan.Choice.Target];
+        for (int32 Row = 0; Row < Rows.Num(); ++Row) {
+            const int32 Chosen = Places[Row].bFilled ? Observers[Row].Choice.Target : INDEX_NONE;
+            if (Chosen == INDEX_NONE) continue;
+            auto& Target = Rows[Chosen];
             if (!Target.bStands) Target.bStands = Target.Handle.Resolve(World, Target.Bounds);
         }
     }
@@ -744,7 +745,9 @@ FMythicNpcArrivalQuery::FMythicNpcArrivalQuery(const AMythicPlayerState& Player,
         Survey->Ranges.Add({FMath::Square(Radius), bEngaged});
         Survey->SearchRadius = FMath::Max(Survey->SearchRadius, Radius);
     }
-    Nearby.CaptureRelations(*Living, Manager, Now);
+    Nearby.CaptureRelations(*Living);
+    Nearby.Bonds.SetNum(Nearby.Rows.Num());
+    for (int32 Index = 0; Index < Nearby.Rows.Num(); ++Index) Nearby.CaptureBonds(*Living->GetSocialGraph(), Index, Now);
     Nearby.CaptureStanding(*Living, Player, Survey->Arrival, INDEX_NONE, Now);
     GatherPlayers(World, *Living, Nearby, Now);
     for (auto& Self : Nearby.Rows) GatherSupport(Self, Nearby, Rules);
@@ -822,7 +825,7 @@ void UMythicNpcFightProcessor::Execute(FMassEntityManager& Manager, FMassExecuti
             Stage = EStage::Rank;
             break;
         case EStage::Rank:
-            Rank(Manager, *Living, Now);
+            Rank(*Living, Now);
             Stage = EStage::Act;
             break;
         default:
@@ -907,7 +910,7 @@ void UMythicNpcFightProcessor::Read(FMassExecutionContext& Context, const UMythi
     }
 }
 
-void UMythicNpcFightProcessor::Rank(const FMassEntityManager& Manager, const UMythicLivingWorldSubsystem& Living, double Now) {
+void UMythicNpcFightProcessor::Rank(const UMythicLivingWorldSubsystem& Living, double Now) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcDecision);
     UWorld& World = *Living.GetWorld();
     auto& Targets = *Neighbours;
@@ -917,8 +920,9 @@ void UMythicNpcFightProcessor::Rank(const FMassEntityManager& Manager, const UMy
     const int32 Batch = FMath::Max(1, UMythicDecisionSettings::Get().Utility.MinParallelDecisions);
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcRelationships);
-        Targets.CaptureRelations(Living, Manager, Now);
+        Targets.CaptureRelations(Living);
         GatherPlayers(World, Living, Targets, Now);
+        Targets.Bonds.SetNum(Targets.Rows.Num(), EAllowShrinking::No);
     }
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcGatherSupport);
@@ -928,6 +932,7 @@ void UMythicNpcFightProcessor::Rank(const FMassEntityManager& Manager, const UMy
             // Players have theirs already.
             if (const int32 Side = Targets.Places[Index].FactionSlot; Side != INDEX_NONE) Self.FactionSlot = Side;
             GatherSupport(Self, Targets, Rules);
+            Targets.CaptureBonds(*Living.GetSocialGraph(), Index, Now);
         });
     }
     const FMythicCombatSight Sight(World);

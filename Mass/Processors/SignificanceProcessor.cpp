@@ -18,6 +18,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "AI/Party/PartySubsystem.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 
@@ -40,7 +41,6 @@ void UMythicSignificanceProcessor::ConfigureQueries(const TSharedRef<FMassEntity
     AllSignificanceQuery.AddRequirement<FTransformFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
     AllSignificanceQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
     AllSignificanceQuery.AddRequirement<FMythicSignificanceFragment>(EMassFragmentAccess::ReadWrite);
-    AllSignificanceQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly, EMassFragmentPresence::Optional);
 }
 
 void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FMassExecutionContext &Context) {
@@ -74,15 +74,11 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     const float Hysteresis = SigPolicy.SignificanceHysteresisMargin;
     const auto* Decisions = World->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     const auto PlayerCells = Observers.Cells(*Grid);
-    const auto Rescore = [&](FMythicSignificanceFragment& State, const FMythicIdentityFragment& Identity,
-                             const FMythicPsychodynamicFragment* Mind) {
+    const auto& Minds = *LWS->GetMinds();
+    const auto Rescore = [&](FMythicSignificanceFragment& State, const FMythicIdentityFragment& Identity) {
         const float Proximity = ComputeProximityScore(Identity.Cell, PlayerCells, Policy.Spawner.PopulationSpawnRadius);
         const float Events = FMath::Min(1.f, static_cast<float>(State.RelevantEventCount) / SigPolicy.EventCountFullScore);
-        float Pressure = 0.f;
-        if (Mind) {
-            for (int32 Channel = 0; Channel < PressureChannelCount; ++Channel) Pressure += Mind->Pressure[Channel];
-        }
-        const float Emotion = FMath::Min(1.f, Pressure / SigPolicy.EmotionalPressureFullScore);
+        const float Emotion = FMath::Min(1.f, Minds.ReadFeelings(Identity.GetEntityId(), Now).Total() / SigPolicy.EmotionalPressureFullScore);
         State.Score = FMath::Clamp(SigPolicy.ProximityWeight * Proximity + SigPolicy.EventCountWeight * Events
             + SigPolicy.EmotionalIntensityWeight * Emotion, 0.f, 1.f);
         State.bDirty = false;
@@ -116,14 +112,13 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
             const bool bDebug = Chunk.DoesArchetypeHaveTag<FMythicDebugNpcTag>();
             const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
             auto States = Chunk.GetMutableFragmentView<FMythicSignificanceFragment>();
-            const auto Minds = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
             const auto Transforms = Chunk.GetFragmentView<FTransformFragment>();
             FDecisions Batch;
             for (int32 Index = 0; Index < Identities.Num(); ++Index) {
                 const auto& Identity = Identities[Index];
                 auto& State = States[Index];
                 if (ShouldRescore(State.bDirty, State.Tier)) {
-                    Rescore(State, Identity, Minds.IsEmpty() ? nullptr : &Minds[Index]);
+                    Rescore(State, Identity);
                 }
                 const auto* Transform = Transforms.IsEmpty() ? nullptr : &Transforms[Index];
                 int32 Viewer;
@@ -166,8 +161,6 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
     if (Waiting) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicPopulation_DrainPromotions);
         const UMythicFactionDatabase::FReadScope Factions(*LWS->GetFactionDatabase());
-        const auto& Roles = LWS->GetRoleCatalog();
-        const FMythicIdeologyProfile DefaultIdeology;
         int32 Remaining = Limits.Promotions;
         for (int32 Visited = 0; Visited < PromotionsByViewer.Num() && Remaining && Waiting; ++Visited) {
             const int32 Bucket = NextViewer;
@@ -197,16 +190,10 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
 #endif
                 if (Op.bScheduled) {
                     const auto* Faction = Factions.Find(Identity.GetFaction());
-                    const auto GenPersonality = (Faction || Op.bDebug)
-                        ? FMythicNPCGenerator::GeneratePersonality(Identity.GetNameSeed(), Faction ? Faction->Ideology : DefaultIdeology,
-                                                                   Roles.Find(Identity.GetRoleTag()))
-                        : FMythicPersonalityFragment();
-
                     Context.Defer().PushCommand<FMassCommandAddFragmentInstances<
-                        FMythicPsychodynamicFragment, FMythicPersonalityFragment, FMythicSocialFragment, FMythicHydratedTag>>(
+                        FMythicPersonalityFragment, FMythicSocialFragment, FMythicHydratedTag>>(
                         Entity,
-                        FMythicPsychodynamicFragment(),
-                        GenPersonality,
+                        FMythicNPCGenerator::FindPersonality(*LWS, Identity),
                         FMythicSocialFragment(),
                         FMythicHydratedTag());
 
@@ -255,7 +242,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
                 Observers.NearestSquared(Id->GetSimulatedPosition(*Grid, Transform), 0., &Viewer);
                 if (Viewer != INDEX_NONE) continue;
             }
-            Rescore(Sig, *Id, EntityManager.GetFragmentDataPtr<FMythicPsychodynamicFragment>(Entity));
+            Rescore(Sig, *Id);
             if (!QualifiesForDemotion(Sig.Score, DemotionThreshold, Hysteresis)) continue;
         }
 #if WITH_GAMEPLAY_DEBUGGER
@@ -273,7 +260,7 @@ void UMythicSignificanceProcessor::Execute(FMassEntityManager &EntityManager, FM
         }
         if (EntityManager.DoesEntityHaveElement<FMythicScheduleFragment>(Entity)) {
             Context.Defer().PushCommand<FMassCommandRemoveElements<
-                FMythicHydratedTag, FMythicPsychodynamicFragment, FMythicPersonalityFragment, FMythicSocialFragment>>(Entity);
+                FMythicHydratedTag, FMythicPersonalityFragment, FMythicSocialFragment>>(Entity);
         } else {
             Context.Defer().RemoveTag<FMythicHydratedTag>(Entity);
         }

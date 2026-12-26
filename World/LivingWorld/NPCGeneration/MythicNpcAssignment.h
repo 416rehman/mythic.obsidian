@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "World/LivingWorld/Social/MythicTieRules.h"
 #include "MythicNpcAssignment.generated.h"
 
 class UMythicContextActionDefinition;
@@ -78,6 +79,10 @@ struct MYTHIC_API FMythicNpcAssignment {
     /** Tags a recruiter needs in addition to standing. Leave empty to require standing alone. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations")
     FGameplayTagContainer TagsRequiredToRecruit;
+
+    /** Family, friends and rivals that this person has from the start, by their assignments. They mourn, help and tell each other the news. Leave it empty to follow the rules of the role or the settlement alone. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations")
+    TArray<FMythicAuthoredTie> Ties;
 
     /** Named speaker for dialogue, talk objectives and deliveries. Leave empty to use the role and faction. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")

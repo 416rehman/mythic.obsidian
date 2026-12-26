@@ -146,6 +146,15 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     Person.FlightOrFightOverrides.Add(Roles.EnemyFaction, 2.f);
     TestTrue(TEXT("An invalid faction preference is rejected"), InvalidRoles());
     Person = Authored;
+    const auto Blames = [&](const FString& Words) {
+        const auto Problems = CompileRoleCatalog(Factions, Definitions, Scheduled, EAudit::References).Errors;
+        return Problems.ContainsByPredicate([&Words](const FString& Problem) { return Problem.Contains(Words); });
+    };
+    Person.Ties.Add({Roles.EnemyFaction});
+    TestTrue(TEXT("A relative who does not exist is named"), Blames(Roles.EnemyFaction.ToString()));
+    Person.Ties = {{Scheduled->Assignments.Last().Assignment, EMythicSocialRelation::Family, 0.f}};
+    TestTrue(TEXT("A tie without strength is named"), Blames(Scheduled->Assignments.Last().Assignment.ToString()));
+    Person = Authored;
     auto* Archetype = DuplicateObject<UMythicNpcRoleDefinition>(Definitions[0], GetTransientPackage());
     Definitions[0] = Archetype;
     const auto WeightBefore = Archetype->Archetype.BaseWeight;

@@ -4,6 +4,7 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Cognition/MythicWorthRules.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Conversion/MythicStationComponent.h"
@@ -35,13 +36,17 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
+#include "World/Death/MythicGraves.h"
 #include "World/Farming/MythicFarmPlotComponent.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "World/Switches/MythicMovingPartComponent.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
@@ -50,6 +55,9 @@
 
 struct FMythicErrandTestAccess {
     static void Think(UMythicCognitiveBrainSubsystem& Brain) { Brain.RunDue(0.f); }
+    static float FindScore(const UMythicCognitiveBrainSubsystem& Brain, FMassEntityHandle Entity, EMythicDesireType Desire) {
+        return Brain.LastScore(Entity, Desire);
+    }
 };
 
 namespace {
@@ -197,7 +205,10 @@ struct FErrandStudy {
             Fixture.AdvanceTo(UMythicClockSubsystem::Now(*Fixture.World));
             FMythicErrandTestAccess::Think(Brain);
             for (const auto& Npc : Everyone) {
-                const auto Goal = Actions.FindClaimedPlace(Npc.Id);
+                auto Goal = Actions.FindClaimedPlace(Npc.Id);
+                // A place that is only remembered cannot be claimed.
+                const auto& Agent = Read<FMythicNpcAgentFragment>(Npc);
+                if (!Goal && Agent.bErrand && Agent.bTravel) Goal = Agent.Destination;
                 if (Goal && Reaches(Npc)) Read<FTransformFragment>(Npc).GetMutableTransform().SetLocation(*Goal);
             }
         }
@@ -611,10 +622,9 @@ bool ExerciseDoor(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     if (!Test.TestTrue(TEXT("Something worth having behind the door"), Door.IsValid() && Sword.IsValid())) return false;
     const auto Walk = [&](double Seconds) {
         Study.Live(Seconds, [&](const FThinker& Walker) {
-            const auto Goal = Fixture.Living->GetWorldActions()->FindClaimedPlace(Walker.Id);
-            if (IsOpen() || Goal->X < Study.Middle->X + Gate.X) return true;
-            // What the path processor does with somebody in front of a closed door.
             auto& Agent = Study.Read<FMythicNpcAgentFragment>(Walker);
+            if (IsOpen() || Agent.Destination.X < Study.Middle->X + Gate.X) return true;
+            // What the path processor does with somebody in front of a closed door.
             Study.Read<FTransformFragment>(Walker).GetMutableTransform().SetLocation(*Study.Middle + Gate - FVector(150., 0., 0.));
             if (Agent.LockedOutUntil > UMythicClockSubsystem::Now(*Fixture.World)) Agent.bNoRoute = true;
             else Study.Brain.MeetDoor(Walker.Id, *Study.Middle + Gate);
@@ -630,6 +640,104 @@ bool ExerciseDoor(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Parts.Remove(*Leaf);
     Test.TestTrue(TEXT("They fetch it because of the door, and open it"), IsOpen());
     return Test.TestEqual(TEXT("And get what they wanted"), Study.Count(*Npc, SwordFile), 1);
+}
+
+/** Somebody who was told where something lies goes there, and finds out for themselves whether it still does. */
+bool ExerciseRemembering(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    auto& Minds = *Fixture.Living->GetMinds();
+    const auto Scout = Study.Spawn();
+    const auto Sword = Scout ? Study.Drop(SwordFile, 1, FVector(400., 0., 0.)) : FMythicEntityId();
+    if (!Test.TestTrue(TEXT("Somebody near a sword"), Sword.IsValid())) return false;
+    Study.Live(2., [](const FThinker&) { return false; });
+    const auto FindPlace = [&](const FThinker& Npc) -> const FMythicKnownPlace* {
+        const auto* Mind = Minds.Find(Npc.Id);
+        return Mind ? Mind->Places.FindByPredicate([&Sword](const auto& Place) { return Place.Subject == Sword; }) : nullptr;
+    };
+    const auto* Seen = FindPlace(*Scout);
+    if (!Test.TestTrue(TEXT("They remember what they saw"), Seen && Seen->Retellings == 0 && Seen->Spot.Equals(*Study.Middle + FVector(400., 0., 0.), 200.))) {
+        return false;
+    }
+    Study.Read<FMythicConditionFragment>(*Scout).Values.Life.Phase = EMythicLifePhase::Dead;
+
+    const auto Far = [&](const FThinker& Npc) {
+        const double Sight = Study.Read<FMythicNpcFightFragment>(Npc).Awareness;
+        Study.Read<FTransformFragment>(Npc).GetMutableTransform().SetLocation(*Study.Middle - FVector(2. * Sight, 0., 0.));
+    };
+    const auto Friend = Study.Spawn();
+    if (!Friend) return false;
+    Far(*Friend);
+    Study.Live(3., [](const FThinker&) { return false; });
+    Test.TestTrue(TEXT("Out of sight it means nothing to somebody else"), Study.Brain.DescribeErrand(Friend->Id).IsEmpty());
+    Test.TestTrue(TEXT("Until they are told"), Minds.Tell(Scout->Id, Friend->Id, UMythicClockSubsystem::Now(*Fixture.World)) > 0
+        && FindPlace(*Friend) && FindPlace(*Friend)->Retellings == 1);
+    Study.Live(3., [](const FThinker&) { return false; });
+    Test.TestTrue(TEXT("Then they set out for it"), !Study.Brain.DescribeErrand(Friend->Id).IsEmpty()
+        && !Fixture.Living->GetWorldActions()->FindClaim(Friend->Id));
+    Study.Live(5.);
+    Test.TestTrue(TEXT("They have it and stop looking for it"), Study.Count(*Friend, SwordFile) == 1 && !FindPlace(*Friend));
+
+    const auto Late = Study.Spawn();
+    if (!Late) return false;
+    Far(*Late);
+    Minds.Tell(Scout->Id, Late->Id, UMythicClockSubsystem::Now(*Fixture.World));
+    Study.Live(3., [](const FThinker&) { return false; });
+    Test.TestFalse(TEXT("Old news sends the next one off too"), Study.Brain.DescribeErrand(Late->Id).IsEmpty());
+    Study.Live(5.);
+    return Test.TestTrue(TEXT("They find it gone and give up"), Study.Count(*Late, SwordFile) == 0 && !FindPlace(*Late)
+        && Study.Brain.DescribeErrand(Late->Id).IsEmpty());
+}
+
+/** Nobody sends them. The loss makes the grave worth a visit, and the visit helps. */
+bool ExerciseMourning(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    auto& Living = *Fixture.Living;
+    const auto Npc = Study.Spawn();
+    if (!Npc) return false;
+    const auto Dead = Living.GetPersistentNPCRegistry()->AllocateEntityIdentity(42, EMythicEntityIdentityProvenance::Runtime);
+    const double Now = UMythicClockSubsystem::Now(*Fixture.World);
+    Living.GetSocialGraph()->AddOrStrengthenEdge(Npc->Id, Dead, EMythicSocialRelation::Family, 1.f, Now, true);
+    const FVector Spot = *Study.Middle + FVector(5000., 0., 0.);
+    const auto Cell = Living.GetTerritoryGrid()->WorldToCell(Spot);
+    FMythicDeathRecord Death(Dead, Study.Faction, MythicTestIdentity::CivilianRole(), Cell);
+    Death.IncidentId = FGuid::NewGuid();
+    if (!Test.TestTrue(TEXT("They lose somebody"), Death.Publish(Living))) return false;
+    UMythicGraves::FRecord Record;
+    Record.Name = TEXT("Aldric");
+    Record.DiedAt = Death.WorldTime;
+    Record.Place = Spot;
+    Living.GetGraves()->Bury(Dead, Record, Cell);
+    const auto Grief = [&] {
+        return Living.GetMinds()->ReadFeelings(Npc->Id, UMythicClockSubsystem::Now(*Fixture.World))[EMythicPressureChannel::Grief];
+    };
+    Study.Read<FMythicPersonalityFragment>(*Npc).VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] = 1.f;
+    const auto FindRevenge = [&] {
+        float Most = 0.f;
+        for (int32 Second = 0; Second < 10; ++Second) {
+            Study.Live(1.);
+            Most = FMath::Max(Most, FMythicErrandTestAccess::FindScore(Study.Brain, Npc->Entity, EMythicDesireType::Avenge));
+        }
+        return Most;
+    };
+    Test.TestEqual(TEXT("They cannot take revenge without knowing on whom"), FindRevenge(), 0.f);
+    const auto* Mind = Living.GetMinds()->Find(Npc->Id);
+    const auto* Known = Mind ? Mind->Beliefs.FindByPredicate([&Dead](const auto& Row) { return Row.Subject == Dead; }) : nullptr;
+    if (!Test.TestNotNull(TEXT("They remember the death"), Known)) return false;
+    auto Fact = *Known;
+    Fact.Culprit = MythicTestIdentity::MakePerson(9);
+    Living.GetMinds()->Learn(Npc->Id, Fact, UMythicClockSubsystem::Now(*Fixture.World));
+    Test.TestTrue(TEXT("Then they hear who did it"), FindRevenge() > 0.f);
+
+    auto& Clock = *Fixture.World->GetSubsystemChecked<UMythicClockSubsystem>();
+    Clock.Restore(Clock.GetWorldTime() + 10. * UMythicDecisionSettings::Get().Utility.AlarmHalfLifeSeconds);
+    const float Before = Grief();
+    Study.Live(5.);
+    Test.TestTrue(TEXT("At work or at rest they do not go"), Before > 0.f && Grief() > 0.9f * Before);
+    Study.Read<FMythicScheduleFragment>(*Npc).Phase = EMythicSchedulePhase::Social;
+    for (const auto& Line : Study.Brain.ExplainErrands(Npc->Id)) Test.AddInfo(Line);
+    Study.Live(10.);
+    Test.TestTrue(TEXT("In their free time they visit the grave, which eases the grief"), Grief() < 0.9f * Before);
+    return Test.TestTrue(TEXT("They stood at the stone"), FVector::Dist2D(Study.FindFeet(*Npc), Spot) < 500.);
 }
 }
 
@@ -715,5 +823,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandDoorTest, "Mythic.Decision.Errand.
 
 bool FMythicErrandDoorTest::RunTest(const FString&) {
     return RunNpcTest(*this, ExerciseDoor);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandMemoryTest, "Mythic.Decision.Errand.Remembers",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandMemoryTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseRemembering);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandMourningTest, "Mythic.Decision.Errand.Mourns",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandMourningTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseMourning);
 }
 #endif

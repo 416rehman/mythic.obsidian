@@ -229,6 +229,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName StorageCadenceId;
 
+    /** Cadence row that lets people pass on news to somebody they know in the same place, near players or not. Its budget is how many people speak per step. Lower the interval or raise the budget to carry news through a town sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName NewsCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;

@@ -35,7 +35,7 @@ public:
 
     /** Opens the dialogue panel for a player and keeps the NPC facing them until it closes. */
     bool TalkToPlayer(AMythicPlayerController &Viewer, const FMythicEntityId &Subject);
-    /** Two NPCs tell each other what they believe. Retold news loses reach with every teller. */
+    /** Two NPCs tell each other what they know. */
     bool ShareNews(const FMythicEntityId &First, const FMythicEntityId &Second);
 
     static bool CanConverse(const AMythicPlayerState *Player, const FMythicEntityId &Speaker, float *RefreshSeconds = nullptr);
@@ -63,12 +63,9 @@ public:
     /** Everything an NPC could go and do now with what it is worth, the best first, for tuning. */
     TArray<FString> ExplainErrands(const FMythicEntityId &Id) const;
 
-    static void Remember(TArray<FMythicBelief> &Beliefs, const FMythicBelief &Belief);
     static void ShareReaction(AMythicPlayerController &Viewer, const FMythicPartyMember &Speaker, float Impact);
 
     static void CheckPlayerThreats(UWorld &World, TArrayView<FPlayerThreat> Players);
-
-    static float DecayBeliefConfidence(float Confidence, float DecayRate, double DeltaSeconds);
 
     static bool ShouldOverrideIntention(float BestUtility, float CurrentUtility, float Hysteresis);
 

@@ -184,6 +184,16 @@ FMythicEntityId FMythicNpcTestWorld::LayBody(FMassEntityHandle Dying) {
     return bLaid ? Death.SourceEntityId : FMythicEntityId();
 }
 
+void FMythicNpcTestWorld::ReloadBody(FMassEntityHandle Entity) {
+    auto &Row = Manager->GetFragmentDataChecked<FMythicConditionFragment>(Entity);
+    check(Row.StatusSpill == INDEX_NONE);
+    FMythicCondition Saved;
+    static_cast<FMythicConditionValues &>(Saved) = Row.Values;
+    Saved.Subject = Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId();
+    Row = {};
+    Living->StoreBodyCondition(Entity, Row, MoveTemp(Saved));
+}
+
 const UMythicStatusEffectDefinition *FMythicNpcTestWorld::FindStatus(EMythicStatusMeter Meter) const {
     const auto *Registry = Game->GetSubsystem<UMythicStatusRegistry>();
     return Registry ? Registry->FindStatusByMeter(Meter) : nullptr;

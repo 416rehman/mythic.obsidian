@@ -6,9 +6,9 @@
 #include "MassExecutionContext.h"
 #include "MassCommandBuffer.h"
 #include "MassEntityQuery.h"
+#include "AI/Cognition/CognitiveTypes.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcPresentation.h"
-#include "Mass/Processors/BeliefPropagationProcessor.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -160,148 +160,6 @@ bool FLivingWorldIntegrationWitnessDetectionTest::RunTest(const FString &Paramet
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldIntegrationPressureAccumulationTest,
-    "Mythic.LivingWorld.Integration.PressureAccumulation",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldIntegrationPressureAccumulationTest::RunTest(const FString &Parameters) {
-    FMythicPsychodynamicFragment Psycho;
-    FMemory::Memzero(Psycho.Pressure, sizeof(Psycho.Pressure));
-    Psycho.LastEventTime = 0.0;
-
-    FMythicWitnessResult CombatResult;
-    CombatResult.Severity = EMythicMoralSeverity::Condemn;
-    CombatResult.EventCategoryFlags = EMythicEventCategory::Combat;
-    CombatResult.EventSignificance = 0.8f;
-    CombatResult.EventWorldTime = 10.0;
-
-    FMythicWitnessResult CrimeResult;
-    CrimeResult.Severity = EMythicMoralSeverity::Hostile;
-    CrimeResult.EventCategoryFlags = EMythicEventCategory::Crime;
-    CrimeResult.EventSignificance = 0.6f;
-    CrimeResult.EventWorldTime = 10.0;
-
-    FMythicWitnessResult DeathResult;
-    DeathResult.Severity = EMythicMoralSeverity::Disapprove;
-    DeathResult.EventCategoryFlags = EMythicEventCategory::Death;
-    DeathResult.EventSignificance = 0.5f;
-    DeathResult.EventWorldTime = 10.0;
-
-    const int32 ThreatIdx = static_cast<int32>(EMythicPressureChannel::Threat);
-    const int32 InjusticeIdx = static_cast<int32>(EMythicPressureChannel::Injustice);
-    const int32 GriefIdx = static_cast<int32>(EMythicPressureChannel::Grief);
-    const int32 WrathIdx = static_cast<int32>(EMythicPressureChannel::Wrath);
-
-    auto ApplyPressure = [&](const FMythicWitnessResult &Result) {
-        float SeverityMagnitude = 0.0f;
-        switch (Result.Severity) {
-        case EMythicMoralSeverity::Disapprove:
-            SeverityMagnitude = 0.3f * Result.EventSignificance;
-            break;
-        case EMythicMoralSeverity::Condemn:
-            SeverityMagnitude = 0.7f * Result.EventSignificance;
-            break;
-        case EMythicMoralSeverity::Hostile:
-            SeverityMagnitude = 1.0f * Result.EventSignificance;
-            break;
-        default:
-            return;
-        }
-
-        const bool bIsCombat = (Result.EventCategoryFlags & EMythicEventCategory::Combat) != 0;
-        const bool bIsCrime = (Result.EventCategoryFlags & EMythicEventCategory::Crime) != 0;
-        const bool bIsDeath = (Result.EventCategoryFlags & EMythicEventCategory::Death) != 0;
-
-        if (bIsCombat) {
-            Psycho.Pressure[ThreatIdx] += SeverityMagnitude;
-            Psycho.Pressure[WrathIdx] += SeverityMagnitude * 0.5f;
-        }
-        if (bIsCrime) {
-            Psycho.Pressure[InjusticeIdx] += SeverityMagnitude;
-        }
-        if (bIsDeath) {
-            Psycho.Pressure[GriefIdx] += SeverityMagnitude * 0.8f;
-        }
-        if (!bIsCombat && !bIsCrime && !bIsDeath) {
-            Psycho.Pressure[ThreatIdx] += SeverityMagnitude * 0.5f;
-        }
-    };
-
-    ApplyPressure(CombatResult);
-    ApplyPressure(CrimeResult);
-    ApplyPressure(DeathResult);
-
-    TestNearlyEqual(TEXT("Threat pressure from combat"), Psycho.Pressure[ThreatIdx], 0.56f, 0.01f);
-    TestNearlyEqual(TEXT("Wrath pressure from combat"), Psycho.Pressure[WrathIdx], 0.28f, 0.01f);
-
-    TestNearlyEqual(TEXT("Injustice pressure from crime"), Psycho.Pressure[InjusticeIdx], 0.6f, 0.01f);
-
-    TestNearlyEqual(TEXT("Grief pressure from death"), Psycho.Pressure[GriefIdx], 0.12f, 0.01f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldIntegrationPressureVentingTest,
-    "Mythic.LivingWorld.Integration.PressureVenting",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldIntegrationPressureVentingTest::RunTest(const FString &Parameters) {
-    constexpr float VentThreshold = 0.8f;
-
-    FMythicPsychodynamicFragment Psycho;
-    FMemory::Memzero(Psycho.Pressure, sizeof(Psycho.Pressure));
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 1.2f;
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Injustice)] = 0.3f;
-    Psycho.LastEventTime = 5.0;
-
-    FMythicPersonalityFragment Personality;
-    FMemory::Memzero(Personality.VentWeights, sizeof(Personality.VentWeights));
-    Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] = 0.7f;
-    Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)] = 0.2f;
-    Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Report)] = 0.1f;
-
-    float MaxPressure = 0.0f;
-    int32 MaxPressureChannel = -1;
-    for (int32 c = 0; c < PressureChannelCount; ++c) {
-        if (Psycho.Pressure[c] > MaxPressure) {
-            MaxPressure = Psycho.Pressure[c];
-            MaxPressureChannel = c;
-        }
-    }
-
-    TestEqual(TEXT("Max pressure channel should be Threat"), MaxPressureChannel, static_cast<int32>(EMythicPressureChannel::Threat));
-    TestTrue(TEXT("Max pressure should exceed vent threshold"), MaxPressure >= VentThreshold);
-
-    bool bVented = false;
-    int32 SelectedVentChannel = -1;
-    if (MaxPressure >= VentThreshold && MaxPressureChannel >= 0) {
-        float BestVentWeight = -1.0f;
-        for (int32 v = 0; v < VentChannelCount; ++v) {
-            if (Personality.VentWeights[v] > BestVentWeight) {
-                BestVentWeight = Personality.VentWeights[v];
-                SelectedVentChannel = v;
-            }
-        }
-
-        Psycho.Pressure[MaxPressureChannel] *= 0.5f;
-        bVented = true;
-    }
-
-    TestTrue(TEXT("Should have vented"), bVented);
-    TestEqual(TEXT("Vent channel should be Fight"), SelectedVentChannel, static_cast<int32>(EMythicVentChannel::Fight));
-    TestNearlyEqual(TEXT("Threat pressure should be halved after vent"),
-                    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)], 0.6f, 0.01f);
-
-    TestNearlyEqual(TEXT("Injustice unchanged"),
-                    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Injustice)], 0.3f, 0.01f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldIntegrationSignificanceRescoreTest,
     "Mythic.LivingWorld.Integration.SignificanceRescore",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -337,43 +195,6 @@ bool FLivingWorldIntegrationSignificanceRescoreTest::RunTest(const FString &Para
 
     return true;
 }
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicBeliefSourceFairnessTest, "Mythic.LivingWorld.Integration.BeliefSourceFairness",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicBeliefSourceFairnessTest::RunTest(const FString& Parameters) {
-    int32 Resume = 0;
-    TArray<int32> Visited;
-    for (int32 Tick = 0; Tick < 3; ++Tick) {
-        FMythicBeliefSourcePass Pass(Resume, 3);
-        int32 Base = 0;
-        for (const int32 Count : {4, 2, 3}) {
-            for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
-                if (Base + Index != 5) {
-                    Visited.Add(Base + Index);
-                    Pass.Consume(Index);
-                }
-            }
-            Base += Count;
-        }
-        Pass.Finish();
-    }
-    const TArray<int32> Expected{0, 1, 2, 3, 4, 6, 7, 8};
-    TestTrue(TEXT("Continuously eligible earlier chunks leave every later entity a turn"), Visited == Expected);
-    TestEqual(TEXT("The scan resumes at the beginning after reaching the last chunk"), Resume, 0);
-    for (const int32 Count : {3, 6}) {
-        for (int32 Tick = 0; Tick < 6; ++Tick) {
-            FMythicBeliefSourcePass Pass(Resume, 3);
-            for (int32 Index = Pass.BeginChunk(Count); Index < Count && Pass.Remaining > 0; ++Index) {
-                Pass.Consume(Index);
-            }
-            Pass.Finish();
-            TestEqual(TEXT("An exact multiple of the budget never loses a propagation tick"), Pass.Remaining, 0);
-        }
-    }
-    return true;
-}
-
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldIntegrationSignificancePromotionTest,
@@ -460,48 +281,6 @@ bool FLivingWorldIntegrationSignificanceDemotionTest::RunTest(const FString &Par
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldIntegrationPressureDecayTest,
-    "Mythic.LivingWorld.Integration.PressureDecay",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldIntegrationPressureDecayTest::RunTest(const FString &Parameters) {
-    constexpr float DecayRate = 0.1f;
-
-    FMythicPsychodynamicFragment Psycho;
-    FMemory::Memzero(Psycho.Pressure, sizeof(Psycho.Pressure));
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 1.0f;
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Injustice)] = 0.5f;
-    Psycho.LastEventTime = 10.0;
-
-    const double CurrentWorldTime = 15.0;
-    const double Elapsed = CurrentWorldTime - Psycho.LastEventTime;
-
-    if (Elapsed > 0.0 && Psycho.LastEventTime > 0.0) {
-        const float DecayMultiplier = FMath::Exp(-DecayRate * static_cast<float>(Elapsed));
-        for (int32 c = 0; c < PressureChannelCount; ++c) {
-            Psycho.Pressure[c] *= DecayMultiplier;
-        }
-    }
-
-    const float ExpectedMultiplier = FMath::Exp(-0.5f);
-    TestNearlyEqual(TEXT("Threat after 5s decay"), Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)], ExpectedMultiplier, 0.01f);
-    TestNearlyEqual(TEXT("Injustice after 5s decay"), Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Injustice)], 0.5f * ExpectedMultiplier, 0.01f);
-
-    Psycho.LastEventTime = 0.0;
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] = 1.0f;
-
-    const double LongElapsed = 30.0;
-    const float LongDecay = FMath::Exp(-DecayRate * static_cast<float>(LongElapsed));
-    Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] *= LongDecay;
-
-    TestTrue(TEXT("Threat after 30s should be near zero"),
-             Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] < 0.06f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldIntegrationFullPipelineTest,
     "Mythic.LivingWorld.Integration.FullPipeline",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -548,9 +327,7 @@ bool FLivingWorldIntegrationFullPipelineTest::RunTest(const FString &Parameters)
         );
     TestEqual(TEXT("Pacifist should be Hostile to extreme violence"), Severity, EMythicMoralSeverity::Hostile);
 
-    FMythicPsychodynamicFragment Psycho;
-    FMemory::Memzero(Psycho.Pressure, sizeof(Psycho.Pressure));
-    Psycho.LastEventTime = 0.0;
+    FMythicFeelings Feelings;
 
     FMythicWitnessResult WitnessResult;
     WitnessResult.Severity = Severity;
@@ -565,25 +342,24 @@ bool FLivingWorldIntegrationFullPipelineTest::RunTest(const FString &Parameters)
     const bool bIsDeath = (WitnessResult.EventCategoryFlags & EMythicEventCategory::Death) != 0;
 
     if (bIsCombat) {
-        Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] += SeverityMagnitude;
-        Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Wrath)] += SeverityMagnitude * 0.5f;
+        Feelings.Values[static_cast<int32>(EMythicPressureChannel::Threat)] += SeverityMagnitude;
+        Feelings.Values[static_cast<int32>(EMythicPressureChannel::Wrath)] += SeverityMagnitude * 0.5f;
     }
     if (bIsDeath) {
-        Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Grief)] += SeverityMagnitude * 0.8f;
+        Feelings.Values[static_cast<int32>(EMythicPressureChannel::Grief)] += SeverityMagnitude * 0.8f;
     }
-    Psycho.LastEventTime = KillEvent.WorldTime;
 
-    TestNearlyEqual(TEXT("Pipeline: Threat pressure"), Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Threat)], 0.9f, 0.01f);
-    TestNearlyEqual(TEXT("Pipeline: Wrath pressure"), Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Wrath)], 0.45f, 0.01f);
-    TestNearlyEqual(TEXT("Pipeline: Grief pressure"), Psycho.Pressure[static_cast<int32>(EMythicPressureChannel::Grief)], 0.72f, 0.01f);
+    TestNearlyEqual(TEXT("Pipeline: Threat pressure"), Feelings.Values[static_cast<int32>(EMythicPressureChannel::Threat)], 0.9f, 0.01f);
+    TestNearlyEqual(TEXT("Pipeline: Wrath pressure"), Feelings.Values[static_cast<int32>(EMythicPressureChannel::Wrath)], 0.45f, 0.01f);
+    TestNearlyEqual(TEXT("Pipeline: Grief pressure"), Feelings.Values[static_cast<int32>(EMythicPressureChannel::Grief)], 0.72f, 0.01f);
 
     constexpr float VentThreshold = 0.8f;
 
     float MaxPressure = 0.0f;
     int32 MaxPressureChannel = -1;
     for (int32 c = 0; c < PressureChannelCount; ++c) {
-        if (Psycho.Pressure[c] > MaxPressure) {
-            MaxPressure = Psycho.Pressure[c];
+        if (Feelings.Values[c] > MaxPressure) {
+            MaxPressure = Feelings.Values[c];
             MaxPressureChannel = c;
         }
     }
@@ -605,7 +381,7 @@ bool FLivingWorldIntegrationFullPipelineTest::RunTest(const FString &Parameters)
     const float EventScore = FMath::Min(1.0f, static_cast<float>(Sig.RelevantEventCount) / 16.0f);
     float TotalPressure = 0.0f;
     for (int32 c = 0; c < PressureChannelCount; ++c) {
-        TotalPressure += Psycho.Pressure[c];
+        TotalPressure += Feelings.Values[c];
     }
     const float EmotionScore = FMath::Min(1.0f, TotalPressure / 3.0f);
 

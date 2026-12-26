@@ -54,6 +54,7 @@ private:
     virtual bool TalkTo(const FMythicEntityId& Speaker) override;
 
     virtual void Tell(const FText& News, EMythicNews Manner, const FText& Detail) override;
+    virtual void Read(const FText& Words, const FMythicBelief& Lesson) override;
     virtual void Hear(USoundBase& Sound, float Volume, float Pitch) override;
     virtual void Swing(float) override {}
     virtual void Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) override;

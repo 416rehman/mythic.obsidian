@@ -77,6 +77,7 @@
 #include "World/LivingWorld/Debugging/MythicLivingWorldDebugActor.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
@@ -1411,16 +1412,12 @@ void UMythicCheatManager::MythLivingWorldPressure() {
 
     FMassEntityQuery PressureQuery(EntityManagerPtr);
     PressureQuery.AddRequirement<FMythicIdentityFragment>(EMassFragmentAccess::ReadOnly);
-    PressureQuery.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);
     PressureQuery.AddTagRequirement<FMythicHydratedTag>(EMassFragmentPresence::All);
 
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("=== NEARBY ENTITY PRESSURE ==="));
 
-    static const FString ChannelNames[] = {
-        TEXT("Threat"), TEXT("Injustice"), TEXT("Grief"), TEXT("Shame"), TEXT("Desire"), TEXT("Wrath")
-    };
-
+    const double Now = UMythicClockSubsystem::Now(*World);
     int32 DisplayCount = 0;
     const int32 MaxDisplay = 5;
 
@@ -1431,7 +1428,6 @@ void UMythicCheatManager::MythLivingWorldPressure() {
 
         const int32 NumEntities = ChunkContext.GetNumEntities();
         const auto IdentityView = ChunkContext.GetFragmentView<FMythicIdentityFragment>();
-        const auto PsychoView = ChunkContext.GetFragmentView<FMythicPsychodynamicFragment>();
 
         for (int32 i = 0; i < NumEntities && DisplayCount < MaxDisplay; ++i) {
             const FMythicCellCoord &Cell = IdentityView[i].Cell;
@@ -1439,14 +1435,14 @@ void UMythicCheatManager::MythLivingWorldPressure() {
             if (Dist > 3) { continue; }
 
             ++DisplayCount;
-            const FMythicPsychodynamicFragment &Psycho = PsychoView[i];
+            const auto Feelings = LW->GetMinds()->ReadFeelings(IdentityView[i].GetEntityId(), Now);
             FString PressureStr;
             for (int32 c = 0; c < PressureChannelCount; ++c) {
                 if (c > 0) { PressureStr += TEXT(" | "); }
-                PressureStr += FString::Printf(TEXT("%s=%.2f"), *ChannelNames[c], Psycho.Pressure[c]);
+                PressureStr += FString::Printf(TEXT("%s=%.2f"),
+                    *UEnum::GetDisplayValueAsText(static_cast<EMythicPressureChannel>(c)).ToString(), Feelings.Values[c]);
             }
-            UE_LOG(Myth, Warning, TEXT("  Entity at (%d,%d): %s | LastEvent=%.1f"),
-                   Cell.X, Cell.Y, *PressureStr, Psycho.LastEventTime);
+            UE_LOG(Myth, Warning, TEXT("  Entity at (%d,%d): %s"), Cell.X, Cell.Y, *PressureStr);
         }
     });
 
@@ -1584,7 +1580,6 @@ void UMythicCheatManager::MythLivingWorldForcePromote() {
             auto &Commands = ChunkContext.Defer();
             Commands.AddTag<FMythicHydratedTag>(Entity);
             if (ChunkContext.DoesArchetypeHaveElement<FMythicScheduleFragment>()) {
-                Commands.AddFragment<FMythicPsychodynamicFragment>(Entity);
                 Commands.AddFragment<FMythicPersonalityFragment>(Entity);
                 Commands.AddFragment<FMythicSocialFragment>(Entity);
             }
@@ -1740,12 +1735,13 @@ void UMythicCheatManager::MythLivingWorldParty() {
 
     for (int32 i = 0; i < Members.Num(); ++i) {
         const FMythicPartyMember &M = Members[i];
+        const auto *Mind = World->GetSubsystem<UMythicLivingWorldSubsystem>()->GetMinds()->Find(M.PersistedEntityId);
         UE_LOG(Myth, Warning, TEXT("  [%d] %s | Loyalty: %.2f | Betrayal: %.2f | Beliefs: %d"),
                i,
                *M.CachedDisplayName.ToString(),
                M.LoyaltyScore,
                M.BetrayalPressure,
-               M.Memory.Beliefs.Num());
+               Mind ? Mind->Beliefs.Num() : 0);
     }
 
     if (Members.IsEmpty()) {

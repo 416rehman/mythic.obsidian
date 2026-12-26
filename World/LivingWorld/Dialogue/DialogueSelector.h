@@ -6,7 +6,6 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 
 struct FMythicPersonalityFragment;
-struct FMythicPsychodynamicFragment;
 
 struct FMythicDialogueContext {
     FGameplayTag RoleTag;

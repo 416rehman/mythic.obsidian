@@ -4,8 +4,7 @@
 #include "Replication/MythicMassViewers.h"
 #include "Mass/MythicPopulationAdmission.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "AI/Party/PartySubsystem.h"
-#include "Mass/Processors/BeliefPropagationProcessor.h"
+#include "AI/Cognition/MythicThinkingTurn.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassEntityQuery.h"
 #include "MassExecutionContext.h"
@@ -25,7 +24,7 @@
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
-#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Player/MythicPlayerState.h"
@@ -45,6 +44,7 @@
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "Algo/MaxElement.h"
 #include "Async/ParallelFor.h"
 #include "MassSimulationSubsystem.h"
 #include "Misc/ScopeExit.h"
@@ -75,7 +75,7 @@ namespace MythicBrain {
 struct FMythicBrainBatch {
     struct FDecision {
         FMythicPersonalityFragment Personality;
-        float Pressure[PressureChannelCount];
+        FMythicFeelings Feelings;
         FMythicCellCoord Home;
         EMythicSchedulePhase Phase;
         TConstArrayView<FMythicBelief> Beliefs;
@@ -89,15 +89,17 @@ struct FMythicBrainBatch {
         float Hunger;
         float Thirst;
         float TotalPressure = 0.f;
+        /** Holds the last decision's answer until this one has its own. */
+        bool bDespair = false;
 
         FDecision(float HungerAtRead, float ThirstAtRead) : Hunger(HungerAtRead), Thirst(ThirstAtRead) {}
 
         float &Score(EMythicDesireType Type) { return Scores[static_cast<int32>(Type)]; }
 
-        void ReadBonds(UMythicSocialGraph *SocialGraph, const UMythicFactionDatabase *FactionDB,
-                       FMassEntityHandle SourceEntity, FMythicFactionId Faction, double WorldTime,
+        void ReadBonds(const UMythicSocialGraph *SocialGraph, const UMythicFactionDatabase *FactionDB,
+                       const FMythicEntityId &Id, FMythicFactionId Faction, double WorldTime,
                        const UMythicDecisionSettings &Rules, float SacrificeThreshold) {
-            const float Threat = Pressure[static_cast<int32>(EMythicPressureChannel::Threat)];
+            const float Threat = Feelings[EMythicPressureChannel::Threat];
             const float Flee = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Flee)];
             const float Fight = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)];
             Score(EMythicDesireType::Flee) = Threat * Flee * (1.f - Fight * Rules.FightSuppression) * Rules.ThreatFlightScale;
@@ -105,7 +107,7 @@ struct FMythicBrainBatch {
                 return;
             }
 
-            const auto Bonds = SocialGraph->CaptureStrengths(SourceEntity, WorldTime);
+            const auto Bonds = SocialGraph->CaptureStrengths(Id, WorldTime);
             const float Friend = Bonds.Get(EMythicSocialRelation::Friend);
             const float Debt = Bonds.Get(EMythicSocialRelation::Debt);
             const float Closest = FMath::Max3(Friend, Debt, Bonds.Get(EMythicSocialRelation::Family));
@@ -125,24 +127,18 @@ struct FMythicBrainBatch {
                     Utility += Rules.SmallFactionUtility;
                 }
             }
-            const float Grief = Pressure[static_cast<int32>(EMythicPressureChannel::Grief)];
+            const float Grief = Feelings[EMythicPressureChannel::Grief];
             Utility += FMath::Min((Threat + Grief) * Rules.PressureUtility, Rules.PressureLimit);
             const float Tend = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Tend)];
             const float Rally = Personality.VentWeights[static_cast<int32>(EMythicVentChannel::Rally)];
             Score(EMythicDesireType::JoinPlayer) = FMath::Max(0.f, Utility * (Rules.BaseAffinity + Tend * Rules.TendAffinity + Rally * Rules.RallyAffinity));
         }
 
-        void UpdateBeliefs(double WorldTime, const FMythicCellRecordRead &Read, FMythicNpcMemory &Memory,
-                           const FMythicDecisionUtility &Rules, const FMythicBeliefMemoryConfig &BeliefMemory) {
-            if (Memory.RecordEpoch && Memory.RecordEpoch != Read.Epoch) {
-                Memory.Beliefs.Reset();
-                Intention = {};
-            }
-            Memory.RecordEpoch = Read.Epoch;
-            Memory.LastObservedRecord = Read.LastEventId;
-            auto &Memories = Memory.Beliefs;
+        /** What the events around their home mean to them. What they saw themselves reaches them through the witness step. */
+        TArray<FMythicBelief> Interpret(TConstArrayView<FMythicWorldEvent> Events, const FMythicDecisionUtility &Rules) const {
+            TArray<FMythicBelief> News;
             const auto Vent = [&](EMythicVentChannel Channel) { return Personality.VentWeights[static_cast<int32>(Channel)]; };
-            for (const auto &Event : Read.Events) {
+            for (const auto &Event : Events) {
                 float Relevance = Rules.BaseRelevance;
                 if (Event.CategoryFlags & EMythicEventCategory::Combat) {
                     Relevance += Vent(EMythicVentChannel::Fight) * Rules.FightRelevance;
@@ -161,76 +157,62 @@ struct FMythicBrainBatch {
                 if (Relevance < Rules.MinRelevance) {
                     continue;
                 }
-                FMythicBelief Belief;
-                Belief.EventTag = Event.EventTag;
-                Belief.Cell = Event.Cell;
-                Belief.InvolvedFaction = Secret.IsValid() ? Secret : Event.PrimaryFaction;
-                Belief.Confidence = FMath::Clamp(Event.Significance * Relevance, Rules.MinConfidence, 1.f);
-                Belief.FormationTime = WorldTime;
-                Belief.LastDecayTime = WorldTime;
-                Belief.SourceEventId = Event.EventId;
-                UMythicCognitiveBrainSubsystem::Remember(Memories, Belief);
+                auto &Fact = News.Add_GetRef(FMythicBelief::About(Event, FMath::Clamp(Event.Significance * Relevance, Rules.MinConfidence, 1.f)));
+                if (Secret.IsValid()) Fact.InvolvedFaction = Secret;
             }
-
-            // Shared observations decay together. A retold belief may have a different timestamp.
-            double Previous = WorldTime;
-            float Scale = 1.f;
-            for (int32 Index = Memories.Num() - 1; Index >= 0; --Index) {
-                auto &Belief = Memories[Index];
-                const double Last = FMath::Max(Belief.LastDecayTime, Belief.FormationTime);
-                if (Last != Previous) {
-                    Scale = UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(1.f, BeliefMemory.BeliefConfidenceDecayRate, WorldTime - Last);
-                    Previous = Last;
-                }
-                Belief.Confidence *= Scale;
-                Belief.LastDecayTime = WorldTime;
-                if (Belief.Confidence < BeliefMemory.BeliefPruneThreshold) {
-                    Memories.RemoveAtSwap(Index, 1, EAllowShrinking::No);
-                }
-            }
-            Beliefs = Memories;
+            return News;
         }
 
-        void Evaluate(const FMythicDecisionUtility &Rules, float DespairThreshold) {
+        void Evaluate(double Now, const UMythicDecisionSettings &Settings) {
+            const auto &Rules = Settings.Utility;
             const auto Vent = [&](EMythicVentChannel Channel) { return Personality.VentWeights[static_cast<int32>(Channel)]; };
             const float Fight = Vent(EMythicVentChannel::Fight);
             const float Rally = Vent(EMythicVentChannel::Rally);
             const float Exploit = Vent(EMythicVentChannel::Exploit);
-            const float Threat = Pressure[static_cast<int32>(EMythicPressureChannel::Threat)];
-            const float Grief = Pressure[static_cast<int32>(EMythicPressureChannel::Grief)];
-            const float Wrath = Pressure[static_cast<int32>(EMythicPressureChannel::Wrath)];
-            const float Injustice = Pressure[static_cast<int32>(EMythicPressureChannel::Injustice)];
-            const float Desire = Pressure[static_cast<int32>(EMythicPressureChannel::Desire)];
+            const float Threat = Feelings[EMythicPressureChannel::Threat];
+            const float Grief = Feelings[EMythicPressureChannel::Grief];
+            const float Wrath = Feelings[EMythicPressureChannel::Wrath];
+            const float Injustice = Feelings[EMythicPressureChannel::Injustice];
+            const float Desire = Feelings[EMythicPressureChannel::Desire];
 
             DefenseTarget = GrievanceTarget = Home;
             float StrongestNearby = 0.f;
             float Strongest = 0.f;
+            /** How fresh the deed is that somebody is to blame for, from zero to one. */
+            float Grievance = 0.f;
             float Defense = 0.f;
             float Opportunity = 0.f;
             float Famine = 0.f;
             for (const auto &Belief : Beliefs) {
+                const float Alarm = Belief.FindAlarm(Now);
                 if (FMath::Abs(Belief.Cell.X - Home.X) <= Rules.DefenseRadius
                     && FMath::Abs(Belief.Cell.Y - Home.Y) <= Rules.DefenseRadius) {
-                    Defense += Belief.Confidence * Rules.DefenseConfidence;
-                    if (Belief.Confidence > StrongestNearby) {
-                        StrongestNearby = Belief.Confidence;
+                    Defense += Alarm * Rules.DefenseConfidence;
+                    if (Alarm > StrongestNearby) {
+                        StrongestNearby = Alarm;
                         DefenseTarget = Belief.Cell;
                     }
                 }
-                if (Belief.Confidence > Strongest) {
-                    Strongest = Belief.Confidence;
+                const bool bBlames = Belief.bPersonal && Belief.Culprit.IsValid();
+                if (bBlames && Alarm > Grievance) {
+                    Grievance = Alarm;
                     GrievanceTarget = Belief.Cell;
                 }
-                if (Belief.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE) {
-                    Famine = FMath::Max(Famine, Belief.Confidence);
+                if (Alarm > Strongest) {
+                    Strongest = Alarm;
+                    if (Grievance <= 0.f) GrievanceTarget = Belief.Cell;
                 }
-                if (Belief.Confidence > Rules.OpportunityThreshold) {
+                if (Belief.EventTag == TAG_LIVINGWORLD_EVENT_FACTION_FAMINE) {
+                    Famine = FMath::Max(Famine, Alarm);
+                }
+                if (Alarm > Rules.OpportunityThreshold) {
                     Opportunity += Rules.OpportunityScale;
                 }
             }
             Score(EMythicDesireType::Survive) = Threat * Threat * (Rules.SurvivalBias + Vent(EMythicVentChannel::Flee)) * Rules.SurvivalScale;
             Score(EMythicDesireType::Defend) = Defense * (Fight + Rally * Rules.DefenseLoyalty) * Rules.DefenseScale;
-            Score(EMythicDesireType::Avenge) = (Wrath * Rules.WrathWeight + Grief * Rules.GriefWeight) * Fight * Rules.RevengeScale;
+            // Grief lasts for days. It turns to revenge only while the deed is fresh and they know whom to blame.
+            Score(EMythicDesireType::Avenge) = (Wrath * Rules.WrathWeight + Grief * Grievance * Rules.GriefWeight) * Fight * Rules.RevengeScale;
             Score(EMythicDesireType::Patrol) = Vent(EMythicVentChannel::Enforce) * Rules.PatrolScale;
             const float Demand = FMath::Max(Hunger, Thirst);
             Score(EMythicDesireType::Trade) = FMath::Max(Exploit, Demand) * FMath::Max(0.f, 1.f - Threat) * Rules.TradeScale;
@@ -242,10 +224,9 @@ struct FMythicBrainBatch {
             Score(EMythicDesireType::Rally) = Rules.ScoreRoutineDesire(Rally, Injustice, Rules.RallyScale);
             Score(EMythicDesireType::Report) = Rules.ScoreRoutineDesire(Vent(EMythicVentChannel::Report), Injustice, Rules.ReportScale);
             Score(EMythicDesireType::FollowSchedule) = MythicBrain::ScheduleUtility(Phase, Rules);
-            for (float Value : Pressure) {
-                TotalPressure += Value;
-            }
-            if (TotalPressure > DespairThreshold) {
+            TotalPressure = Feelings.Total();
+            bDespair = Settings.Pressure.IsDespair(TotalPressure, Settings.Behavior.DespairThreshold, bDespair);
+            if (bDespair) {
                 for (int32 Index = 0; Index < DesireTypeCount; ++Index) {
                     const auto Type = static_cast<EMythicDesireType>(Index);
                     if (Type != EMythicDesireType::Flee && Type != EMythicDesireType::Rest) {
@@ -255,15 +236,17 @@ struct FMythicBrainBatch {
             }
         }
 
-        void Choose(double Now, float Hysteresis, const FMythicDecisionUtility &Rules, float DespairThreshold) {
-            Evaluate(Rules, DespairThreshold);
+        void Choose(double Now, const UMythicDecisionSettings &Settings) {
+            Evaluate(Now, Settings);
+            const auto &Rules = Settings.Utility;
             int32 Best = 0;
             for (int32 Index = 1; Index < DesireTypeCount; ++Index) {
                 if (Scores[Index] > Scores[Best]) Best = Index;
             }
             if (!Intention.IsActive(Now)) Intention = {};
             if (Scores[Best] > 0.f && (!Intention.IsActive(Now)
-                || UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(Scores[Best], Score(Intention.Type), Hysteresis))) {
+                || UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(
+                    Scores[Best], Score(Intention.Type), Settings.Cognition.DesireHysteresis))) {
                 Intention.Type = static_cast<EMythicDesireType>(Best);
                 Intention.Expires = Now + Rules.IntentionSeconds;
                 switch (Intention.Type) {
@@ -275,13 +258,13 @@ struct FMythicBrainBatch {
             }
             if (Intention.IsActive(Now)) Intention.Utility = Score(Intention.Type);
             uint8 Desired = 0;
-            if (TotalPressure >= DespairThreshold) {
+            if (bDespair) {
                 Desired |= MythicBrain::Despair;
             }
-            if (Pressure[static_cast<int32>(EMythicPressureChannel::Threat)] > Rules.FearThreshold) {
+            if (Feelings[EMythicPressureChannel::Threat] > Rules.FearThreshold) {
                 Desired |= MythicBrain::Fear;
             }
-            if (Pressure[static_cast<int32>(EMythicPressureChannel::Grief)] > Rules.GriefThreshold) {
+            if (Feelings[EMythicPressureChannel::Grief] > Rules.GriefThreshold) {
                 Desired |= MythicBrain::Grief;
             }
             if (TotalPressure < Rules.JoyThreshold && Intention.IsActive(Now)
@@ -316,7 +299,6 @@ struct FMythicBrainBatch {
         Query.AddRequirement<FMythicScheduleFragment>(EMassFragmentAccess::ReadOnly);
         Query.AddRequirement<FMythicConditionFragment>(EMassFragmentAccess::ReadOnly);
         Query.AddRequirement<FMythicPersonalityFragment>(EMassFragmentAccess::ReadOnly);
-        Query.AddRequirement<FMythicPsychodynamicFragment>(EMassFragmentAccess::ReadOnly);
         Query.AddRequirement<FMythicSocialFragment>(EMassFragmentAccess::ReadWrite);
     }
 
@@ -439,15 +421,6 @@ void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(const FMythicEntityI
     });
 }
 
-namespace {
-FMythicNpcMemory *FindMemory(UMythicPersistentNPCRegistry &People, UMythicPartySubsystem *Party, const FMythicEntityId &Id) {
-    if (Party) {
-        if (auto *Member = Party->FindMemory(Id)) return Member;
-    }
-    return People.FindMemory(Id);
-}
-}
-
 TConstArrayView<FMythicWant> UMythicCognitiveBrainSubsystem::FindWants(const FMythicEntityId &Id) const {
     return Errands ? Errands->FindWants(Id) : TConstArrayView<FMythicWant>();
 }
@@ -477,17 +450,14 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     auto *Mass = World->GetSubsystem<UMassEntitySubsystem>();
     auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Mass || !Living || !Living->IsSystemActive()) return;
-    auto *People = Living->GetPersistentNPCRegistry();
     auto *Fabric = Living->GetCausalFabric();
-    if (!People || !Fabric) return;
+    if (!Fabric) return;
+    auto &Minds = *Living->GetMinds();
 
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_Batch);
     const bool bRewind = Now < LastTime;
     LastTime = Now;
-    if (bRewind) {
-        People->ResetMemories();
-        Cursor = 0;
-    }
+    if (bRewind) Cursor = 0;
 
     auto &Manager = Mass->GetMutableEntityManager();
     if (!Errands) Errands = MakePimpl<FMythicErrands>(*Living);
@@ -509,11 +479,10 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
     const auto &BeliefMemory = Knowledge.BeliefMemory;
     const int32 Budget = FMythicAdmissionLimits::Resolve(World->GetNetMode(), FMythicMassViewers::Read(*World)).Minds;
     const auto &Rules = DecisionSettings.Utility;
-    auto *Party = World->GetSubsystem<UMythicPartySubsystem>();
-    auto *Social = Living->GetSocialGraph();
+    const auto *Social = Living->GetSocialGraph();
     const auto *Factions = Living->GetFactionDatabase();
     const auto &Cadence = DecisionSettings.Cognition;
-    FMythicBeliefSourcePass Pass(Cursor, Budget);
+    FMythicThinkingTurn Pass(Cursor, Budget);
     FMassExecutionContext Context(Manager, DeltaSeconds, false);
     Work.Query.ForEachEntityChunk(Context, [&](FMassExecutionContext &Chunk) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_FindDue);
@@ -523,16 +492,16 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
         const auto Schedules = Chunk.GetFragmentView<FMythicScheduleFragment>();
         const auto Traits = Chunk.GetFragmentView<FMythicPersonalityFragment>();
-        const auto Pressure = Chunk.GetFragmentView<FMythicPsychodynamicFragment>();
         const auto Conditions = Chunk.GetFragmentView<FMythicConditionFragment>();
-        auto Minds = Chunk.GetMutableFragmentView<FMythicSocialFragment>();
+        auto Thoughts = Chunk.GetMutableFragmentView<FMythicSocialFragment>();
         for (int32 i = Start; i < Num; ++i) {
-            auto &Mind = Minds[i];
+            auto &Mind = Thoughts[i];
             const auto &Id = Identities[i];
             if (bRewind) {
                 Mind.NextDecision = Now;
                 Mind.NextSearch = 0.;
                 Mind.Intention = {};
+                Mind.LastObservedRecord = 0;
             }
             if (Mind.NextDecision > Now || !Conditions[i].Values.Life.IsAlive()) continue;
             if (Mind.ThinkInterval <= 0.f) {
@@ -553,20 +522,19 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
             float Hunger = 0.f, Thirst = 0.f;
             if (!Living->ReadNpcNeeds(FMassEntityView(Manager, Entity), Id.GetEntityId(), Now, Hunger, Thirst)) continue;
             const auto &Schedule = Schedules[i];
-            const auto *Memory = FindMemory(*People, Party, Id.GetEntityId());
-            const int32 ReadIndex = Work.Request({Schedule.HomeCell, Memory ? Memory->RecordEpoch : 0,
-                Memory ? Memory->LastObservedRecord : 0}, BeliefMemory.MaxFabricQueriesPerThink);
+            const int32 ReadIndex = Work.Request({Schedule.HomeCell, Mind.RecordEpoch, Mind.LastObservedRecord}, BeliefMemory.MaxFabricQueriesPerThink);
             Work.Recipients.Add({Entity, Id.GetEntityId(), ReadIndex});
             auto &Row = Work.Rows.Emplace_GetRef(Hunger, Thirst);
             Row.Intention = Mind.Intention;
             Row.Personality = Traits[i];
-            FMemory::Memcpy(Row.Pressure, Pressure[i].Pressure, sizeof(Row.Pressure));
+            Row.Feelings = Minds.ReadFeelings(Id.GetEntityId(), Now);
+            Row.bDespair = (Mind.Emotions & MythicBrain::Despair) != 0;
             if (Id.IsSpy()) Row.Secret = Id.GetTrueFaction();
             Row.Home = Schedule.HomeCell;
             Row.Phase = Schedule.Phase;
             Row.Routine = Schedule.Phase == EMythicSchedulePhase::Work ? Schedule.WorkCell
                 : Schedule.Phase == EMythicSchedulePhase::Travel ? Schedule.TravelDestination : Schedule.HomeCell;
-            Row.ReadBonds(Social, Factions, Entity, Id.GetFaction(), Now, DecisionSettings, Knowledge.SacrificeThreshold);
+            Row.ReadBonds(Social, Factions, Id.GetEntityId(), Id.GetFaction(), Now, DecisionSettings, Knowledge.SacrificeThreshold);
             Pass.Consume(i);
         }
     });
@@ -581,11 +549,15 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
             const auto &Recipient = Work.Recipients[Index];
             const auto &Read = Reads[Recipient.ReadIndex];
-            auto *Memory = FindMemory(*People, Party, Recipient.Id);
-            if (!Memory && !Read.LastEventId && Read.Events.IsEmpty()) continue;
-            if (!Memory) Memory = &People->EditMemory(Recipient.Id);
-            Work.Rows[Index].UpdateBeliefs(Now, Read, *Memory, Rules, BeliefMemory);
+            auto &Mind = Manager.GetFragmentDataChecked<FMythicSocialFragment>(Recipient.Entity);
+            Mind.RecordEpoch = Read.Epoch;
+            Mind.LastObservedRecord = Read.LastEventId;
+            for (const auto &Fact : Work.Rows[Index].Interpret(Read.Events, Rules)) Minds.Learn(Recipient.Id, Fact, Now);
             TRACE_COUNTER_ADD_IF_NOT_ZERO(MythicDecisionExpired, Read.LostToRetention);
+        }
+        // Learning can move what others know, so everybody's memories are looked up once all of it is done.
+        for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
+            if (const auto *Mind = Minds.Find(Work.Recipients[Index].Id)) Work.Rows[Index].Beliefs = Mind->Beliefs;
         }
     }
     TRACE_COUNTER_ADD(MythicDecisionCells, Work.CellSlots.Num());
@@ -595,11 +567,9 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
 
     {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_ScoreBatch);
-        const float Despair = DecisionSettings.Behavior.DespairThreshold;
         auto Rows = MakeArrayView(Work.Rows);
-        const float Hysteresis = Cadence.DesireHysteresis;
         ParallelFor(TEXT("MythicCognition"), Rows.Num(), FMath::Max(1, Rules.MinParallelDecisions),
-            [Rows, &Rules, Now, Hysteresis, Despair](int32 Index) { Rows[Index].Choose(Now, Hysteresis, Rules, Despair); });
+            [Rows, &DecisionSettings, Now](int32 Index) { Rows[Index].Choose(Now, DecisionSettings); });
     }
 
     for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
@@ -625,9 +595,11 @@ float UMythicCognitiveBrainSubsystem::LastScore(FMassEntityHandle Entity, EMythi
 
 namespace {
 FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMythicFactionId Faction,
-                    FMythicCellCoord HomeCell, const float *PressureChannels, TConstArrayView<FMythicBelief> Beliefs,
-                    FString Name, AActor *InteractingPlayer, bool bCompanionCommentary = false, float PlayerActionMoralScore = 0.f) {
+                    FMythicCellCoord HomeCell, const FMythicEntityId &Speaker, FString Name,
+                    AActor *InteractingPlayer, bool bCompanionCommentary = false, float PlayerActionMoralScore = 0.f) {
     const auto* FactionDB = Living.GetFactionDatabase();
+    const double Now = UMythicClockSubsystem::Now(*Living.GetWorld());
+    const auto Feelings = Living.GetMinds()->ReadFeelings(Speaker, Now);
     FMythicDialogueContext Context;
     Context.RoleTag = Role;
 
@@ -641,14 +613,14 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
     }
 
     float MaxPressure = 0.0f;
-    for (int32 i = 0; PressureChannels && i < PressureChannelCount; ++i) {
-        if (PressureChannels[i] > MaxPressure) {
-            MaxPressure = PressureChannels[i];
+    for (int32 i = 0; i < PressureChannelCount; ++i) {
+        if (Feelings.Values[i] > MaxPressure) {
+            MaxPressure = Feelings.Values[i];
             Context.DominantPressureChannel = i;
         }
     }
-    Context.PressureChannels = PressureChannels;
-    Context.PressureChannelCount = PressureChannels ? PressureChannelCount : 0;
+    Context.PressureChannels = Feelings.Values;
+    Context.PressureChannelCount = PressureChannelCount;
 
     FMythicDialogueResult Result = FMythicDialogueSelector::SelectTemplate(Living.GetRoleCatalog().Dialogue, Context);
     if (!Result.IsValid()) {
@@ -705,14 +677,9 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
 
     Vars.NPCName = MoveTemp(Name);
 
-    const FMythicBelief *Recent = nullptr;
-    for (const auto &Belief : Beliefs) {
-        if (Belief.EventTag.IsValid() && (!Recent || Belief.Confidence > Recent->Confidence)) {
-            Recent = &Belief;
-        }
-    }
-    if (Recent) {
-        Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Recent->EventTag);
+    if (const auto *Mind = Living.GetMinds()->Find(Speaker); Mind && !Mind->Beliefs.IsEmpty()) {
+        const auto *Vivid = Algo::MaxElementBy(Mind->Beliefs, [Now](const auto &Belief) { return Belief.Recall(Now); });
+        Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Vivid->EventTag);
     }
 
     FMythicSettlementData HomeSettlement;
@@ -769,11 +736,7 @@ struct FNpcConversation {
         const auto Tag = Factions && Factions->GetFaction(Faction, Data) ? Data.FactionTag : FGameplayTag();
         if (!Dialogue || !Dialogue->TryStartDialogue(Id, Named, Role, Tag, IntroductionName, [&] {
             const auto *Schedule = Row.GetFragmentDataPtr<FMythicScheduleFragment>();
-            const auto *Mind = Row.GetFragmentDataPtr<FMythicPsychodynamicFragment>();
-            const auto *Memory = FindMemory(*Living->GetPersistentNPCRegistry(), Viewer.GetWorld()->GetSubsystem<UMythicPartySubsystem>(), Id);
-            return SelectNpcLine(*Living, Role, Faction, Schedule ? Schedule->HomeCell : Identity.Cell,
-                Mind ? Mind->Pressure : nullptr, Memory ? TConstArrayView<FMythicBelief>(Memory->Beliefs) : TConstArrayView<FMythicBelief>(),
-                Name, &Viewer);
+            return SelectNpcLine(*Living, Role, Faction, Schedule ? Schedule->HomeCell : Identity.Cell, Id, Name, &Viewer);
         })) return false;
         const auto *Registry = Viewer.GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
         FMythicEntityPresentationInstance Subject;
@@ -844,11 +807,10 @@ void UMythicCognitiveBrainSubsystem::ShareReaction(AMythicPlayerController &View
     auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto Row = MythicCurrency::ResolveNpc(World, Speaker.PersistedEntityId);
     if (!Living || !Living->CanRespond(Row, Speaker.PersistedEntityId, UMythicClockSubsystem::Now(World))) return;
-    const auto *Mind = Row.GetFragmentDataPtr<FMythicPsychodynamicFragment>();
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Dialogue;
     Notice.Text = SelectNpcLine(*Living, Speaker.PersistedRoleTag, Speaker.OriginalFaction, Speaker.PersistedSpawnCell,
-        Mind ? Mind->Pressure : nullptr, Speaker.Memory.Beliefs, Speaker.CachedDisplayName.ToString(), &Viewer, true, Impact);
+        Speaker.PersistedEntityId, Speaker.CachedDisplayName.ToString(), &Viewer, true, Impact);
     if (!Notice.Text.IsEmpty()) Viewer.ClientRaiseHudNotice(Notice);
 }
 
@@ -865,7 +827,7 @@ bool UMythicCognitiveBrainSubsystem::Perform(FMythicParticipant &User, const FMy
     FNpcConversation Speaker;
     if (Speaker.Resolve(*GetWorld(), Subject)) {
         if (Speaker.IsPracticeTarget()) {
-            User.Tell(Speaker.Post->PracticeInstructions, EMythicNews::Reading);
+            User.Read(Speaker.Post->PracticeInstructions, {});
             return true;
         }
         if (User.TalkTo(Subject)) return true;
@@ -875,35 +837,11 @@ bool UMythicCognitiveBrainSubsystem::Perform(FMythicParticipant &User, const FMy
 }
 
 bool UMythicCognitiveBrainSubsystem::ShareNews(const FMythicEntityId &First, const FMythicEntityId &Second) {
-    auto &World = *GetWorld();
-    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *People = Living ? Living->GetPersistentNPCRegistry() : nullptr;
-    if (!People || First == Second) return false;
-    auto *Party = World.GetSubsystem<UMythicPartySubsystem>();
-    const auto &Knowledge = UMythicKnowledgeSettings::Get();
-    const auto Collect = [&](const FMythicEntityId &Speaker) {
-        TArray<FMythicBelief> News;
-        if (const auto *Memory = FindMemory(*People, Party, Speaker)) {
-            for (const auto &Belief : Memory->Beliefs) {
-                if (!UMythicPartySubsystem::ShouldShareBelief(Belief, Knowledge.MaxBeliefPropagationHops)) continue;
-                auto &Told = News.Add_GetRef(Belief);
-                Told.Confidence *= 1.f - Knowledge.BeliefPropagationDecay;
-                ++Told.PropagationHops;
-            }
-        }
-        return News;
-    };
-    const auto Hear = [&](const FMythicEntityId &Listener, TConstArrayView<FMythicBelief> News) {
-        if (News.IsEmpty()) return;
-        auto *Memory = FindMemory(*People, Party, Listener);
-        if (!Memory) Memory = &People->EditMemory(Listener);
-        for (const auto &Belief : News) Remember(Memory->Beliefs, Belief);
-    };
-    // Both sides are read first, so nobody is told their own news back.
-    const auto FromFirst = Collect(First);
-    const auto FromSecond = Collect(Second);
-    Hear(Second, FromFirst);
-    Hear(First, FromSecond);
+    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || First == Second) return false;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    Living->GetMinds()->Tell(First, Second, Now);
+    Living->GetMinds()->Tell(Second, First, Now);
     return true;
 }
 
@@ -922,24 +860,6 @@ bool UMythicCognitiveBrainSubsystem::TalkToPlayer(AMythicPlayerController &Viewe
         Talk.Listeners.Add({Player});
     }
     return true;
-}
-
-void UMythicCognitiveBrainSubsystem::Remember(TArray<FMythicBelief> &Beliefs, const FMythicBelief &Belief) {
-    for (auto &Existing : Beliefs) {
-        if (Existing.SourceEventId != Belief.SourceEventId) continue;
-        if (Belief.SourceEventId || (Existing.EventTag == Belief.EventTag && Existing.Cell == Belief.Cell
-            && Existing.InvolvedFaction == Belief.InvolvedFaction)) {
-            if (Belief.FormationTime > Existing.FormationTime ||
-                (Belief.FormationTime == Existing.FormationTime && Belief.Confidence > Existing.Confidence)) Existing = Belief;
-            return;
-        }
-    }
-    Beliefs.Add(Belief);
-}
-
-float UMythicCognitiveBrainSubsystem::DecayBeliefConfidence(float Confidence, float DecayRate, double DeltaSeconds) {
-    const double Delta = FMath::Max(0.0, DeltaSeconds);
-    return Confidence * FMath::Exp(-DecayRate * static_cast<float>(Delta));
 }
 
 bool UMythicCognitiveBrainSubsystem::ShouldOverrideIntention(float BestUtility, float CurrentUtility, float Hysteresis) {

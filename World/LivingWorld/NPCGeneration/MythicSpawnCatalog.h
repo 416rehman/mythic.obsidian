@@ -28,6 +28,8 @@ struct FRole {
     FMythicTimeWindow DutyHours;
     TStrongObjectPtr<UMythicLootTable> TradeStock;
     TArray<FMythicResidentPossessionRule> Possessions;
+    /** Whom somebody with this role knows from the start. Unset to follow the settlement. */
+    TOptional<FMythicTieRules> Ties;
 
     bool CanFight() const { return IsMilitary() || IsHostile(); }
     bool IsMilitary() const { return Anchor == EMythicSpawnPointPurpose::Guard; }

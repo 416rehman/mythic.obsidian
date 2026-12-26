@@ -7,10 +7,14 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Tests/Interaction/MythicActionStudy.h"
+#include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
 
@@ -61,6 +65,22 @@ bool ExerciseBurial(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
         && Sites.Find(Id) && Sites.Find(Id)->Provider == Fixture.Living->GetCorpses());
 }
 
+bool ExerciseMissed(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    auto& Living = *Fixture.Living;
+    const auto Killer = Fixture.Place(MythicTestIdentity::BanditRole());
+    const auto Bury = [&](EMythicSocialRelation Relation) {
+        const auto Victim = Fixture.Place(MythicTestIdentity::CivilianRole());
+        const auto Neighbor = Fixture.Place(MythicTestIdentity::CivilianRole());
+        const auto Id = MythicMassHit::Subject(Living, Victim).Id;
+        Living.GetSocialGraph()->AddOrStrengthenEdge(MythicMassHit::Subject(Living, Neighbor).Id, Id, Relation, 1.f,
+            UMythicClockSubsystem::Now(*Fixture.World));
+        return Test.TestTrue(TEXT("The bandit kills a civilian"), MythicMassHit::NpcHitsNpc(Living, Killer, Victim, 1.e6f).bKilled)
+            && Living.GetGraves()->Find(Id);
+    };
+    Test.TestTrue(TEXT("Whoever had a friend gets a grave"), Bury(EMythicSocialRelation::Friend));
+    return Test.TestFalse(TEXT("Whoever had only a rival does not"), Bury(EMythicSocialRelation::Rival));
+}
+
 bool ExerciseGraveReload(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     auto& Graves = *Fixture.Living->GetGraves();
     auto& Sites = *Fixture.Living->GetSites();
@@ -102,6 +122,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGraveBurialTest, "Mythic.Death.Grave.Bur
 
 bool FMythicGraveBurialTest::RunTest(const FString&) {
     return RunNpcTest(*this, ExerciseBurial);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGraveMissedTest, "Mythic.Death.Grave.Missed",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicGraveMissedTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseMissed);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGraveReloadTest, "Mythic.Death.Grave.Reload",

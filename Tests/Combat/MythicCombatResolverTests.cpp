@@ -63,8 +63,7 @@ FMassEntityHandle CreateResolverAgent(FMassEntityManager &Manager, UMythicPersis
         FAgentRadiusFragment::StaticStruct(),
         FMythicCombatCapsuleFragment::StaticStruct(),
         FMassVelocityFragment::StaticStruct(),
-        FMassNavigationObstacleGridCellLocationFragment::StaticStruct(),
-        FMythicPsychodynamicFragment::StaticStruct()
+        FMassNavigationObstacleGridCellLocationFragment::StaticStruct()
     };
     const FMassArchetypeHandle Archetype = Manager.CreateArchetype(MakeArrayView(Composition));
     const FMassEntityHandle Entity = Manager.CreateEntity(Archetype);

@@ -184,7 +184,6 @@ FMassElementBitSet MindElements(const FMassElementBitSet& Record) {
     FMassElementBitSet Mind;
     Mind.Add<FMythicHydratedTag>();
     if (Record.Contains<FMythicScheduleFragment>()) {
-        Mind.Add<FMythicPsychodynamicFragment>();
         Mind.Add<FMythicPersonalityFragment>();
         Mind.Add<FMythicSocialFragment>();
     }

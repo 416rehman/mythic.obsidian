@@ -10,6 +10,7 @@
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -75,14 +76,22 @@ FText UMythicGraves::Inscribe(const FRecord& Record, const FString& Faction) {
 }
 
 void UMythicGraves::GatherActions(const FMythicParticipant&, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
-    if (ReadAction && Records.Contains(Subject)) Offers.Emplace(*ReadAction, FMythicActionEffect::ChangesNothing());
+    const auto* Record = ReadAction ? Records.Find(Subject) : nullptr;
+    if (!Record) return;
+    FMythicBelief Lesson;
+    Lesson.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
+    Lesson.Subject = Subject;
+    Lesson.Cell = Living->GetTerritoryGrid()->WorldToCell(Record->Place);
+    Lesson.InvolvedFaction = Living->GetFactionDatabase()->FindFactionId(Record->Faction);
+    Lesson.HappenedAt = Record->DiedAt;
+    Offers.Emplace(*ReadAction, FMythicActionEffect::Teaches(Lesson));
 }
 
-bool UMythicGraves::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer&, FGameplayTag&) {
+bool UMythicGraves::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer, FGameplayTag&) {
     const auto& Record = Records.FindChecked(Subject);
     FMythicFactionData Faction;
     Living->GetFactionDatabase()->FindFactionByTag(Record.Faction, Faction);
-    User.Tell(Inscribe(Record, Faction.DisplayName.ToString()), EMythicNews::Reading);
+    User.Read(Inscribe(Record, Faction.DisplayName.ToString()), Offer.Effect.Lesson);
     return true;
 }
 

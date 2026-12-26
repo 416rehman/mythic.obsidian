@@ -9,7 +9,6 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/Social/SocialGraph.h"
 
 UMythicNpcRetirementProcessor::UMythicNpcRetirementProcessor() : Deaths(*this) {
     ProcessingPhase = EMassProcessingPhase::PrePhysics;
@@ -33,9 +32,7 @@ void UMythicNpcRetirementProcessor::Execute(FMassEntityManager&, FMassExecutionC
 
     const auto* Party = World->GetSubsystem<UMythicPartySubsystem>();
     const auto* Views = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
-    auto* Social = Living->GetSocialGraph();
     int32 Remaining = UMythicPopulationSettings::Get().Spawner.MaxDespawnsPerTick;
-    TArray<FMassEntityHandle> Connections;
     Deaths.ForEachEntityChunk(Context, [&](FMassExecutionContext& Chunk) {
         if (Remaining <= 0) return;
         const auto Identities = Chunk.GetFragmentView<FMythicIdentityFragment>();
@@ -43,7 +40,6 @@ void UMythicNpcRetirementProcessor::Execute(FMassEntityManager&, FMassExecutionC
             const auto Entity = Chunk.GetEntity(Index);
             if ((Views && Views->Lingers(Entity)) || (Party && Party->IsCompanionEntity(Entity))) continue;
             if (Living->TryRetireEntityIdentity(Identities[Index].GetEntityId()) != EMythicEntityRetirementResult::Tombstoned) continue;
-            if (Social) Social->RemoveAllEdges(Entity, Connections);
             Chunk.Defer().DestroyEntity(Entity);
             --Remaining;
         }
