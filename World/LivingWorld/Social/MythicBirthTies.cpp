@@ -82,13 +82,21 @@ struct FNewcomer {
                 return HasListedFamily(Other) || CountTies(Graph, Other, EMythicSocialRelation::Family) >= Wanted;
             });
             if (Relatives.IsEmpty()) continue;
-            TArray<FMythicEntityId> Household{Relatives[Random.RandHelper(Relatives.Num())]};
-            for (const auto& Tie : Graph.Outgoing(Household[0])) {
-                if (Tie.Relation == EMythicSocialRelation::Family) Household.Add(Tie.Target);
-            }
-            for (const auto& Relative : Household) Link(Relative, EMythicSocialRelation::Family, RollStrength(Rules.Household));
+            JoinFamilyOf(Relatives[Random.RandHelper(Relatives.Num())]);
             return;
         }
+    }
+
+    void JoinFamilyOf(const FMythicEntityId& First, bool bNextDoorOnly = false) {
+        TArray<FMythicEntityId> Household{First};
+        const auto Home = People.FindResident(First)->HomeCell;
+        for (const auto& Tie : Graph.Outgoing(First)) {
+            if (Tie.Relation != EMythicSocialRelation::Family) continue;
+            const auto* Relative = People.FindResident(Tie.Target);
+            const bool bNextDoor = Relative && FMath::Abs(Relative->HomeCell.X - Home.X) <= 1 && FMath::Abs(Relative->HomeCell.Y - Home.Y) <= 1;
+            if (bNextDoor || !bNextDoorOnly) Household.Add(Tie.Target);
+        }
+        for (const auto& Relative : Household) Link(Relative, EMythicSocialRelation::Family, RollStrength(Rules.Household));
     }
 
     /** The holder of an assignment who lives closest, because several can hold the same one. */
@@ -134,14 +142,16 @@ struct FNewcomer {
 };
 }
 
-void MythicBirthTies::Tie(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id, double Now) {
+void MythicBirthTies::Tie(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id, double Now, const FMythicEntityId& Parent) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicKnowledge_BirthTies);
     const auto* Resident = Living.GetPersistentNPCRegistry()->FindResident(Id);
     // A practice target knows nobody.
     if (!Resident || !Resident->Faction.IsValid()) return;
     FNewcomer Newcomer(Living, Id, Now);
     Newcomer.JoinListed();
-    Newcomer.JoinHousehold();
+    // A family that has lived in town for generations would otherwise become everybody's close family.
+    if (Parent.IsValid()) Newcomer.JoinFamilyOf(Parent, /*bNextDoorOnly=*/true);
+    else Newcomer.JoinHousehold();
     const auto& Rules = Newcomer.Rules;
     const auto Anybody = [](const FMythicResidentRecord&) { return true; };
     Newcomer.Join(Rules.Workmates, EMythicSocialRelation::Associate, Newcomer.FindNeighbours(Resident->WorkCell,

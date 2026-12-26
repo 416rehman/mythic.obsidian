@@ -77,6 +77,7 @@
 #include "World/LivingWorld/Debugging/MythicLivingWorldDebugActor.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
+#include "World/LivingWorld/Settlements/MythicTownLife.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
@@ -1256,6 +1257,7 @@ void UMythicCheatManager::MythLivingWorldSettlements() {
                Data.GoverningFaction.Index,
                Data.ResidentsPerHectare,
                Data.RasterizedCells.Num());
+        for (const FString &Line : LW->GetTownLife()->Describe(Id)) UE_LOG(Myth, Warning, TEXT("       %s"), *Line);
     }
 
     if (SettlementIds.Num() == 0) {
@@ -1263,6 +1265,19 @@ void UMythicCheatManager::MythLivingWorldSettlements() {
     }
 
     UE_LOG(Myth, Warning, TEXT(""));
+}
+
+void UMythicCheatManager::MythLivingWorldAddReserve(int32 FactionIndex, const FString &Resource, float Amount) {
+    const APlayerController *PC = GetOuterAPlayerController();
+    auto *LW = PC ? UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(PC->GetWorld()) : nullptr;
+    const int64 Kind = StaticEnum<EMythicResourceType>()->GetValueByNameString(Resource);
+    const FMythicFactionId Faction{static_cast<uint8>(FactionIndex)};
+    if (!LW || !LW->IsSystemActive() || Kind == INDEX_NONE || !LW->GetFactionDatabase()->HasEconomy(Faction)) {
+        UE_LOG(Myth, Warning, TEXT("Use MythLivingWorldAddReserve <FactionIndex> <Food|Materials|Arms|Wealth> <Amount> on the server, with a faction that has an economy."));
+        return;
+    }
+    LW->EnqueueResourceDelta(Faction, static_cast<EMythicResourceType>(Kind), Amount);
+    UE_LOG(Myth, Display, TEXT("%s of faction %d changes by %.1f over the next simulation steps."), *Resource, FactionIndex, Amount);
 }
 
 void UMythicCheatManager::MythLivingWorldTransferSettlement(int32 SettlementId, int32 FactionIndex) {

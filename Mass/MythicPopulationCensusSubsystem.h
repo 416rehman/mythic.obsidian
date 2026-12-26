@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "HierarchicalHashGrid2D.h"
+#include "Mass/EntityHandle.h"
 #include "MassEntityQuery.h"
 #include "MassObserverProcessor.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
@@ -40,6 +41,9 @@ public:
     /** A solo member has pack zero. Only a missing identity needs a new projection. */
     const uint64 *FindLivePack(const FMythicEntityId &Id) const { return LivePacks.Find(Id); }
 
+    /** The Mass entity of somebody alive, near a player or not. */
+    FMassEntityHandle FindBody(const FMythicEntityId &Id) const { return Bodies.FindRef(Id); }
+
     /** Append all tracked live entities whose Chebyshev cell distance from Center is within RadiusCells. */
     void QueryCellRange(FMythicCellCoord Center, int32 RadiusCells, TArray<FMassEntityHandle> &OutEntities) const;
 
@@ -49,6 +53,7 @@ private:
     enum class EPost : uint8 { None, Soldier, Passerby };
     using FPostKey = TPair<FMythicCellCoord, FMythicFactionId>;
     struct FTrackedEntity {
+        FMythicEntityId Id;
         FMythicEntityId Member;
         FMythicCellCoord Cell;
         uint64 PackId = 0;
@@ -66,6 +71,7 @@ private:
     TMap<FMassEntityHandle, FTrackedEntity> Tracked;
     TMap<FPostKey, FPatrol> Patrols;
     TMap<FMythicEntityId, uint64> LivePacks;
+    TMap<FMythicEntityId, FMassEntityHandle> Bodies;
     mutable TArray<FMassEntityHandle> QueryScratch;
 };
 

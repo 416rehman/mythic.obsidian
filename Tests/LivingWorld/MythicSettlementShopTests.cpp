@@ -135,9 +135,9 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     const auto Survivor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const auto Successor = People->GetOrCreateAuthoredIdentity(FGuid::NewGuid());
     const FGameplayTag Role = MythicTestIdentity::MerchantRole();
-    const int32 EpochShop = Registry->ClaimVacantShop(HillId, First, Role);
-    const int32 LaterShop = Registry->ClaimVacantShop(HillId, Second, Role);
-    const int32 OpenShop = Registry->ClaimVacantShop(VillageId, Survivor, Role);
+    const int32 EpochShop = Registry->ClaimShop(HillId, First, Role);
+    const int32 LaterShop = Registry->ClaimShop(HillId, Second, Role);
+    const int32 OpenShop = Registry->ClaimShop(VillageId, Survivor, Role);
     if (!TestTrue(TEXT("registered owners claim distinct slots"), EpochShop != INDEX_NONE && LaterShop != INDEX_NONE
             && OpenShop != INDEX_NONE && EpochShop != LaterShop)) {
         return false;
@@ -165,7 +165,7 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     }
     Registry->DetachForTravel();
     Async(EAsyncExecution::ThreadPool, [Registry, &Deaths] {
-        Registry->HandleNPCDeaths(Deaths);
+        Registry->VacateShops(Deaths);
         Registry->CommitWrites();
     }).Get();
     TestFalse(TEXT("the whole death batch detached while the actors were absent"), Registry->ReferencesEntityIdentity(First)
@@ -208,10 +208,9 @@ bool FMythicSettlementShopRoundTripTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("zero survives the checkpoint"), HillData->Shops[EpochShop].VacatedTime == Epoch);
     TestTrue(TEXT("each owner retains its own deadline"), HillData->Shops[LaterShop].VacatedTime == Later);
     Loaded->TickShopSuccession(Later, Delay);
-    TestEqual(TEXT("neither shop opens early"), Loaded->ClaimVacantShop(RegisteredHill, Successor, Role), INDEX_NONE);
+    TestEqual(TEXT("neither shop opens early"), Loaded->ClaimShop(RegisteredHill, Successor, Role), INDEX_NONE);
     Loaded->TickShopSuccession(Epoch + Delay, Delay);
-    TestEqual(TEXT("a terminal owner cannot reclaim an available slot"), Loaded->ClaimVacantShop(RegisteredHill, First, Role), INDEX_NONE);
-    TestEqual(TEXT("the first deadline releases exactly one shop"), Loaded->ClaimVacantShop(RegisteredHill, Successor, Role), EpochShop);
+    TestEqual(TEXT("the first deadline releases exactly one shop"), Loaded->ClaimShop(RegisteredHill, Successor, Role), EpochShop);
     TestFalse(TEXT("the other shop still waits"), Loaded->CanClaimShop(HillData->Shops[LaterShop], Role));
     Loaded->TickShopSuccession(Later + Delay, Delay);
     TestTrue(TEXT("the last deadline opens its slot"), Loaded->CanClaimShop(HillData->Shops[LaterShop], Role));

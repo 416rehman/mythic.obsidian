@@ -126,6 +126,7 @@ void UMythicEmergentQuestSubsystem::BuildDefaultRulePool() {
         FMythicEmergentQuestRule R;
         R.EventTagQuery = AnyOf({TAG_WORLD_EVENT_DEATH_PERMANENT});
         R.MinSignificance = 0.5f;
+        R.bNeedsPerpetrator = true;
         R.QuestKind = TAG_QUEST_EMERGENT_BOUNTY_ASSASSIN;
         R.ObjectiveTriggerTag = GAS_EVENT_KILL;
         R.BaseCount = 1;
@@ -275,6 +276,7 @@ void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
             Snap.PlayerRelation = EMythicFactionRelation::Allied;
             Snap.Cell = FIntPoint(Cell.X, Cell.Y);
             Snap.DangerTier = DangerTier;
+            Snap.bHasPerpetrator = E.PerpEntityId.IsValid();
 
             const int32 RuleIdx = MythicEmergentQuestRules::SelectQuestRuleForEvent(Snap, RulePool, ActiveKinds, E.EventId);
             if (RuleIdx == INDEX_NONE) {

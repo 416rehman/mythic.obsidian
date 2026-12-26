@@ -167,37 +167,88 @@ struct MYTHIC_API FMythicWorldSimDemographicsConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "1"))
     int32 PopulationPerCell = 100;
 
-    /** Fraction of remaining capacity filled by births each simulation tick when fed, 0 to 1. Raise for faster post-war recovery or lower for slower growth. */
+    /** People of a faction that one town resident stands for, at least 1. Raise it so that each birth, death or move of a resident
+     * weighs more in the faction's taxes, food demand and recruits, or lower it to bring the number closer to the visible crowd. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "1"))
+    int32 PeoplePerResident = 10;
+
+    /** Share of the free homes that children coming of age fill per game day when food is plentiful, 0 to 1. Raise it for a faster
+     * recovery after a war or lower it for slower growth. Towns and the people outside them both use it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseBirthRate = 0.01f;
 
-    /** Baseline population fraction dying per simulation tick, 0 to 1 (triples during severe starvation). Lower for longer stability or raise for higher mortality. */
+    /** Share of a town's free homes that people from the countryside move into per game day when food is plentiful, 0 to 1. Raise it
+     * to refill an emptied town sooner or lower it so that losses stay visible for longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float SettlingRate = 0.1f;
+
+    /** Share of the people who die of old age per game day, 0 to 1. Lower it for longer lives or raise it for more funerals. The
+     * oldest residents of a town go first. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseDeathRate = 0.005f;
 
-    /** Emigration fraction leaving starving settlements per simulation tick toward better-fed neighbors, 0 to 1. Raise to empty famine zones faster. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float MigrationRate = 0.01f;
+    /** Simulation steps of food demand a faction needs in store to count as fully fed, above zero. Raise it so that shortages are
+     * felt earlier or lower it so that a small reserve is enough. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.1"))
+    float FedReserveSteps = 10.0f;
 
-    /** Food sufficiency ratio below which faction residents begin emigrating, 0 to 2. Raise to trigger earlier flights from shortages or lower so residents endure longer. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "2.0"))
+    /** Highest food security a large store can give, 1 or more, where 1 is fully fed. Raise it to let overfull stores speed up births
+     * and newcomers further. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "1.0"))
+    float MaxFoodSecurity = 2.0f;
+
+    /** Food security below which people die of hunger, 0 to 1, where 1 is fully fed. Raise it so that famine kills sooner or lower it
+     * so that people hold out for longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float StarvingThreshold = 0.3f;
+
+    /** Share of the people who die per game day when there is no food at all, 0 to 1. It falls to zero at the starving threshold.
+     * Raise it for deadlier famines or lower it to give players more time to bring food. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float HungerDeathRate = 0.05f;
+
+    /** Share of the people who leave for a better fed place per game day when there is no food at all, 0 to 1. It falls to zero at the
+     * migration threshold. Raise it to empty famine areas faster. Nobody leaves when no place will take them. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MigrationRate = 0.1f;
+
+    /** Food security below which people begin to leave, 0 to 2, where 1 is fully fed. Raise it so that shortages drive people away
+     * earlier or lower it so that they endure longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.0", ClampMax = "2.0"))
     float MigrationFoodThreshold = 0.5f;
 
-    /** Non-civilian population regenerated per controlled cell per tick for wild or undead factions, zero or higher. Raise to replenish lair numbers faster. */
+    /** People that a faction without families or an economy gains per controlled cell and game day, zero or higher. Raise it to refill
+     * lairs faster. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0"))
-    int32 SpawnRatePerCell = 5;
+    float SpawnRatePerCell = 5.0f;
 
-    /** New recruits gained per Wealth reserve unit for mercenary non-civilian factions, zero or higher. Raise to make wealthy warbands reinforce rapidly. */
+    /** Recruits that a faction without families gains per unit of stored Wealth and game day, zero or higher. Raise it so that rich
+     * warbands grow faster. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0"))
     float RecruitmentPerWealth = 0.5f;
-
-    /** Durable faction headcount removed when an embodied member NPC is slain permanently, zero or higher. Lower target population directly lowers future spawn density. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0"))
-    int32 KillPopulationLoss = 1;
 
     /** Arms reserves drained from a faction when one of its armed roles dies permanently, zero or higher. Lowers recomputed MilitaryStrength over subsequent sim ticks. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0"))
     float KillMilitaryArmsLoss = 0.75f;
+
+#if WITH_EDITOR
+    void FindProblems(TArray<FText> &Problems) const;
+#endif
+
+    /** From zero with empty stores to MaxFoodSecurity. One is fully fed. */
+    float FoodSecurity(float Stored, float EatenPerStep) const {
+        return EatenPerStep > UE_KINDA_SMALL_NUMBER ? FMath::Clamp(Stored / (EatenPerStep * FedReserveSteps), 0.f, MaxFoodSecurity) : 1.f;
+    }
+
+    /** Share of the people per day who die of hunger at this food security. */
+    float HungerShare(float FoodSecurity) const { return ShortageShare(HungerDeathRate, StarvingThreshold, FoodSecurity); }
+    /** Share of the people per day who want to leave at this food security. */
+    float LeavingShare(float FoodSecurity) const { return ShortageShare(MigrationRate, MigrationFoodThreshold, FoodSecurity); }
+
+private:
+    static float ShortageShare(float Most, float Threshold, float FoodSecurity) {
+        return FoodSecurity < Threshold ? Most * (1.f - FoodSecurity / Threshold) : 0.f;
+    }
 };
 
 /** Territorial transition, schism, resistance, conquest, and shop succession rules read by world simulation. */
@@ -228,6 +279,43 @@ struct MYTHIC_API FMythicWorldSimEvolutionConfig {
     /** Minimum population inside a diverging cell cluster required before a schism forms a splinter faction, at least 1. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "1"))
     int32 MinSchismPopulation = 30;
+
+    /** Deeds with a moral side that a faction's own people must have done since its last split before their values can split it again,
+     * at least 1. Raise it so that a few thieves do not divide a realm. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "1"))
+    int32 MinSchismDeeds = 12;
+
+    /** Share of the people outside the towns who follow a splinter faction that breaks away over its values, 0 to 1. Raise it for
+     * stronger rebels or lower it to leave the old faction most of its people. Land that is cut off takes the people who live on it,
+     * and the residents of a town go with the town. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float SchismPopulationShare = 0.5f;
+
+    /** Military strength below which a faction with almost no land loses its rule over territory, 0 to 1. Raise it so that weakened
+     * city-states fall apart sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DevolveMilitaryStrength = 0.1f;
+
+    /** Military strength below which rivals hear that a faction is weak, 0 to 1. Raise it so that schemes and quests notice sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float WeaknessMilitaryStrength = 0.1f;
+
+    /** People a faction needs before anybody cares that it is weak, zero or higher. Raise it to keep small bands out of the news. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0"))
+    int32 WeaknessMinPopulation = 10;
+
+    /** Survivors of a destroyed faction per unit of Wealth and Arms it still held, zero or higher. Raise it so that a rich faction
+     * leaves a larger resistance behind. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0"))
+    float SurvivorsPerReserve = 0.5f;
+
+    /** Most survivors a destroyed faction can leave behind as a resistance, zero or higher. Raise it for stronger comebacks. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0"))
+    int32 MaxResistanceSurvivors = 50;
+
+    /** Military strength that a new resistance starts with, 0 to 1. Raise it so that it can take land back sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float ResistanceMilitaryStrength = 0.1f;
 
     /** Share of a defeated faction's survivors absorbed as refugees by allied factions, 0 to 1; remaining population is lost. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Evolution", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -274,6 +362,68 @@ struct MYTHIC_API FMythicWorldSimIdeologyConfig {
     /** Maximum causal fabric events scanned per faction during each ideology drift pass, 1 to 50. Raise for fuller history weighting or lower to bound thread time. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ideology", meta = (ClampMin = "1", ClampMax = "50"))
     int32 IdeologyEventScanCap = 10;
+
+    /** Recent events of a faction read when its way of life is judged, at least 1. Raise it for slower, steadier cultures or lower it so
+     * that the latest events decide. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Culture", meta = (ClampMin = "1"))
+    int32 CultureEventScan = 64;
+
+    /** Events a faction needs before they can change its way of life, at least 1. Raise it so that quiet factions stay as authored. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Culture", meta = (ClampMin = "1"))
+    int32 CultureMinEvents = 8;
+
+    /** Share of the read events that must be of one kind, such as war or trade, to shape a faction, 0 to 1. Raise it so that only one
+     * sided histories do. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Culture", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float CultureShare = 0.5f;
+
+    /** How far one simulation step moves the shaped moral axis, 0 to 1. Raise it for cultures that change within days or lower it for
+     * change over years. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Culture", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float CultureDrift = 0.02f;
+};
+
+/** How people choose another town and what the towns remember of births, deaths and moves. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicTownLifeConfig {
+    GENERATED_BODY()
+
+    /** Extra people a full town takes in from other towns, as a share of its homes, zero or higher. Raise it so that refugees find
+     * shelter more often, at the cost of crowded homes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0"))
+    float RefugeRoom = 0.15f;
+
+    /** What one relative who already lives in a town is worth to somebody who chooses where to go, zero or higher. Raise it so that
+     * families find each other again. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0"))
+    float KinWeight = 1.0f;
+
+    /** What the food security of a town is worth to somebody who chooses where to go, zero or higher. Raise it so that people follow
+     * the food. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0"))
+    float FoodWeight = 1.0f;
+
+    /** What a town of their own faction is worth to somebody who chooses where to go, zero or higher. Raise it so that
+     * few people change sides. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0"))
+    float AllegianceWeight = 2.0f;
+
+    /** Share of AllegianceWeight that a town of an allied faction is worth, from 0 to 1. Raise it so that more people move to allies. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float AlliedShare = 0.75f;
+
+    /** Share of AllegianceWeight that a town of a friendly faction is worth, from 0 to 1. A neutral town is worth none of it, and nobody moves to an unfriendly one. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float FriendlyShare = 0.5f;
+
+    /** What each kilometer of the way costs somebody who chooses where to go, zero or higher. Raise it so that people stay close. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Leaving", meta = (ClampMin = "0.0"))
+    float CostPerKilometer = 0.25f;
+
+    /** Births, deaths and moves that each town lists by name in the inspector, zero or higher. The totals are kept in any case. Raise it
+     * for a longer list at the cost of a larger save. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Inspector", meta = (ClampMin = "0"))
+    int32 ListedChanges = 24;
 };
 
 /** Faction scheme generation caps and resolution impacts run inside world simulation. */
@@ -289,13 +439,10 @@ struct MYTHIC_API FMythicWorldSimSchemeConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0"))
     float SchemeRaidArmsLoss = 10.0f;
 
-    /** Fraction of the target faction's population killed by a successful MilitaryRaid scheme, 0 to 1. */
+    /** Share of the target faction's people killed by a successful MilitaryRaid scheme, 0 to 1. The residents among them die in the
+     * town nearest to the raiders and leave graves and mourners. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SchemeRaidPopulationLossFraction = 0.05f;
-
-    /** Faction population lost when a rival Assassination scheme eliminates a leader and immediate retinue, zero or higher. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0"))
-    int32 SchemeAssassinationPopulationLoss = 3;
 
     /** Territory cells flipped from the victim to the initiator upon a successful TerritoryReclaim scheme, zero or higher. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0"))
@@ -356,9 +503,14 @@ public:
 
     TOptional<EMythicResourceType> FindReserve(const UItemDefinition& Goods) const;
 
-    /** Faction civilian birth, death, emigration, and permanent kill attrition rates read on the world simulation thread. */
+    /** Births, deaths, hunger and moves per game day, and how many people one resident stands for. Towns and the people outside them share
+     * these rates. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population")
     FMythicWorldSimDemographicsConfig Demographics;
+
+    /** Where people go when they leave a town, and how much each town remembers for the inspector. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Population")
+    FMythicTownLifeConfig TownLife;
 
     /** State evolution, schism detection, resistance restoration, settlement conquest, and shop succession rules read by world simulation. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Evolution")
@@ -412,7 +564,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading")
     FMythicTradingConfig Trading;
 
-    /** Maximum nominations, settlement transfers and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
+    /** Maximum nominations, settlement transfers, births, moves and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
     UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))
     int32 MaxPopulationCommandsPerTick;
 

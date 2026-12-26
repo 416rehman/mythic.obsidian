@@ -40,6 +40,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/MythicBirthTies.h"
+#include "World/LivingWorld/Settlements/MythicTownLife.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
@@ -149,6 +150,8 @@ bool UMythicLivingWorldSubsystem::StartPreparedWorld() {
     Farms->Start();
     NewsCadence = UMythicClockSubsystem::RegisterWorldCadence(World, GetDefault<UMythicClockSettings>()->NewsCadenceId, {},
         FSimpleDelegate::CreateUObject(this, &ThisClass::SpreadNews));
+    TownLifeCadence = UMythicClockSubsystem::RegisterWorldCadence(World, GetDefault<UMythicClockSettings>()->TownLifeCadenceId, {},
+        FSimpleDelegate::CreateUObject(this, &ThisClass::LiveInTowns));
     DesignerSpawnerRegistry->Start();
     StartSimulation(FirstSimulationTick);
     return IsSystemActive();
@@ -172,6 +175,13 @@ void UMythicLivingWorldSubsystem::SpreadNews() {
     if (Cadence) Minds->SpreadNews(Cadence->BudgetFor(World.GetNetMode()), UMythicClockSubsystem::Now(World));
 }
 
+void UMythicLivingWorldSubsystem::LiveInTowns() {
+    const auto &Settings = *GetDefault<UMythicClockSettings>();
+    const auto &World = *GetWorld();
+    const auto *Cadence = Settings.GetCadence(Settings.TownLifeCadenceId);
+    if (Cadence && IsSystemActive()) TownLife->Step(Cadence->BudgetFor(World.GetNetMode()), UMythicClockSubsystem::Now(World));
+}
+
 void UMythicLivingWorldSubsystem::ReleaseWorld() {
     ResetVitalEffects();
     if (!SimulationWorld.IsValid() && !SimThread) return;
@@ -180,6 +190,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (Areas) Areas->Stop();
     if (Farms) Farms->Stop();
     UMythicClockSubsystem::CancelHandle(GetWorld(), NewsCadence);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), TownLifeCadence);
     if (DesignerSpawnerRegistry) DesignerSpawnerRegistry->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
@@ -191,6 +202,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     }
     SocialGraph->Reset();
     Minds->Reset();
+    TownLife->Reset();
     ClearConditionDeadlines();
     Combat.Reset();
     SimulationWorld.Reset();
@@ -318,6 +330,7 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     SettlementRegistry = nullptr;
     SocialGraph = nullptr;
     Minds = nullptr;
+    TownLife = nullptr;
     SchemeEngine = nullptr;
     FactionConfig = nullptr;
     TerritoryConfig = nullptr;
@@ -947,7 +960,8 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
     return EMythicEntityRetirementResult::Retired;
 }
 
-bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident) {
+bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident,
+    const FMythicEntityId &Parent) {
     const FMythicPersistentEntityIdentityRecord *Identity = PersistentNPCRegistry
         ? PersistentNPCRegistry->FindIdentityRecord(EntityId) : nullptr;
     if (!Identity) {
@@ -956,8 +970,16 @@ bool UMythicLivingWorldSubsystem::RegisterResident(const FMythicEntityId &Entity
 
     if (PersistentNPCRegistry->FindResident(EntityId)
         || (Resident.Faction.IsValid() && !FMythicResidentPack::Roll(GetRoleCatalog(), Identity->NameSeed, Resident))) return false;
+    return SettleResident(EntityId, Resident, Parent);
+}
+
+bool UMythicLivingWorldSubsystem::SettleResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident,
+    const FMythicEntityId &Parent) {
     if (!PersistentNPCRegistry->AddResident(EntityId, Resident)) return false;
-    MythicBirthTies::Tie(*this, EntityId, UMythicClockSubsystem::Now(*GetWorld()));
+    if (Resident.Faction.IsValid() && CausalFabric->GetBoundWorld()) {
+        CausalFabric->QueueResidents(Resident.Faction, 1, !Parent.IsValid(), EntityId);
+    }
+    MythicBirthTies::Tie(*this, EntityId, UMythicClockSubsystem::Now(*GetWorld()), Parent);
     return true;
 }
 
@@ -1008,6 +1030,11 @@ bool UMythicLivingWorldSubsystem::FindResidentScheduleStep(FMythicCellCoord From
         return false;
     }
     const int32 Settlement = SettlementRegistry->SettlementAt(Resident.HomeCell);
+    if (Settlement != INDEX_NONE && SettlementRegistry->SettlementAt(From) != Settlement) {
+        // Somebody who moved here from another town walks until they arrive, whatever the hour.
+        Out = UMythicTravelerSpawnerProcessor::StepToward(From, Resident.HomeCell);
+        return true;
+    }
     if (bSocial) {
         if (Settlement == INDEX_NONE) {
             return false;
@@ -1027,7 +1054,7 @@ bool UMythicLivingWorldSubsystem::FindResidentScheduleStep(FMythicCellCoord From
         Out = Next;
         return true;
     }
-    if (SettlementRegistry->SettlementAt(From) != Settlement || SettlementRegistry->SettlementAt(Destination) != Settlement) {
+    if (SettlementRegistry->SettlementAt(Destination) != Settlement) {
         return false;
     }
     for (const auto Candidate : {Next, FMythicCellCoord(Next.X, From.Y), FMythicCellCoord(From.X, Next.Y)}) {
@@ -1172,6 +1199,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     SocialGraph->Initialize(Knowledge->SocialMaxEdgesPerEntity, Knowledge->SocialPruneStrengthThreshold, Knowledge->SocialEdgeDecayRate);
     Minds = NewObject<UMythicNpcMinds>(this);
     Minds->Initialize(*this);
+    TownLife = NewObject<UMythicTownLife>(this);
+    TownLife->Initialize(*this);
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, WorldSim.Schemes);
@@ -1384,6 +1413,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
 
     SocialGraph->Reset();
     Minds->Reset();
+    TownLife->Reset();
     if (UMythicEncounterDirector *EncounterDirector =
             World->GetSubsystem<UMythicEncounterDirector>()) {
         EncounterDirector->ResetForLivingWorldRestore();
@@ -1483,7 +1513,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Switches, Living.Switches.Get(), Switches)
             && Visit(EId::Farms, Living.Farms.Get(), Farms)
             && Visit(EId::Ties, Living.SocialGraph.Get(), Ties)
-            && Visit(EId::Minds, Living.Minds.Get(), Minds);
+            && Visit(EId::Minds, Living.Minds.Get(), Minds)
+            && Visit(EId::Towns, Living.TownLife.Get(), Towns);
     }
 
     template <typename T, typename Storage>
@@ -1702,6 +1733,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicFarms::FCheckpoint Farms;
     UMythicSocialGraph::FCheckpoint Ties;
     UMythicNpcMinds::FCheckpoint Minds;
+    UMythicTownLife::FCheckpoint Towns;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

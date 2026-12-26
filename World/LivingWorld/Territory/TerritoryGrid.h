@@ -192,8 +192,8 @@ public:
     /** The simulation's own faction cells as of its last commit. Only for code inside the simulation. */
     void GetSimulatedFactionCells(FMythicFactionId Faction, int32 MaxResults, TArray<FMythicCellCoord> &OutCells) const;
 
-    /** Finds Faction's largest region cut off from its main landmass with no player-owned cell. Out is empty when the committed cells are stale. */
-    void FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize, TArray<FMythicCellCoord>& Out) const;
+    /** Finds Faction's largest region cut off from its main landmass with no player-owned cell and none of Towns. Out is empty when the committed cells are stale. */
+    void FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize, TConstArrayView<FMythicCellCoord> Towns, TArray<FMythicCellCoord>& Out) const;
     int32 TransferRegion(FMythicFactionId Parent, FMythicFactionId Child, TConstArrayView<FMythicCellCoord> Region);
 
     /** Drain replication changes in row order. Nested queries see the same commit for the whole visit. */

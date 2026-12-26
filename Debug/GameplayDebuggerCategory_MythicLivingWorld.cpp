@@ -40,6 +40,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/MythicTownLife.h"
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
@@ -1849,8 +1850,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             const bool bDeficit = (D.Reserves.Food < 0.0f || D.Reserves.Materials < 0.0f || D.Reserves.Arms < 0.0f || D.Reserves.Wealth < 0.0f);
             Detail += FString::Printf(TEXT("{white}[%d] {green}%s {grey}(%s) {white}[%s]\n"),
                                       Id.Index, *D.DisplayName.ToString(), *D.FactionTag.ToString(), *Flags);
-            Detail += FString::Printf(TEXT("  {white}Pop {yellow}%d{white} Cells {yellow}%d{white} Mil {yellow}%.2f{white} Leader {grey}%s (sig %.2f)\n"),
-                                      D.Population, D.ControlledCellCount, D.MilitaryStrength,
+            Detail += FString::Printf(TEXT("  {white}Pop {yellow}%d{white} (%d residents, %.0f outside the towns) Cells {yellow}%d{white} Mil {yellow}%.2f{white} Leader {grey}%s (sig %.2f)\n"),
+                                      D.Population, D.Residents, D.Unsettled, D.ControlledCellCount, D.MilitaryStrength,
                                       D.LeaderEntityId.IsValid() ? TEXT("assigned") : TEXT("none"),
                                       D.LeaderSignificanceScore);
             Detail += FString::Printf(TEXT("  Reserves %sF %.1f M %.1f A %.1f W %.1f{white}  Prices F %.2f M %.2f A %.2f W %.2f\n"),
@@ -2588,6 +2589,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                                           ByPurpose[static_cast<int32>(EMythicSpawnPointPurpose::Guard)],
                                           ByPurpose[static_cast<int32>(EMythicSpawnPointPurpose::Enemy)],
                                           ByPurpose[static_cast<int32>(EMythicSpawnPointPurpose::Any)]);
+                for (const FString &Line : LW->GetTownLife()->Describe(Id)) Detail += FString::Printf(TEXT("    {grey}%s\n"), *Line);
             }
             if (Ids.Num() == 0) {
                 Detail += TEXT("{grey}(no settlements)\n");

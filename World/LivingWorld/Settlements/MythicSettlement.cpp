@@ -212,18 +212,17 @@ void FMythicSettlementData::RankHomes() {
     }
 }
 
-int32 FMythicSettlementData::ResidentDemand(double CellSizeCm, int32 FactionPopulation, int64 FactionCapacity) const {
-    if (FactionCapacity <= 0 || FactionPopulation <= 0 || ResidentsPerHectare <= 0.f || CellSizeCm <= 0.) return 0;
+int32 FMythicSettlementData::CountHomes(double CellSizeCm) const {
+    if (ResidentsPerHectare <= 0.f || CellSizeCm <= 0.) return 0;
     if (!FMath::IsFinite(ResidentsPerHectare) || !FMath::IsFinite(CellSizeCm)) return 0;
     const double SideInHectometers = CellSizeCm / std::ratio_divide<std::hecto, std::centi>::num;
     const double Hectares = RasterizedCells.Num() * FMath::Square(SideInHectometers);
-    const double Occupancy = FMath::Min(1., double(FactionPopulation) / FactionCapacity);
-    return FMath::RoundToInt32(FMath::Min(double(FactionPopulation), Hectares * ResidentsPerHectare * Occupancy));
+    return FMath::RoundToInt32(Hectares * ResidentsPerHectare);
 }
 
-int32 FMythicSettlementData::HomesInCell(int32 CellIndex, int32 Demand) const {
+int32 FMythicSettlementData::HomesInCell(int32 CellIndex, int32 Homes) const {
     const int32 Cells = HomeRanks.Num();
-    return Demand / Cells + (HomeRanks[CellIndex] < Demand % Cells);
+    return Homes / Cells + (HomeRanks[CellIndex] < Homes % Cells);
 }
 
 void AMythicSettlement::BeginPlay() {

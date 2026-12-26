@@ -87,12 +87,15 @@ public:
         float Score, EMythicFactionRelation Current,
         float AllyThreshold, float FriendlyThreshold, float UnfriendlyThreshold, float HostileThreshold, float Hyst);
 
-    static float DiplomacyShiftSignificance(EMythicFactionRelation NewRelation);
+    static float DiplomacyShiftSignificance(EMythicFactionRelation NewRelation, const FMythicDiplomacyConfig &Rules);
 
-    static int32 ComputeCappedSpawnPopulation(int32 CurrentPop, int32 CellCount, int32 SpawnRatePerCell, int32 PopulationPerCell);
+    /** Growth stops at Capacity. People who are already there stay when it shrinks. */
+    static double ComputeCappedSpawnPopulation(double Current, double Growth, double Capacity) {
+        return FMath::Min(Current + Growth, FMath::Max(Current, Capacity));
+    }
 
     static bool ShouldFactionSchism(float InternalDivergence, float IdeologyThreshold, bool bGeographicallyFragmented,
-                                    int32 Population, int32 MinSchismPopulation);
+                                    int32 SplitPopulation, int32 MinSchismPopulation);
 
     /** A schism moves population off the parent before the child registers, so a full table must veto it first. */
     static bool CanSplinterRegister(int32 RegisteredCount, int32 MaxFactions);
@@ -126,6 +129,11 @@ private:
     void TickEconomy();
     void RecordSettlementShortages();
     void TickPopulation();
+    /** The best fed faction with room that would take hungry people from another one. */
+    FMythicFactionData *FindRefuge(int32 FromIndex) const;
+    double CountFreeHomes(const FMythicFactionData &Faction) const {
+        return FMath::Max(0., static_cast<double>(Faction.ControlledCellCount) * Demographics.PopulationPerCell - Faction.Population);
+    }
     void TickDiplomacy();
     void TickTerritoryPropagation();
     void TickIdeologyMetabolism();
@@ -143,6 +151,7 @@ private:
     std::atomic<bool> bRunning{false};
 
     double TickIntervalSeconds = 0.;
+    double DayLength = 0.;
 
     std::atomic<uint64> TickCount{0};
     uint64 IssuedSteps = 0;
@@ -180,15 +189,10 @@ private:
     float DeficitThreshold = 0.f;
     float RearmThreshold = 0.f;
 
-    struct FCasualties {
-        int32 Population = 0;
-        int32 Armed = 0;
-    };
-    TArray<FCasualties> Casualties;
     TMap<FMythicEntityId, double> DeathTimes;
+    /** Everybody who died or moved away and so gives up the shop. */
+    TMap<FMythicEntityId, double> Departures;
     TArray<FGameplayTag> ArmedRoles;
-    int32 KillPopulationLoss = 0;
-    float KillMilitaryArmsLoss = 0.f;
     int32 MaxPopulationCommandsPerTick = 0;
 
     struct FIdeologyTotals {

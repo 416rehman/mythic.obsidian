@@ -218,6 +218,10 @@ public:
     UFUNCTION(Exec)
     void MythLivingWorldTransferSettlement(int32 SettlementId, int32 FactionIndex);
 
+    /** Adds to a reserve of a faction, or takes from it with a negative Amount, such as MythLivingWorldAddReserve 0 Food -100 for a famine. */
+    UFUNCTION(Exec)
+    void MythLivingWorldAddReserve(int32 FactionIndex, const FString &Resource, float Amount);
+
     UFUNCTION(Exec)
     void MythToggleLivingWorldDebug();
 

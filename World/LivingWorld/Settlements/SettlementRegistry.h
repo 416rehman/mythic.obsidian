@@ -57,12 +57,13 @@ public:
     void GetAllSettlementIds(TArray<int32> &OutIds) const;
 
 
-    void HandleNPCDeaths(const TMap<FMythicEntityId, double> &Deaths);
+    /** Frees the shops of people who died or moved away, each since the given time. */
+    void VacateShops(const TMap<FMythicEntityId, double> &Departures);
 
     void TickShopSuccession(double CurrentWorldTime, double SuccessionDelay);
 
-    int32 ClaimVacantShop(int32 SettlementId, const FMythicEntityId &ClaimantEntityId,
-                         const FGameplayTag &ClaimantRole);
+    /** The simulation applies a queued claim. Nobody keeps two shops in one town. */
+    int32 ClaimShop(int32 SettlementId, const FMythicEntityId &Claimant, const FGameplayTag &Role);
 
     /** Returns true when any durable NPC shop-ownership slot still refers to the exact canonical entity. */
     bool ReferencesEntityIdentity(const FMythicEntityId &EntityId) const;
@@ -87,6 +88,9 @@ public:
         UMythicFactionDatabase *FactionDB,
         UMythicCausalFabric *CausalFabric
         );
+
+    /** The simulation's own list: the centers of the towns that a faction governs. */
+    TArray<FMythicCellCoord> FindGovernedTowns(FMythicFactionId Faction) const;
 
     void TickConquest(
         UMythicTerritoryGrid *TerritoryGrid,

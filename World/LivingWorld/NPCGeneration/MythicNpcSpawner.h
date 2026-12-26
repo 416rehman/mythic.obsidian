@@ -63,6 +63,8 @@ namespace MythicNpcSpawner {
         FGameplayTag Kind, FGameplayTag Role, FMythicFactionId Faction, FMythicFactionId TrueFaction = {});
     FMythicIdentityFragment ProjectResident(const FMythicPersistentEntityIdentityRecord& Record,
         const FMythicResidentRecord& Resident, FMythicCellCoord Cell, FGameplayTag Kind);
+    /** Carries a new home or allegiance of a resident over to the body that is already in the world. */
+    void FollowResident(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicResidentRecord& Resident);
     const FMythicNpcOrigin* ResolveOrigin(UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity);
 
     FMythicNpcSpawnResult QueueAmbientNpcs(UWorld &World, const FMythicNpcSpawnRequest &Request);

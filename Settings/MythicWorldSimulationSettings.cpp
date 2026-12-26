@@ -38,6 +38,7 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
     Bodies.FindProblems(Problems);
     Cemetery.FindProblems(Problems);
     Farming.FindProblems(Problems);
+    Demographics.FindProblems(Problems);
     for (const FText &Problem : Problems) {
         Context.AddError(Problem);
     }
@@ -45,6 +46,18 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
         Result = EDataValidationResult::Invalid;
     }
     return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;
+}
+#endif
+
+#if WITH_EDITOR
+void FMythicWorldSimDemographicsConfig::FindProblems(TArray<FText> &Problems) const {
+    if (PeoplePerResident < 1) {
+        Problems.Add(NSLOCTEXT("MythicPopulation", "PeoplePerResident", "Demographics: People Per Resident must be at least 1."));
+    }
+    if (StarvingThreshold > MigrationFoodThreshold) {
+        Problems.Add(NSLOCTEXT("MythicPopulation", "StarveFirst",
+            "Demographics: Starving Threshold is above Migration Food Threshold, so people die of hunger before anybody leaves."));
+    }
 }
 #endif
 

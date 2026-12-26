@@ -534,7 +534,7 @@ UMythicTerritoryGrid::FNeighbourhood UMythicTerritoryGrid::ReadNeighbourhood(con
 }
 
 void UMythicTerritoryGrid::FindDetachedRegion(FMythicFactionId Faction, int32 OwnedCount, int32 MinimumSize,
-    TArray<FMythicCellCoord>& Out) const {
+    TConstArrayView<FMythicCellCoord> Towns, TArray<FMythicCellCoord>& Out) const {
     constexpr int32 MaxCells = 10000;
     Out.Reset();
     MinimumSize = FMath::Max(1, MinimumSize);
@@ -566,7 +566,7 @@ void UMythicTerritoryGrid::FindDetachedRegion(FMythicFactionId Faction, int32 Ow
         bool bTransferable = true;
         for (int32 Cursor = 0; Cursor < Region.Num(); ++Cursor) {
             const FMythicCellCoord Cell = Region[Cursor];
-            bTransferable &= !WriteBuffer[CoordToIndex(Cell)].bPlayerOwned;
+            bTransferable &= !WriteBuffer[CoordToIndex(Cell)].bPlayerOwned && !Towns.Contains(Cell);
             for (const auto Neighbor : {FMythicCellCoord(Cell.X + 1, Cell.Y), FMythicCellCoord(Cell.X - 1, Cell.Y),
                      FMythicCellCoord(Cell.X, Cell.Y + 1), FMythicCellCoord(Cell.X, Cell.Y - 1)}) {
                 if (IsValidCoord(Neighbor) && Remaining.Remove(CoordToIndex(Neighbor))) {

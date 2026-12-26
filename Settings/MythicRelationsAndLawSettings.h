@@ -100,6 +100,23 @@ struct MYTHIC_API FMythicDiplomacyConfig {
     /** Maximum causal fabric events scanned per faction pair during each diplomacy pass, 1 to 50. Raise for fuller history sensitivity or lower to cap tick cost. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "1", ClampMax = "50"))
     int32 DiplomacyEventScanCap = 10;
+
+    /** What a peaceful shared event counts against a fight of the same significance, 0 to 1. Raise it so that trade and treaties mend
+     * relations faster. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float PeacefulEventWeight = 0.5f;
+
+    /** News significance when two factions become allies or enemies, 0 to 1. Raise it to reach more news readers and quests. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "News", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float AllianceOrWarNews = 0.9f;
+
+    /** News significance when two factions become friendly or unfriendly, 0 to 1. Lower it to keep small shifts out of the news. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "News", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MildShiftNews = 0.6f;
+
+    /** News significance when two factions return to neutral, 0 to 1. Lower it to keep the end of a quarrel out of the news. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "News", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float NeutralNews = 0.4f;
 };
 
 USTRUCT(BlueprintType)

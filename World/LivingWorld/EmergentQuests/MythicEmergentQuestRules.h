@@ -16,6 +16,9 @@ struct FMythicEmergentQuestRule {
 
     EMythicFactionRelation ReqPlayerRelationToPrimary;
 
+    /** Hunger, a conquest and old age leave nobody to hunt. */
+    bool bNeedsPerpetrator = false;
+
     FGameplayTag QuestKind;
 
     FGameplayTag ObjectiveTriggerTag;
@@ -45,6 +48,7 @@ struct FMythicWorldEventSnapshot {
     EMythicFactionRelation PlayerRelation;
     FIntPoint Cell = FIntPoint::ZeroValue;
     int32 DangerTier = 0;
+    bool bHasPerpetrator = false;
 
     FMythicWorldEventSnapshot();
 };

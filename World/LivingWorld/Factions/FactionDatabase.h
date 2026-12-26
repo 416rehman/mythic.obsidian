@@ -171,6 +171,33 @@ struct MYTHIC_API FMythicIdeologyProfile {
 };
 
 
+/** What happens to the people of a town when it changes hands. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicConquestRules {
+    GENERATED_BODY()
+
+    /** Share of a taken town's people whom this faction kills, 0 to 1. Those who can fight die first. Raise it for a crueler conqueror. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "As conqueror", meta = (ClampMin = "0", ClampMax = "1"))
+    float Killed = .05f;
+
+    /** Share of a taken town's homes that this faction fills with its own armed people, 0 to 1. They come from its people outside the
+     * towns. Raise it for a stronger hold on what it takes. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "As conqueror", meta = (ClampMin = "0", ClampMax = "1"))
+    float Garrison = .15f;
+
+    /** Share of this faction's people who stay loyal to it in a town it loses, 0 to 1. They keep their homes and fight the new rulers
+     * when the two factions are enemies. Those who can fight resist first. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "As loser", meta = (ClampMin = "0", ClampMax = "1"))
+    float Resist = .1f;
+
+    /** Share of this faction's people who leave for another town when theirs is lost, 0 to 1. Families leave together. Everybody else
+     * changes sides, and so does whoever finds no town that takes them. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "As loser", meta = (ClampMin = "0", ClampMax = "1"))
+    float Flee = .25f;
+
+    bool IsValid() const;
+};
+
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicFactionData {
     GENERATED_BODY()
@@ -315,12 +342,34 @@ struct MYTHIC_API FMythicFactionData {
 
 
     /**
-     * Total population count. Set initial value here in data asset.
-     * Ex: Large kingdom=500, Small guild=40, Creature pack=0 (grows via spawning).
-     * Sim modifies this each tick via births/deaths/migration/spawning/recruitment.
+     * People of this faction. Set the number it starts with here, such as 500 for a kingdom, 40 for a guild or 0 for a faction that
+     * grows by itself. Its towns take their first residents from it. Raise it for more taxes, recruits and food demand.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population")
     int32 Population = 0;
+
+    /** What happens to the people of a town that this faction takes, or loses. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population")
+    FMythicConquestRules Conquest;
+
+    /** People who live outside the towns, or in a town that has no home for them. Together with the residents they make up Population. */
+    double Unsettled = 0.;
+
+    /** People of this faction who are known by name and have a home. */
+    int32 Residents = 0;
+
+    /** Residents whom raids have killed so far. The towns answer for the difference since they last looked. */
+    uint32 RaidToll = 0;
+
+    /** Who raided this faction last. */
+    FMythicFactionId Raider;
+
+    /** The leader whom assassins have reached and who is about to die. */
+    FMythicEntityId Marked;
+
+    /** The faction this one split from. */
+    FMythicFactionId Parent;
+
 
     UPROPERTY(Transient)
     int32 LastAlivePopulation = 0;
@@ -353,6 +402,7 @@ struct MYTHIC_API FMythicFactionData {
     void ClearLeader() {
         LeaderEntityId.Reset();
         LeaderSignificanceScore = 0.f;
+        Marked.Reset();
     }
 
 
@@ -413,6 +463,10 @@ public:
         {EMythicFactionRelation::Unfriendly, -60.0f},
         {EMythicFactionRelation::Hostile, -75.0f},
     };
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };
 
 
@@ -422,7 +476,7 @@ class MYTHIC_API UMythicFactionDatabase : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 6;
+    static constexpr int32 SaveVersion = 7;
 
     void Initialize(const UMythicFactionDatabaseSettings *Settings);
 
@@ -432,7 +486,20 @@ public:
 
     FMythicFactionId RegisterFaction(const FMythicFactionData &Data);
 
-    FMythicFactionId CreateFactionFromConquest(FMythicFactionId OriginalFaction, int32 SurvivorCount);
+    FMythicFactionId CreateFactionFromConquest(FMythicFactionId OriginalFaction, int32 SurvivorCount, float MilitaryStrength);
+
+    /** The people around a town that changes hands follow the same rules as its residents. HeldCells of its Cells still belonged to
+     * the loser. */
+    void ConquerCountry(FMythicFactionId Loser, FMythicFactionId Taker, int32 Cells, int32 HeldCells);
+
+    /** Population is always this sum, so no other code may write it. */
+    void CountPeople(FMythicFactionData &Faction) const {
+        const double People = Faction.Unsettled + static_cast<double>(Faction.Residents) * PeoplePerResident;
+        Faction.Population = static_cast<int32>(FMath::Min<double>(MAX_int32, FMath::RoundToDouble(People)));
+    }
+    void CountPeople() {
+        for (auto &Faction : Simulation.Factions) CountPeople(Faction);
+    }
 
     void AnnihilateFaction(FMythicFactionId Id);
 
@@ -535,4 +602,5 @@ private:
 
     UPROPERTY(Transient)
     TMap<EMythicFactionRelation, float> RelationStandingBaselines;
+    int32 PeoplePerResident = 1;
 };

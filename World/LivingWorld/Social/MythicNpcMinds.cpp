@@ -245,7 +245,7 @@ TArray<FString> UMythicNpcMinds::Describe(const FMythicEntityId& Id, double Now)
         return Retellings ? FString::Printf(TEXT("heard after %d retellings"), Retellings) : FString(TEXT("knows it first hand"));
     };
     for (const auto& Fact : Mind->Beliefs) {
-        const auto Event = Fact.EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT ? FString(TEXT("the death")) : InWords(Fact.EventTag);
+        const auto Event = Fact.EventTag.MatchesTag(TAG_WORLD_EVENT_DEATH_PERMANENT) ? FString(TEXT("the death")) : InWords(Fact.EventTag);
         const auto Whom = Fact.Subject.IsValid() ? TEXT(" of ") + NamePerson(Fact.Subject) : FString();
         const auto Who = Fact.Culprit.IsValid() ? TEXT(", blames ") + NamePerson(Fact.Culprit)
             : FString(Fact.Subject.IsValid() ? TEXT(", does not know who did it") : TEXT(""));

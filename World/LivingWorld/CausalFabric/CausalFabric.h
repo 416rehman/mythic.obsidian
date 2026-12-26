@@ -126,15 +126,17 @@ struct FMythicCellRecordRead {
 struct FMythicDeathImpact {
     const FGameplayTag Role;
     const bool bAffectsFaction;
+    const bool bResident;
 
 private:
     friend struct FMythicDeathRecord;
-    FMythicDeathImpact(FGameplayTag InRole, bool bAffects) : Role(InRole), bAffectsFaction(bAffects) {}
+    FMythicDeathImpact(FGameplayTag InRole, bool bAffects, bool bLivedInTown)
+        : Role(InRole), bAffectsFaction(bAffects), bResident(bLivedInTown) {}
 };
 
 /** Transient work carried by the same frame as the event, independent of history retention. */
 struct FMythicPopulationCommand {
-    enum class EKind : uint8 { Death, Nomination, Transfer };
+    enum class EKind : uint8 { Death, Nomination, Transfer, Residents, Departure, ShopClaim };
     FMythicEntityId EntityId;
     double Time;
     FMythicFactionId Faction;
@@ -142,6 +144,12 @@ struct FMythicPopulationCommand {
     FGameplayTag Role;
     float Score = 0.f;
     int32 SettlementId = INDEX_NONE;
+    /** Residents the faction gained, or lost when negative. */
+    int32 Residents = 0;
+    /** The new residents lived outside the towns before. */
+    bool bFromCountry = false;
+    /** The dead had a home in a town. */
+    bool bResident = false;
 };
 
 UCLASS()
@@ -238,12 +246,19 @@ public:
 private:
     friend class FMythicWorldSimThread;
     friend class UMythicLivingWorldSubsystem;
+    friend class UMythicTownLife;
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend struct FMythicDeathFixture;
 #endif
     void CompactPublishedEvents();
     void QueueTransfer(int32 SettlementId, FMythicFactionId Governor);
+    /** Counts residents who joined a faction, or left it when Count is negative. Whoever changes sides stops leading the old one. */
+    void QueueResidents(FMythicFactionId Faction, int32 Count, bool bFromCountry, const FMythicEntityId &Id);
+    /** Somebody moves away and gives up the shop. */
+    void QueueDeparture(const FMythicEntityId &Id);
+    /** Somebody of the town with this role takes over a shop that waits for a keeper. */
+    void QueueShopClaim(int32 SettlementId, const FMythicEntityId &Id, FGameplayTag Role);
     void NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score);
     bool HasPendingNomination(const FMythicEntityId &EntityId) const;
     int32 ConsumePopulationCommands(int32 Budget, TFunctionRef<void(TConstArrayView<FMythicPopulationCommand>)> Visit);

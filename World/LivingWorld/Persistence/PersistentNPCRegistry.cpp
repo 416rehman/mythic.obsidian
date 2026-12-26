@@ -154,8 +154,35 @@ bool UMythicPersistentNPCRegistry::AddResident(
         ++DeceasedResidentCount;
     } else {
         ResidentsByHome.FindOrAdd(Resident.HomeCell).Add(EntityId);
+        ++LivingByFaction.FindOrAdd(Resident.Faction);
     }
     return true;
+}
+
+bool UMythicPersistentNPCRegistry::MoveResident(const FMythicEntityId &EntityId, const FMythicCellCoord &Home, const FMythicCellCoord &Work) {
+    check(IsInGameThread());
+    auto *Resident = Residents.Find(EntityId);
+    if (!Resident || IsPermaDead(EntityId)) return false;
+    ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
+    ResidentsByHome.FindOrAdd(Home).Add(EntityId);
+    Resident->HomeCell = Home;
+    Resident->WorkCell = Work;
+    return true;
+}
+
+bool UMythicPersistentNPCRegistry::SetResidentFaction(const FMythicEntityId &EntityId, FMythicFactionId Faction) {
+    check(IsInGameThread());
+    auto *Resident = Residents.Find(EntityId);
+    if (!Resident || !Faction.IsValid() || Resident->Faction == Faction || IsPermaDead(EntityId)) return false;
+    --LivingByFaction.FindChecked(Resident->Faction);
+    ++LivingByFaction.FindOrAdd(Faction);
+    Resident->Faction = Faction;
+    return true;
+}
+
+void UMythicPersistentNPCRegistry::SetDemographics(const FMythicEntityId &EntityId, uint8 DemographicFlags) {
+    check(IsInGameThread());
+    if (auto *Resident = Residents.Find(EntityId)) Resident->DemographicFlags = DemographicFlags;
 }
 
 const FMythicResidentRecord *UMythicPersistentNPCRegistry::FindResident(const FMythicEntityId &EntityId) const {
@@ -347,7 +374,7 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     const FMythicFactionId &Faction,
     const FGameplayTag &RoleTag,
     const FMythicCellCoord &Cell,
-    const double DeathTime) {
+    const double DeathTime, FGameplayTag Cause, bool bUnseen) {
     check(IsInGameThread());
 
     if (!FMath::IsFinite(DeathTime) || DeathTime < 0.) {
@@ -369,6 +396,7 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
     ++PermanentDeathCount;
     if (const auto *Resident = Residents.Find(EntityId)) {
         ResidentsByHome.FindChecked(Resident->HomeCell).RemoveSingle(EntityId);
+        --LivingByFaction.FindChecked(Resident->Faction);
         ++DeceasedResidentCount;
     }
 
@@ -380,6 +408,8 @@ bool UMythicPersistentNPCRegistry::RegisterDeath(
         Record.RoleTag = RoleTag;
         Record.DeathTime = DeathTime;
         Record.DeathCell = Cell;
+        Record.Cause = Cause;
+        Record.bUnseen = bUnseen;
     }
     return true;
 }
@@ -403,6 +433,7 @@ void UMythicPersistentNPCRegistry::ResetSerializedState() {
     PersistentDeaths.Reset();
     Residents.Reset();
     ResidentsByHome.Reset();
+    LivingByFaction.Reset();
     DeceasedResidentCount = 0;
     NextNameSeedSerial = 0;
     NextIdentityAllocationSequence = 1;
@@ -491,6 +522,7 @@ void UMythicPersistentNPCRegistry::InstallCheckpoint(UMythicPersistentNPCRegistr
     Residents = MoveTemp(Pending.Residents);
     ResidentsByHome = MoveTemp(Pending.ResidentsByHome);
     DeceasedResidentCount = Pending.DeceasedResidentCount;
+    LivingByFaction = MoveTemp(Pending.LivingByFaction);
     PendingPossessions = MoveTemp(Pending.PendingPossessions);
     PossessionOrder = MoveTemp(Pending.PossessionOrder);
     NextPossession = Pending.NextPossession;
@@ -610,6 +642,7 @@ void UMythicPersistentNPCRegistry::Serialize(FArchive &Ar) {
         NextPossession = 0;
         Residents.Reset();
         ResidentsByHome.Reset();
+        LivingByFaction.Reset();
         DeceasedResidentCount = 0;
     }
     if (Ar.IsLoading() && !RebuildIdentityIndex()) {
@@ -696,6 +729,8 @@ void UMythicPersistentNPCRegistry::SerializeDetails(FArchive &Ar) {
         Ar << Record.DeathTime;
         Ar << Record.DeathCell.X;
         Ar << Record.DeathCell.Y;
+        Ar << Record.Cause;
+        Ar << Record.bUnseen;
         if (Ar.IsLoading() && (Ar.IsError() || !FMath::IsFinite(Record.DeathTime))) {
             ResetSerializedState();
             Ar.SetError();

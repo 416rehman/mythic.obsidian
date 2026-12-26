@@ -197,8 +197,8 @@ struct MYTHIC_API FMythicSettlementData {
     int32 GetSpawnPointCount() const { return SpawnPoints.Num(); }
 
     void RankHomes();
-    int32 ResidentDemand(double CellSizeCm, int32 FactionPopulation, int64 FactionCapacity) const;
-    int32 HomesInCell(int32 CellIndex, int32 Demand) const;
+    int32 CountHomes(double CellSizeCm) const;
+    int32 HomesInCell(int32 CellIndex, int32 Homes) const;
 
 private:
     TArray<int32> HomeRanks;
@@ -236,7 +236,7 @@ public:
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Settlement", meta = (Categories = "Faction"))
     FGameplayTag InitialFactionTag;
 
-    /** Residents per hectare at full faction strength, zero or more. Raising this fills more homes in the settlement. Lowering it slows new arrivals without evicting existing residents. Zero leaves only explicit placements and visits. */
+    /** Homes per hectare, zero or more. People settle, are born and find shelter here until the homes are full, as long as the governing faction has people left outside its towns. Raise it for a larger town. Lowering it stops new arrivals and evicts nobody. Zero leaves only placed NPCs and visitors. */
     UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0"))
     float ResidentsPerHectare = 100.f;
 

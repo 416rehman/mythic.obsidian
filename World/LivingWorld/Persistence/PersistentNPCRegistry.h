@@ -134,6 +134,12 @@ struct MYTHIC_API FMythicPersistentDeathRecord {
     double DeathTime = 0.0;
 
     FMythicCellCoord DeathCell;
+
+    /** Why somebody died whom nobody struck down, such as hunger. */
+    FGameplayTag Cause;
+
+    /** Nobody was near enough to see it. */
+    bool bUnseen = false;
 };
 
 /**
@@ -148,7 +154,7 @@ class MYTHIC_API UMythicPersistentNPCRegistry : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 10;
+    static constexpr int32 SaveVersion = 11;
 
     /** Allocates and records a fresh canonical LivingWorld identity; invalid provenance fails closed. */
     FMythicEntityId AllocateEntityIdentity(
@@ -164,6 +170,12 @@ public:
     bool FlushEquipment(const FMythicEntityId &Id, bool bRelease = false);
     TConstArrayView<FMythicEntityId> FindResidentsAtHome(const FMythicCellCoord &Cell) const;
     int32 GetResidentCount() const { return Residents.Num() - DeceasedResidentCount; }
+    int32 GetResidentCount(FMythicFactionId Faction) const { return LivingByFaction.FindRef(Faction); }
+    /** The new home of somebody alive. They walk there by themselves. */
+    bool MoveResident(const FMythicEntityId &EntityId, const FMythicCellCoord &Home, const FMythicCellCoord &Work);
+    bool SetResidentFaction(const FMythicEntityId &EntityId, FMythicFactionId Faction);
+    /** The look of the new age shows when the body is next made. */
+    void SetDemographics(const FMythicEntityId &EntityId, uint8 DemographicFlags);
     void UpdateResidentCell(const FMythicEntityId &EntityId, const FMythicCellCoord &Cell);
     bool HasPendingPossessions(const FMythicEntityId &Id, const FGuid &Incident) const;
 
@@ -198,7 +210,7 @@ public:
         const FMythicFactionId &Faction,
         const FGameplayTag &RoleTag,
         const FMythicCellCoord &Cell,
-        double DeathTime);
+        double DeathTime, FGameplayTag Cause = {}, bool bUnseen = false);
 
     /** Returns true when the exact canonical entity has a permanent-death tombstone. */
     bool IsPermaDead(const FMythicEntityId &EntityId) const {
@@ -273,6 +285,7 @@ private:
     bool SerializeHabitats(FArchive &Ar);
     TMap<FMythicCellCoord, TArray<FMythicEntityId>> ResidentsByHome;
     int32 DeceasedResidentCount = 0;
+    TMap<FMythicFactionId, int32> LivingByFaction;
 
     uint32 NextNameSeedSerial = 0;
     uint64 NextIdentityAllocationSequence = 1;

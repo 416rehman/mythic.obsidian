@@ -233,6 +233,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName NewsCadenceId;
 
+    /** Cadence row that lets the people of towns settle, have children, age, starve, move away and answer a conquest, near players or not. Its budget is how many people this happens to per step. Lower the interval or raise the budget to fill or empty towns sooner. */
+    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
+    FName TownLifeCadenceId;
+
     /** Recurring work. Each row sets the interval in world seconds and per-frame allowances by network role. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule", meta = (TitleProperty = "Id"))
     TArray<FMythicCadence> Cadences;

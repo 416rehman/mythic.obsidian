@@ -71,6 +71,10 @@ uint8 FMythicNPCGenerator::GenerateDemographicFlags(uint32 NameHash, bool bHasCi
     return static_cast<uint8>((AgeBracket << 5) | (Gender << 4));
 }
 
+int32 FMythicNPCGenerator::GetOldest() {
+    return UMythicIdentitySettings::Get().CivilianAgeBounds.Num() - 1;
+}
+
 uint8 FMythicNPCGenerator::GenerateVisualArchetype(uint32 NameHash) {
     const int32 Count = UMythicIdentitySettings::Get().VisualArchetypeCount;
     if (!ensure(Count > 0 && Count <= MAX_uint8 + 1)) return 0;

@@ -127,8 +127,10 @@ uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRa
     const bool bFrame = IsInGameThread() && Intake->World;
     PrepareEvent(Event, OutWitnessRadius, SignificanceScale);
     if (Death && bFrame) {
-        Intake->Frame.Commands.Add({Event.VictimEntityId, Event.WorldTime,
-            Death->bAffectsFaction ? Event.PrimaryFaction : FMythicFactionId(), FMythicPopulationCommand::EKind::Death, Death->Role});
+        auto &Command = Intake->Frame.Commands.Add_GetRef({Event.VictimEntityId, Event.WorldTime,
+            Death->bAffectsFaction || Death->bResident ? Event.PrimaryFaction : FMythicFactionId(),
+            FMythicPopulationCommand::EKind::Death, Death->Role});
+        Command.bResident = Death->bResident;
         Intake->Frame.Time = Event.WorldTime;
     }
     if (Event.Retention == EMythicRecordRetention::Never || !FMath::IsFinite(Event.Significance)
@@ -154,6 +156,27 @@ void UMythicCausalFabric::QueueTransfer(int32 SettlementId, FMythicFactionId Gov
     Transfer.Faction = Governor;
     Transfer.SettlementId = SettlementId;
     Transfer.Time = Intake->Frame.Time;
+}
+
+void UMythicCausalFabric::QueueResidents(FMythicFactionId Faction, int32 Count, bool bFromCountry, const FMythicEntityId &Id) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    auto &Change = Intake->Frame.Commands.Add_GetRef({Id, Intake->Frame.Time, Faction, FMythicPopulationCommand::EKind::Residents});
+    Change.Residents = Count;
+    Change.bFromCountry = bFromCountry;
+}
+
+void UMythicCausalFabric::QueueDeparture(const FMythicEntityId &Id) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    Intake->Frame.Commands.Add({Id, Intake->Frame.Time, {}, FMythicPopulationCommand::EKind::Departure});
+}
+
+void UMythicCausalFabric::QueueShopClaim(int32 SettlementId, const FMythicEntityId &Id, FGameplayTag Role) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    auto &Claim = Intake->Frame.Commands.Add_GetRef({Id, Intake->Frame.Time, {}, FMythicPopulationCommand::EKind::ShopClaim, Role});
+    Claim.SettlementId = SettlementId;
 }
 
 void UMythicCausalFabric::NominateLeader(FMythicFactionId Faction, const FMythicEntityId &EntityId, float Score) {

@@ -39,7 +39,7 @@ int32 SelectQuestRuleForEvent(const FMythicWorldEventSnapshot &Snapshot,
         if (Rule.EventTagQuery.IsEmpty() || !Rule.EventTagQuery.Matches(EventTagContainer)) {
             continue;
         }
-        if (Snapshot.Significance < Rule.MinSignificance) {
+        if (Snapshot.Significance < Rule.MinSignificance || (Rule.bNeedsPerpetrator && !Snapshot.bHasPerpetrator)) {
             continue;
         }
         if (!PassesRelationGate(Snapshot.PlayerRelation, Rule.ReqPlayerRelationToPrimary)) {

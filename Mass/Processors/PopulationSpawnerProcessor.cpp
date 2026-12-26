@@ -12,10 +12,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Settings/MythicPopulationSettings.h"
-#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -105,9 +103,8 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
 
     UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
     UMythicSettlementRegistry *Registry = LWS->GetSettlementRegistry();
-    UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
 
-    if (!Grid || !Registry || !FactionDB) {
+    if (!Grid || !Registry) {
         return;
     }
 
@@ -117,7 +114,6 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
     }
 
     const auto& Roles = LWS->GetRoleCatalog();
-    MythicNpcSpawner::FSpawnPlan Draw;
     ActiveIdentities.Reset();
     ExistingNPCQuery.ForEachEntityChunk(Context, [this](FMassExecutionContext &Chunk) {
         for (const FMythicIdentityFragment &Identity : Chunk.GetFragmentView<FMythicIdentityFragment>()) {
@@ -127,68 +123,17 @@ void UMythicPopulationSpawnerProcessor::Execute(FMassEntityManager &EntityManage
 
     const UMythicSettlementRegistry::FReadScope Towns(*Registry);
     const auto SettlementIds = Registry->GetActiveIds();
-    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
-
-    // A non-territorial host has no controlled cells. Count its active camp footprint once per publication.
-    const auto Host = FactionDB->FindFactionId(Roles.EnemyFaction);
-    int32 CampCells = 0;
-    if (Host.IsValid()) {
-        for (const int32 Id : SettlementIds) {
-            const auto* Camp = Registry->GetSettlementData(Id);
-            if (Camp && Camp->bIsHostileCamp) CampCells += Camp->RasterizedCells.Num();
-        }
-    }
     const auto &Pop = UMythicPopulationSettings::Get();
-    const int32 PopulationPerCell = UMythicWorldSimulationSettings::Get().Demographics.PopulationPerCell;
-    int32 RosterBudget = FMath::Max(1, Pop.Spawner.MaxSpawnsPerTick);
-    int32 ProjectionBudget = RosterBudget;
+    int32 ProjectionBudget = FMath::Max(1, Pop.Spawner.MaxSpawnsPerTick);
     TArray<FMythicNpcSpawn> Projections;
     Projections.Reserve(ProjectionBudget);
 
     const int32 SettlementCount = SettlementIds.Num();
     const int32 StartOffset = SettlementCount > 0 ? NextSettlementOffset % SettlementCount : 0;
-    for (int32 Offset = 0; Offset < SettlementCount && (RosterBudget > 0 || ProjectionBudget > 0); ++Offset) {
+    for (int32 Offset = 0; Offset < SettlementCount && ProjectionBudget > 0; ++Offset) {
         const int32 SettlementIndex = (StartOffset + Offset) % SettlementCount;
         const auto &Settlement = *Registry->GetSettlementData(SettlementIds[SettlementIndex]);
-        const auto* Governor = Factions.Find(Settlement.bIsHostileCamp ? Host : Settlement.GoverningFaction);
-        if (!Governor || !Governor->bAlive || Settlement.RasterizedCells.IsEmpty()) {
-            continue;
-        }
-        const auto &Faction = *Governor;
-        const int32 Cells = Settlement.RasterizedCells.Num();
-        const int64 Capacity = int64(Settlement.bIsHostileCamp ? CampCells : Faction.ControlledCellCount) * PopulationPerCell;
-        const int32 Demand = Settlement.ResidentDemand(Grid->GetCellSize(), Faction.Population, Capacity);
-        for (int32 CellIndex = 0; CellIndex < Cells && (RosterBudget > 0 || ProjectionBudget > 0); ++CellIndex) {
-            const FMythicCellCoord Cell = Settlement.RasterizedCells[CellIndex];
-            if (!Grid->IsValidCoord(Cell)) {
-                continue;
-            }
-
-            const int32 Target = Settlement.HomesInCell(CellIndex, Demand);
-            const int32 Missing = Target - PersistentRegistry->FindResidentsAtHome(Cell).Num();
-            const int32 ToCreate = FMath::Clamp(Missing, 0, RosterBudget);
-            FMythicNpcSpawnRequest Request;
-            Request.Purpose = Settlement.bIsHostileCamp ? EMythicNpcPurpose::HostileCamp : EMythicNpcPurpose::Resident;
-            Request.Faction = Faction.FactionTag;
-            Request.Cell = Cell;
-            Request.SettlementEconomy = Settlement.Economy;
-            const bool bCanFill = ToCreate && MythicNpcSpawner::Resolve(*LWS, Request, Draw);
-            for (int32 Index = 0; bCanFill && Index < ToCreate; ++Index) {
-                --RosterBudget;
-                FMythicNpcSpawn NpcRow;
-                if (!MythicNpcSpawner::PrepareSpawn(*LWS, Request, Draw, NpcRow)) continue;
-                const auto& Identity = NpcRow.Identity;
-                const uint32 Seed = Identity.GetNameSeed();
-                auto Resident = NpcRow.MakeResident();
-                const FMythicCellCoord NearbyWork(
-                    Cell.X + static_cast<int32>((Seed >> 4) % 3) - 1,
-                    Cell.Y + static_cast<int32>((Seed >> 8) % 3) - 1);
-                Resident.WorkCell = Settlement.RasterizedCells.Contains(NearbyWork) ? NearbyWork : Cell;
-                if (!LWS->RegisterResident(Identity.GetEntityId(), MoveTemp(Resident))) {
-                    LWS->TryRetireEntityIdentity(Identity.GetEntityId());
-                }
-            }
-
+        for (const FMythicCellCoord &Cell : Settlement.RasterizedCells) {
             for (const FMythicEntityId &Id : PersistentRegistry->FindResidentsAtHome(Cell)) {
                 if (ProjectionBudget <= 0) {
                     break;

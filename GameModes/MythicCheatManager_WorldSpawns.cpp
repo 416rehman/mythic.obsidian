@@ -24,6 +24,8 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Settlements/MythicTownLife.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 namespace {
@@ -331,6 +333,9 @@ void UMythicCheatManager::MythSpawnNpc(const FString &Options) {
     }
     if (Text.Equals(TEXT("list"), ESearchCase::IgnoreCase)) {
         PrintNpcSpawnCatalog(*LivingWorld);
+        for (const int32 Id : LivingWorld->GetSettlementRegistry()->GetActiveIds()) {
+            for (const FString& Line : LivingWorld->GetTownLife()->Describe(Id)) UE_LOG(Myth, Display, TEXT("%s"), *Line);
+        }
         return;
     }
 

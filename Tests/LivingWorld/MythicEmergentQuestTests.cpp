@@ -58,6 +58,16 @@ bool FMythicEmergentQuestSelectTest::RunTest(const FString &Parameters) {
 
     {
         TArray<FMythicEmergentQuestRule> Rules;
+        Rules.Add_GetRef(MakeRule(EventTag, 0.3f, KindA)).bNeedsPerpetrator = true;
+        auto Snap = MakeSnap(EventTag, 1.f);
+        TestEqual(TEXT("Nobody hunts a killer who does not exist"),
+                  MythicEmergentQuestRules::SelectQuestRuleForEvent(Snap, Rules, {}, 0), (int32)INDEX_NONE);
+        Snap.bHasPerpetrator = true;
+        TestEqual(TEXT("A killer can be hunted"), MythicEmergentQuestRules::SelectQuestRuleForEvent(Snap, Rules, {}, 0), 0);
+    }
+
+    {
+        TArray<FMythicEmergentQuestRule> Rules;
         Rules.Add(MakeRule(OtherTag, 0.0f, KindA));
         const FMythicWorldEventSnapshot Snap = MakeSnap(EventTag, 1.0f);
         TestEqual(TEXT("non-matching event tag → INDEX_NONE"),

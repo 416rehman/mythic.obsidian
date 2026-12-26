@@ -1,7 +1,12 @@
 
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Player/MythicFactionStandingComponent.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
+
+#if WITH_EDITOR
+#include "Misc/DataValidation.h"
+#endif
 
 namespace {
 float RegardFromStanding(float Value, const UMythicFactionStandingComponent& Policy) {
@@ -60,9 +65,30 @@ FMythicFactionId FMythicFactionSnapshot::FindFactionId(const FGameplayTag &Tag) 
     return Id;
 }
 
+bool FMythicConquestRules::IsValid() const {
+    for (const float Share : {Killed, Garrison, Resist, Flee}) {
+        if (!FMath::IsFinite(Share) || !FMath::IsWithinInclusive(Share, 0.f, 1.f)) return false;
+    }
+    return Killed + Resist + Flee <= 1.f + UE_KINDA_SMALL_NUMBER;
+}
+
+#if WITH_EDITOR
+EDataValidationResult UMythicFactionDatabaseSettings::IsDataValid(FDataValidationContext &Context) const {
+    auto Result = Super::IsDataValid(Context);
+    for (const auto &Faction : InitialFactions) {
+        if (Faction.Conquest.IsValid()) continue;
+        Context.AddError(FText::Format(NSLOCTEXT("MythicPopulation", "ConquestShares",
+            "{0}: Killed, Resist and Flee under Conquest must each be from 0 to 1 and add up to at most 1."), Faction.DisplayName));
+        Result = EDataValidationResult::Invalid;
+    }
+    return Result;
+}
+#endif
+
 void UMythicFactionDatabase::Initialize(const UMythicFactionDatabaseSettings *Settings) {
     check(Settings);
     RelationStandingBaselines = Settings->RelationStandingBaselines;
+    PeoplePerResident = FMath::Max(1, UMythicWorldSimulationSettings::Get().Demographics.PeoplePerResident);
     Simulation.Capacity = FMath::Clamp(Settings->MaxFactions, 0, static_cast<int32>(FMythicFactionId::InvalidIndex));
     const int32 Count = FMath::Min(Simulation.Capacity, Settings->InitialFactions.Num());
     if (Count < Settings->InitialFactions.Num()) {
@@ -71,6 +97,7 @@ void UMythicFactionDatabase::Initialize(const UMythicFactionDatabaseSettings *Se
     // A schism can add a faction while the simulation still holds a pointer to its parent.
     Simulation.Factions.Reset(Simulation.Capacity);
     Simulation.Factions.Append(Settings->InitialFactions.GetData(), Count);
+    for (auto &Faction : Simulation.Factions) Faction.Unsettled = Faction.Population;
     Simulation.Relationships.Init(EMythicFactionRelation::Neutral, Simulation.Capacity * Simulation.Capacity);
     CommitWrites();
 
@@ -137,6 +164,7 @@ FMythicFactionId UMythicFactionDatabase::RegisterFaction(const FMythicFactionDat
 
     const int32 NewIndex = Simulation.Factions.Add(Data);
     Simulation.Factions[NewIndex].bHasBeenPopulated = (Data.Population > 0);
+    Simulation.Factions[NewIndex].Unsettled = Data.Population;
 
     FMythicFactionId NewId;
     NewId.Index = static_cast<uint8>(NewIndex);
@@ -151,7 +179,7 @@ FMythicFactionId UMythicFactionDatabase::RegisterFaction(const FMythicFactionDat
     return NewId;
 }
 
-FMythicFactionId UMythicFactionDatabase::CreateFactionFromConquest(FMythicFactionId OriginalFaction, int32 SurvivorCount) {
+FMythicFactionId UMythicFactionDatabase::CreateFactionFromConquest(FMythicFactionId OriginalFaction, int32 SurvivorCount, float MilitaryStrength) {
     if (!Simulation.Factions.IsValidIndex(OriginalFaction.Index) || GetRegisteredCount() >= Simulation.Capacity) {
         return FMythicFactionId();
     }
@@ -170,9 +198,25 @@ FMythicFactionId UMythicFactionDatabase::CreateFactionFromConquest(FMythicFactio
     Resistance.Ideology = Original.Ideology;
 
     Resistance.ControlledCellCount = 0;
-    Resistance.MilitaryStrength = 0.1f;
+    Resistance.MilitaryStrength = MilitaryStrength;
+    Resistance.Conquest = Original.Conquest;
+    Resistance.Parent = OriginalFaction;
 
     return RegisterFaction(Resistance);
+}
+
+void UMythicFactionDatabase::ConquerCountry(FMythicFactionId Loser, FMythicFactionId Taker, int32 Cells, int32 HeldCells) {
+    auto *Old = GetFactionMutable(Loser);
+    auto *New = GetFactionMutable(Taker);
+    // A splinter faction took its share of the people when it split off.
+    if (!Old || !New || Cells <= 0 || New->Parent == Loser) return;
+    const double Affected = Old->Unsettled * Cells / (Cells + FMath::Max(0, Old->ControlledCellCount - HeldCells));
+    const double Killed = Affected * New->Conquest.Killed;
+    const double Joined = FMath::Max(0., Affected - Killed - Affected * (Old->Conquest.Resist + Old->Conquest.Flee));
+    Old->Unsettled = FMath::Max(0., Old->Unsettled - Killed - Joined);
+    New->Unsettled += Joined;
+    CountPeople(*Old);
+    CountPeople(*New);
 }
 
 void UMythicFactionDatabase::AnnihilateFaction(FMythicFactionId Id) {
@@ -185,9 +229,11 @@ void UMythicFactionDatabase::AnnihilateFaction(FMythicFactionId Id) {
     Faction->Status = EMythicFactionStatus::Annihilated;
     Faction->LastAlivePopulation = Faction->Population;
     Faction->Population = 0;
+    Faction->Unsettled = 0.;
+    Faction->Residents = 0;
     Faction->MilitaryStrength = 0.0f;
     Faction->ControlledCellCount = 0;
-    Faction->LeaderEntityId.Reset();
+    Faction->ClearLeader();
     Faction->Supply = FMythicResourceStock();
     Faction->Demand = FMythicResourceStock();
     Faction->Reserves = FMythicResourceStock();
@@ -441,7 +487,13 @@ void UMythicFactionDatabase::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pend
         Ar << F.bParticipatesInTrade;
         Ar << F.bCanNegotiate;
 
-        Ar << F.Population;
+        Ar << F.Population << F.Unsettled << F.Residents << F.RaidToll << F.Raider.Index << F.Parent.Index;
+        Ar << F.Conquest.Killed << F.Conquest.Garrison << F.Conquest.Resist << F.Conquest.Flee;
+        if (!SerializeFactionEntityId(Ar, F.Marked) || (Ar.IsLoading()
+            && (!FMath::IsFinite(F.Unsettled) || F.Unsettled < 0. || F.Residents < 0 || !F.Conquest.IsValid()))) {
+            Ar.SetError();
+            return;
+        }
         Ar << F.MilitaryStrength;
         Ar << F.ControlledCellCount;
         Ar << F.bHasHeldTerritory << F.LastSchismEventId;

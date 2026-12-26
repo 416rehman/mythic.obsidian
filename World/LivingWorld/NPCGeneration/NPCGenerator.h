@@ -22,6 +22,12 @@ public:
     static FName ReconstructNameFromHash(uint32 NameHash, uint8 FactionIndex);
 
     static uint8 GenerateDemographicFlags(uint32 NameHash, bool bHasCivilians);
+    /** Zero for a child, up to GetOldest. */
+    static int32 GetAgeGroup(uint8 DemographicFlags) { return DemographicFlags >> 5; }
+    static uint8 WithAgeGroup(uint8 DemographicFlags, int32 AgeGroup) {
+        return static_cast<uint8>((AgeGroup << 5) | (DemographicFlags & 0x1F));
+    }
+    static int32 GetOldest();
 
     static uint8 GenerateVisualArchetype(uint32 NameHash);
 

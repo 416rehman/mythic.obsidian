@@ -52,6 +52,7 @@ class UMythicGraves;
 class UMythicSpoor;
 class UMythicFarms;
 class UMythicNpcMinds;
+class UMythicTownLife;
 class UMythicSwitches;
 class UMythicWorldActions;
 class UMythicWorldItems;
@@ -130,6 +131,7 @@ public:
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
     UMythicNpcMinds *GetMinds() const { return Minds; }
+    UMythicTownLife *GetTownLife() const { return TownLife; }
 
     UMythicSchemeEngine *GetSchemeEngine() const { return SchemeEngine; }
 
@@ -195,7 +197,10 @@ public:
     bool SettleExpiredStake(const FMythicEntityId &Recipient, uint64 Revision, const FVector &Site, int32 Coins);
     void EnqueueResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
 
-    bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident);
+    /** Gives a new resident belongings and settles them. Whoever has no Parent here comes from the people outside the towns. */
+    bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident, const FMythicEntityId &Parent = {});
+    /** The one way into the list of residents. The population of the faction follows in the same call. */
+    bool SettleResident(const FMythicEntityId &EntityId, const FMythicResidentRecord &Resident, const FMythicEntityId &Parent = {});
     bool SettleNpcPossessions(FMythicEntityId Id, FGuid Incident, FVector Location);
     /** Moves as many belongings of a dead NPC as fit from its record into the open goods of its body. */
     bool DeliverNpcPossessions(const FMythicEntityId &Id, const FGuid &Incident, UMythicInventoryComponent &Goods);
@@ -429,6 +434,12 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicNpcMinds> Minds;
+
+    UPROPERTY()
+    TObjectPtr<UMythicTownLife> TownLife;
+
+    uint64 TownLifeCadence = 0;
+    void LiveInTowns();
 
     uint64 NewsCadence = 0;
     void SpreadNews();

@@ -47,6 +47,7 @@ void FMythicWorldSimThread::Setup(
     PlayerResourceDeltas = InPlayerResourceDeltas;
 
     const auto *Clock = GetDefault<UMythicClockSettings>();
+    DayLength = Clock->DayLengthSeconds;
     DiplomacyWindow = Clock->DiplomacyWindowSeconds;
     IdeologyWindow = Clock->IdeologyWindowSeconds;
     MaxFactions = FactionDB ? FactionDB->GetMaxFactions() : 0;
@@ -61,10 +62,7 @@ void FMythicWorldSimThread::Setup(
     IdeologyConfig = Simulation->Ideology;
     Diplomacy = Laws->Diplomacy;
     ArmedRoles = Simulation->ArmedRoles;
-    KillPopulationLoss = FMath::Max(0, Demographics.KillPopulationLoss);
-    KillMilitaryArmsLoss = FMath::Max(0.f, Demographics.KillMilitaryArmsLoss);
     DeathTimes.Reserve(MaxPopulationCommandsPerTick);
-    Casualties.SetNum(MaxFactions);
     if (Simulation->bEnableTrading) {
         TradeLatches.SetNum(MaxFactions);
         DeficitThreshold = Simulation->Trading.DeficitReserveThreshold;
@@ -269,22 +267,42 @@ int32 FMythicWorldSimThread::ApplyPopulationCommands() {
     const int32 Registered = FactionDB->GetRegisteredCount();
     const int32 Count = Fabric->ConsumePopulationCommands(MaxPopulationCommandsPerTick, [&](TConstArrayView<FMythicPopulationCommand> Commands) {
         for (const auto &Command : Commands) {
-            if (Command.Kind == FMythicPopulationCommand::EKind::Nomination) {
+            auto *Faction = Command.Faction.Index < Registered ? FactionDB->GetFactionMutableByIndex(Command.Faction.Index) : nullptr;
+            switch (Command.Kind) {
+            case FMythicPopulationCommand::EKind::Nomination:
                 FactionDB->ReportLeaderCandidate(Command.Faction, Command.EntityId, Command.Score, &DeathTimes);
-                continue;
-            }
-            if (Command.Kind == FMythicPopulationCommand::EKind::Transfer) {
-                if (SettlementRegistry && Command.Faction.Index < Registered) {
+                break;
+            case FMythicPopulationCommand::EKind::Transfer:
+                if (SettlementRegistry && Faction) {
                     SettlementRegistry->TransferSettlement(Command.SettlementId, Command.Faction, TerritoryGrid, FactionDB, Fabric);
                     bTransferred = true;
                 }
-                continue;
-            }
-            DeathTimes.Add(Command.EntityId, Command.Time);
-            if (Command.Faction.Index < Registered) {
-                auto &Loss = Casualties[Command.Faction.Index];
-                ++Loss.Population;
-                Loss.Armed += ArmedRoles.Contains(Command.Role);
+                break;
+            case FMythicPopulationCommand::EKind::Residents:
+                if (!Faction) break;
+                Faction->Residents = FMath::Max(0, Faction->Residents + Command.Residents);
+                if (Command.bFromCountry) {
+                    Faction->Unsettled = FMath::Max(0., Faction->Unsettled - static_cast<double>(Command.Residents) * Demographics.PeoplePerResident);
+                }
+                if (Command.Residents < 0 && Faction->LeaderEntityId == Command.EntityId) Faction->ClearLeader();
+                break;
+            case FMythicPopulationCommand::EKind::Departure:
+                Departures.Add(Command.EntityId, Command.Time);
+                break;
+            case FMythicPopulationCommand::EKind::ShopClaim:
+                if (SettlementRegistry) SettlementRegistry->ClaimShop(Command.SettlementId, Command.EntityId, Command.Role);
+                break;
+            case FMythicPopulationCommand::EKind::Death:
+                DeathTimes.Add(Command.EntityId, Command.Time);
+                Departures.Add(Command.EntityId, Command.Time);
+                if (!Faction) break;
+                if (Command.bResident) Faction->Residents = FMath::Max(0, Faction->Residents - 1);
+                else Faction->Unsettled = FMath::Max(0., Faction->Unsettled - 1.);
+                if (ArmedRoles.Contains(Command.Role)) {
+                    Faction->Reserves.Arms = FMath::Min(Faction->Reserves.Arms,
+                        FMath::Max(0.f, Faction->Reserves.Arms - Demographics.KillMilitaryArmsLoss));
+                }
+                break;
             }
         }
     });
@@ -295,21 +313,15 @@ int32 FMythicWorldSimThread::ApplyPopulationCommands() {
             if (Faction.LeaderEntityId.IsValid() && DeathTimes.Contains(Faction.LeaderEntityId)) {
                 Faction.ClearLeader();
             }
-            auto &Loss = Casualties[Index];
-            if (Loss.Population) {
-                const int64 PopulationLoss = static_cast<int64>(Loss.Population) * KillPopulationLoss;
-                Faction.Population = static_cast<int32>(FMath::Max<int64>(0, Faction.Population - PopulationLoss));
-                if (Loss.Armed && KillMilitaryArmsLoss > 0.f) {
-                    Faction.Reserves.Arms = FMath::Max(0.f, Faction.Reserves.Arms - Loss.Armed * KillMilitaryArmsLoss);
-                }
-                Loss = {};
-            }
-        }
-        if (SettlementRegistry) {
-            SettlementRegistry->HandleNPCDeaths(DeathTimes);
+            if (DeathTimes.Contains(Faction.Marked)) Faction.Marked.Reset();
         }
         DeathTimes.Reset();
     }
+    if (!Departures.IsEmpty()) {
+        if (SettlementRegistry) SettlementRegistry->VacateShops(Departures);
+        Departures.Reset();
+    }
+    if (Count) FactionDB->CountPeople();
     return Count;
 }
 
@@ -555,6 +567,7 @@ void FMythicWorldSimThread::TickPopulation() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicWorldSim_Population);
 
     const int32 FactionCount = FactionDB->GetRegisteredCount();
+    const double Days = DayLength > 0. ? TickIntervalSeconds / DayLength : 0.;
 
     for (int32 i = 0; i < FactionCount; ++i) {
         FMythicFactionData *F = FactionDB->GetFactionMutableByIndex(i);
@@ -562,46 +575,31 @@ void FMythicWorldSimThread::TickPopulation() {
             continue;
         }
 
+        // The towns count their own births, deaths and moves person by person at the same rates. This is everybody else.
+        const double Died = F->Unsettled * Demographics.BaseDeathRate * Days;
         if (F->bHasCivilianPopulation) {
-            const int32 Capacity = F->ControlledCellCount * Demographics.PopulationPerCell;
-            const float FoodSufficiency = (F->Demand.Food > 0.001f)
-                ? FMath::Clamp(F->Reserves.Food / (F->Demand.Food * 10.0f), 0.0f, 2.0f)
-                : 1.0f;
-
-            const int32 CapacityGap = FMath::Max(0, Capacity - F->Population);
-            const int32 Births = static_cast<int32>(
-                static_cast<float>(CapacityGap) * Demographics.BaseBirthRate * FoodSufficiency
-            );
-
-            const float DeathModifier = FoodSufficiency < 0.3f ? 3.0f : 1.0f;
-            const int32 Deaths = static_cast<int32>(
-                static_cast<float>(F->Population) * Demographics.BaseDeathRate * DeathModifier
-            );
-
-            int32 Emigrants = 0;
-            if (FoodSufficiency < Demographics.MigrationFoodThreshold) {
-                Emigrants = static_cast<int32>(
-                    static_cast<float>(F->Population) * Demographics.MigrationRate *
-                    (1.0f - FoodSufficiency / Demographics.MigrationFoodThreshold)
-                );
+            const float Food = Demographics.FoodSecurity(F->Reserves.Food, F->Demand.Food);
+            const double Born = CountFreeHomes(*F) * Demographics.BaseBirthRate * Food * Days;
+            const double Starved = F->Unsettled * Demographics.HungerShare(Food) * Days;
+            const double Leaving = F->Unsettled * Demographics.LeavingShare(Food) * Days;
+            F->Unsettled = FMath::Max(0., F->Unsettled + Born - Died - Starved);
+            if (auto *Refuge = Leaving > 0. ? FindRefuge(i) : nullptr) {
+                const double Moved = FMath::Min3(Leaving, F->Unsettled, CountFreeHomes(*Refuge));
+                F->Unsettled -= Moved;
+                Refuge->Unsettled += Moved;
+                FactionDB->CountPeople(*Refuge);
             }
-
-            F->Population = FMath::Max(0, F->Population + Births - Deaths - Emigrants);
         }
         else if (!F->bHasEconomy) {
-            F->Population = ComputeCappedSpawnPopulation(F->Population, F->ControlledCellCount, Demographics.SpawnRatePerCell,
-                                                         Demographics.PopulationPerCell);
+            const double Settled = static_cast<double>(F->Residents) * Demographics.PeoplePerResident;
+            F->Unsettled = ComputeCappedSpawnPopulation(F->Unsettled, F->ControlledCellCount * Demographics.SpawnRatePerCell * Days,
+                static_cast<double>(F->ControlledCellCount) * Demographics.PopulationPerCell - Settled);
         }
         else {
-            const float WealthAvail = FMath::Max(F->Reserves.Wealth, 0.0f);
-            const int32 Recruits = static_cast<int32>(WealthAvail * Demographics.RecruitmentPerWealth);
-            F->Population += Recruits;
-
-            const int32 Attrition = static_cast<int32>(
-                static_cast<float>(F->Population) * Demographics.BaseDeathRate
-            );
-            F->Population = FMath::Max(0, F->Population - Attrition);
+            const double Recruits = FMath::Max(F->Reserves.Wealth, 0.f) * Demographics.RecruitmentPerWealth * Days;
+            F->Unsettled = FMath::Max(0., F->Unsettled + Recruits - Died);
         }
+        FactionDB->CountPeople(*F);
 
         if (F->Population > 0) {
             F->bHasBeenPopulated = true;
@@ -612,10 +610,10 @@ void FMythicWorldSimThread::TickPopulation() {
             DeadId.Index = static_cast<uint8>(i);
 
             const float EscapeCapacity = F->Reserves.Wealth + F->Reserves.Arms;
-            const int32 Survivors = FMath::Min(50, static_cast<int32>(EscapeCapacity * 0.5f));
+            const int32 Survivors = FMath::Min(Evolution.MaxResistanceSurvivors, static_cast<int32>(EscapeCapacity * Evolution.SurvivorsPerReserve));
 
             if (Survivors >= Evolution.ResistancePopulationThreshold && F->Status == EMythicFactionStatus::Active) {
-                FMythicFactionId ResistanceId = FactionDB->CreateFactionFromConquest(DeadId, Survivors);
+                FMythicFactionId ResistanceId = FactionDB->CreateFactionFromConquest(DeadId, Survivors, Evolution.ResistanceMilitaryStrength);
                 if (ResistanceId.IsValid()) {
                     UE_LOG(LogMythWorldSim, Log, TEXT("Faction '%s' destroyed, but %d survivors formed a Resistance! (New ID: %d)"),
                            *F->DisplayName.ToString(), Survivors, ResistanceId.Index);
@@ -625,7 +623,6 @@ void FMythicWorldSimThread::TickPopulation() {
                         ResEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_RESISTANCE;
                         ResEvent.PrimaryFaction = ResistanceId;
                         ResEvent.SecondaryFaction = DeadId;
-                        ResEvent.Significance = 0.9f;
                         ResEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Combat;
                         Fabric->Submit(ResEvent);
                     }
@@ -638,7 +635,6 @@ void FMythicWorldSimThread::TickPopulation() {
                 FMythicWorldEvent AnnEvent;
                 AnnEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_ANNIHILATION;
                 AnnEvent.PrimaryFaction = DeadId;
-                AnnEvent.Significance = 1.0f;
                 AnnEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Death;
                 Fabric->Submit(AnnEvent);
             }
@@ -656,7 +652,6 @@ void FMythicWorldSimThread::TickPopulation() {
                 FMythicWorldEvent RestEvent;
                 RestEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_RESTORATION;
                 RestEvent.PrimaryFaction = RestoredId;
-                RestEvent.Significance = 0.85f;
                 RestEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                 Fabric->Submit(RestEvent);
             }
@@ -664,6 +659,26 @@ void FMythicWorldSimThread::TickPopulation() {
     }
 }
 
+
+FMythicFactionData *FMythicWorldSimThread::FindRefuge(int32 FromIndex) const {
+    FMythicFactionData *Best = nullptr;
+    float BestFood = 0.f;
+    FMythicFactionId From;
+    From.Index = static_cast<uint8>(FromIndex);
+    for (int32 Index = 0; Index < FactionDB->GetRegisteredCount(); ++Index) {
+        auto *Host = FactionDB->GetFactionMutableByIndex(Index);
+        if (Index == FromIndex || !Host->bAlive || !Host->bHasCivilianPopulation || CountFreeHomes(*Host) <= 0.) continue;
+        FMythicFactionId HostId;
+        HostId.Index = static_cast<uint8>(Index);
+        const auto Relation = FactionDB->GetWriteRelationship(From, HostId);
+        if (Relation == EMythicFactionRelation::Unfriendly || Relation == EMythicFactionRelation::Hostile) continue;
+        const float Food = Demographics.FoodSecurity(Host->Reserves.Food, Host->Demand.Food);
+        if (Food < Demographics.MigrationFoodThreshold || Food <= BestFood) continue;
+        BestFood = Food;
+        Best = Host;
+    }
+    return Best;
+}
 
 EMythicFactionRelation FMythicWorldSimThread::MapDiplomacyScoreToRelation(
     float Score, EMythicFactionRelation Current,
@@ -683,14 +698,13 @@ EMythicFactionRelation FMythicWorldSimThread::MapDiplomacyScoreToRelation(
     return EMythicFactionRelation::Neutral;
 }
 
-float FMythicWorldSimThread::DiplomacyShiftSignificance(EMythicFactionRelation NewRelation) {
+float FMythicWorldSimThread::DiplomacyShiftSignificance(EMythicFactionRelation NewRelation, const FMythicDiplomacyConfig &Rules) {
     switch (NewRelation) {
-    case EMythicFactionRelation::Allied:     return 0.9f;
-    case EMythicFactionRelation::Hostile:    return 0.9f;
-    case EMythicFactionRelation::Friendly:   return 0.6f;
-    case EMythicFactionRelation::Unfriendly: return 0.6f;
-    case EMythicFactionRelation::Neutral:    return 0.4f;
-    default:                                 return 0.5f;
+    case EMythicFactionRelation::Allied:
+    case EMythicFactionRelation::Hostile: return Rules.AllianceOrWarNews;
+    case EMythicFactionRelation::Friendly:
+    case EMythicFactionRelation::Unfriendly: return Rules.MildShiftNews;
+    default: return Rules.NeutralNews;
     }
 }
 
@@ -699,19 +713,13 @@ float FMythicWorldSimThread::DriftTowardClamped(float Current, float Target, flo
 }
 
 bool FMythicWorldSimThread::ShouldFactionSchism(float InternalDivergence, float IdeologyThreshold, bool bGeographicallyFragmented,
-                                                int32 Population, int32 MinSchismPopulation) {
+                                                int32 SplitPopulation, int32 MinSchismPopulation) {
     const bool bDestabilized = InternalDivergence > IdeologyThreshold || bGeographicallyFragmented;
-    return bDestabilized && Population / 2 >= FMath::Max(1, MinSchismPopulation);
+    return bDestabilized && SplitPopulation >= FMath::Max(1, MinSchismPopulation);
 }
 
 bool FMythicWorldSimThread::CanSplinterRegister(int32 RegisteredCount, int32 MaxFactions) {
     return RegisteredCount >= 0 && MaxFactions > 0 && RegisteredCount < MaxFactions;
-}
-
-int32 FMythicWorldSimThread::ComputeCappedSpawnPopulation(int32 CurrentPop, int32 CellCount, int32 SpawnRatePerCell, int32 PopulationPerCell) {
-    const int32 Growth = CellCount * SpawnRatePerCell;
-    const int32 Capacity = CellCount * PopulationPerCell;
-    return FMath::Min(CurrentPop + Growth, FMath::Max(CurrentPop, Capacity));
 }
 
 void FMythicWorldSimThread::TickDiplomacy() {
@@ -731,7 +739,7 @@ void FMythicWorldSimThread::TickDiplomacy() {
                 const int32 Second = FMath::Max(Event.PrimaryFaction.Index, Event.SecondaryFaction.Index);
                 if (First < Second && Second < FactionCount) {
                     EventScores[First * FactionCount + Second] += (Event.CategoryFlags & EMythicEventCategory::Combat)
-                        ? -Event.Significance : Event.Significance * 0.5f;
+                        ? -Event.Significance : Event.Significance * Diplomacy.PeacefulEventWeight;
                 }
                 return true;
             });
@@ -787,7 +795,7 @@ void FMythicWorldSimThread::TickDiplomacy() {
                     DiploEvent.EventTag = TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT;
                     DiploEvent.PrimaryFaction = IdA;
                     DiploEvent.SecondaryFaction = IdB;
-                    DiploEvent.Significance = DiplomacyShiftSignificance(NewRel);
+                    DiploEvent.Significance = DiplomacyShiftSignificance(NewRel, Diplomacy);
                     DiploEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                     Fabric->Submit(DiploEvent);
                 }
@@ -913,6 +921,9 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                         }
                     }
                 }
+                // Both are filed under the faction they were done to, and say nothing about what its own people believe.
+                if (Event.EventTag.MatchesTag(TAG_WORLD_EVENT_DEATH_PERMANENT)
+                    || Event.EventTag.MatchesTag(TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED)) return true;
                 const int32 Index = Event.PrimaryFaction.Index;
                 if (Ideology.IsValidIndex(Index) && Event.MoralVector.HasDirection()) {
                     const auto *Faction = FactionDB->GetFactionMutableByIndex(Index);
@@ -948,7 +959,6 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 FMythicWorldEvent EvolutionEvent;
                 EvolutionEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_EVOLUTION;
                 EvolutionEvent.PrimaryFaction = FId;
-                EvolutionEvent.Significance = 0.8f;
                 EvolutionEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                 Fabric->Submit(EvolutionEvent);
             }
@@ -959,14 +969,13 @@ void FMythicWorldSimThread::TickFactionEvolution() {
 
         if (F->bControlsTerritory && F->bHasHeldTerritory &&
             F->ControlledCellCount <= Evolution.DevolveCellThreshold &&
-            F->MilitaryStrength < 0.1f) {
+            F->MilitaryStrength < Evolution.DevolveMilitaryStrength) {
             F->bControlsTerritory = false;
 
             if (Fabric) {
                 FMythicWorldEvent DevolutionEvent;
                 DevolutionEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_DEVOLUTION;
                 DevolutionEvent.PrimaryFaction = FId;
-                DevolutionEvent.Significance = 0.8f;
                 DevolutionEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                 Fabric->Submit(DevolutionEvent);
             }
@@ -977,17 +986,23 @@ void FMythicWorldSimThread::TickFactionEvolution() {
 
 
         if (!CanSplinterRegister(FactionDB->GetRegisteredCount(), FactionDB->GetMaxFactions())
-            || F->Population / 2 < FMath::Max(1, Evolution.MinSchismPopulation)) {
+            || F->Unsettled < FMath::Max(1, Evolution.MinSchismPopulation)) {
             continue;
         }
         TArray<FMythicCellCoord> DetachedRegion;
         if (TerritoryGrid) {
-            TerritoryGrid->FindDetachedRegion(FId, F->ControlledCellCount, Evolution.MinSchismSize / 2, DetachedRegion);
+            // A town holds the land around it for its rulers, however far away they are.
+            const auto Towns = SettlementRegistry ? SettlementRegistry->FindGovernedTowns(FId) : TArray<FMythicCellCoord>();
+            TerritoryGrid->FindDetachedRegion(FId, F->ControlledCellCount, Evolution.MinSchismSize / 2, Towns, DetachedRegion);
         }
+        // Land that breaks away takes the people who live on it.
+        const double SplitShare = DetachedRegion.IsEmpty() ? Evolution.SchismPopulationShare
+            : static_cast<double>(DetachedRegion.Num()) / FMath::Max(DetachedRegion.Num(), F->ControlledCellCount);
+        const int32 SplitPop = FMath::RoundToInt32(F->Unsettled * SplitShare);
 
         float InternalDivergence = 0.0f;
         const FIdeologyTotals &Evidence = Ideology[i];
-        if (Evidence.Count > 1) {
+        if (Evidence.Count >= Evolution.MinSchismDeeds) {
             const float InvCount = 1.0f / static_cast<float>(Evidence.Count);
             for (int32 Axis = 0; Axis < MoralAxisCount; ++Axis) {
                 const float Delta = Evidence.Sum[Axis] * InvCount - F->Ideology.GetAxis(static_cast<EMythicMoralAxis>(Axis));
@@ -997,7 +1012,7 @@ void FMythicWorldSimThread::TickFactionEvolution() {
         }
 
         if (ShouldFactionSchism(InternalDivergence, Evolution.SchismIdeologyThreshold, !DetachedRegion.IsEmpty(),
-                                F->Population, Evolution.MinSchismPopulation)) {
+                                SplitPop, Evolution.MinSchismPopulation)) {
             FMythicFactionData NewFaction;
 
             const int32 NewIndex = FactionDB->GetRegisteredCount();
@@ -1020,8 +1035,9 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                     );
             }
 
-            const int32 SplitPop = F->Population / 2;
             NewFaction.Population = SplitPop;
+            NewFaction.Conquest = F->Conquest;
+            NewFaction.Parent = FId;
             NewFaction.bControlsTerritory = false;
             NewFaction.bHasEconomy = F->bHasEconomy;
             NewFaction.bHasCivilianPopulation = F->bHasCivilianPopulation;
@@ -1048,7 +1064,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 Child->bHasHeldTerritory = SplitCells > 0;
                 Child->bControlsTerritory = F->bControlsTerritory && SplitCells > 0;
                 F->ControlledCellCount -= SplitCells;
-                F->Population -= SplitPop;
+                F->Unsettled -= SplitPop;
+                FactionDB->CountPeople(*F);
                 F->Reserves *= 1.f - PopRatio;
                 FactionDB->SetRelationship(FId, NewId, EMythicFactionRelation::Hostile);
 
@@ -1086,7 +1103,6 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                     SchismEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_SCHISM;
                     SchismEvent.PrimaryFaction = FId;
                     SchismEvent.SecondaryFaction = NewId;
-                    SchismEvent.Significance = 1.0f;
                     SchismEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                     const uint32 EventId = Fabric->Submit(SchismEvent);
                     Child->LastSchismEventId = F->LastSchismEventId = EventId;
@@ -1141,7 +1157,8 @@ void FMythicWorldSimThread::TickFactionEvolution() {
             const int32 Refugees = static_cast<int32>(
                 static_cast<float>(Dead->LastAlivePopulation) * Evolution.AbsorptionFraction
             );
-            Absorber->Population += Refugees;
+            Absorber->Unsettled += Refugees;
+            FactionDB->CountPeople(*Absorber);
 
             if (Fabric) {
                 FMythicFactionId AbsorberId;
@@ -1150,7 +1167,6 @@ void FMythicWorldSimThread::TickFactionEvolution() {
                 AbsorbEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_ABSORPTION;
                 AbsorbEvent.PrimaryFaction = AbsorberId;
                 AbsorbEvent.SecondaryFaction = DeadId;
-                AbsorbEvent.Significance = 0.6f;
                 AbsorbEvent.CategoryFlags = EMythicEventCategory::Diplomacy;
                 Fabric->Submit(AbsorbEvent);
             }
@@ -1196,7 +1212,7 @@ void FMythicWorldSimThread::TickCrystallization() {
         int32 CombatCount = 0;
         int32 EconomyCount = 0;
         int32 DiplomacyCount = 0;
-        Fabric->VisitEventsByFaction(FId, 64, [&](const FMythicWorldEvent &Event) {
+        Fabric->VisitEventsByFaction(FId, IdeologyConfig.CultureEventScan, [&](const FMythicWorldEvent &Event) {
             ++VisitedCount;
             if ((Event.CategoryFlags & EMythicEventCategory::Combat) != 0) {
                 ++CombatCount;
@@ -1210,10 +1226,10 @@ void FMythicWorldSimThread::TickCrystallization() {
             return true;
         });
 
-        if (VisitedCount >= 8) {
+        if (VisitedCount >= IdeologyConfig.CultureMinEvents) {
             const float TotalEvents = static_cast<float>(VisitedCount);
-            constexpr float CulturalThreshold = 0.5f;
-            constexpr float CulturalDriftRate = 0.02f;
+            const float CulturalThreshold = IdeologyConfig.CultureShare;
+            const float CulturalDriftRate = IdeologyConfig.CultureDrift;
 
             if (static_cast<float>(CombatCount) / TotalEvents > CulturalThreshold) {
                 const float CurrentViolence = F->Ideology.GetAxis(EMythicMoralAxis::Violence);
@@ -1272,13 +1288,12 @@ bool FMythicWorldSimThread::TickHistoryAppend() {
             F->bFamineActive = false;
         }
 
-        const bool bWeakNow = (F->MilitaryStrength < 0.1f && F->Population > 10);
+        const bool bWeakNow = F->MilitaryStrength < Evolution.WeaknessMilitaryStrength && F->Population > Evolution.WeaknessMinPopulation;
         if (bWeakNow && !F->bWeaknessActive) {
             F->bWeaknessActive = true;
             FMythicWorldEvent WeaknessEvent;
             WeaknessEvent.EventTag = TAG_LIVINGWORLD_EVENT_FACTION_WEAKNESS;
             WeaknessEvent.PrimaryFaction = FId;
-            WeaknessEvent.Significance = 0.3f;
             WeaknessEvent.CategoryFlags = EMythicEventCategory::Diplomacy | EMythicEventCategory::Combat;
             Fabric->Submit(WeaknessEvent);
         }

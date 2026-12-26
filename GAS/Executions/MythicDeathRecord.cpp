@@ -7,6 +7,9 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "Mass/MythicMassSignals.h"
+#include "Mass/MythicNpcAgent.h"
+#include "Mass/MythicPopulationCensusSubsystem.h"
+#include "MassCommonFragments.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
@@ -44,6 +47,10 @@
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Settlements/MythicSettlement.h"
+#include "World/LivingWorld/Settlements/MythicTownLife.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
+#include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
@@ -109,20 +116,96 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMyt
     FMythicWorldEvent Event;
     Event.Cell = Cell;
     Event.PrimaryFaction = VictimFaction;
-    Event.EventTag = bPlayer ? TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL.GetTag() : TAG_WORLD_EVENT_DEATH_PERMANENT.GetTag();
+    const auto Cause = FindCause();
+    Event.EventTag = bPlayer ? TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL.GetTag()
+        : Cause.MatchesTag(TAG_LIVINGWORLD_CAUSE_NATURAL) ? TAG_WORLD_EVENT_DEATH_NATURAL.GetTag() : TAG_WORLD_EVENT_DEATH_PERMANENT.GetTag();
     Event.MoralVector = MoralVector;
     Event.VictimEntityId = VictimId;
     if (Identity) Event.VictimNameSeed = Identity->NameSeed;
     Event.PerpEntityId = KillerId;
     Event.IncidentId = IncidentId;
     Event.CategoryFlags = EMythicEventCategory::Death;
-    const FMythicDeathImpact Impact{VictimRole, bAffectsFaction};
+    const FMythicDeathImpact Impact{VictimRole, bAffectsFaction, Registry && Registry->FindResident(VictimId)};
     if (!Living.SubmitWorldEvent(Event, nullptr, bPlayer ? nullptr : &Impact, Claim)) return false;
     WorldTime = Event.WorldTime;
     if (bPlayer) return true;
-    if (!Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime)) return false;
+    if (!Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime, Cause, bUnseen)) return false;
     Living.GetMinds()->Mourn(VictimId, FMythicBelief::About(Event, 1.f), WorldTime);
+    Living.GetTownLife()->NoteDeath(VictimId, Cause, WorldTime);
     return true;
+}
+
+FGameplayTag FMythicDeathRecord::FindCause() const {
+    const auto Causes = KillContext.CauseTags.Filter(FGameplayTagContainer(TAG_LIVINGWORLD_CAUSE));
+    return Causes.IsEmpty() ? FGameplayTag() : Causes.First();
+}
+
+void FMythicDeathRecord::PlaceOnGround(UWorld &World, UMythicLivingWorldSubsystem &Living) {
+    FVector Place = Living.GetTerritoryGrid()->CellToWorld(Cell);
+    // The grid knows no heights. The town does, also where its houses are not loaded.
+    if (const auto *Town = Living.GetSettlementActorSafe(Living.GetSettlementRegistry()->SettlementAt(Cell))) Place.Z = Town->GetActorLocation().Z;
+    FMythicPlacementParams Search;
+    Search.CellCenterXY = Place;
+    Search.bRequireReachability = false;
+    Search.bRequireConcealment = false;
+    Search.bRespectSpawnProtection = false;
+    Search.bFindOutdoorGround = true;
+    if (!MythicPlacement::FindValidSpawn(&World, Search, Pose)) Pose.SetLocation(Place);
+}
+
+bool FMythicDeathRecord::Befall(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, FGameplayTag Cause,
+    const FMythicCellCoord &Elsewhere) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicDeathRecord_Befall);
+    auto &World = *Living.GetWorld();
+    const auto &Registry = *Living.GetPersistentNPCRegistry();
+    const auto *Record = Registry.FindIdentityRecord(Id);
+    if (!Record || Record->IsPermaDead()) return false;
+    const auto *Resident = Registry.FindResident(Id);
+    FMythicDeathRecord Death(Id, Resident ? Resident->Faction : Record->Origin.Faction,
+        Resident ? Resident->RoleTag : Record->Origin.Role, Resident ? Resident->LastCell : Elsewhere);
+    Death.IncidentId = FGuid::NewGuid();
+    Death.KillContext.CauseTags.AddTag(Cause);
+    Death.bUnseen = true;
+
+    const auto *Census = World.GetSubsystem<UMythicPopulationCensusSubsystem>();
+    const auto &Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+    if (const auto Body = Census ? Census->FindBody(Id) : FMassEntityHandle(); Manager.IsEntityActive(Body)) {
+        const FMassEntityView View(Manager, Body);
+        Death.Entity = Body;
+        Death.Cell = View.GetFragmentData<FMythicIdentityFragment>().Cell;
+        const auto *Transform = View.GetFragmentDataPtr<FMythicNpcAgentFragment>() ? View.GetFragmentDataPtr<FTransformFragment>() : nullptr;
+        if (Transform) {
+            Death.Pose = Transform->GetTransform();
+            Death.bUnseen = false;
+        }
+    }
+    if (Death.bUnseen) Death.PlaceOnGround(World, Living);
+    if (!Death.Publish(Living)) return false;
+
+    FMythicCorpseIdentity Identity;
+    Identity.DeathIncidentId = Death.IncidentId;
+    Identity.SourceEntityId = Id;
+    Identity.SourceNameHash = MythicCurrency::EntityKeyHash(Id);
+    Identity.RoleTag = Death.VictimRole;
+    Identity.KillContext = Death.KillContext;
+    Identity.SourceKind = Living.GetRoleCatalog().Kind;
+    {
+        const UMythicFactionDatabase::FReadScope Factions(*Living.GetFactionDatabase());
+        if (const auto *Data = Factions.Find(Death.VictimFaction)) Identity.Faction = Data->FactionTag;
+    }
+    if (auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>()) Threats->ClearPublicThreat(Id);
+    const FMythicLethalBodyImpact Collapse;
+    Death.LeaveRemains(World, Living, Identity, Death.bUnseen ? nullptr : &Collapse);
+    Death.NotifyMemory(&World, Identity, nullptr, nullptr, nullptr);
+    return true;
+}
+
+void FMythicDeathRecord::LeaveRemains(UWorld &World, UMythicLivingWorldSubsystem &Living, const FMythicCorpseIdentity &Identity,
+    const FMythicLethalBodyImpact *Impact) const {
+    if (Entity.IsSet()) MythicMass::MarkDead(World, Entity, VictimId);
+    if (auto *Party = World.GetSubsystem<UMythicPartySubsystem>()) Party->RemoveCompanionFromAnyParty(VictimId);
+    Living.SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation());
+    if (Impact) Living.GetCorpses()->Lay(Identity, Entity, Pose, Velocity, *Impact);
 }
 
 void FMythicDeathRecord::FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living) {
@@ -429,13 +512,11 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     MoralVector = KillAction.MoralVector;
     const bool bRecorded = (bNonPlayerEntity || bVictimIsPlayer) && LivingWorld && Publish(*LivingWorld, &KillAction.Claim);
     if (Victim.Mass && !bRecorded) return false;
-    if (bRecorded && bNonPlayerEntity && Entity.IsSet()) MythicMass::MarkDead(*World, Entity, VictimId);
-    if (bNonPlayerEntity) {
-        if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) Party->RemoveCompanionFromAnyParty(VictimId);
-    }
     if (Victim.Mass) {
-        LivingWorld->SettleNpcPossessions(VictimId, IncidentId, Pose.GetLocation());
-        LivingWorld->GetCorpses()->Lay(CorpseIdentity, Entity, Pose, Velocity, Victim.Mass->Impact);
+        LeaveRemains(*World, *LivingWorld, CorpseIdentity, &Victim.Mass->Impact);
+    } else if (bNonPlayerEntity) {
+        if (bRecorded && Entity.IsSet()) MythicMass::MarkDead(*World, Entity, VictimId);
+        if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) Party->RemoveCompanionFromAnyParty(VictimId);
     }
     if (bNonPlayerEntity) NotifyMemory(World, CorpseIdentity, KillerPS, KillerController, bKilledByOther ? Killer : nullptr);
     AwardCredit(*World, Victim, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bHunted || bOutlaw);

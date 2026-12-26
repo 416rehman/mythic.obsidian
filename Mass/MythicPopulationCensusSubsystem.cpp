@@ -36,6 +36,7 @@ void UMythicPopulationCensusSubsystem::ResetAll() {
     Tracked.Reset();
     Patrols.Reset();
     LivePacks.Reset();
+    Bodies.Reset();
     QueryScratch.Reset();
 }
 
@@ -70,6 +71,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
         : EntityManager.GetFragmentDataPtr<FMythicHabitatFragment>(Entity);
 
     FTrackedEntity Next;
+    Next.Id = Identity->GetEntityId();
     Next.Cell = Identity->Cell;
     Next.bInSpatialGrid = true;
     if (bHasSignificance && bHasNPCTag && !bHasDebugTag && !bHasEncounterTag) {
@@ -89,7 +91,7 @@ void UMythicPopulationCensusSubsystem::SyncEntity(const FMassEntityManager &Enti
     FTrackedEntity *Existing = Tracked.Find(Entity);
     const FTrackedEntity Previous = Existing ? *Existing : FTrackedEntity{};
     if (Existing && Previous.bInSpatialGrid == Next.bInSpatialGrid
-        && Previous.Cell == Next.Cell
+        && Previous.Id == Next.Id && Previous.Cell == Next.Cell
         && Previous.Post == Next.Post && Previous.Faction == Next.Faction
         && Previous.Member == Next.Member && Previous.PackId == Next.PackId) {
         return;
@@ -133,6 +135,10 @@ void UMythicPopulationCensusSubsystem::ApplyTransition(FMassEntityHandle Entity,
         }
     }
 
+    if (Previous.Id != Next.Id) {
+        if (Bodies.FindRef(Previous.Id) == Entity) Bodies.Remove(Previous.Id);
+        if (Next.Id.IsValid()) Bodies.Add(Next.Id, Entity);
+    }
     if (Previous.Member != Next.Member || Previous.PackId != Next.PackId) {
         if (Previous.Member.IsValid()) LivePacks.Remove(Previous.Member);
         if (Next.Member.IsValid()) LivePacks.Add(Next.Member, Next.PackId);

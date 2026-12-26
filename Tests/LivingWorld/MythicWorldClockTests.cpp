@@ -481,7 +481,7 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     const auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
     const auto OwnerId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Merchant).GetEntityId();
     const auto NextId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Successor).GetEntityId();
-    TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimVacantShop(*Id, OwnerId, MythicTestIdentity::MerchantRole()), Shop);
+    TestEqual(TEXT("the first merchant claims the shop"), Registry->ClaimShop(*Id, OwnerId, MythicTestIdentity::MerchantRole()), Shop);
     Server.Clock->Restore(Server.Time->DayLengthSeconds);
     const double Death = Server.Clock->GetWorldTime();
     const double Delay = UMythicWorldSimulationSettings::Get().Evolution.ShopSuccessionDelaySeconds;
@@ -493,11 +493,11 @@ bool FMythicClockShopSuccessionWaitsTest::RunTest(const FString &Parameters) {
     Server.Clock->Restore(Death + Delay * .5);
     Server.Step();
     TestEqual(TEXT("the vacancy stays reserved during the delay"),
-              Registry->ClaimVacantShop(*Id, NextId, MythicTestIdentity::MerchantRole()), INDEX_NONE);
+              Registry->ClaimShop(*Id, NextId, MythicTestIdentity::MerchantRole()), INDEX_NONE);
     Server.Clock->Restore(Death + Delay);
     Server.Step();
     TestEqual(TEXT("the successor can claim at the deadline"),
-              Registry->ClaimVacantShop(*Id, NextId, MythicTestIdentity::MerchantRole()), Shop);
+              Registry->ClaimShop(*Id, NextId, MythicTestIdentity::MerchantRole()), Shop);
     return true;
 }
 

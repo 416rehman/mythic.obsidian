@@ -1019,18 +1019,13 @@ bool FMythicPopulationDensityTest::RunTest(const FString &Parameters) {
     Town.ResidentsPerHectare = 65.f;
     Town.RasterizedCells.SetNum(100);
     Town.RankHomes();
-    TestEqual(TEXT("One hectare at full strength"), Town.ResidentDemand(1000., 1000, 1000), 65);
-    TestEqual(TEXT("Round once across the whole town"), Town.ResidentDemand(1000., 500, 1000), 33);
-    TestEqual(TEXT("No territory"), Town.ResidentDemand(1000., 1000, 0), 0);
-    TestEqual(TEXT("No population"), Town.ResidentDemand(1000., 0, 1000), 0);
-    TestEqual(TEXT("A town cannot outgrow its faction"), Town.ResidentDemand(1000., 5, 5), 5);
-    TestEqual(TEXT("Surplus population uses full density"), Town.ResidentDemand(1000., 5000, 1000), 65);
+    TestEqual(TEXT("One hectare"), Town.CountHomes(1000.), 65);
 
     Town.RasterizedCells.SetNum(25);
     Town.RankHomes();
-    TestEqual(TEXT("The same area at half resolution"), Town.ResidentDemand(2000., 1000, 1000), 65);
+    TestEqual(TEXT("The same area at half resolution"), Town.CountHomes(2000.), 65);
     Town.ResidentsPerHectare = 0.f;
-    TestEqual(TEXT("A settlement can rely on placements alone"), Town.ResidentDemand(2000., 1000, 1000), 0);
+    TestEqual(TEXT("A settlement can rely on placements alone"), Town.CountHomes(2000.), 0);
 
     const auto Original = Town;
     Town.RankHomes();
@@ -1095,12 +1090,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicFactionSchismTriggerTest::RunTest(const FString &Parameters) {
     using W = FMythicWorldSimThread;
-    TestTrue(TEXT("divergence > threshold, pop ok → schism"), W::ShouldFactionSchism(0.9f, 0.5f, false, 100, 30));
-    TestTrue(TEXT("geographic fragmentation, pop ok → schism"), W::ShouldFactionSchism(0.1f, 0.5f, true, 100, 30));
-    TestFalse(TEXT("no signal → no schism"), W::ShouldFactionSchism(0.1f, 0.5f, false, 100, 30));
-    TestFalse(TEXT("destabilized but pop < 2x → no stillborn splinter"), W::ShouldFactionSchism(0.9f, 0.5f, false, 50, 30));
-    TestTrue(TEXT("pop exactly 2x threshold → schism"), W::ShouldFactionSchism(0.9f, 0.5f, false, 60, 30));
-    TestFalse(TEXT("divergence == threshold (strict >) → no schism"), W::ShouldFactionSchism(0.5f, 0.5f, false, 100, 30));
+    TestTrue(TEXT("divergence > threshold, pop ok → schism"), W::ShouldFactionSchism(0.9f, 0.5f, false, 50, 30));
+    TestTrue(TEXT("geographic fragmentation, pop ok → schism"), W::ShouldFactionSchism(0.1f, 0.5f, true, 50, 30));
+    TestFalse(TEXT("no signal → no schism"), W::ShouldFactionSchism(0.1f, 0.5f, false, 50, 30));
+    TestFalse(TEXT("destabilized but too few would leave → no stillborn splinter"), W::ShouldFactionSchism(0.9f, 0.5f, false, 25, 30));
+    TestTrue(TEXT("exactly enough would leave → schism"), W::ShouldFactionSchism(0.9f, 0.5f, false, 30, 30));
+    TestFalse(TEXT("divergence == threshold (strict >) → no schism"), W::ShouldFactionSchism(0.5f, 0.5f, false, 50, 30));
 
     // The split moves population off the parent before the child registers, so a full table has to veto the
     // schism outright. Letting it proceed and fail at RegisterFaction destroys half the parent every tick.
@@ -1121,11 +1116,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicSpawnPopulationCapTest::RunTest(const FString &Parameters) {
     using W = FMythicWorldSimThread;
-    TestEqual(TEXT("under capacity grows by step"), W::ComputeCappedSpawnPopulation(10, 5, 2, 100), 20);
-    TestEqual(TEXT("near capacity clamps to 500"), W::ComputeCappedSpawnPopulation(495, 5, 2, 100), 500);
-    TestEqual(TEXT("at capacity stays"), W::ComputeCappedSpawnPopulation(500, 5, 2, 100), 500);
-    TestEqual(TEXT("above capacity: no growth, no forced decline"), W::ComputeCappedSpawnPopulation(800, 5, 2, 100), 800);
-    TestEqual(TEXT("zero cells leaves population untouched"), W::ComputeCappedSpawnPopulation(50, 0, 2, 100), 50);
+    TestEqual(TEXT("under capacity grows by step"), W::ComputeCappedSpawnPopulation(10., 10., 500.), 20.);
+    TestEqual(TEXT("near capacity clamps to 500"), W::ComputeCappedSpawnPopulation(495., 10., 500.), 500.);
+    TestEqual(TEXT("at capacity stays"), W::ComputeCappedSpawnPopulation(500., 10., 500.), 500.);
+    TestEqual(TEXT("above capacity: no growth, no forced decline"), W::ComputeCappedSpawnPopulation(800., 10., 500.), 800.);
+    TestEqual(TEXT("zero cells leaves population untouched"), W::ComputeCappedSpawnPopulation(50., 0., 0.), 50.);
 
     return true;
 }
@@ -2433,15 +2428,15 @@ bool FLivingWorldDiplomacyMappingTest::RunTest(const FString &Parameters) {
               (int32)Map(-0.55f, R::Hostile), (int32)R::Hostile);
 
     TestTrue(TEXT("war (Hostile) is a major shift"),
-             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Hostile) >= 0.8f);
+             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Hostile, FMythicDiplomacyConfig()) >= 0.8f);
     TestTrue(TEXT("alliance (Allied) is a major shift"),
-             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Allied) >= 0.8f);
+             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Allied, FMythicDiplomacyConfig()) >= 0.8f);
     TestTrue(TEXT("war outranks a friendly shift"),
-             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Hostile) >
-                 FMythicWorldSimThread::DiplomacyShiftSignificance(R::Friendly));
+             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Hostile, FMythicDiplomacyConfig()) >
+                 FMythicWorldSimThread::DiplomacyShiftSignificance(R::Friendly, FMythicDiplomacyConfig()));
     TestTrue(TEXT("a friendly shift outranks a return-to-neutral"),
-             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Friendly) >
-                 FMythicWorldSimThread::DiplomacyShiftSignificance(R::Neutral));
+             FMythicWorldSimThread::DiplomacyShiftSignificance(R::Friendly, FMythicDiplomacyConfig()) >
+                 FMythicWorldSimThread::DiplomacyShiftSignificance(R::Neutral, FMythicDiplomacyConfig()));
 
     return true;
 }
@@ -2473,7 +2468,7 @@ bool FLivingWorldResistanceRestorationTest::RunTest(const FString &Parameters) {
     auto *DB = NewObject<UMythicFactionDatabase>();
     DB->Initialize(LivingWorldTestHelpers::CreateFactionSettings(20, 3));
 
-    const FMythicFactionId ResistanceId = DB->CreateFactionFromConquest(LivingWorldTestHelpers::MakeFactionId(0), 25);
+    const FMythicFactionId ResistanceId = DB->CreateFactionFromConquest(LivingWorldTestHelpers::MakeFactionId(0), 25, .1f);
     TestTrue(TEXT("resistance faction created"), ResistanceId.IsValid());
 
     FMythicFactionData *Res = DB->GetFactionMutableByIndex(ResistanceId.Index);
@@ -2666,13 +2661,14 @@ bool FLivingWorldFactionPublicationTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("The simulation and cognition see the same faction"), Original && Population.IsSet())) {
         return false;
     }
-    const FMythicFactionId Child = DB->CreateFactionFromConquest(Parent, Original->Population);
+    const FMythicFactionId Child = DB->CreateFactionFromConquest(Parent, Original->Population, .1f);
     if (!TestTrue(TEXT("Conquest adds a faction without moving the parent"),
                   Child.IsValid() && Original == DB->GetFactionMutable(Parent))) {
         return false;
     }
     DB->SetRelationship(Child, Parent, EMythicFactionRelation::Hostile);
-    ++Original->Population;
+    ++Original->Unsettled;
+    DB->CountPeople();
     FMythicFactionData Data;
     FMythicFactionMoralProfile Profile;
     TestFalse(TEXT("A pending faction has no published row"), DB->GetFaction(Child, Data));
@@ -3122,7 +3118,8 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     auto* DB = NewObject<UMythicFactionDatabase>();
     DB->Initialize(LivingWorldTestHelpers::CreateFactionSettings(8, 1));
     auto* Parent = DB->GetFactionMutable(ParentId);
-    Parent->Population = 1000;
+    Parent->Unsettled = 1000.;
+    DB->CountPeople();
     Parent->MilitaryStrength = 0.f;
     Parent->Ideology.Violence = 1.f;
     Parent->BaseProduction.Food = 90.f;
@@ -3136,6 +3133,7 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     ON_SCOPE_EXIT { WorldSim->Evolution = SavedEvolution; };
     WorldSim->Evolution.MinSchismSize = 4;
     WorldSim->Evolution.MinSchismPopulation = 10;
+    WorldSim->Evolution.MinSchismDeeds = 2;
     WorldSim->Evolution.SchismIdeologyThreshold = .2f;
     WorldSim->Evolution.DevolveCellThreshold = 1;
     FMythicWorldSimThread Sim;
@@ -3183,6 +3181,7 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("Detached cell has new canonical owner"), Grid->GetCell(FMythicCellCoord(2, 5)).DominantFaction == ChildId);
     TestEqual(TEXT("Transfer preserves cell influence"), Grid->GetCell(FMythicCellCoord(2, 5)).Influence, .7f);
     TestEqual(TEXT("Population is conserved"), Parent->Population + Child->Population, 1000);
+    TestEqual(TEXT("A third of the land takes a third of its people"), Child->Population, 333);
     TestEqual(TEXT("Reserves are conserved"), Parent->Reserves.Food + Child->Reserves.Food, 40.f);
     TestNearlyEqual(TEXT("Production follows the actual detached land"), Child->BaseProduction.Food, 30.f, .001f);
     TestNearlyEqual(TEXT("Production is conserved"), Parent->BaseProduction.Food + Child->BaseProduction.Food, 90.f, .001f);
@@ -3193,6 +3192,15 @@ bool FMythicFactionEvolutionEvidenceTest::RunTest(const FString &Parameters) {
     Fabric->CommitWrites();
     Tick();
     TestEqual(TEXT("One dissenting event cannot cause another schism"), DB->GetRegisteredCount(), 2);
+    auto Suffered = Event;
+    for (const auto& Tag : {TAG_WORLD_EVENT_DEATH_PERMANENT.GetTag(), TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED.GetTag()}) {
+        Suffered.EventTag = Tag;
+        Fabric->Submit(Suffered);
+        Fabric->Submit(Suffered);
+    }
+    Fabric->CommitWrites();
+    Tick();
+    TestEqual(TEXT("What others do to its people cannot divide a faction"), DB->GetRegisteredCount(), 2);
     Fabric->Submit(Event);
     Fabric->CommitWrites();
     Tick();

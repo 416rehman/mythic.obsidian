@@ -316,8 +316,10 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
     }
     case EMythicSchemeType::MilitaryRaid: {
         Target->Reserves.Arms = FMath::Max(0.0f, Target->Reserves.Arms - Schemes.SchemeRaidArmsLoss);
-        Target->Population = FMath::Max(0, Target->Population -
-                                        FMath::RoundToInt(Target->Population * Schemes.SchemeRaidPopulationLossFraction));
+        Target->Unsettled *= 1. - Schemes.SchemeRaidPopulationLossFraction;
+        Target->RaidToll += FMath::RoundToInt32(Target->Residents * Schemes.SchemeRaidPopulationLossFraction);
+        Target->Raider = Scheme.OriginFaction;
+        FactionDB->CountPeople(*Target);
         break;
     }
     case EMythicSchemeType::DiplomaticPressure: {
@@ -326,9 +328,7 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
         break;
     }
     case EMythicSchemeType::Assassination: {
-        Target->LeaderEntityId.Reset();
-        Target->LeaderSignificanceScore = 0.0f;
-        Target->Population = FMath::Max(0, Target->Population - Schemes.SchemeAssassinationPopulationLoss);
+        Target->Marked = Target->LeaderEntityId;
         break;
     }
     case EMythicSchemeType::TerritoryReclaim: {

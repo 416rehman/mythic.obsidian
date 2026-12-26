@@ -70,6 +70,16 @@ FMythicIdentityFragment ProjectResident(const FMythicPersistentEntityIdentityRec
     Data.DemographicFlags = Resident.DemographicFlags;
     return Row;
 }
+
+void FollowResident(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicResidentRecord& Resident) {
+    FIdentityWriter::Edit(Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity)).Faction = Resident.Faction;
+    if (auto* Schedule = Manager.GetFragmentDataPtr<FMythicScheduleFragment>(Entity)) {
+        Schedule->HomeCell = Resident.HomeCell;
+        Schedule->WorkCell = Resident.WorkCell;
+        Schedule->TravelArrivalTime = 0.;
+    }
+    if (auto* Significance = Manager.GetFragmentDataPtr<FMythicSignificanceFragment>(Entity)) Significance->bDirty = true;
+}
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -485,7 +495,7 @@ bool MythicNpcSpawner::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     if (bFromTown || bFromTerritory) {
         if (!Explicit || Request.Faction.IsValid() || !Request.SourceFaction.IsValid()
             || Request.SettlementEconomy.IsSet() != bFromTown) return false;
-    } else if (Request.SourceFaction.IsValid()) {
+    } else if (Request.SourceFaction.IsValid() && (Request.Purpose != EMythicNpcPurpose::Resident || Request.Faction.IsValid())) {
         return false;
     }
     const bool bAmbient = Request.Purpose == EMythicNpcPurpose::Ambient;
@@ -508,7 +518,7 @@ bool MythicNpcSpawner::Resolve(UMythicLivingWorldSubsystem& Living, const FMythi
     if (!Source) {
         if ((!bAmbient && !Out.bPracticeTarget) || Wanted.IsValid()) return false;
     } else if (!Source->bAlive || (Wanted.IsValid() && Source->FactionTag != Wanted)
-        || (Request.SourceFaction.IsValid() && Source->Status != EMythicFactionStatus::Active)) return false;
+        || ((bFromTown || bFromTerritory) && Source->Status != EMythicFactionStatus::Active)) return false;
 
     Out.bCivilianPopulation = !bHostile && (!Source || Source->bHasCivilianPopulation);
     FMythicArchetypeContext Context;

@@ -43,6 +43,7 @@ struct MYTHIC_API FMythicDeathRecord {
     FGameplayTag Origin;
     FGameplayTag Status;
     FMassEntityHandle Entity;
+    bool bUnseen = false;
 
     FMythicDeathRecord() = default;
     FMythicDeathRecord(FMythicEntityId Victim, FMythicFactionId Faction, FGameplayTag Role, FMythicCellCoord At, bool bAffects = true)
@@ -53,6 +54,11 @@ struct MYTHIC_API FMythicDeathRecord {
     static void Resolve(UMythicLifeComponent &Life, AActor *Killer);
     bool ResolveMass(UWorld &World, const FMythicMassDeath &Death, AActor *Killer);
     bool Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim = nullptr);
+    /**
+     * Somebody dies whom nobody struck down, such as in a famine, near a player or not. Everything that follows a death in a fight
+     * follows this one too. Elsewhere is where it happens when nobody knows where they are.
+     */
+    static bool Befall(UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, FGameplayTag Cause, const FMythicCellCoord &Elsewhere = {});
 
 private:
     struct FVictim;
@@ -63,6 +69,11 @@ private:
     TArray<FCredit, TInlineAllocator<4>> Credited;
     bool Settle(UWorld *World, const FVictim &Victim, AActor *Killer);
     void FindVictim(UMythicLifeComponent &Life, AActor &Owner, const UMythicLivingWorldSubsystem *Living);
+    FGameplayTag FindCause() const;
+    void PlaceOnGround(UWorld &World, UMythicLivingWorldSubsystem &Living);
+    /** Whatever stays behind of an NPC. */
+    void LeaveRemains(UWorld &World, UMythicLivingWorldSubsystem &Living, const FMythicCorpseIdentity &Identity,
+        const FMythicLethalBodyImpact *Impact) const;
     void CollectCredit(UWorld &World, AController *Controller, float Range);
     void AwardCredit(UWorld &World, const FVictim &Victim, FGameplayTag Tier, int32 Rank, bool bLoot) const;
     void NotifyMemory(UWorld *World, const FMythicCorpseIdentity &Identity,
