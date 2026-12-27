@@ -1,4 +1,5 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
+#include "Player/MythicReputationComponent.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
@@ -9,7 +10,6 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Mass/MythicNpcAgent.h"
-#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -17,7 +17,6 @@
 #include "GAS/MythicTags_GAS.h"
 #include "MassCommonFragments.h"
 #include "MassEntitySubsystem.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
@@ -28,6 +27,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
@@ -85,16 +85,16 @@ struct FPlayerDeathScenario final : IAutomationLatentCommand {
         ++Closures;
         Test.TestTrue(TEXT("the terminal record identifies the player and the attacking guard"),
             Life->IsDead() && Death.VictimId == Player->GetPersistentEntityId() && Death.KillerId == Guards[0].Id);
-        const auto* Relations = Player->GetFactionStanding();
+        const auto* Relations = Player->GetReputation();
         Test.TestEqual(TEXT("the player's standing remains"), Relations->GetStanding(Faction), Standing);
-        Test.TestTrue(TEXT("faction hostility persists"), Standing <= Relations->GetHostileThreshold());
+        Test.TestTrue(TEXT("faction hostility persists"), Relations->GetWord(Faction).Stance == EMythicStance::Hostile);
         auto& World = *Game->GetWorld();
         auto& Manager = World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
         const auto& Living = *World.GetSubsystemChecked<UMythicLivingWorldSubsystem>();
         const auto Deed = Living.GetCausalFabric()->GetEvent(Record);
         Test.TestTrue(TEXT("the earlier crime still names the player"), Deed && Deed->PerpEntityId == Death.VictimId);
-        Test.TestEqual(TEXT("a late alarm cannot reopen pursuit of a corpse"),
-            UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(World, Avatar->GetActorLocation(), Death.VictimId, Faction), 0);
+        // A late alarm cannot send anybody after a corpse.
+        World.GetSubsystemChecked<UMythicJusticeSubsystem>()->Step();
         for (const auto& Guard : Guards) {
             const auto& Fight = Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard.Entity);
             const auto& Agent = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard.Entity);
@@ -153,13 +153,13 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     S.Avatar = InitializeAbilityTestAvatar(S.Player);
     if (!Test.TestNotNull(TEXT("the player has a possessed body"), S.Avatar)) return false;
     S.Life = UMythicLifeComponent::FindHealthComponent(S.Avatar);
-    auto *Standing = S.Player->GetFactionStanding();
+    const auto *Standing = S.Player->GetReputation();
     auto *Contacts = S.Player->GetAcquaintanceComponent();
     auto *Target = S.Player->GetCombatComponent();
     if (!Test.TestTrue(TEXT("the player has life, faction and memory"), Target && S.Life && Standing && Contacts)) return false;
-    Standing->ServerAdjustStanding(S.Faction, Standing->GetHostileThreshold() - Standing->GetStanding(S.Faction));
+    MythicTestIdentity::MakeEnemy(*Living, S.Player->GetPersistentEntityId(), S.Faction);
     S.Standing = Standing->GetStanding(S.Faction);
-    if (!Test.TestTrue(TEXT("the faction is hostile to the player"), S.Standing <= Standing->GetHostileThreshold())) return false;
+    if (!Test.TestTrue(TEXT("the faction is hostile to the player"), Standing->GetWord(S.Faction).Stance == EMythicStance::Hostile)) return false;
 
     auto &Manager = Mass->GetMutableEntityManager();
     for (auto& Guard : S.Guards) {
@@ -188,9 +188,10 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     if (!Test.TestTrue(TEXT("the published deed names this player"),
         !Writer.IsError() && Record.IsSet() && Record->PerpEntityId == S.Player->GetPersistentEntityId())) return false;
     const auto PlayerId = S.Player->GetPersistentEntityId();
-    const int32 Responders = UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(
-        *World, S.Avatar->GetActorLocation(), PlayerId, S.Faction);
-    if (!Test.TestEqual(TEXT("all three guards receive the order"), Responders, 3)) return false;
+    World->GetSubsystemChecked<UMythicJusticeSubsystem>()->Accuse(PlayerId, S.Faction);
+    for (const auto Guard : {S.Guards[0].Entity, S.Guards[1].Entity, S.OtherFight}) {
+        Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).Order(PlayerId, UMythicClockSubsystem::Now(*World));
+    }
     S.Guards[1].Routine = EMythicSchedulePhase::Rest;
     for (const auto& Guard : S.Guards) {
         Living->GetMinds()->Learn(Guard.Id, FMythicBelief::About(*Record, 1.f), Record->WorldTime);

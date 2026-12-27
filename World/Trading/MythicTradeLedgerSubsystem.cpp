@@ -14,7 +14,7 @@
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -187,9 +187,7 @@ bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMy
     bool bStandingOk = false;
     if (Reader && Faction.IsValid()) {
         const AMythicPlayerState *PS = Reader->GetPlayerState<AMythicPlayerState>();
-        if (const UMythicFactionStandingComponent *Standing = PS ? PS->GetFactionStanding() : nullptr) {
-            bStandingOk = Standing->TierForStanding(Standing->GetStanding(Faction)) != EMythicStandingTier::Hostile;
-        }
+        bStandingOk = PS && PS->GetReputation()->GetWord(Faction).Stance != EMythicStance::Hostile;
     }
 
     OutView = FMythicTradeLedgerView();
@@ -310,7 +308,7 @@ float UMythicTradeLedgerSubsystem::ComputeCargoValueForPlayer(AMythicPlayerContr
     return Total;
 }
 
-float UMythicTradeLedgerSubsystem::GetCargoHeatForPlayer(AMythicPlayerController *PC) const {
+float UMythicTradeLedgerSubsystem::FindRaidTemptation(AMythicPlayerController *PC) const {
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
     const APawn *Pawn = PC ? PC->GetPawn() : nullptr;
     UMythicTerritoryGrid *Grid = LWS ? LWS->GetTerritoryGrid() : nullptr;
@@ -318,33 +316,30 @@ float UMythicTradeLedgerSubsystem::GetCargoHeatForPlayer(AMythicPlayerController
         return 0.0f;
     }
     const int32 DangerTier = static_cast<int32>(Grid->GetCellDangerTier(Grid->WorldToCell(Pawn->GetActorLocation())));
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-    const float ValueRef = Sim ? Sim->Trading.CargoHeatValueReference : 2000.0f;
-    const int32 MinTier = Sim ? Sim->Trading.CargoHeatMinDangerTier : 2;
-    if (DangerTier < MinTier) {
+    const auto &Trading = GetDefault<UMythicWorldSimulationSettings>()->Trading;
+    if (DangerTier < Trading.RaidMinDangerTier) {
         return 0.0f;
     }
-    return MythicCargoRisk::ComputeCargoHeat(ComputeCargoValueForPlayer(PC), DangerTier, ValueRef, MinTier);
+    return MythicCargoRisk::ComputeRaidTemptation(ComputeCargoValueForPlayer(PC), DangerTier, Trading.RaidTemptationValue, Trading.RaidMinDangerTier);
 }
 
-float UMythicTradeLedgerSubsystem::GetMaxCargoHeatAt(const FVector &Location, float Radius) const {
+float UMythicTradeLedgerSubsystem::FindRaidTemptationAt(const FVector &Location) const {
     UWorld *World = GetWorld();
     if (!World) {
         return 0.0f;
     }
-    const float RadiusSq = FMath::Square(FMath::Max(Radius, 0.0f));
-    float MaxHeat = 0.0f;
+    const float ReachSq = FMath::Square(GetDefault<UMythicWorldSimulationSettings>()->Trading.RaidReach);
+    float Highest = 0.0f;
     for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
         AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
         const APawn *Pawn = PC ? PC->GetPawn() : nullptr;
-        if (!Pawn || FVector::DistSquared(Pawn->GetActorLocation(), Location) > RadiusSq) {
+        if (!Pawn || FVector::DistSquared(Pawn->GetActorLocation(), Location) > ReachSq) {
             continue;
         }
-        MaxHeat = FMath::Max(MaxHeat, GetCargoHeatForPlayer(PC));
+        Highest = FMath::Max(Highest, FindRaidTemptation(PC));
     }
-    return MaxHeat;
+    return Highest;
 }
-
 
 bool UMythicTradeLedgerSubsystem::ResolveSettlementAnchor(int32 SettlementId, FVector &OutAnchor) const {
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();

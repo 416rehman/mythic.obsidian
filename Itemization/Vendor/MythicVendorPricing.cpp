@@ -15,7 +15,7 @@
 #include "World/Trading/MythicTags_Trading.h"
 
 FMythicPatron FMythicVendorPricing::FindPatron(const FMythicParticipant &User) const {
-    return {User.GetStanding(Faction), User.GetLevel(Terms.TradingProficiency)};
+    return FMythicPatron::Of(User.GetWord(Faction), User.GetLevel(Terms.TradingProficiency));
 }
 
 UItemDefinition *FMythicVendorPricing::FindCoin() const {
@@ -45,23 +45,24 @@ float FMythicVendorPricing::FindScarcity(const UItemDefinition *Goods) const {
 }
 
 float FMythicVendorPricing::FindBuyMultiplier(const FMythicPatron &Patron, const UItemDefinition *Goods) const {
-    const auto &Standing = Terms.ReputationPricing;
-    const float Multiplier = UMythicVendorInventory::ComputeReputationAdjustedMultiplier(Terms.BuyPriceMultiplier, Patron.Tier,
-        Standing.HostileBuyMultiplier, Standing.NeutralBuyMultiplier, Standing.FriendlyBuyMultiplier)
-        * FindScarcity(Goods) * UMythicVendorInventory::ComputeHagglingBuyMultiplier(Patron.TradingLevel, Terms.HagglingBuyDiscountPerLevel);
+    const float Multiplier = Terms.BuyPriceMultiplier * Patron.BuyMultiplier * FindScarcity(Goods)
+        * UMythicVendorInventory::ComputeHagglingBuyMultiplier(Patron.TradingLevel, Terms.HagglingBuyDiscountPerLevel);
     return UMythicVendorInventory::EnforceBuyAboveSellRate(Multiplier, FindSellRate(Patron, Goods, 0.f));
 }
 
 float FMythicVendorPricing::FindSellRate(const FMythicPatron &Patron, const UItemDefinition *Goods, float RecentlySold) const {
-    const auto &Standing = Terms.ReputationPricing;
-    const float Rate = UMythicVendorInventory::ComputeReputationAdjustedMultiplier(Terms.SellRate, Patron.Tier,
-        Standing.HostileSellMultiplier, Standing.NeutralSellMultiplier, Standing.FriendlySellMultiplier)
-        * FindScarcity(Goods) * UMythicVendorInventory::ComputeHagglingSellMultiplier(Patron.TradingLevel, Terms.HagglingSellBonusPerLevel);
+    const float Rate = Terms.SellRate * Patron.SellMultiplier * FindScarcity(Goods)
+        * UMythicVendorInventory::ComputeHagglingSellMultiplier(Patron.TradingLevel, Terms.HagglingSellBonusPerLevel);
     return FMythicEconomyPricing::ApplyLocalSellPressure(Rate, RecentlySold, Terms.SellPressurePerUnit, Terms.SellPressureFloorMult);
 }
 
 bool FMythicVendorPricing::IsContraband(const UItemDefinition &Goods) const {
     return !Terms.BannedItemTags.IsEmpty() && Goods.ItemType.MatchesAny(Terms.BannedItemTags);
+}
+
+bool FMythicVendorPricing::KnowsAsStolen(const FMythicCarriedStack &Goods) const {
+    const auto *Living = Faction.IsValid() && Goods.StolenFrom.IsValid() && !Terms.bBlackMarket ? World.GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    return Living && Living->GetFactionDatabase() && Living->GetFactionDatabase()->FindFactionId(Goods.StolenFrom) == Faction;
 }
 
 void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextActionDefinition &Action,
@@ -87,7 +88,8 @@ void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextA
     TMap<const UItemDefinition *, int32> Spare;
     User.VisitCarried([&](const FMythicCarriedStack &Stack) {
         const auto &Goods = *Stack.Definition;
-        if (!Stack.bWorn && !IsCoins(Goods) && (Terms.bBlackMarket || !IsContraband(Goods))) Spare.FindOrAdd(&Goods) += Stack.Quantity;
+        const bool bRefused = (!Terms.bBlackMarket && IsContraband(Goods)) || KnowsAsStolen(Stack);
+        if (!Stack.bWorn && !IsCoins(Goods) && !bRefused) Spare.FindOrAdd(&Goods) += Stack.Quantity;
         const int32 Worn = Stack.MaxCondition - Stack.Condition;
         if (!Terms.bCanRepair || Worn <= 0) return true;
         const int32 Cost = MythicCurrency::ComputeRepairCost(Stack.Condition, Stack.MaxCondition, Goods.Value, Terms.RepairCostFraction);
@@ -103,7 +105,9 @@ void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextA
         auto &Sell = Offers.Emplace_GetRef(Action, FMythicActionEffect::Gives(Coin, Price));
         Sell.Effect.bStored = true;
         Sell.Choice = {TAG_TRADING_CHOICE_SELL, Goods->GetFName()};
-        Sell.Require(User, [Goods](const FMythicCarriedStack &Stack) { return Stack.Definition == Goods && !Stack.bWorn; }, Count,
+        Sell.Require(User, [Goods, Pricing = *this](const FMythicCarriedStack &Stack) {
+            return Stack.Definition == Goods && !Stack.bWorn && !Pricing.KnowsAsStolen(Stack);
+        }, Count,
             CONTEXT_ACTION_REASON_NO_ITEM);
     }
 }

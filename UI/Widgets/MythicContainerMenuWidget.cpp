@@ -26,7 +26,7 @@ void UMythicContainerMenuWidget::NativeOnActivated() {
     }
     Container = Opened;
     Patron = Player;
-    VisitNumber = Player->GetContainerVisitNumber();
+    VisitNumber = Player->GetContainerVisit().Number;
     Player->OnContainerVisitChanged.AddUObject(this, &ThisClass::DeactivateWidget);
     Watch(Opened);
     for (UMythicInventoryComponent *Inventory : Player->GetInventoryView()) {

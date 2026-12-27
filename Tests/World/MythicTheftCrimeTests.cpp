@@ -1,14 +1,10 @@
-
 #include "Misc/AutomationTest.h"
-#include "GameplayTagContainer.h"
-#include "NativeGameplayTags.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
+#include "Tests/LivingWorld/MythicDeathFixture.h"
 #include "World/Ownership/MythicOwnership.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_TEST_THEFT_FACTION_A, "Test.Theft.FactionA");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_TEST_THEFT_FACTION_B, "Test.Theft.FactionB");
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicTheftCrimeTest,
@@ -46,32 +42,46 @@ bool FMythicTheftCrimeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("theft vs permissive faction → Ignore"),
               static_cast<int32>(SevPermissive), static_cast<int32>(EMythicMoralSeverity::Ignore));
 
-    const FGameplayTag FactionA = TAG_TEST_THEFT_FACTION_A;
-    const FGameplayTag FactionB = TAG_TEST_THEFT_FACTION_B;
-    const FGameplayTag NoFaction;
-
-    FMythicOwnership OwnedByA;
-    OwnedByA.OwnerFactionTag = FactionA;
-    FMythicOwnership OwnedByNpc;
-    OwnedByNpc.OwnerNpcKey = TEXT("npc-merchant-42");
-    FMythicOwnership Unowned;
-
-    TestTrue(TEXT("faction stamp → owned"), OwnedByA.IsOwned());
-    TestTrue(TEXT("npc-key stamp → owned"), OwnedByNpc.IsOwned());
-    TestFalse(TEXT("empty stamp → unowned"), Unowned.IsOwned());
-
-    TestTrue(TEXT("owned + different-faction thief + enabled → submit"),
-             MythicTheftCrime::ShouldSubmitTheft(OwnedByA, FactionB, true));
-    TestTrue(TEXT("owned + player (no faction) + enabled → submit"),
-             MythicTheftCrime::ShouldSubmitTheft(OwnedByA, NoFaction, true));
-    TestTrue(TEXT("npc-owned + player + enabled → submit"),
-             MythicTheftCrime::ShouldSubmitTheft(OwnedByNpc, NoFaction, true));
-    TestFalse(TEXT("unowned → no submit"),
-              MythicTheftCrime::ShouldSubmitTheft(Unowned, FactionB, true));
-    TestFalse(TEXT("own-faction thief → no submit"),
-              MythicTheftCrime::ShouldSubmitTheft(OwnedByA, FactionA, true));
-    TestFalse(TEXT("disabled master switch → no submit"),
-              MythicTheftCrime::ShouldSubmitTheft(OwnedByA, FactionB, false));
-
     return true;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPropertyTest, "Mythic.Crime.Property",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPropertyTest::RunTest(const FString &) {
+    FMythicDeathFixture Server;
+    if (!Server.Open(*this)) return false;
+    const auto &Living = *Server.Living;
+    const auto Side = Server.Factions->FindTag(Server.Faction);
+    const auto Place = FVector::ZeroVector;
+    const auto Thief = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
+    const auto Neighbor = Server.Spawn(MythicTestIdentity::CivilianRole());
+    const FMythicOwner Nobody;
+    const auto Theirs = MythicProperty::FindOwner(Living, FMythicOwnership{EMythicPropertyOf::Faction, Side}, Place);
+    TestTrue(TEXT("a faction owns what it was given"), Theirs.Faction == Server.Faction && !Theirs.Person.IsValid());
+    TestFalse(TEXT("nobody owns the rest"), MythicProperty::FindOwner(Living, FMythicOwnership(), Place).IsOwned());
+    TestTrue(TEXT("its people may take it"), MythicProperty::IsShared(Living, Theirs, Neighbor, Server.Faction));
+    TestTrue(TEXT("a stranger who takes it steals"), MythicProperty::IsTheft(Living, Theirs, Thief));
+    TestFalse(TEXT("nobody steals what is free for all"), MythicProperty::IsTheft(Living, Nobody, Thief));
+
+    FMythicOwner Own;
+    Own.Faction = Server.Faction;
+    Own.Person = Neighbor;
+    TestTrue(TEXT("one person's goods are theirs alone"), MythicProperty::IsTheft(Living, Own, Thief)
+        && MythicProperty::IsShared(Living, Own, Neighbor, Server.Faction));
+
+    TestEqual(TEXT("stolen goods remember the owner"), MythicProperty::FindStolenMark(Living, Theirs, Nobody, Thief, {}), Side);
+    TestEqual(TEXT("moving them around does not wash them clean"), MythicProperty::FindStolenMark(Living, Nobody, Nobody, Thief, Side), Side);
+    TestFalse(TEXT("giving them back does"), MythicProperty::FindStolenMark(Living, Nobody, Theirs, Thief, Side).IsValid());
+
+    Server.Factions->GetFactionMutableByIndex(Server.Faction.Index)->FactionTag = {};
+    Server.Factions->CommitWrites();
+    TestTrue(TEXT("rebels without a name can be robbed as well"), MythicProperty::IsTheft(Living, Theirs, Thief)
+        && MythicProperty::FindStolenMark(Living, Theirs, Nobody, Thief, Side) == Side);
+
+    TGuardValue<bool> NoTheft(GetMutableDefault<UMythicRelationsAndLawSettings>()->bOwnershipCrimeEnabled, false);
+    TestFalse(TEXT("the switch turns theft off"), MythicProperty::IsTheft(Living, Theirs, Thief));
+    return true;
+}
+#endif

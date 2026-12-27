@@ -43,9 +43,6 @@ public:
     /** Title of the window. */
     virtual FText GetPlaceName(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const;
 
-    /** Whose property the goods are. */
-    virtual FMythicOwnership GetOwnership() const { return {}; }
-
     /** What opening it does for the one who opens it. Inside is what they can expect to find. */
     virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods> Inside) const
         PURE_VIRTUAL(UMythicContainerComponent::DescribeUse, return FMythicActionEffect::ChangesNothing(););

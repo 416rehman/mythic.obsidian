@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicEventComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
@@ -54,7 +55,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 
 namespace {
 using ERel = EMythicCombatRelation;
@@ -98,9 +99,9 @@ struct FSessionRulesPlayer {
     AMythicPlayerState *State = nullptr;
     AMythicCharacter_Player *Avatar = nullptr;
     UMythicCombatComponent *ASC = nullptr;
-    FString Key;
+    FMythicEntityId Id;
 
-    bool IsReady() const { return State && Avatar && ASC && !Key.IsEmpty(); }
+    bool IsReady() const { return State && Avatar && ASC && Id.IsValid(); }
 };
 
 constexpr float FullHealth = 1000.0f;
@@ -112,9 +113,9 @@ FSessionRulesPlayer SpawnProductionPlayer(UWorld *World) {
         return Out;
     }
     InitializeAbilityTestPlayer(Out.State);
-    Out.Avatar = InitializeAbilityTestAvatar(Out.State);
+    Out.Avatar = InitializeAbilityTestAvatar<AMythicPlayerController>(Out.State);
     Out.ASC = Out.State->GetCombatComponent();
-    Out.Key = Out.State->GetCanonicalPlayerKey();
+    Out.Id = Out.State->GetPersistentEntityId();
     if (Out.ASC) {
         Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), FullHealth);
         UMythicAttributeSet_Life::SeedHealth(*Out.ASC, FullHealth);
@@ -167,15 +168,12 @@ bool HealthDropped(UMythicCombatComponent *Target, TFunctionRef<void()> Hit) {
     return bDropped;
 }
 
-bool JoinSameParty(UWorld *World, const FString &KeyA, const FString &KeyB) {
-    UMythicHarvestClaimMembershipSubsystem *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-    if (!Membership) {
-        return false;
-    }
-    const TArray<FString> Keys = {KeyA, KeyB};
-    FGuid PartyA, PartyB;
-    return Membership->ReplacePartyMembers(FGuid::NewGuid(), Membership->GetLatestRosterRevision() + 1, Keys)
-        && Membership->TryResolveParty(KeyA, PartyA) && Membership->TryResolveParty(KeyB, PartyB) && PartyA == PartyB;
+/** Players who may attack each other share no party, so this makes peace first. */
+bool JoinSameParty(UWorld *World, const FSessionRulesPlayer &First, const FSessionRulesPlayer &Second) {
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    if (!Parties) return false;
+    for (const auto *Player : {&First, &Second}) Parties->RegisterController(Cast<AMythicPlayerController>(Player->Avatar->GetController()));
+    return MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f) && Parties->AreTogether(First.Id, Second.Id);
 }
 
 /** A roster entry pointing at the real combat attribute, so a granted kill reward lands somewhere readable. */
@@ -248,40 +246,32 @@ bool FMythicSessionRulesHarmMatrixTest::RunTest(const FString &Parameters) {
         ++HostileChecked;
     }
 
-    struct FKeyCase {
+    struct FOwnerCase {
         const TCHAR *Name;
-        bool bSameActor;
-        const TCHAR *SourceKey;
-        const TCHAR *TargetKey;
-        bool bSourceIsPlayerPawn;
-        bool bTargetIsPlayerPawn;
+        bool bSameOwner;
+        bool bBothPlayerPawns;
         bool bSameParty;
         ERel Expected;
     };
-    // Equal keys are Self only between two player pawns; every other pairing under one key is friendly-fire spill.
-    const FKeyCase KeyCases[] = {
-        {TEXT("same actor is Self before any key is read"), true, TEXT(""), TEXT(""), false, false, false, ERel::Self},
-        {TEXT("unowned source is NPC"), false, TEXT(""), TEXT("b"), false, true, true, ERel::NPC},
-        {TEXT("unowned target is NPC"), false, TEXT("a"), TEXT(""), true, false, true, ERel::NPC},
-        {TEXT("equal keys on two player pawns are Self"), false, TEXT("a"), TEXT("a"), true, true, false, ERel::Self},
-        {TEXT("a player hitting its own companion is an owned companion"), false, TEXT("a"), TEXT("a"), true, false, false, ERel::OwnedCompanion},
-        {TEXT("a companion hitting its own leader is an owned companion"), false, TEXT("a"), TEXT("a"), false, true, false, ERel::OwnedCompanion},
-        {TEXT("a companion hitting its leader's other companion is an owned companion"), false, TEXT("a"), TEXT("a"), false, false, false, ERel::OwnedCompanion},
-        {TEXT("different keys in one party are SameParty"), false, TEXT("a"), TEXT("b"), true, true, true, ERel::SameParty},
-        {TEXT("different keys in no party are OtherPlayer"), false, TEXT("a"), TEXT("b"), true, true, false, ERel::OtherPlayer},
-        {TEXT("another player's companion is OtherPlayer"), false, TEXT("a"), TEXT("b"), true, false, false, ERel::OtherPlayer},
-        {TEXT("a companion hitting another player is OtherPlayer"), false, TEXT("a"), TEXT("b"), false, true, false, ERel::OtherPlayer},
+    // One owner is Self only between two player pawns. Every other pairing under one owner is friendly-fire spill.
+    const FOwnerCase OwnerCases[] = {
+        {TEXT("one player in two bodies is Self"), true, true, false, ERel::Self},
+        {TEXT("a player and their companion are owned companions"), true, false, false, ERel::OwnedCompanion},
+        {TEXT("one owner counts before the party"), true, false, true, ERel::OwnedCompanion},
+        {TEXT("two owners in one party are SameParty"), false, true, true, ERel::SameParty},
+        {TEXT("a partner's companion is SameParty"), false, false, true, ERel::SameParty},
+        {TEXT("two owners in no party are OtherPlayer"), false, true, false, ERel::OtherPlayer},
+        {TEXT("another player's companion is OtherPlayer"), false, false, false, ERel::OtherPlayer},
     };
-    int32 KeysChecked = 0;
-    for (const FKeyCase &Case : KeyCases) {
-        const ERel Actual = FRules::RelationFromKeys(Case.bSameActor, Case.SourceKey, Case.TargetKey,
-                                                     Case.bSourceIsPlayerPawn, Case.bTargetIsPlayerPawn, Case.bSameParty);
+    int32 OwnersChecked = 0;
+    for (const FOwnerCase &Case : OwnerCases) {
+        const ERel Actual = FRules::RelationBetween(Case.bSameOwner, Case.bBothPlayerPawns, Case.bSameParty);
         TestTrue(FString::Printf(TEXT("%s (got %s)"), Case.Name, RelationName(Actual)), Actual == Case.Expected);
-        ++KeysChecked;
+        ++OwnersChecked;
     }
 
     AddInfo(FString::Printf(TEXT("%d harm cases, %d hostility cases, %d relation cases checked"), HarmChecked,
-                            HostileChecked, KeysChecked));
+                            HostileChecked, OwnersChecked));
     return true;
 }
 
@@ -527,7 +517,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
     const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
         if (Event && Event->Target == B.Avatar) {
             ++PreEvents;
-            bJoined = JoinSameParty(World, A.Key, B.Key);
+            bJoined = JoinSameParty(World, A, B);
         }
     });
     {
@@ -563,7 +553,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     if (!TestTrue(TEXT("two production players initialize"), A.IsReady() && B.IsReady())) {
         return false;
     }
-    TestNotEqual(TEXT("the two players carry distinct canonical keys"), A.Key, B.Key);
+    TestTrue(TEXT("the two players are different people"), A.Id != B.Id);
     TestFalse(TEXT("PvP starts off"), Fixture.GameState->GetSessionRuleBool(SESSION_RULE_PVP));
     TestFalse(TEXT("friendly fire starts off"), Fixture.GameState->GetSessionRuleBool(SESSION_RULE_FRIENDLYFIRE));
 
@@ -639,9 +629,9 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     Run(TEXT("party-less, PvP on"), true);
 
-    // Party mates answer to friendly fire, not PvP: PvP stays on and every path must still refuse.
-    TestTrue(TEXT("the two players join one party"), JoinSameParty(World, A.Key, B.Key));
-    Run(TEXT("same party, PvP on, friendly fire off"), false);
+    // Party mates answer to friendly fire.
+    TestTrue(TEXT("the two players join one party"), JoinSameParty(World, A, B));
+    Run(TEXT("same party, friendly fire off"), false);
 
     TestTrue(TEXT("friendly fire turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_FRIENDLYFIRE, 1.0f));
     Run(TEXT("same party, friendly fire on"), true);
@@ -680,7 +670,7 @@ bool FMythicSessionRulesUnpossessedAvatarTest::RunTest(const FString &Parameters
     }
     TestTrue(TEXT("the ability system still names the avatar"), A.ASC->GetAvatarActor() == A.Avatar);
 
-    TestEqual(TEXT("the unpossessed avatar keeps its owner key"), FLib::ResolveOwnerKey(A.Avatar), A.Key);
+    TestTrue(TEXT("the unpossessed avatar keeps its owner"), MythicRegard::FindOwner(*World, FLib::ResolveEntityId(A.Avatar)) == A.Id);
     TestTrue(TEXT("the unpossessed avatar is still a player pawn"), FLib::IsPlayerPawn(A.Avatar));
     int32 Relations = 0;
     struct FRelationCase {
@@ -784,7 +774,7 @@ bool FMythicSessionRulesStatusGateSparesAlliesTest::RunTest(const FString &Param
     if (!TestTrue(TEXT("two production players initialize"), A.IsReady() && B.IsReady())) {
         return false;
     }
-    if (!TestTrue(TEXT("the two players join one party"), JoinSameParty(World, A.Key, B.Key))) {
+    if (!TestTrue(TEXT("the two players join one party"), JoinSameParty(World, A, B))) {
         return false;
     }
     TestFalse(TEXT("friendly fire starts off"), Fixture.GameState->GetSessionRuleBool(SESSION_RULE_FRIENDLYFIRE));

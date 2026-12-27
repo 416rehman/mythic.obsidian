@@ -134,7 +134,7 @@ struct FMythicErrands::FSeeker {
 
     /** People know what stands around their home and what their own side owns. Everything else has to be seen. */
     bool Knows(const FSubject& Subject, const FMythicActionEffect& Effect) const {
-        return Subject.bStands && (!Effect.Wrongs.IsOwned() || Rules.Shares(Effect.Wrongs.OwnerFactionTag));
+        return Subject.bStands && (!Effect.Wrongs.IsOwned() || Rules.Shares(Effect.Wrongs));
     }
 
     FMythicOpportunity Rate(const FSubject& Subject, const FMythicActionEffect& Effect, float Worth,
@@ -143,6 +143,7 @@ struct FMythicErrands::FSeeker {
         Row.Subject = Subject.Id;
         Row.Anchor = Subject.Anchor;
         Row.Seconds = Effect.Seconds;
+        Row.Waits = Effect.Waits;
         Row.Rounds = Effect.Rounds;
         Row.Worth = Worth;
         Row.Carries = Effect.Carries;
@@ -301,7 +302,7 @@ FMythicErrands::EStep FMythicErrands::Work(FMassEntityManager& Manager, const FM
         Errand.bOrdered = true;
     } else if (--Errand.RoundsLeft <= 0) {
         if (Errand.bOrdered) return EStep::Done;
-        Errand.Seconds = UMythicDecisionSettings::Get().Errands.PlaceSeconds;
+        Errand.Seconds = Errand.Waits > 0.f ? Errand.Waits : UMythicDecisionSettings::Get().Errands.PlaceSeconds;
     }
     if (!Actions.IsUsing(Id, Errand.Subject)) return EStep::Done;
     Errand.bInPlace = true;
@@ -675,6 +676,7 @@ bool FMythicErrands::Begin(const FMassEntityView& View, const FMythicParticipant
     // Stopping a little short of the limit leaves room for the last step.
     Errand.Reach = Row.Reach * Tuning.ReachShare;
     Errand.Seconds = Row.Seconds;
+    Errand.Waits = Row.Waits;
     Errand.RoundsLeft = Row.Rounds;
     Errand.Anchor = Agent.Anchor;
     if (Agent.bTravel) Errand.Onward = Agent.Destination;

@@ -62,7 +62,6 @@
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "AI/Party/PartySubsystem.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Mass/MythicNpcAgent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "MassEntityQuery.h"
@@ -720,10 +719,9 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
 
     auto &Living = *Fixture.Living;
     const auto Faction = MythicTestIdentity::CivicFaction(Living);
-    auto *Standing = Player.GetFactionStanding();
     auto *Party = Fixture.World->GetSubsystem<UMythicPartySubsystem>();
-    if (!Faction.IsValid() || !Party || !Standing) return false;
-    Standing->SetStanding(Faction, Standing->GetHostileThreshold());
+    if (!Faction.IsValid() || !Party) return false;
+    MythicTestIdentity::MakeEnemy(Living, Player.GetPersistentEntityId(), Faction);
     auto &Body = *Fixture.Pawn;
     const auto Start = Body.GetActorLocation();
     const auto Offset = Body.GetActorForwardVector() * (Radius * 100.f * .5f);
@@ -739,7 +737,7 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     const auto IdOf = [&](FMassEntityHandle Row) { return Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Row).GetEntityId(); };
     const FMythicStrikeTarget Target{Enemy, IdOf(Enemy)};
     const FMythicStrikeTarget Ally{Friend, IdOf(Friend)};
-    if (!Party->AddCompanion(Player.GetCanonicalPlayerKey(), Ally.Id)) return false;
+    if (!Party->AddCompanion(Player.GetPersistentEntityId(), Ally.Id)) return false;
     auto &Combat = Living.MassCombat();
     MythicMassCombat::FEventTarget Before, Safe;
     if (!Test.TestTrue(TEXT("The guards start alive and in reach"), Combat.Describe(Manager, Target, Before)

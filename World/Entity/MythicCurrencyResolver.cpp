@@ -60,23 +60,6 @@ FMythicFactionId ReadNpcFaction(const UWorld& World, const FMythicEntityId& Id, 
     const auto *Record = Registry->FindIdentityRecord(Id);
     return Record ? Record->Origin.Faction : FMythicFactionId{};
 }
-
-FGameplayTag FindAuthoredFactionTag(const AActor *Actor) {
-    if (!Actor) {
-        return FGameplayTag();
-    }
-    if (const UMythicOwnershipComponent *Ownership = Actor->FindComponentByClass<UMythicOwnershipComponent>()) {
-        if (Ownership->GetOwnership().OwnerFactionTag.IsValid()) {
-            return Ownership->GetOwnership().OwnerFactionTag;
-        }
-    }
-    if (const AMythicSettlement *Settlement = Cast<AMythicSettlement>(Actor)) {
-        if (Settlement->InitialFactionTag.IsValid()) {
-            return Settlement->InitialFactionTag;
-        }
-    }
-    return FGameplayTag();
-}
 }
 
 FMythicEntityId ResolveEntityId(const AActor *Actor) {
@@ -193,38 +176,19 @@ FMythicFactionId ResolveActorFaction(const AActor *Actor, const UMythicFactionDa
         return FMythicFactionId();
     }
 
-    const UWorld *World = Actor->GetWorld();
-    if (const AMythicSettlement *Settlement = Cast<AMythicSettlement>(Actor)) {
-        if (Settlement->GetSettlementData().GoverningFaction.IsValid()) {
-            return Settlement->GetSettlementData().GoverningFaction;
-        }
+    if (const auto *Ownership = Actor->FindComponentByClass<UMythicOwnershipComponent>()) {
+        if (const auto Side = Ownership->FindOwner().Faction; Side.IsValid()) return Side;
     }
-
-    const FGameplayTag AuthoredTag = FindAuthoredFactionTag(Actor);
-    if (AuthoredTag.IsValid()) {
-        if (const UMythicFactionDatabase *ResolvedDB = ResolveFactionDB(World, FactionDB)) {
-            return ResolvedDB->FindFactionId(AuthoredTag);
-        }
-    }
-
-    return FMythicFactionId();
+    const auto *Settlement = Cast<AMythicSettlement>(Actor);
+    if (!Settlement) return FMythicFactionId();
+    if (const auto Rulers = Settlement->GetSettlementData().GoverningFaction; Rulers.IsValid()) return Rulers;
+    const auto *Factions = ResolveFactionDB(Actor->GetWorld(), FactionDB);
+    return Factions ? Factions->FindFactionId(Settlement->InitialFactionTag) : FMythicFactionId();
 }
 
 FGameplayTag ResolveActorFactionTag(const AActor *Actor, const UMythicFactionDatabase *FactionDB) {
-    Actor = UnwrapControllerPawn(Actor);
-    if (!IsValid(Actor)) {
-        return FGameplayTag();
-    }
-
-    const UMythicFactionDatabase *ResolvedDB = ResolveFactionDB(Actor->GetWorld(), FactionDB);
-    const FMythicFactionId FactionId = ResolveActorFaction(Actor, ResolvedDB);
-    if (FactionId.IsValid() && ResolvedDB) {
-        const UMythicFactionDatabase::FReadScope Factions(*ResolvedDB);
-        if (const auto *Data = Factions.Find(FactionId); Data && Data->FactionTag.IsValid()) {
-            return Data->FactionTag;
-        }
-    }
-    return FindAuthoredFactionTag(Actor);
+    const auto *Factions = ResolveFactionDB(IsValid(Actor) ? Actor->GetWorld() : nullptr, FactionDB);
+    return Factions ? Factions->FindTag(ResolveActorFaction(Actor, Factions)) : FGameplayTag();
 }
 
 FMythicFactionId ResolveLocationFaction(const UWorld *World, const FVector &Location) {

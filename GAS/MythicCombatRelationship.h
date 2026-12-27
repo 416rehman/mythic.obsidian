@@ -18,25 +18,14 @@ enum class EMythicCombatRelation : uint8 {
  */
 struct MYTHIC_API FMythicCombatRelationshipRules {
     /**
-     * Keys are canonical player keys; an empty key means nobody owns that actor. Equal keys are Self only between two
-     * player pawns: a companion or an unridden mount hitting its own leader is spill, gated like the reverse direction.
+     * For two sides that a player answers for. One owner is Self only between two player pawns: a companion or an unridden
+     * mount hitting its own leader is spill, gated like the reverse direction.
      */
-    static EMythicCombatRelation RelationFromKeys(bool bSameActor, const FString &SourceKey, const FString &TargetKey,
-                                                  bool bSourceIsPlayerPawn, bool bTargetIsPlayerPawn, bool bSameParty) {
-        if (bSameActor) {
-            return EMythicCombatRelation::Self;
+    static EMythicCombatRelation RelationBetween(bool bSameOwner, bool bBothPlayerPawns, bool bSameParty) {
+        if (bSameOwner) {
+            return bBothPlayerPawns ? EMythicCombatRelation::Self : EMythicCombatRelation::OwnedCompanion;
         }
-        if (SourceKey.IsEmpty() || TargetKey.IsEmpty()) {
-            return EMythicCombatRelation::NPC;
-        }
-        if (SourceKey == TargetKey) {
-            return bSourceIsPlayerPawn && bTargetIsPlayerPawn ? EMythicCombatRelation::Self
-                                                              : EMythicCombatRelation::OwnedCompanion;
-        }
-        if (bSameParty) {
-            return EMythicCombatRelation::SameParty;
-        }
-        return EMythicCombatRelation::OtherPlayer;
+        return bSameParty ? EMythicCombatRelation::SameParty : EMythicCombatRelation::OtherPlayer;
     }
 
     static bool IsHarmAllowed(EMythicCombatRelation Relation, bool bFriendlyFire, bool bPvP) {

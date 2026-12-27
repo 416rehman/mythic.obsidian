@@ -1,6 +1,6 @@
 
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcAssignment.h"
 
@@ -9,11 +9,6 @@
 #endif
 
 namespace {
-float RegardFromStanding(float Value, const UMythicFactionStandingComponent& Policy) {
-    const float Full = Value < 0.f ? -Policy.GetHostileThreshold() : Policy.GetFriendlyThreshold();
-    return Full > 0.f ? FMath::Clamp(Value / Full, -1.f, 1.f) : 0.f;
-}
-
 bool SerializeFactionEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
     uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
     FGuid Guid = EntityId.GetAuthorityGuid();
@@ -311,12 +306,22 @@ float UMythicFactionDatabase::GetRelationStandingBaseline(const EMythicFactionRe
     return 0.0f;
 }
 
+FGameplayTag UMythicFactionDatabase::FindTag(FMythicFactionId Id) const {
+    const auto& Factions = AdoptPublished().Factions;
+    return Factions.IsValidIndex(Id.Index) ? Factions[Id.Index].FactionTag : FGameplayTag();
+}
+
 FMythicRegard UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, FMythicFactionId Target,
-    const FMythicNpcAssignment* Job) const {
+    const FMythicNpcAssignment* Job, float Standing) const {
     const auto& Data = AdoptPublished();
-    if (!Data.Factions.IsValidIndex(Observer.Index) || !Data.Factions.IsValidIndex(Target.Index)) return {};
-    float Standing = GetRelationStandingBaseline(Data.GetRelationship(Observer, Target));
+    if (!Data.Factions.IsValidIndex(Observer.Index)) return {};
     FMythicRegard Result;
+    if (!Data.Factions.IsValidIndex(Target.Index)) {
+        // Nobody can earn the peace of outlaws.
+        Result.Faction = Data.Factions[Observer.Index].bCanNegotiate ? UMythicRelationsAndLawSettings::Get().FindRegard(Standing) : -1.f;
+        return Result;
+    }
+    Standing += GetRelationStandingBaseline(Data.GetRelationship(Observer, Target));
     if (Job) {
         const auto Key = Data.Factions[Target.Index].FactionTag;
         Standing += Job->AffiliationOverrides.FindRef(Key);
@@ -324,24 +329,8 @@ FMythicRegard UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, F
             Result.FightBias = *Willingness * 2.f - 1.f;
         }
     }
-    Result.Faction = RegardFromStanding(Standing, *GetDefault<UMythicFactionStandingComponent>());
+    Result.Faction = UMythicRelationsAndLawSettings::Get().FindRegard(Standing);
     return Result;
-}
-
-float UMythicFactionDatabase::FReadScope::RegardFor(FMythicFactionId Id, const UMythicFactionStandingComponent* Reputation) const {
-    const auto* Definition = Find(Id);
-    if (Definition && !Definition->bCanNegotiate) return -1.f;
-    return Reputation ? RegardFromStanding(Reputation->GetStanding(Id), *Reputation) : 0.f;
-}
-
-ETeamAttitude::Type UMythicFactionDatabase::BandStanding(const float Stance, const float HostileThreshold, const float FriendlyThreshold) {
-    if (Stance <= HostileThreshold) {
-        return ETeamAttitude::Hostile;
-    }
-    if (Stance >= FriendlyThreshold) {
-        return ETeamAttitude::Friendly;
-    }
-    return ETeamAttitude::Neutral;
 }
 
 EMythicFactionRelation UMythicFactionDatabase::GetRelationship(FMythicFactionId A, FMythicFactionId B) const {

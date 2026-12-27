@@ -1,10 +1,12 @@
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 #include "Algo/AnyOf.h"
+#include "Engine/World.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -94,6 +96,8 @@ void UMythicNpcMinds::Learn(const FMythicEntityId& Id, FMythicBelief Fact, doubl
     if (bNames && Care > 0.f) {
         Graph.AddOrStrengthenEdge(Id, Fact.Culprit, EMythicSocialRelation::Rival, Care * Fact.Confidence, Now);
     }
+    auto* Justice = Living->GetWorld()->GetSubsystem<UMythicJusticeSubsystem>();
+    if (Justice) Justice->Hear(Id, Fact);
 }
 
 bool UMythicNpcMinds::Knows(const FMythicEntityId& Id, const FMythicBelief& Fact) const {
@@ -310,8 +314,8 @@ void UMythicNpcMinds::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
             MythicArchive::VisitTag(Ar, Place.Choice.Way);
             MythicArchive::VisitName(Ar, Place.Choice.Goods);
             auto& Effect = Place.Effect;
-            MythicArchive::VisitTag(Ar, Effect.Wrongs.OwnerFactionTag);
-            Ar << Place.Spot << Place.Reach << Place.SeenAt << Place.Retellings << Effect.Wrongs.OwnerNpcKey << Effect.Pays
+            People.Visit(Ar, Effect.Wrongs.Person);
+            Ar << Effect.Wrongs.Faction.Index << Place.Spot << Place.Reach << Place.SeenAt << Place.Retellings << Effect.Pays
                 << Effect.Seconds << Effect.Rounds << Effect.bStored;
             MythicArchive::VisitRows(Ar, Effect.Goods, 3 * sizeof(int32), [&Ar](FMythicOfferedGoods& Goods) { VisitGoods(Ar, Goods); });
             if (Place.Spot.ContainsNaN() || !FMath::IsFinite(Place.SeenAt) || !FMath::IsFinite(Place.Reach)) Ar.SetError();

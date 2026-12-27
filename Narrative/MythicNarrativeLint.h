@@ -22,7 +22,7 @@ struct FMythicNarrativeLintResult {
 class FMythicNarrativeLint {
 public:
     static TArray<FString> DefaultExternalTagPrefixes() {
-        return {TEXT("Renown."), TEXT("Faction."), TEXT("Standing."), TEXT("GAS."), TEXT("Proficiency.")};
+        return {TEXT("Faction."), TEXT("Standing."), TEXT("GAS."), TEXT("Proficiency.")};
     }
 
     static FMythicNarrativeLintResult Validate(const TArray<FMythicDialogueGraphSpec> &Graphs,

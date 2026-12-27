@@ -204,7 +204,7 @@ void BuildFallbackDeserterSlice(TArray<FMythicDialogueGraphSpec> &Graphs, TArray
         Condemn.GrantTags = {TEXT("Story.Deserter.Condemned")};
         Plea.Choices.Add(Condemn);
         FMythicDialogueChoiceSpec Execute = Choice(TEXT("Execute"), TEXT("condemned-aftermath"), false);
-        Execute.Condition = Cond({}, {TEXT("Renown.Frontier.Feared")},
+        Execute.Condition = Cond({}, {TEXT("Standing.Hostile")},
                                  {TEXT("Story.Deserter.Spared"), TEXT("Story.Deserter.Condemned")});
         Execute.GrantTags = {TEXT("Story.Deserter.Condemned"), TEXT("Story.Deserter.Executed")};
         Plea.Choices.Add(Execute);
@@ -435,22 +435,22 @@ bool FMythicNarrativeLintTest::RunTest(const FString &Parameters) {
 
     {
         FMythicDialogueGraphSpec G;
-        G.Id = TEXT("renown.gated");
+        G.Id = TEXT("standing.gated");
         G.EntryNodeId = TEXT("n");
         FMythicDialogueNodeSpec N = Node(TEXT("n"));
-        FMythicDialogueChoiceSpec Gated = Choice(TEXT("renown option"), TEXT(""), true);
-        Gated.Condition = Cond({}, {TEXT("Renown.Frontier.Feared")}, {});
+        FMythicDialogueChoiceSpec Gated = Choice(TEXT("standing option"), TEXT(""), true);
+        Gated.Condition = Cond({}, {TEXT("Standing.Hostile")}, {});
         N.Choices = {Gated};
         G.Nodes = {N};
 
         const FMythicNarrativeLintResult Def = FLint::Validate({G}, {}, {});
-        TestTrue(TEXT("allowlist: renown-gated choice is clean under the default allowlist"), Def.IsClean());
+        TestTrue(TEXT("allowlist: standing-gated choice is clean under the default allowlist"), Def.IsClean());
 
         const FMythicNarrativeLintResult Empty = FLint::Validate({G}, {}, {}, {});
         TestFalse(TEXT("allowlist: same choice trips the dead-branch error when the allowlist is emptied"),
                   Empty.IsClean());
-        TestTrue(TEXT("allowlist: the tripped error names the renown tag"),
-                 Empty.HasError(TEXT("Renown.Frontier.Feared")));
+        TestTrue(TEXT("allowlist: the tripped error names the standing tag"),
+                 Empty.HasError(TEXT("Standing.Hostile")));
     }
 
     {

@@ -11,7 +11,6 @@
 #include "Mythic/Itemization/Inventory/MythicItemInstance.h"
 #include "Mythic/Player/Proficiency/ProficiencyComponent.h"
 #include "Mythic/Player/MythicPlayerController.h"
-#include "Mythic/Player/MythicFactionStandingComponent.h"
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Narrative/MythicQuestJournalComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
@@ -20,7 +19,6 @@
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Knowledge/MythicCodexComponent.h"
-#include "Mythic/GAS/Progression/MythicRenownComponent.h"
 #include "Mythic/World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "Mythic/World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "Mythic/World/Entity/MythicEntityViewerKnowledgeComponent.h"
@@ -170,18 +168,6 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
         }
         OutData.PlayerEntityId = PlayerEntityId;
 
-        if (const UMythicFactionStandingComponent *Faction = MythPS->GetFactionStanding()) {
-            for (const FMythicFactionStandingEntry &Entry : Faction->GetStandings()) {
-                if (FSerializedFactionStandingHelper::ShouldPersist(Entry.Faction.Index, Entry.Value)) {
-                    FSerializedFactionStandingData &Out = OutData.FactionStandings.AddDefaulted_GetRef();
-                    Out.FactionIndex = Entry.Faction.Index;
-                    Out.Value = Entry.Value;
-                }
-            }
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d faction standings"),
-                   OutData.FactionStandings.Num());
-        }
-
         if (const UMythicNarrativeStateComponent *Narrative = MythPS->GetNarrativeState()) {
             OutData.StoryTags = Narrative->GetOwnedTags().GetGameplayTagArray();
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d story tags"),
@@ -235,13 +221,6 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
             OutData.CodexTerms = CodexComp->GetDiscoveredTerms().GetGameplayTagArray();
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d bestiary records, %d codex terms"),
                    OutData.CodexBestiary.Num(), OutData.CodexTerms.Num());
-        }
-
-        if (const UMythicRenownComponent *RenownComp = MythPS->GetRenownComponent()) {
-            OutData.RenownEntries = RenownComp->GetRenownEntries();
-            OutData.GlobalRenown = RenownComp->GetGlobalRenown();
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d renown scopes (global %.1f)"),
-                   OutData.RenownEntries.Num(), OutData.GlobalRenown);
         }
 
         if (const UMythicAcquaintanceComponent *Acquaintance = MythPS->GetAcquaintanceComponent()) {
@@ -457,16 +436,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
             UnlocksToRestore->SetRestoring(true);
         }
 
-        if (UMythicFactionStandingComponent *Faction = MythPS->GetFactionStanding()) {
-            for (const FSerializedFactionStandingData &Data : InData.FactionStandings) {
-                FMythicFactionId Id;
-                Id.Index = Data.FactionIndex;
-                Faction->SetStanding(Id, Data.Value);
-            }
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d faction standings"),
-                   InData.FactionStandings.Num());
-        }
-
         if (UMythicNarrativeStateComponent *Narrative = MythPS->GetNarrativeState()) {
             for (const FGameplayTag &Tag : InData.StoryTags) {
                 Narrative->ServerSetStoryTag(Tag);
@@ -485,12 +454,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
             CodexComp->RestoreCodex(InData.CodexBestiary, InData.CodexTerms);
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d bestiary records, %d codex terms"),
                    InData.CodexBestiary.Num(), InData.CodexTerms.Num());
-        }
-
-        if (UMythicRenownComponent *RenownComp = MythPS->GetRenownComponent()) {
-            RenownComp->RestoreRenown(InData.RenownEntries, InData.GlobalRenown);
-            UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d renown scopes (global %.1f)"),
-                   InData.RenownEntries.Num(), InData.GlobalRenown);
         }
 
         if (UMythicAcquaintanceComponent *Acquaintance = MythPS->GetAcquaintanceComponent()) {

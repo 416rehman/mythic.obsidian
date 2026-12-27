@@ -16,10 +16,10 @@
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Mass/MythicNpcParticipant.h"
 #include "Player/MythicCharacter_Player.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
+#include "Player/MythicReputationComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Rewards/RewardBase.h"
@@ -73,9 +73,8 @@ FGameplayTagContainer FMythicPlayerParticipant::GetTraits() const {
     return UMythicTagComponent::Read(Player.GetSchematicsASC());
 }
 
-EMythicStandingTier FMythicPlayerParticipant::GetStanding(FMythicFactionId Side) const {
-    const auto* Standing = Side.IsValid() ? State.GetFactionStanding() : nullptr;
-    return Standing ? Standing->TierForStanding(Standing->GetStanding(Side)) : EMythicStandingTier::Neutral;
+float FMythicPlayerParticipant::GetStanding(FMythicFactionId Side) const {
+    return State.GetReputation()->GetStanding(Side);
 }
 
 void FMythicPlayerParticipant::VisitCarried(TFunctionRef<bool(const FMythicCarriedStack&)> Visit) const {
@@ -239,6 +238,7 @@ void FMythicPlayerParticipant::Tell(const FText& News, EMythicNews Manner, const
     case EMythicNews::Progress: Notice.Kind = EMythicNoticeKind::Progression; break;
     case EMythicNews::Report: Notice.Kind = EMythicNoticeKind::Status; break;
     case EMythicNews::Trouble: Notice.Kind = EMythicNoticeKind::Warning; break;
+    case EMythicNews::Speech: Notice.Kind = EMythicNoticeKind::Dialogue; break;
     }
     Player.ClientRaiseHudNotice(Notice);
 }

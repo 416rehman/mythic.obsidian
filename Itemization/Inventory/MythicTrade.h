@@ -14,6 +14,8 @@ enum class EMythicTradeResult : uint8 {
     NoRoom,
     NotForSale,
     NotSellable,
+    /** The merchant's side knows the goods as its own. */
+    Stolen,
     VendorCannotPay,
     NothingToRepair,
     InvalidRequest,

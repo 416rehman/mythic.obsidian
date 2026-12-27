@@ -421,6 +421,14 @@ struct FMythicErrandTuning {
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0"))
     float DangerWeight = 0.f;
 
+    /** Worth of a duty of the law, such as arresting somebody, from 0 to 1. Lower it for guards who first finish what they are at. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float DutyWeight = 0.f;
+
+    /** Full worth of getting rid of a large bounty, from 0 to 1. Raise it for culprits who come to pay before a guard finds them. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float DebtWeight = 0.f;
+
     /** Worth of helping a party leader, from 0 to 1. A stranger of the same faction gets the part that the NPC's Tend weight allows. */
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
     float HelpWeight = 0.f;

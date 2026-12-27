@@ -58,9 +58,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     TObjectPtr<UProficiencyDefinition> PickProficiency;
 
-    /** Who it belongs to. Picking the lock is a crime against the owner when somebody sees it. Leave it empty for nobody. */
+    /** Who it belongs to. Picking the lock is a crime against the owner when somebody sees it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Lock", meta = (EditCondition = "bLocked"))
     FMythicOwnership Ownership;
+
+    virtual FMythicOwnership GetOwnership() const override { return Ownership; }
 
     /**
      * Something players find by using it, with rewards and conditions. With a Found Tag each character finds it once and the

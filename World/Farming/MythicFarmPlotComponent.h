@@ -13,9 +13,11 @@ class MYTHIC_API UMythicFarmPlotComponent final : public UMythicSiteComponent {
     GENERATED_BODY()
 
 public:
-    /** Whose field it is. Harvesting it is theft when somebody sees it. Leave it empty for a plot anyone may use. */
+    /** Whose field it is. Harvesting it is theft when somebody sees it. Nobody lets everybody use it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Farm Plot")
     FMythicOwnership Ownership;
+
+    virtual FMythicOwnership GetOwnership() const override { return Ownership; }
 
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const override;
 };

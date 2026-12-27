@@ -33,7 +33,7 @@ constexpr const TCHAR *StonePath = TEXT("/Game/Mythic/Itemization/ItemDefinition
 /** Puts down a chest that belongs to a faction. */
 bool PlaceChest(FStorageStudy &Study, TArray<TObjectPtr<UMythicLootTable>> Tables, float RestockSeconds) {
     auto *Chest = NewObject<UMythicStorageComponent>();
-    Chest->Ownership.OwnerFactionTag = FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"));
+    Chest->Ownership = {EMythicPropertyOf::Faction, FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"))};
     Chest->Stock.Tables = MoveTemp(Tables);
     Chest->Stock.RestockSeconds = RestockSeconds;
     return Study.Place(*Chest, TEXT("DA_Identity_Chest"), 3);
@@ -61,7 +61,7 @@ void CheckTransfers(FStorageStudy &Study) {
     auto CountThefts = [Events] {
         TSet<FGuid> Incidents;
         for (const auto &Event : Events->GetPendingEvents()) {
-            if (Event.WorldEvent.EventTag == TAG_LIVINGWORLD_ACTION_THEFT_STEAL) Incidents.Add(Event.IncidentId);
+            if (Event.WorldEvent.EventTag == TAG_LIVINGWORLD_ACTION_THEFT_STEAL) Incidents.Add(Event.WorldEvent.IncidentId);
         }
         return Incidents.Num();
     };
@@ -89,28 +89,34 @@ void CheckTransfers(FStorageStudy &Study) {
     FMythicFactionMoralProfile Owner;
     if (!Test.TestTrue(TEXT("a theft from a known faction"), Theft && Study.Living->GetFactionDatabase()->GetFactionMoralProfile(
             Theft->WorldEvent.SecondaryFaction, Owner))) return;
-    Test.TestTrue(TEXT("the world remembers which chest was robbed"), Theft->SubjectEntityId == Study.Id);
+    Test.TestTrue(TEXT("the world remembers which chest was robbed"), Theft->WorldEvent.VictimEntityId == Study.Id);
     const auto &Site = *Study.Living->GetSites()->Find(Study.Id);
     Test.TestTrue(TEXT("witnesses look at a point the chest does not hide"), Theft->IncidentLocation.Equals(Site.Anchor));
     Test.TestTrue(TEXT("the owner's people condemn it enough to report it"),
         FMythicMoralSignature::EvaluateActionSeverity(Theft->WorldEvent.MoralVector, Owner.Ideology,
             Owner.DisapproveThreshold, Owner.CondemnThreshold, Owner.HostileThreshold) >= EMythicMoralSeverity::Condemn);
 
+    const auto *Taken = Bag->GetItem(0);
+    Test.TestTrue(TEXT("what was taken remembers whose it was"), Taken && Taken->GetStolenFrom() == FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic")));
+
     Test.TestTrue(TEXT("the stack goes back into the chest"),
         Answer(Player->SubmitInventoryTransfer(Bag->LocateItem(0), Stock)).WasSuccessful()
         && CountStacks(*Stock) == 3 && CountStacks(*Bag) == 0);
+    Test.TestFalse(TEXT("giving it back clears the mark"), Stock->GetAllSlots().ContainsByPredicate([](const auto &Slot) {
+        return Slot.SlottedItemInstance && Slot.SlottedItemInstance->GetStolenFrom().IsValid();
+    }));
     Test.TestEqual(TEXT("storing is not a theft"), CountThefts(), 1);
 
     Test.TestTrue(TEXT("take all moves what fits and says there is no room for the rest"),
         Answer(Player->SubmitInventoryTakeAll(Stock)).Result == EResult::InventoryFull
         && CountStacks(*Stock) == 1 && CountStacks(*Bag) == 2);
-    Test.TestEqual(TEXT("take all is one theft, however many stacks it moves"), CountThefts(), 2);
+    Test.TestEqual(TEXT("whatever is taken in one visit is one theft"), CountThefts(), 1);
 
     const int32 Left = Stock->GetAllSlots().IndexOfByPredicate([](const auto &Slot) { return Slot.SlottedItemInstance != nullptr; });
     Receipt = Answer(Player->SubmitInventoryTransfer(Stock->LocateItem(Left), nullptr));
     Test.TestTrue(TEXT("a full bag takes nothing"), Receipt.Result == EResult::InventoryFull && Receipt.QuantityProcessed == 0
         && CountStacks(*Stock) == 1);
-    Test.TestEqual(TEXT("a take that moved nothing is not a theft"), CountThefts(), 2);
+    Test.TestEqual(TEXT("a take that moved nothing is not a theft"), CountThefts(), 1);
 
     Player->GetPawn()->SetActorLocation(Site.Pose.GetLocation() + FVector(5000., 0., 0.));
     Test.TestTrue(TEXT("walking away closes the chest"), !Player->GetOpenContainer() && Study.Living->GetStorage()->CountOpen() == 0
@@ -137,8 +143,8 @@ void CheckRecords(FStorageStudy &Study) {
     Test.TestTrue(TEXT("a second visitor looks into the same goods"), Study.Open(*Second) == Chest);
     First->CloseContainer();
     Test.TestTrue(TEXT("one visitor leaving changes nothing for the other"), Second->GetOpenContainer() == Chest && Storage.CountOpen() == 1);
-    First->ServerCloseContainer(First->GetContainerVisitNumber());
-    Second->ServerCloseContainer(Second->GetContainerVisitNumber() - 1);
+    First->ServerCloseContainer(First->GetContainerVisit().Number);
+    Second->ServerCloseContainer(Second->GetContainerVisit().Number - 1);
     Test.TestTrue(TEXT("a late request to close an earlier visit is ignored"), Second->GetOpenContainer() == Chest);
     Second->CloseContainer();
     Test.TestTrue(TEXT("nothing stays live once everybody left"), Storage.CountOpen() == 0 && Study.Record()

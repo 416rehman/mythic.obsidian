@@ -6,7 +6,6 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/MythicTags_Inventory.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
 
 #define VENDOR_VM_SETTER(Class, Type, Field)                     \
@@ -124,26 +123,19 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
     SetCanSell(Vendor->ResolveCurrencyItemDefinition() != nullptr);
     SetCanRepair(Vendor->GetTerms().bCanRepair);
 
-    if (Vendor->HasReputationPricing()) {
-        switch (Vendor->FindPatron(Patron).Tier) {
-        case EMythicStandingTier::Friendly:
-            SetStandingText(NSLOCTEXT("Vendor", "StandingFriendly", "Friendly — you pay less, and they pay you more"));
-            SetStandingColor(StandingGood);
-            break;
-        case EMythicStandingTier::Hostile:
-            SetStandingText(NSLOCTEXT("Vendor", "StandingHostile", "Hostile — you pay more, and they pay you less"));
-            SetStandingColor(StandingBad);
-            break;
-        default:
-            SetStandingText(NSLOCTEXT("Vendor", "StandingNeutral", "Neutral — standard prices"));
-            SetStandingColor(StandingPlain);
-            break;
-        }
+    const auto *Customer = Patron && Vendor->GetFaction().IsValid() ? Patron->GetPlayerState<AMythicPlayerState>() : nullptr;
+    FText Standing;
+    FLinearColor Tint = StandingPlain;
+    if (Customer) {
+        const auto &Word = Customer->GetReputation()->GetWord(Vendor->GetFaction());
+        const int32 Change = FMath::RoundToInt32((Word.BuyMultiplier - 1.f) * 100.f);
+        const auto Prices = Change < 0 ? NSLOCTEXT("Vendor", "StandingCheaper", "{0}: {1}% off")
+            : Change > 0 ? NSLOCTEXT("Vendor", "StandingDearer", "{0}: {1}% more") : NSLOCTEXT("Vendor", "StandingUsual", "{0}: usual prices");
+        Standing = FText::Format(Prices, Word.Name, FMath::Abs(Change));
+        Tint = Change < 0 ? StandingGood : Change > 0 ? StandingBad : StandingPlain;
     }
-    else {
-        SetStandingText(FText::GetEmpty());
-        SetStandingColor(StandingPlain);
-    }
+    SetStandingText(Standing);
+    SetStandingColor(Tint);
 
     TArray<TObjectPtr<UVendorStockLineVM>> Lines = MoveTemp(StockLines);
     int32 Written = 0;

@@ -60,9 +60,9 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Living World|Public Defense")
     bool ClearPublicThreat(const FMythicEntityId& Threat);
 
-    bool CanDefendAgainstThreat(const FMythicEntityId& Threat, const FString &PlayerKey) const;
+    bool CanDefendAgainstThreat(const FMythicEntityId& Threat, const FMythicEntityId& Defender) const;
     void ResolveKilledThreat(const FMythicEntityId& Threat, const FVector& Location, APawn& Defender,
-        const FString& DefenderKey, bool bDefenderStartedFight);
+        const FMythicEntityId& DefenderId, bool bDefenderStartedFight);
     void CompleteDefenseWitnessPass(const FMythicPendingActionEvent &Event, TConstArrayView<FMythicEntityId> WitnessIds);
     void DiscardDefenseWitnessPass(const FMythicPendingActionEvent &Event);
 
@@ -74,7 +74,8 @@ private:
     struct FActiveThreat {
         FMythicPublicDefenseResolution Resolution;
         int32 SettlementId = INDEX_NONE;
-        FString ResponsiblePlayerKey;
+        /** The player who caused the danger, if anybody did. */
+        FMythicEntityId Responsible;
         double ExpiresAt = 0.0;
 
         bool HasExpired(double Now) const {
@@ -85,12 +86,12 @@ private:
     struct FPendingDefense {
         FMythicPublicDefenseResolution Resolution;
         TWeakObjectPtr<APawn> Defender;
-        FString DefenderKey;
+        FMythicEntityId DefenderId;
     };
 
     bool RegisterThreat(const FMythicEntityId& EntityId, const FMythicSettlementData &Settlement,
                         FMythicCellCoord Cell, const FVector &Location, EMythicPublicThreatSource Source,
-                        FString ResponsiblePlayerKey);
+                        const FMythicEntityId& Responsible);
     bool TakePendingDefense(const FMythicPendingActionEvent &Event, FPendingDefense &Out);
     void PruneExpired(double Now);
     void StoreResolution(FMythicPublicDefenseResolution Resolution);

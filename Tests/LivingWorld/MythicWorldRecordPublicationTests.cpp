@@ -1,6 +1,7 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Settings/MythicWorldRecordSettings.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -395,11 +396,11 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
     FMythicActionEvent Theft;
     Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
     Theft.OverrideCell = FMythicCellCoord();
-    Theft.PerpPlayerKey = FGuid::NewGuid().ToString();
+    Theft.PerpetratorId = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     Living->GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &) {
-        if (!Theft.CrimeJurisdictionOverride.IsValid()) Theft.CrimeJurisdictionOverride = Id;
+        if (!Theft.VictimFactionOverride.IsValid()) Theft.VictimFactionOverride = Id;
     });
-    if (!TestTrue(TEXT("an authored jurisdiction exists"), Theft.CrimeJurisdictionOverride.IsValid())) return false;
+    if (!TestTrue(TEXT("there is a faction to steal from"), Theft.VictimFactionOverride.IsValid())) return false;
     const auto Save = [&] (TArray<uint8> &Bytes) {
         Bytes.Reset();
         FMemoryWriter Writer(Bytes);
@@ -411,7 +412,7 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
     TArray<uint8> Bytes;
     if (!TestTrue(TEXT("the writer assigns the claim its incident id"), Save(Bytes)
                   && !Pending.IsEmpty() && Pending.Last().Claim.IsBound())) return false;
-    const FGuid Incident = Pending.Last().IncidentId;
+    const FGuid Incident = Pending.Last().WorldEvent.IncidentId;
     const auto Source = Record->GetRecentEvents(1);
     if (!TestTrue(TEXT("the source is a real retained theft"), !Source.IsEmpty() && Source[0].IncidentId == Incident)) return false;
     const uint32 Root = Source[0].EventId;
@@ -431,18 +432,11 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
         FMemoryReader Reader(Bytes);
         Living->LoadLivingWorld(Reader);
         if (!TestTrue(TEXT("restore replaces the queue with the saved review"),
-                      !Reader.IsError() && Pending.Num() == 1 && Pending[0].IncidentId == Incident && Pending[0].Claim.IsBound())) return false;
+                      !Reader.IsError() && Pending.Num() == 1 && Pending[0].WorldEvent.IncidentId == Incident && Pending[0].Claim.IsBound())) return false;
     }
-    FMythicCrimeRecord Crime;
-    Crime.IncidentId = Pending[0].IncidentId;
-    Crime.Kind = Pending[0].CrimeKind;
-    Crime.PerpPlayerKey = Pending[0].PerpPlayerKey;
-    Crime.ViolatedFaction = Pending[0].Jurisdiction;
-    Crime.ActionTag = Pending[0].WorldEvent.EventTag;
-    Crime.WorldTime = Pending[0].WorldEvent.WorldTime;
-    Crime.Cell = Pending[0].WorldEvent.Cell;
-    Crime.DirectWitnessCount = 1;
-    Actions->ConfirmCrime(MoveTemp(Crime), Pending[0].Claim);
+    const FMythicEyewitness Officer{FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()),
+        Theft.VictimFactionOverride, FVector::ZeroVector, true};
+    World->GetSubsystemChecked<UMythicJusticeSubsystem>()->Report(Pending[0], MakeArrayView(&Officer, 1));
     Pending[0].bFullyProcessed = true;
     Actions->FlushProcessedEvents();
     if (!TestTrue(TEXT("confirmation drained the only pending claim"), Pending.IsEmpty() && Save(Bytes))) return false;
@@ -452,14 +446,14 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
     const int32 Batch = UMythicWorldRecordSettings::Get().PendingActionReserve + 1;
     Actions->SubmitAction(Theft);
     if (!TestEqual(TEXT("one pending theft"), Pending.Num(), 1)) return false;
-    const FGuid First = Pending[0].IncidentId;
+    const FGuid First = Pending[0].WorldEvent.IncidentId;
     for (int32 Index = 1; Index < Batch; ++Index) Actions->SubmitAction(Theft);
     if (!TestEqual(TEXT("every theft gets a witness review past the initial reserve"), Pending.Num(), Batch)) return false;
     if (!TestTrue(TEXT("the outstanding claims save"), Save(Bytes))) return false;
     FMemoryReader RestoredClaims(Bytes);
     Living->LoadLivingWorld(RestoredClaims);
     TestTrue(TEXT("the oldest claim survives the full batch and reload"), !RestoredClaims.IsError()
-        && Pending.Num() == Batch && Pending[0].IncidentId == First);
+        && Pending.Num() == Batch && Pending[0].WorldEvent.IncidentId == First);
     return true;
 }
 

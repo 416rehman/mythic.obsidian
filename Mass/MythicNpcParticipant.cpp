@@ -16,7 +16,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicMassRowEvents.h"
 #include "MassCommonFragments.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Rewards/ItemReward.h"
 #include "Rewards/LootReward.h"
@@ -28,6 +27,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 
@@ -95,11 +95,11 @@ bool FMythicNpcParticipant::Ride(FMassEntityHandle Mount, const UMythicNpcKindDe
     return Living.GetDomesticPopulation()->Ride(GetRow().GetEntity(), Mount, Kind);
 }
 
-EMythicStandingTier FMythicNpcParticipant::GetStanding(FMythicFactionId Side) const {
+float FMythicNpcParticipant::GetStanding(FMythicFactionId Side) const {
     const auto Mine = GetFaction();
     const auto& Factions = *Living.GetFactionDatabase();
     const auto Relation = Mine == Side ? EMythicFactionRelation::Allied : Factions.GetRelationship(Mine, Side);
-    return GetDefault<UMythicFactionStandingComponent>()->TierForStanding(Factions.GetRelationStandingBaseline(Relation));
+    return Factions.GetRelationStandingBaseline(Relation) + Living.GetReputation()->GetStanding(GetId(), Side);
 }
 
 void FMythicNpcParticipant::VisitCarried(TFunctionRef<bool(const FMythicCarriedStack&)> Visit) const {
@@ -210,7 +210,8 @@ bool FMythicNpcParticipant::Visit(UMythicContainerInventory& Container) {
     }
     const auto Rules = Container.LetsMoveGoods(GetId()) ? FMythicWorthRules::Read(Living, GetId()) : TOptional<FMythicWorthRules>();
     if (!Rules) return false;
-    const FMythicWorthRules::FSource Source{Rules->Shares(Container.GetOwnership().OwnerFactionTag), Container.IsStore()};
+    const auto Owner = Container.FindOwner();
+    const FMythicWorthRules::FSource Source{Rules->Shares(Owner), Container.IsStore()};
     const float MinUtility = UMythicDecisionSettings::Get().Errands.MinUtility;
     struct FGoods {
         TWeakObjectPtr<UMythicItemInstance> Item;
@@ -233,7 +234,10 @@ bool FMythicNpcParticipant::Visit(UMythicContainerInventory& Container) {
         const auto& Goods = *Item->GetItemDefinition();
         const bool bToUse = Rules->IsForUse(Goods, Source);
         if ((bToUse && bHasMeal) || Rules->Weigh(Goods, Item->GetStacks(), Source) < MinUtility) continue;
+        const auto Before = Item->GetStolenFrom();
+        Item->SetStolenFrom(MythicProperty::FindStolenMark(Living, Owner, {}, GetId(), Before));
         const int32 Taken = FMythicResidentPack::Add(Living, GetId(), *Item, Rules->CountWanted(Goods, Item->GetStacks(), Source), false);
+        Item->SetStolenFrom(Before);
         if (Taken <= 0) continue;
         Item->ConsumeItem(Taken);
         bTook = true;

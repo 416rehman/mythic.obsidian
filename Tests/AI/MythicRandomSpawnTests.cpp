@@ -71,33 +71,4 @@ bool FMythicSpawnerConfigChainTest::RunTest(const FString &Parameters) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAttitudeCompositionTest,
-                                 "Mythic.AI.Factions.AttitudeComposition",
-                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
-
-bool FMythicAttitudeCompositionTest::RunTest(const FString &Parameters) {
-    // The banding contract behind GetTeamAttitudeTowards: relation baseline plus per-NPC delta, banded at
-    // the shared +-50 thresholds. Baselines with no delta must reproduce the old relation switch exactly.
-    constexpr float Hostile = -50.0f;
-    constexpr float Friendly = 50.0f;
-
-    TestEqual(TEXT("Allied baseline bands Friendly"), UMythicFactionDatabase::BandStanding(75.0f, Hostile, Friendly), ETeamAttitude::Friendly);
-    TestEqual(TEXT("Friendly baseline bands Friendly"), UMythicFactionDatabase::BandStanding(60.0f, Hostile, Friendly), ETeamAttitude::Friendly);
-    TestEqual(TEXT("Neutral baseline bands Neutral"), UMythicFactionDatabase::BandStanding(0.0f, Hostile, Friendly), ETeamAttitude::Neutral);
-    TestEqual(TEXT("Unfriendly baseline bands Hostile"), UMythicFactionDatabase::BandStanding(-60.0f, Hostile, Friendly), ETeamAttitude::Hostile);
-    TestEqual(TEXT("Hostile baseline bands Hostile"), UMythicFactionDatabase::BandStanding(-75.0f, Hostile, Friendly), ETeamAttitude::Hostile);
-
-    // The delta bends a neutral relation into a stance without flipping bands it should not reach.
-    TestEqual(TEXT("Neutral relation + raider's -80 delta bands Hostile"),
-              UMythicFactionDatabase::BandStanding(FMath::Clamp(0.0f + -80.0f, -100.0f, 100.0f), Hostile, Friendly), ETeamAttitude::Hostile);
-    TestEqual(TEXT("Neutral relation + hunter's +40 delta stays Neutral"),
-              UMythicFactionDatabase::BandStanding(FMath::Clamp(0.0f + 40.0f, -100.0f, 100.0f), Hostile, Friendly), ETeamAttitude::Neutral);
-    TestEqual(TEXT("Friendly relation + -20 delta drops into Neutral"),
-              UMythicFactionDatabase::BandStanding(FMath::Clamp(60.0f + -20.0f, -100.0f, 100.0f), Hostile, Friendly), ETeamAttitude::Neutral);
-    TestEqual(TEXT("Hostile relation + -80 delta clamps inside the scale"),
-              UMythicFactionDatabase::BandStanding(FMath::Clamp(-75.0f + -80.0f, -100.0f, 100.0f), Hostile, Friendly), ETeamAttitude::Hostile);
-
-    return true;
-}
-
 #endif

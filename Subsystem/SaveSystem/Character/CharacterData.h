@@ -6,12 +6,10 @@
 #include "SavedProficiency.h"
 #include "SavedObjective.h"
 #include "SavedQuestJournal.h"
-#include "SavedFactionStanding.h"
 #include "Progression/MythicStatCounterTypes.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillProgressTypes.h"
 #include "Knowledge/MythicCodexTypes.h"
-#include "GAS/Progression/MythicRenownTypes.h"
 #include "World/Trading/MythicTradeContractTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceTypes.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -28,7 +26,7 @@ class AMythicPlayerState;
  * Bump on any change to the character save format. Nothing is migrated: a save of an older version is replaced by a new
  * character, and a newer version is refused and left on disk for the build that wrote it.
  */
-constexpr int32 CurrentCharacterSaveVersion = 27;
+constexpr int32 CurrentCharacterSaveVersion = 28;
 
 USTRUCT(BlueprintType)
 struct FSerializedCharacterData {
@@ -78,12 +76,6 @@ struct FSerializedCharacterData {
     UPROPERTY(BlueprintReadWrite)
     TArray<FSerializedObjectiveData> Objectives;
 
-    // Per-player faction reputation (faction DB index + standing). Persists the otherwise session-only
-    // UMythicFactionStandingComponent::Standings so reputation survives a reload. Only valid, non-neutral entries are
-    // stored (FSerializedFactionStandingHelper::ShouldPersist). Empty for pre-FactionStandings saves â†’ no-op on load.
-    UPROPERTY(BlueprintReadWrite)
-    TArray<FSerializedFactionStandingData> FactionStandings;
-
     // Per-player narrative story tags (earned Story.*/Choice.*/Outcome.*/Faction.Sided.* tags). Persists the otherwise
     // session-only UMythicNarrativeStateComponent so a reload preserves branching choices. Snapshotted from
     // GetOwnedTags() on save and reapplied via ServerSetStoryTag on load. Empty for pre-StoryTags saves â†’ no-op on load.
@@ -126,16 +118,6 @@ struct FSerializedCharacterData {
 
     UPROPERTY(BlueprintReadWrite, SaveGame)
     TArray<FGameplayTag> CodexTerms;
-
-    // Per-player scoped RENOWN values (+ the global aggregate). Persists the otherwise session-only
-    // UMythicRenownComponent so long-horizon reputation survives a reload. Keyed on stable scope TAGS (never faction DB
-    // indices). Restored by DIRECT assignment (RestoreRenown) â€” no tier re-fires, no reward re-gives; the mirrored
-    // Renown.* story tags replay through the StoryTags restore above.
-    UPROPERTY(BlueprintReadWrite)
-    TArray<FMythicRenownEntry> RenownEntries;
-
-    UPROPERTY(BlueprintReadWrite)
-    float GlobalRenown = 0.0f;
 
     UPROPERTY(BlueprintReadWrite)
     TArray<FMythicNpcRelation> NpcRelations;

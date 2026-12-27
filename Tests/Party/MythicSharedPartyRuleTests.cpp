@@ -7,15 +7,14 @@
 #include "Engine/World.h"
 #include "Misc/ScopeExit.h"
 
+#include "AI/Party/PartySubsystem.h"
 #include "GameModes/MythicTags_Session.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicSessionPartySubsystem.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityId.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 
 namespace {
 struct FRosterPlayer {
@@ -24,7 +23,7 @@ struct FRosterPlayer {
     FString Key;
 };
 
-/** Everything the session party demands of a ready player: an owning controller, a typed identity, a persistent key. */
+/** Everything a party demands of a ready player: an owning controller, a typed identity, a persistent key. */
 FRosterPlayer SpawnReadyPlayer(UWorld *World) {
     FRosterPlayer Out;
     Out.Controller = World->SpawnActor<AMythicPlayerController>();
@@ -64,7 +63,7 @@ bool FMythicSharedPartyRuleDrivesRosterTest::RunTest(const FString &Parameters) 
     for (const FCase &Case : Cases) {
         TestEqual(FString::Printf(TEXT("SharedParty=%d PvP=%d -> %s"), Case.bSharedParty, Case.bPvP,
                                   Case.bExpected ? TEXT("one party") : TEXT("party-less")),
-                  UMythicSessionPartySubsystem::ShouldFormCoopParty(Case.bSharedParty, Case.bPvP), Case.bExpected);
+                  UMythicPartySubsystem::ShouldFormCoopParty(Case.bSharedParty, Case.bPvP), Case.bExpected);
         ++TableChecked;
     }
 
@@ -73,12 +72,10 @@ bool FMythicSharedPartyRuleDrivesRosterTest::RunTest(const FString &Parameters) 
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     UWorld *World = Game->GetWorld();
     AMythicGameState *GameState = MythicSessionFixture::Install(World);
-    UMythicSessionPartySubsystem *Parties = World->GetSubsystem<UMythicSessionPartySubsystem>();
-    UMythicHarvestClaimMembershipSubsystem *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
+    UMythicPartySubsystem *Parties = World->GetSubsystem<UMythicPartySubsystem>();
     UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
     if (!TestNotNull(TEXT("the session-rules GameState installs"), GameState)
-        || !TestNotNull(TEXT("the session party subsystem exists"), Parties)
-        || !TestNotNull(TEXT("the claim membership subsystem exists"), Membership)
+        || !TestNotNull(TEXT("the party subsystem exists"), Parties)
         || !TestNotNull(TEXT("the player registry exists"), Registry)) {
         return false;
     }
@@ -97,29 +94,32 @@ bool FMythicSharedPartyRuleDrivesRosterTest::RunTest(const FString &Parameters) 
     TestTrue(TEXT("the first player is a ready controller"), Parties->IsReadyController(A.Controller));
     TestTrue(TEXT("the second player is a ready controller"), Parties->IsReadyController(B.Controller));
 
-    auto SharedParty = [&](const TCHAR *When) -> bool {
-        FGuid PartyA, PartyB;
-        const bool bA = Membership->TryResolveParty(A.Key, PartyA);
-        const bool bB = Membership->TryResolveParty(B.Key, PartyB);
-        if (bA != bB) {
-            AddError(FString::Printf(TEXT("%s: the two players disagree on being in a party"), When));
-        }
-        return bA && bB && PartyA.IsValid() && PartyA == PartyB;
+    const auto &First = A.State->GetPersistentEntityId();
+    const auto &Second = B.State->GetPersistentEntityId();
+    const auto AreTogether = [&] {
+        int32 Partners = 0;
+        Parties->VisitPartners(First, [&](const FMythicEntityId &Partner) {
+            Partners += Partner == Second;
+            return true;
+        });
+        const bool bTogether = Parties->AreTogether(First, Second);
+        TestTrue(TEXT("both ways of asking agree"), bTogether == Parties->AreTogether(Second, First) && bTogether == (Partners == 1));
+        return bTogether;
     };
 
-    TestTrue(TEXT("shared party on: both players share one party GUID"), SharedParty(TEXT("shared party on")));
+    TestTrue(TEXT("shared party on: the players travel together"), AreTogether());
 
     TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
-    TestFalse(TEXT("PvP on: the shared party dissolves"), SharedParty(TEXT("PvP on")));
+    TestFalse(TEXT("PvP on: the shared party dissolves"), AreTogether());
 
     TestTrue(TEXT("PvP turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 0.0f));
-    TestTrue(TEXT("PvP off: the shared party re-forms"), SharedParty(TEXT("PvP off")));
+    TestTrue(TEXT("PvP off: the shared party re-forms"), AreTogether());
 
     TestTrue(TEXT("shared party turns off"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 0.0f));
-    TestFalse(TEXT("shared party off: the players are party-less"), SharedParty(TEXT("shared party off")));
+    TestFalse(TEXT("shared party off: the players are party-less"), AreTogether());
 
     TestTrue(TEXT("shared party turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_SHAREDPARTY, 1.0f));
-    TestTrue(TEXT("shared party on again: the party re-forms"), SharedParty(TEXT("shared party on again")));
+    TestTrue(TEXT("shared party on again: the party re-forms"), AreTogether());
 
     AddInfo(FString::Printf(TEXT("%d table cases; live roster checked across 5 rule states for 2 players"), TableChecked));
     return true;

@@ -12,7 +12,8 @@ class UMythicQuestDefinition;
 UENUM(BlueprintType)
 enum class EMythicFactionLawAuthority : uint8 {
     Territory,
-    Command
+    Command,
+    Victim
 };
 
 UENUM(BlueprintType)
@@ -77,16 +78,6 @@ enum class EMythicFactionLawRelation : uint8 {
     Hostile
 };
 
-UENUM(BlueprintType)
-enum class EMythicFactionLawCrimeKind : uint8 {
-    None,
-    Theft,
-    Trespass,
-    ForbiddenMagic,
-    Assault,
-    Murder
-};
-
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicFactionLawRule {
     GENERATED_BODY()
@@ -99,7 +90,7 @@ struct MYTHIC_API FMythicFactionLawRule {
     UPROPERTY(EditAnywhere, Category = "Faction Law", meta = (Categories = "LivingWorld.Action"))
     FGameplayTag Action;
 
-    /** Territory judges the act at its location. Command judges the same act under a service order or mission without changing local law. */
+    /** Territory judges what is done on its land. Victim judges what is done to its own people and property, wherever it happens. Command judges somebody under its service order or mission. */
     UPROPERTY(EditAnywhere, Category = "Faction Law")
     EMythicFactionLawAuthority Authority = EMythicFactionLawAuthority::Territory;
 
@@ -143,87 +134,52 @@ struct MYTHIC_API FMythicFactionLawRule {
     UPROPERTY(EditAnywhere, Category = "Faction Law")
     EMythicFactionLawVerdict Verdict = EMythicFactionLawVerdict::Crime;
 
-    /** Offence reported when this rule finds a crime. Choose one to replace the incoming grade or None to keep it. Allow ignores this field. */
-    UPROPERTY(EditAnywhere, Category = "Faction Law")
-    EMythicFactionLawCrimeKind CrimeKind = EMythicFactionLawCrimeKind::None;
+    /** Crime that this rule makes of the act. Clear it to keep the crime that the act is by default. Allow ignores this field. */
+    UPROPERTY(EditAnywhere, Category = "Faction Law", meta = (Categories = "Crime"))
+    FGameplayTag Crime;
 };
 
+/** The facts of one act, as the law is asked about them. */
 struct FMythicFactionLawContext {
     FGameplayTag ActionTag;
     FGameplayTagContainer ActionFacts;
+    FMythicEntityId Culprit;
     FMythicEntityId SubjectEntityId;
     FMythicCellCoord Cell;
     FMythicFactionId TerritorialFaction;
     FMythicFactionId TargetFaction;
     FGameplayTag TargetRole;
-    EMythicCrimeKind DefaultCrimeKind = EMythicCrimeKind::None;
-    FString PerpPlayerKey;
-};
-
-struct FMythicAssaultLawInput {
-    FMythicEntityId SubjectEntityId;
-    FMythicFactionId TargetFaction;
-    FGameplayTag TargetRole;
-    FMythicFactionId TerritorialFaction;
-    FMythicCellCoord Cell;
     EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
-    EMythicCrimeKind DefaultCrimeKind = EMythicCrimeKind::None;
-};
-
-/** Exact inputs last judged for one incident. A different member of the same group can be in the same legal scope. */
-struct FMythicAssaultLawState {
-private:
-    friend class UMythicFactionLawSubsystem;
-
-    struct FFacts {
-        TWeakObjectPtr<const AMythicPlayerState> Player;
-        uint32 CharacterRevision = 0;
-        int32 Session = INDEX_NONE;
-        uint64 Service = 0;
-        FMythicCellCoord Cell;
-        FMythicFactionId Target;
-        FMythicFactionId Territory;
-        FMythicFactionId Command;
-        FGameplayTag TargetRole;
-        FGameplayTag TargetTag;
-        FGameplayTag TerritoryTag;
-        FGameplayTag CommandTag;
-        EMythicFactionLawRelation TerritoryRelation = EMythicFactionLawRelation::Any;
-        EMythicFactionLawRelation CommandRelation = EMythicFactionLawRelation::Any;
-        EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
-        EMythicCrimeKind Grade = EMythicCrimeKind::None;
-        bool bRegistered = false;
-        bool bSubjectKnown = false;
-        bool bTargetKnown = false;
-        bool bDesignated = false;
-
-        bool operator==(const FFacts &) const = default;
-    };
-
-    FFacts Facts;
-    TArray<uint64> Missions;
-    uint64 NarrativeRevision = 0;
-    int32 StoryFactCount = 0;
-    uint32 RuleRevision = 0;
-    FGameplayTagContainer ActorFacts;
+    /** True for somebody that no settled faction protects. Only their own side minds what happens to them. */
+    bool bOutlaw = false;
 };
 
 struct FMythicFactionLawRuling {
     FMythicFactionId Faction;
     FGameplayTagContainer Facts;
     EMythicFactionLawVerdict Verdict = EMythicFactionLawVerdict::NotApplicable;
-    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+    FGameplayTag Crime;
     bool bMatchedAuthoredRule = false;
 };
 
+/** What each faction with a say makes of one act. */
 struct FMythicFactionLawDecision {
     FGameplayTag ActionTag;
     FMythicEntityId SubjectEntityId;
     FMythicCellCoord Cell;
+    /** Whoever holds the land. */
     FMythicFactionLawRuling Territory;
+    /** The faction that was wronged, when it does not hold the land. */
+    FMythicFactionLawRuling Victim;
+    /** The faction that the culprit serves. */
     FMythicFactionLawRuling Command;
     EMythicFactionServiceKind ServiceKind = EMythicFactionServiceKind::None;
     bool bServiceTargetInScope = false;
     bool bAuthorizedServiceCombatant = false;
     bool bAuthorizedDesignatedTarget = false;
+
+    bool IsCrime() const {
+        return Territory.Verdict == EMythicFactionLawVerdict::Crime || Victim.Verdict == EMythicFactionLawVerdict::Crime
+            || Command.Verdict == EMythicFactionLawVerdict::Crime;
+    }
 };

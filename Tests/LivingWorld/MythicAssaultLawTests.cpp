@@ -18,10 +18,10 @@
 #include "GAS/MythicGameplayEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Player/MythicReputationComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Mass/MythicNpcAgent.h"
 #include "AI/Party/PartySubsystem.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "MassEntityView.h"
@@ -53,6 +53,7 @@
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
@@ -183,8 +184,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMassConversationTest, "Mythic.LivingWorl
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicMassConversationTest::RunTest(const FString &) {
-    enum class EPath { Accept, WalkAway, Talk, Danger };
-    for (const auto Path : {EPath::Accept, EPath::WalkAway, EPath::Talk, EPath::Danger}) {
+    enum class EPath { Accept, WalkAway, Talk, Danger, Debt };
+    for (const auto Path : {EPath::Accept, EPath::WalkAway, EPath::Talk, EPath::Danger, EPath::Debt}) {
         FAssaultLawFixture Server;
         if (!Server.Open(*this)) return false;
         auto *Player = Server.Player;
@@ -201,6 +202,18 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
         const auto *Kind = Server.Living->FindKind(Row.GetFragmentData<FMythicIdentityFragment>().GetKindTag());
         const auto *Talk = Kind ? Kind->TalkAction.Get() : nullptr;
         if (!TestNotNull(TEXT("the guard's kind offers Talk"), Talk)) return false;
+        const auto *Justice = Server.World->GetSubsystem<UMythicJusticeSubsystem>();
+        const auto &Debtor = Player->GetPersistentEntityId();
+        if (Path == EPath::Debt) {
+            FMythicActionEvent Theft;
+            Theft.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
+            Theft.PerpetratorId = Debtor;
+            Theft.VictimFactionOverride = MythicCurrency::ResolveNpcFaction(*Server.World, Server.Issuer);
+            Theft.IncidentId = FGuid::NewGuid();
+            Theft.IncidentLocation = Pawn->GetActorLocation();
+            const FMythicEyewitness Seen{Server.Issuer, Theft.VictimFactionOverride, Pawn->GetActorLocation(), true};
+            MythicTestIdentity::Witnessed(*Server.World, Theft, MakeArrayView(&Seen, 1));
+        }
         const FMythicEntityPresentationView Presentation(Server.World, Subject);
         const auto Center = Presentation.GetInteractionWorldLocation();
         const auto Offset = FVector::ForwardVector * Talk->MaximumRangeCentimeters;
@@ -216,6 +229,10 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
         PC->ServerExecuteContextAction(Subject, Grant.ActionTag, Grant.OfferRevision);
         const auto Node = Dialogue->GetCurrentNode();
         if (!TestTrue(TEXT("Talk opens the patrol briefing with replies"), Node.bActive && !Node.ChoiceTexts.IsEmpty())) return false;
+        const auto Demand = Justice->FindDemand(Debtor, Server.Issuer);
+        TestTrue(TEXT("an officer brings up a debt before the patrol"), Path == EPath::Debt
+            ? !Demand.IsEmpty() && Node.Line.EqualTo(Demand) : Demand.IsEmpty() && !Node.Line.IsEmpty());
+        if (Path == EPath::Debt) continue;
         FMythicEntityKnowledgeView Known;
         TestTrue(TEXT("the nameplate can display the name given in Talk"),
             !Node.SpeakerName.IsEmpty() && Knowledge->GetKnowledgeForSubject(Subject, Known)
@@ -240,7 +257,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             Dialogue->ServerPickChoice(Node.ChoiceTexts.Num() - 1, Node.Revision);
             const auto &Policy = UMythicRelationsAndLawSettings::Get();
             auto *Parties = Server.World->GetSubsystem<UMythicPartySubsystem>();
-            auto *Standing = Player->GetFactionStanding();
+            const auto *Standing = Player->GetReputation();
             if (!Parties || !Standing) return false;
             const auto &Panel = Dialogue->GetCurrentNode();
             if (!TestTrue(TEXT("the patrol has social and party replies"),
@@ -259,7 +276,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             TestEqual(TEXT("praise reached the standing ledger"), After, Before + Praise->StandingChange);
             Dialogue->ServerPickChoice(Option, Panel.Revision);
             TestEqual(TEXT("the same person remembers the compliment"), Standing->GetStanding(Server.Command), After);
-            Standing->ServerAdjustStanding(Server.Command, Policy.RecruitStandingThreshold - After);
+            MythicTestIdentity::SetStanding(*Server.Living, Player->GetPersistentEntityId(), Server.Command, Policy.FindRecruitWord()->From);
             Dialogue->ServerPickChoice(0, Panel.Revision);
             TestTrue(TEXT("the guard joins through Talk"), Parties->ReferencesEntityIdentity(Server.Issuer));
             Dialogue->ServerPickChoice(0, Panel.Revision);
@@ -288,17 +305,14 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAssaultLawContextTest, "Mythic.Combat.Incident.LawOncePerContext",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAssaultLawContextTest, "Mythic.Combat.Incident.LawFollowsContext",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     FAssaultLawFixture Server;
-    if (!Server.Open(*this)) {
-        return false;
-    }
+    if (!Server.Open(*this)) return false;
     const auto &Duty = Server.Patrol->FactionAuthorization;
-    const auto &Policy = UMythicRelationsAndLawSettings::Get();
-    for (const auto &Rule : Policy.FactionLawRules) {
+    for (const auto &Rule : UMythicRelationsAndLawSettings::Get().FactionLawRules) {
         TestTrue(TEXT("the authored action and ruling faction exist"),
             Rule.Action.IsValid() && Server.Factions->FindFactionId(Rule.JusticeFaction).IsValid());
     }
@@ -307,134 +321,72 @@ bool FMythicAssaultLawContextTest::RunTest(const FString &) {
     const auto OtherId = Server.Resident(Server.Opponent, Duty.TargetRole);
     if (!TestTrue(TEXT("two Mass opponents hold the target role"),
         NamedId.IsValid() && OtherId.IsValid() && NamedId != OtherId && Duty.TargetRole.IsValid())) return false;
-    FMythicAssaultLawInput Input{NamedId, Server.Opponent, Duty.TargetRole, Server.Command, {},
-                                EMythicViolenceDisposition::Unlawful, EMythicCrimeKind::Assault};
-    FMythicAssaultLawState State;
-    FMythicFactionLawDecision Decision;
-    const auto Judge = [&] { return Server.Law->EvaluateAssaultIfChanged(*Server.Player, Input, State, Decision); };
-    int32 Evaluations = 0;
-    for (int32 Hit = 0; Hit < 20; ++Hit) {
-        Input.SubjectEntityId = Hit % 2 ? OtherId : NamedId;
-        Evaluations += Judge();
-    }
-    TestEqual(TEXT("an unchanged group assault runs law once"), Evaluations, 1);
-    TestTrue(TEXT("the original ruling is untouched on a skip"), Decision.SubjectEntityId == NamedId);
-    TestEqual(TEXT("the local charge is assault"), Decision.Territory.CrimeKind, EMythicCrimeKind::Assault);
-    ++Input.Cell.X;
-    TestTrue(TEXT("crossing a cell reopens the legal scope once"), Judge() && Decision.Cell == Input.Cell && !Judge());
-    Input.TargetRole = MythicTestIdentity::GuardRole();
-    TestTrue(TEXT("a role change is judged"), Judge());
+    const auto AssaultTag = FGameplayTag::RequestGameplayTag(TEXT("Crime.Assault"));
+    const auto MurderTag = FGameplayTag::RequestGameplayTag(TEXT("Crime.Murder"));
+    FMythicFactionLawContext Input;
+    Input.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Input.Culprit = Server.Player->GetPersistentEntityId();
+    Input.SubjectEntityId = OtherId;
+    Input.TargetFaction = Server.Opponent;
     Input.TargetRole = Duty.TargetRole;
-    TestTrue(TEXT("the soldier role returns"), Judge());
-    Input.Disposition = EMythicViolenceDisposition::DefenseOfOthers;
-    TestTrue(TEXT("a public threat activates the shipped defense rule"), Judge() && Decision.Territory.bMatchedAuthoredRule
-             && Decision.Territory.Verdict == EMythicFactionLawVerdict::Allow && !Judge());
+    Input.TerritorialFaction = Server.Command;
     Input.Disposition = EMythicViolenceDisposition::Unlawful;
-    TestTrue(TEXT("loss of public threat restores the local charge"),
-             Judge() && Decision.Territory.CrimeKind == EMythicCrimeKind::Assault);
+    const auto Judge = [&] { return Server.Law->Evaluate(Input); };
+    const auto IsAllowed = [](const FMythicFactionLawRuling &Ruling) {
+        return Ruling.bMatchedAuthoredRule && Ruling.Verdict == EMythicFactionLawVerdict::Allow;
+    };
+    TestEqual(TEXT("the local charge is assault"), Judge().Territory.Crime, AssaultTag);
+    Input.Disposition = EMythicViolenceDisposition::DefenseOfOthers;
+    Input.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
+    TestTrue(TEXT("a public threat activates the shipped defense rule"), IsAllowed(Judge().Territory));
+    Input.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
+    TestTrue(TEXT("and it covers a kill"), IsAllowed(Judge().Territory));
+    Input.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Input.ActionFacts.Reset();
+    Input.Disposition = EMythicViolenceDisposition::SelfDefense;
+    TestTrue(TEXT("self-defense is no crime"), !Judge().IsCrime());
+    Input.Disposition = EMythicViolenceDisposition::Unlawful;
+    TestEqual(TEXT("without the threat the local charge is back"), Judge().Territory.Crime, AssaultTag);
 
     auto *ASC = Server.Player->GetCombatComponent();
-    UMythicTagComponent::Add(*ASC, FGameplayTagContainer(MythicTestIdentity::GuardRole()));
-    TestFalse(TEXT("an unrelated GAS tag is not a law input"), Judge());
-    UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(MythicTestIdentity::GuardRole()));
     const auto Role = FGameplayTag::RequestGameplayTag(TEXT("Law.Actor.Role"));
     UMythicTagComponent::Add(*ASC, FGameplayTagContainer(Role));
-    TestTrue(TEXT("a role granted by GAS reaches law"), Judge() && Decision.Territory.Facts.HasTagExact(Role) && !Judge());
+    TestTrue(TEXT("a role held by the player reaches law"), Judge().Territory.Facts.HasTagExact(Role));
     UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(Role));
-    TestTrue(TEXT("a removed role stops applying"), Judge() && !Decision.Territory.Facts.HasTagExact(Role));
+    TestFalse(TEXT("a removed role stops applying"), Judge().Territory.Facts.HasTagExact(Role));
     auto *Story = Server.Player->GetNarrativeState();
     const auto Found = FGameplayTag::RequestGameplayTag(TEXT("Story.Deserter.Found"));
     Story->ServerSetStoryTag(Found);
-    TestTrue(TEXT("the narrative ledger changes jurisdiction facts"), Judge() && Decision.Territory.Facts.HasTagExact(Found));
-    Story->ServerSetStoryTag(Found);
-    TestFalse(TEXT("an idempotent narrative write cannot repeat a ruling"), Judge());
+    TestTrue(TEXT("what happened in the story reaches law"), Judge().Territory.Facts.HasTagExact(Found));
     Story->ServerClearStoryTag(Found);
-    TestTrue(TEXT("story removal is also observed"), Judge() && !Decision.Territory.Facts.HasTagExact(Found));
-
-    const auto *Calendar = GetDefault<UMythicClockSettings>();
-    const auto Midnight = FTimespan::FromDays(Server.Clock->GetTimespan().GetDays() + 1);
-    Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Calendar->DawnHour));
-    Judge();
-    Server.Clock->SetTimespan(Midnight + FTimespan::FromHours((Calendar->DawnHour + Calendar->DayHour) * 0.5));
-    TestFalse(TEXT("time within a day band does not change law"), Judge());
-    Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Calendar->NightHour));
-    TestTrue(TEXT("a new day band changes law"), Judge() && !Judge());
-
-    // No world frame has dispatched a simulation step in this isolated authority.
-    const auto ChangeRelation = [&](FMythicFactionId A, FMythicFactionId B) {
-        const auto Current = Server.Factions->GetRelationship(A, B);
-        Server.Factions->SetRelationship(A, B, Current == EMythicFactionRelation::Neutral
-                                            ? EMythicFactionRelation::Hostile : EMythicFactionRelation::Neutral);
-        Server.Factions->CommitWrites();
-    };
-    const auto Third = Server.Factions->FindFactionId(FGameplayTag::RequestGameplayTag(TEXT("Faction.Freehands")));
-    if (!TestTrue(TEXT("another faction exists outside the conflict"), Third.IsValid())) {
-        return false;
-    }
-    ChangeRelation(Third, Server.Opponent);
-    TestFalse(TEXT("unrelated diplomacy is ignored"), Judge());
-    ChangeRelation(Server.Command, Server.Opponent);
-    TestTrue(TEXT("the local authority's stance changed"), Judge() && !Judge());
-    Input.TerritorialFaction = Server.Opponent;
-    TestTrue(TEXT("a new jurisdiction is judged in the same cell"), Judge());
+    TestFalse(TEXT("and leaves it again"), Judge().Territory.Facts.HasTagExact(Found));
 
     if (!TestTrue(TEXT("a live guard issues a named service order"),
                   Server.Law->IssuePlayerServiceOrder(Server.Issuer, Server.Player, Duty.TargetFaction,
-                                                      Duty.ServiceKind, Duty.DurationSeconds, NamedId))) {
-        return false;
-    }
-    TestTrue(TEXT("the current group member is outside that order"), Judge() && !Decision.bServiceTargetInScope);
+                                                      Duty.ServiceKind, Duty.DurationSeconds, NamedId))) return false;
+    TestFalse(TEXT("the other soldier is outside that order"), Judge().bServiceTargetInScope);
     Input.SubjectEntityId = NamedId;
-    TestTrue(TEXT("the named member changes scope"), Judge() && Decision.bAuthorizedDesignatedTarget && !Judge());
-    Input.SubjectEntityId = OtherId;
-    TestTrue(TEXT("the exemption cannot follow a group member"), Judge() && !Decision.bAuthorizedDesignatedTarget);
-    TestTrue(TEXT("revoking command clears its jurisdiction"), Server.Law->RevokePlayerServiceOrder(Server.Issuer, Server.Player)
-             && Judge() && !Decision.Command.Faction.IsValid());
+    TestTrue(TEXT("the named one is what the order is about"), Judge().bAuthorizedDesignatedTarget);
+    TestTrue(TEXT("revoking the order ends its authority"), Server.Law->RevokePlayerServiceOrder(Server.Issuer, Server.Player)
+             && !Judge().Command.Faction.IsValid());
 
-    auto *Journal = Server.Player->GetQuestJournal();
     if (!TestTrue(TEXT("the real patrol grants the player's mission and service"),
-                  Journal->StartQuestFromDialogue(Server.Patrol, Server.Issuer)
-                  && Server.Law->HasQuestAuthorization(Server.Player, *Server.Patrol))) {
-        return false;
+                  Server.Player->GetQuestJournal()->StartQuestFromDialogue(Server.Patrol, Server.Issuer)
+                  && Server.Law->HasQuestAuthorization(Server.Player, *Server.Patrol))) return false;
+    Input.TerritorialFaction = Server.Opponent;
+    for (const auto &Subject : {NamedId, OtherId}) {
+        Input.SubjectEntityId = Subject;
+        const auto Decision = Judge();
+        TestTrue(TEXT("command can permit the fight while the local charge remains"),
+            IsAllowed(Decision.Command) && Decision.Territory.Crime == AssaultTag);
     }
-    TestTrue(TEXT("command can permit the fight while the local charge remains"),
-             Judge() && Decision.Command.bMatchedAuthoredRule && Decision.Command.Verdict == EMythicFactionLawVerdict::Allow
-             && Decision.Territory.CrimeKind == EMythicCrimeKind::Assault);
-    Input.SubjectEntityId = NamedId;
-    TestFalse(TEXT("the mission applies to either soldier"), Judge());
-    ChangeRelation(Server.Command, Server.Opponent);
-    TestTrue(TEXT("the command's stance changes independently of territorial law"), Judge() && !Judge());
-    TestTrue(TEXT("a second mission scope is granted only for the named soldier"),
-             Server.Law->GrantMissionExemption(Server.Issuer, Server.Player, Server.Patrol,
-                 TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK, Duty.DurationSeconds, Duty.TargetFaction, NamedId));
-    TestTrue(TEXT("a mission change within the same order is visible"), Judge() && !Judge());
-    Input.SubjectEntityId = OtherId;
-    TestTrue(TEXT("leaving a named mission scope is visible"), Judge() && !Judge());
-
-    FMythicFactionLawContext Kill;
-    Kill.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
-    Kill.SubjectEntityId = Input.SubjectEntityId;
-    Kill.TerritorialFaction = Input.TerritorialFaction;
-    Kill.TargetFaction = Input.TargetFaction;
-    Kill.TargetRole = Input.TargetRole;
-    Kill.DefaultCrimeKind = EMythicCrimeKind::Murder;
-    Kill.PerpPlayerKey = Server.Player->GetCanonicalPlayerKey();
-    const auto Murder = Server.Law->Evaluate(Kill);
-    TestTrue(TEXT("a kill receives a fresh local murder decision and independent command permission"),
-             Murder.Territory.CrimeKind == EMythicCrimeKind::Murder && Murder.Command.bMatchedAuthoredRule
-             && Murder.Command.Verdict == EMythicFactionLawVerdict::Allow);
-    auto Defense = Kill;
-    Defense.TerritorialFaction = Server.Command;
-    Defense.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
-    const auto DefenseRuling = Server.Law->Evaluate(Defense);
-    TestTrue(TEXT("the public defense rule also reaches the territorial kill path"),
-             DefenseRuling.Territory.bMatchedAuthoredRule && DefenseRuling.Territory.Verdict == EMythicFactionLawVerdict::Allow);
+    Input.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
+    const auto Kill = Judge();
+    TestTrue(TEXT("a kill is murder to the land and allowed by command"), Kill.Territory.Crime == MurderTag && IsAllowed(Kill.Command));
     Server.Clock->Restore(Server.Clock->GetWorldTime() + Duty.DurationSeconds, true);
-    TestTrue(TEXT("the exact grant deadline removes service and mission scope"),
-             Judge() && !Decision.Command.Faction.IsValid() && Decision.ServiceKind == EMythicFactionServiceKind::None && !Judge());
-    TestFalse(TEXT("an expired grant cannot authorize murder"), Server.Law->Evaluate(Kill).Command.Faction.IsValid());
-    Server.Registry->UnregisterPlayer(Kill.PerpPlayerKey);
-    TestTrue(TEXT("loss of registration invalidates the previous authority once"), Judge() && !Judge());
+    const auto Late = Judge();
+    TestTrue(TEXT("the deadline ends service and mission"),
+        !Late.Command.Faction.IsValid() && Late.ServiceKind == EMythicFactionServiceKind::None);
     return true;
 }
 

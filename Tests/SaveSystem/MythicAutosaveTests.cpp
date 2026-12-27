@@ -2,7 +2,6 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
-#include "Player/MythicSessionPartySubsystem.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "UObject/UObjectHash.h"
@@ -14,13 +13,12 @@
 #include "World/Feedback/MythicCamaraderieAttachSubsystem.h"
 #include "World/Feedback/MythicRegionTrackerAttachSubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAvengerSubsystem.h"
 #include "World/LivingWorld/Bounty/MythicBountySubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
-#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntSubsystem.h"
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
@@ -29,7 +27,6 @@
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
-#include "World/LivingWorld/Vendetta/MythicVendettaSubsystem.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 
@@ -70,18 +67,15 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicCognitiveBrainSubsystem>(), TEXT("cognitive decisions"));
     Check(World.GetSubsystem<UMythicCamaraderieAttachSubsystem>(), TEXT("camaraderie attachment"));
     Check(World.GetSubsystem<UMythicRegionTrackerAttachSubsystem>(), TEXT("region tracker attachment"));
-    Check(World.GetSubsystem<UMythicVendettaSubsystem>(), TEXT("vendetta pursuit"));
     Check(World.GetSubsystem<UMythicApexHuntSubsystem>(), TEXT("apex hunts"));
     Check(World.GetSubsystem<UMythicEmergentQuestSubsystem>(), TEXT("emergent quests"));
     Check(World.GetSubsystem<UMythicRegionalPressureSubsystem>(), TEXT("regional pressure"));
     Check(World.GetSubsystem<UMythicCampsiteSubsystem>(), TEXT("campsites"));
-    Check(World.GetSubsystem<UMythicCrimeConsequenceSubsystem>(), TEXT("crime consequences"));
+    Check(World.GetSubsystem<UMythicJusticeSubsystem>(), TEXT("justice"));
     Check(World.GetSubsystem<UMythicFactionLawSubsystem>(), TEXT("faction law"));
     Check(World.GetSubsystem<UMythicPublicThreatSubsystem>(), TEXT("public threats"));
     Check(World.GetSubsystem<UMythicPacingDirectorSubsystem>(), TEXT("pacing director"));
     Check(World.GetSubsystem<UMythicCorpseHazardSubsystem>(), TEXT("corpse hazards"));
-    Check(World.GetSubsystem<UMythicSessionPartySubsystem>(), TEXT("session party"));
-    Check(World.GetSubsystem<UMythicHarvestClaimMembershipSubsystem>(), TEXT("harvest claim membership"));
     Check(World.GetSubsystem<UMythicHarvestRewardOutboxSubsystem>(), TEXT("harvest reward outbox"));
 
     const auto &Director = UMythicDirectorSettings::Get();

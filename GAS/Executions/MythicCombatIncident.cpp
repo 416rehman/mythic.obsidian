@@ -12,11 +12,12 @@
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Crime/MythicEyes.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -49,13 +50,6 @@ EMythicViolenceDisposition ClassifyNpcViolence(bool bExempt, bool bNpcInitiated)
         return EMythicViolenceDisposition::ExemptTarget;
     }
     return bNpcInitiated ? EMythicViolenceDisposition::SelfDefense : EMythicViolenceDisposition::Unlawful;
-}
-
-bool IsTerritorialViolenceCrime(const FMythicActionEvent &Action) {
-    if (Action.bFactionLawEvaluated && Action.FactionLawDecision.Territory.Verdict != EMythicFactionLawVerdict::NotApplicable) {
-        return Action.FactionLawDecision.Territory.Verdict == EMythicFactionLawVerdict::Crime;
-    }
-    return Action.CrimeKind != EMythicCrimeKind::None;
 }
 
 FHitRollKey ReserveHit(AActor *Source, AActor *Target) {
@@ -222,72 +216,77 @@ void FIncidents::Accept(const FHitRollKey &Roll, const FMassVictim &Victim, floa
     if (!Row || Row->Key.Source.Id == Victim.Id || (!Row->Key.Victim.Group && Row->Key.Victim.Id != Victim.Id)) return;
     RecordImpact(Roll.IncidentId, Victim.Id, Victim.Faction, Source, HealthLost, Category, nullptr);
     if (Victim.bPractice) return;
-    if (Source) {
-        ReviewAssault(Roll.IncidentId, Source, Victim.Role, Victim.bHuntable, bLethal);
-    } else if (auto *Threats = Clock->GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
-        Threats->RecordHarm(Row->Key.Source.Id, Victim.Id);
+    if (!Source) {
+        if (auto *Threats = Clock->GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) Threats->RecordHarm(Row->Key.Source.Id, Victim.Id);
     }
+    ReviewAssault(Roll.IncidentId, Source, Victim, bLethal);
 }
 
-void FIncidents::ReviewAssault(FGuid Id, AActor *Source, FGameplayTag Role, bool bHuntable, bool bLethal) {
-    const auto *Player = CombatPlayer(Source);
-    if (!Player) return;
+bool FIncidents::HasStruck(const FMythicEntityId &Who, const FMythicEntityId &Target) const {
+    const FParticipant Participant{Who};
+    for (auto It = ByParticipant.CreateConstKeyIterator(Participant); It; ++It) {
+        const auto &Row = Active.FindChecked(It.Value());
+        if (Row.Hits && Row.Key.Source.Id == Who && Row.Subject == Target) return true;
+    }
+    return false;
+}
+
+void FIncidents::ReviewAssault(FGuid Id, AActor *Source, const FMassVictim &Victim, bool bLethal) {
     UWorld &World = *Clock->GetWorld();
-    const auto *Living = LivingWorld.Get();
-    const auto *Row = &Active.FindChecked(Id);
-    auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
-    const auto *Registry = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    const auto *Key = Registry ? Registry->FindKeyForObject(Player) : nullptr;
-    FString Unregistered;
-    if (!Key) {
-        Unregistered = Player->GetCanonicalPlayerKey();
-        Key = &Unregistered;
-    }
-    if (Key->IsEmpty()) return;
+    const auto &Row = Active.FindChecked(Id);
+    const auto &Attacker = Row.Key.Source.Id;
+    if (!Attacker.IsValid()) return;
     auto &Review = Reviews.FindOrAdd(Id);
-    const bool bExempt = bHuntable || IsOutlawTarget(Row->TargetFaction, Role, Living);
-    const auto Grade = ClassifyNpcViolence(bExempt, Review.bNpcInitiated);
-    if (Review.Disposition == EMythicViolenceDisposition::None || Review.bPublicThreatPrecededAttack) {
-        Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(Row->Subject, *Key);
+    const bool bFirst = Review.Disposition == EMythicViolenceDisposition::None;
+    if (bFirst || Review.bPublicThreatPrecededAttack) {
+        // A threat that gave up is protected again, even in the middle of the fight.
+        const auto *Threats = World.GetSubsystem<UMythicPublicThreatSubsystem>();
+        Review.bPublicThreatPrecededAttack = Threats && Threats->CanDefendAgainstThreat(Row.Subject, Attacker);
+        if (bFirst && !Review.bNpcInitiated) Review.bNpcInitiated = HasStruck(Victim.Id, Attacker);
+        auto Disposition = ClassifyNpcViolence(Victim.bHuntable, Review.bNpcInitiated);
+        if (Disposition == EMythicViolenceDisposition::Unlawful && Review.bPublicThreatPrecededAttack) {
+            Disposition = EMythicViolenceDisposition::DefenseOfOthers;
+        }
+        if (Disposition != Review.Disposition) Review.Judgement.Reset();
+        Review.Disposition = Disposition;
     }
-    Review.Disposition = Review.bPublicThreatPrecededAttack ? EMythicViolenceDisposition::DefenseOfOthers : Grade;
-    const auto *Grid = Living ? Living->GetTerritoryGrid() : nullptr;
-    Review.Jurisdiction = Grid ? Grid->GetDominantFaction(Row->Key.Cell) : FMythicFactionId{};
-    if (!Review.Jurisdiction.IsValid()) Review.Jurisdiction = Row->TargetFaction;
     if (bLethal) return;
 
-    const auto Crime = Grade == EMythicViolenceDisposition::Unlawful ? EMythicCrimeKind::Assault : EMythicCrimeKind::None;
-    const FMythicAssaultLawInput Input{Row->Subject, Row->TargetFaction, Role, Review.Jurisdiction, Row->Key.Cell,
-        Review.Disposition, Crime};
-    auto *Law = World.GetSubsystem<UMythicFactionLawSubsystem>();
-    FMythicFactionLawDecision Decision;
-    if (Law && !Law->EvaluateAssaultIfChanged(*Player, Input, Review.Law, Decision)) return;
+    const double Now = Clock->GetWorldTime();
+    const bool bJudged = Review.Judgement.IsSet();
+    if (bJudged) {
+        if (!Review.Judgement->IsCrime() || Now < Review.LookAgainAt) return;
+        const auto *Justice = World.GetSubsystem<UMythicJusticeSubsystem>();
+        if (!Justice || Justice->HasCase(Id, Attacker)) return;
+    }
 
     FMythicActionEvent Attack;
     Attack.Perpetrator = Source;
-    Attack.PerpPlayerKey = *Key;
-    Attack.VictimFactionOverride = Input.TargetFaction;
-    Attack.CrimeJurisdictionOverride = Input.TerritorialFaction;
-    Attack.SubjectEntityId = Input.SubjectEntityId;
+    Attack.PerpetratorId = Attacker;
+    Attack.PerpFactionOverride = Row.SourceFaction;
+    Attack.VictimFactionOverride = Row.TargetFaction;
+    Attack.SubjectEntityId = Row.Subject;
+    Attack.SubjectRole = Victim.Role;
     Attack.IncidentId = Id;
-    Attack.OverrideCell = Input.Cell;
-    Attack.ViolenceDisposition = Input.Disposition;
+    Attack.OverrideCell = Row.Key.Cell;
+    Attack.IncidentLocation = FMythicEyes::FindFace(World, Victim.Id).Get(Victim.Location);
+    Attack.ViolenceDisposition = Review.Disposition;
     Attack.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
     Attack.CategoryFlags = EMythicEventCategory::Combat;
-    Attack.ActionCategory = Row->ActionCategory;
-    Attack.CrimeKind = Crime;
-    Attack.bFactionLawEvaluated = Law != nullptr;
-    Attack.FactionLawDecision = MoveTemp(Decision);
+    Attack.ActionCategory = Row.ActionCategory;
+    Attack.Judgement = Review.Judgement;
+    Attack.bRepeat = bJudged;
     auto *Actions = World.GetSubsystem<UMythicActionEventSubsystem>();
-    if (IsTerritorialViolenceCrime(Attack) || Attack.FactionLawDecision.Command.Verdict == EMythicFactionLawVerdict::Crime) {
-        if (Living && !Review.Claim.IsBound()) {
-            if (auto *Record = Living->GetCausalFabric()) Review.Claim = Record->OpenWitnessClaim();
-        }
-        Attack.Claim = Review.Claim;
-        Actions->ObserveViolence(Attack);
-    } else {
-        Actions->RecordViolenceDecision(Attack);
+    Actions->Judge(Attack);
+    Review.Judgement = Attack.Judgement;
+    if (!Review.Judgement->IsCrime()) return;
+    Review.LookAgainAt = Now + UMythicRelationsAndLawSettings::Get().Law.LookAgainSeconds;
+    if (!Review.Claim.IsBound()) {
+        const auto *Living = LivingWorld.Get();
+        if (auto *Record = Living ? Living->GetCausalFabric() : nullptr) Review.Claim = Record->OpenWitnessClaim();
     }
+    Attack.Claim = Review.Claim;
+    Actions->ObserveViolence(Attack);
 }
 
 void FIncidents::Settle(FGuid Id) {
@@ -383,7 +382,6 @@ FIncidentOutcome FIncidents::CloseDeath(const FKey &Key, const FParticipant &Dea
         Outcome.IncidentId = *Id;
         if (const auto *Review = Reviews.Find(*Id)) {
             Outcome.Claim = Review->Claim;
-            Outcome.Jurisdiction = Review->Jurisdiction;
             Outcome.Disposition = Review->Disposition;
             Outcome.bNpcInitiated = Review->bNpcInitiated;
             Outcome.bPublicThreatPrecededAttack = Review->bPublicThreatPrecededAttack;

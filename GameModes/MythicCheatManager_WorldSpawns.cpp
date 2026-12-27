@@ -21,9 +21,12 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 #include "World/LivingWorld/Settlements/MythicTownLife.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
@@ -106,9 +109,15 @@ void VisitNearestPeople(const UMythicLivingWorldSubsystem& Living, const APawn& 
 void ExplainErrands(const UMythicLivingWorldSubsystem& Living, const APawn& Viewer, int32 Count) {
     const auto* Brains = Living.GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>();
     if (!Brains) return;
-    VisitNearestPeople(Living, Viewer, Count, [Brains](const FMythicIdentityFragment& Identity, double Distance) {
+    const auto& World = *Living.GetWorld();
+    const auto Self = MythicCurrency::ResolveEntityId(&Viewer);
+    if (const auto* Justice = World.GetSubsystem<UMythicJusticeSubsystem>()) {
+        for (const auto& Line : Justice->Describe(Self)) UE_LOG(Myth, Display, TEXT("Law %s"), *Line);
+    }
+    VisitNearestPeople(Living, Viewer, Count, [Brains, &World, &Self](const FMythicIdentityFragment& Identity, double Distance) {
         const auto& Id = Identity.GetEntityId();
         UE_LOG(Myth, Display, TEXT("Why %s %s at %.0f m"), *Id.ToDebugString(), *Identity.GetRoleTag().ToString(), Distance / 100.);
+        UE_LOG(Myth, Display, TEXT("Why   thinks of you: %s"), *MythicRegard::Between(World, Id, Self).Describe());
         for (const auto& Line : Brains->ExplainErrands(Id)) UE_LOG(Myth, Display, TEXT("Why   %s"), *Line);
     });
 }

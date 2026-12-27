@@ -1,6 +1,8 @@
 
 #include "MythicDialogueComponent.h"
 
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/WorldActions/MythicWorldActions.h"
 #include "MythicDialogueCore.h"
 #include "MythicDialogueGraphTypes.h"
 #include "Mythic.h"
@@ -8,6 +10,8 @@
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
+#include "Player/MythicReputationComponent.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Narrative/MythicNarrativeImportSubsystem.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
@@ -17,8 +21,11 @@
 #include "Narrative/MythicStorylineDefinition.h"
 #include "Player/MythicPlayerState.h"
 #include "UI/Dialogue/MythicDialoguePanel.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 
 #include "Engine/World.h"
@@ -26,8 +33,27 @@
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "PrimaryGameLayout.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
 #define LOCTEXT_NAMESPACE "MythicDialogue"
+
+namespace {
+FText FindPersonName(const UWorld &World, const FMythicEntityId &Id) {
+    const auto *Players = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    if (const auto *Player = Players ? Players->GetPlayerStateForEntity(Id) : nullptr) return FText::FromString(Player->GetPlayerName());
+    const auto *People = World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetPersistentNPCRegistry();
+    const auto *Record = People->FindIdentityRecord(Id);
+    return Record ? FText::FromString(FMythicNPCGenerator::ResolveName(People, Id, Record->NameSeed, Record->Origin.Faction)) : FText();
+}
+
+FText LabelReply(const UWorld &World, const FMythicWorldActionOffer &Offer) {
+    FText Label = Offer.Definition->DisplayName;
+    if (Offer.Effect.Helps.IsValid()) Label = FText::Format(LOCTEXT("ActFor", "{0} for {1}"), Label, FindPersonName(World, Offer.Effect.Helps));
+    if (Offer.Effect.Pays <= 0) return Label;
+    return FText::Format(LOCTEXT("ActCosts", "{0} ({1} {1}|plural(one=coin,other=coins))"), Label, Offer.Effect.Pays);
+}
+}
 
 UMythicDialogueComponent::UMythicDialogueComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -59,7 +85,12 @@ bool UMythicDialogueComponent::TryStartDialogue(const FMythicEntityId &Speaker, 
     ActiveNpcId = Speaker;
     ActiveGraph = Entry ? Graph : nullptr;
     ActiveNodeId = Entry ? Entry->Id : FString();
-    if (Entry) {
+    const auto *Justice = GetWorld()->GetSubsystem<UMythicJusticeSubsystem>();
+    const auto Demand = Justice ? Justice->FindDemand(Player->GetPersistentEntityId(), Speaker) : FText();
+    // An officer has no work and no small talk for somebody who still owes.
+    if (!Demand.IsEmpty()) {
+        ShowChat(*Player, Demand);
+    } else if (Entry) {
         WriteClientNode(*Entry, Owned);
     } else {
         ShowChat(*Player, Line.IsEmpty() ? UMythicSocialVerbLibrary::DefaultBarkFor(
@@ -193,6 +224,8 @@ FGameplayTagContainer UMythicDialogueComponent::GatherOwnedTags(const FMythicEnt
             const auto Warmth = FMythicAcquaintanceRules::TagForTier(Tier);
             if (Warmth.IsValid()) Owned.AddTag(Warmth);
         }
+        const auto Side = MythicCurrency::ResolveNpcFaction(*GetWorld(), Speaker);
+        if (Side.IsValid()) Owned.AddTag(MythicPS->GetReputation()->GetWord(Side).Word);
     }
     return Owned;
 }
@@ -227,8 +260,24 @@ void UMythicDialogueComponent::SendReplies() {
     NotifyClientNodeChanged();
 }
 
-void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line) {
-    BeginReplies(MoveTemp(Line));
+void UMythicDialogueComponent::AddActs(const AMythicPlayerState &Player) {
+    Acts.Reset();
+    const auto &World = *GetWorld();
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living) return;
+    TArray<FMythicWorldActionOffer> Offers;
+    Living->GetWorldActions()->Gather(Player.GetPersistentEntityId(), ActiveNpcId, Offers);
+    for (const auto &Offer : Offers) {
+        const auto &Definition = *Offer.Definition;
+        if (Definition.WorldPresentationPolicy != EMythicContextActionWorldPresentationPolicy::Conversation) continue;
+        if (!Offer.IsAvailable() && !Definition.bExplainWhenUnavailable) continue;
+        AddReply(EReply::Act, LabelReply(World, Offer), Acts.Add({&Definition, Offer.Revision}));
+    }
+}
+
+void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback) {
+    BeginReplies(MoveTemp(Line), nullptr, Feedback);
+    AddActs(Player);
     if (const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
         const auto Offer = Parties->GetOffer(Player, ActiveNpcId);
         if (Offer == EMythicPartyOffer::Dismiss) {
@@ -254,6 +303,18 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
         const auto Owned = GatherOwnedTags(ActiveNpcId);
         if (Node && FMythicStoryCondition::Evaluate(Node->EntryCondition, Owned)) WriteClientNode(*Node, Owned);
         else EndDialogueInternal();
+        return;
+    }
+    if (Reply.Kind == EReply::Act) {
+        const auto Act = Acts[Reply.Index];
+        auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        FGameplayTag Failure;
+        if (Act.Definition.IsValid() && Living->GetWorldActions()->Perform(Player.GetPersistentEntityId(), ActiveNpcId,
+            Act.Definition->ActionTag, Act.Revision, Failure)) {
+            EndDialogueInternal();
+        } else {
+            ShowChat(Player, ClientNode.Line, UMythicContextActionDefinition::DescribeRefusal(Act.Definition.Get(), Failure));
+        }
         return;
     }
     if (Reply.Kind == EReply::Social) {
@@ -283,8 +344,9 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
     if (Parties && Parties->AnswerOffer(Player, ActiveNpcId, Expected)) {
         ShowChat(Player, bLeaving ? LOCTEXT("Parted", "Safe travels.") : LOCTEXT("Joined", "I'll come with you."));
     } else if (Parties && Parties->GetOffer(Player, ActiveNpcId) == EMythicPartyOffer::Standing) {
-        ShowChat(Player, FText::Format(LOCTEXT("MoreTrust", "Earn {0} standing with my faction first."),
-            FText::AsNumber(UMythicRelationsAndLawSettings::Get().RecruitStandingThreshold)));
+        const auto *Word = UMythicRelationsAndLawSettings::Get().FindRecruitWord();
+        ShowChat(Player, Word ? FText::Format(LOCTEXT("MoreTrust", "My people have to know you as {0} first."), Word->Name)
+            : LOCTEXT("NoTravel", "My people do not travel with strangers."));
     } else {
         ShowChat(Player, LOCTEXT("NotReady", "I can't leave my duties right now."));
     }

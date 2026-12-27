@@ -938,15 +938,13 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
 #endif
 
     const FName RulesKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, FactionLawRules);
-    const FName ReportsKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, ReportsPerUpdate);
-    const FName DispatchKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, GuardDispatchCooldownSeconds);
     const FName SocialKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, SocialApproaches);
     const FName CowerKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, CowerThreshold);
     const FName GuardKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, GuardCallThreshold);
     TArray<UClass *> Classes;
     GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
     const FName Package = MythicArchTests::MythicScriptPackage();
-    for (const FName Key : {RulesKey, ReportsKey, DispatchKey, SocialKey, CowerKey, GuardKey}) {
+    for (const FName Key : {RulesKey, SocialKey, CowerKey, GuardKey}) {
         const auto *Property = Owner->FindPropertyByName(Key);
         TestTrue(*FString::Printf(TEXT("%s is editable Game config"), *Key.ToString()),
             Property && Property->HasAllPropertyFlags(CPF_Config | CPF_Edit));
@@ -989,13 +987,6 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
         TestTrue(TEXT("fear and enforcement use authored weights"),
             GConfig->GetFloat(*Section, *Key.ToString(), Threshold, GGameIni) && FMath::IsWithinInclusive(Threshold, 0.f, 1.f));
     }
-    int32 Reports = 0;
-    float Cooldown = 0.f;
-    TestTrue(TEXT("the world clock receives the authored report budget"),
-        GConfig->GetInt(*Section, *ReportsKey.ToString(), Reports, GGameIni) && Reports > 0 && Reports == Policy.ReportsPerUpdate);
-    TestTrue(TEXT("repeat alerts follow the authored cooldown"),
-        GConfig->GetFloat(*Section, *DispatchKey.ToString(), Cooldown, GGameIni) && Cooldown >= 0.f
-        && Cooldown == Policy.GuardDispatchCooldownSeconds);
     return true;
 }
 

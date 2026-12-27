@@ -3,7 +3,8 @@
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Itemization/Vendor/MythicVendorPricing.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicVendorPricingTest,
@@ -41,37 +42,30 @@ bool FMythicVendorPricingTest::RunTest(const FString &Parameters) {
     return true;
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicVendorReputationPricingTest,
-    "Mythic.Itemization.Vendor.ReputationPricing",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorStandingPricesTest, "Mythic.Itemization.Vendor.PricesFollowStanding",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicVendorReputationPricingTest::RunTest(const FString &Parameters) {
+bool FMythicVendorStandingPricesTest::RunTest(const FString &) {
     using namespace MythicCurrency;
-    using V = UMythicVendorInventory;
-    using ET = EMythicStandingTier;
+    const auto &Words = UMythicRelationsAndLawSettings::Get().StandingWords;
+    if (!TestTrue(TEXT("Standing has words"), Words.Num() > 1)) return false;
+    constexpr int32 Value = 100;
+    constexpr float Rate = 0.4f;
+    for (int32 I = 1; I < Words.Num(); ++I) {
+        const auto Lower = FMythicPatron::Of(Words[I - 1], 0);
+        const auto Higher = FMythicPatron::Of(Words[I], 0);
+        TestTrue(*FString::Printf(TEXT("%s never pays more than %s"), *Words[I].Name.ToString(), *Words[I - 1].Name.ToString()),
+            ComputeBuyPrice(Value, 1, Higher.BuyMultiplier) <= ComputeBuyPrice(Value, 1, Lower.BuyMultiplier)
+            && ComputeSalePrice(Value, 1, Rate * Higher.SellMultiplier) >= ComputeSalePrice(Value, 1, Rate * Lower.SellMultiplier));
+    }
+    TestTrue(TEXT("The best word is worth money compared with the worst"),
+        ComputeBuyPrice(Value, 1, Words.Last().BuyMultiplier) < ComputeBuyPrice(Value, 1, Words[0].BuyMultiplier));
+    const FMythicPatron Stranger;
+    TestTrue(TEXT("A stranger pays the plain price"), Stranger.BuyMultiplier == 1.f && Stranger.SellMultiplier == 1.f);
 
-    TestEqual(TEXT("neutral with all-1.0 mults leaves the base unchanged"), V::ComputeReputationAdjustedMultiplier(1.25f, ET::Neutral, 1.0f, 1.0f, 1.0f), 1.25f);
-    TestEqual(TEXT("friendly discount scales the base down"), V::ComputeReputationAdjustedMultiplier(1.25f, ET::Friendly, 1.0f, 1.0f, 0.8f), 1.0f);
-    TestEqual(TEXT("hostile surcharge scales the base up"), V::ComputeReputationAdjustedMultiplier(1.25f, ET::Hostile, 1.5f, 1.0f, 0.8f), 1.875f);
-    TestEqual(TEXT("a negative tier mult clamps to 0"), V::ComputeReputationAdjustedMultiplier(1.25f, ET::Friendly, 1.0f, 1.0f, -2.0f), 0.0f);
-
-    const float NeutralBuyMult = V::ComputeReputationAdjustedMultiplier(1.25f, ET::Neutral, 1.0f, 1.0f, 0.8f);
-    const float FriendlyBuyMult = V::ComputeReputationAdjustedMultiplier(1.25f, ET::Friendly, 1.0f, 1.0f, 0.8f);
-    TestTrue(TEXT("friendly buy price < neutral buy price"), ComputeBuyPrice(100, 1, FriendlyBuyMult) < ComputeBuyPrice(100, 1, NeutralBuyMult));
-
-    const float PumpRate = V::ComputeReputationAdjustedMultiplier(0.4f, ET::Friendly, 1.0f, 1.0f, 5.0f);
-    TestEqual(TEXT("a runaway friendly sell bonus caps at full value (no money pump)"), ComputeSalePrice(100, 1, PumpRate), 100);
-
-    const float AggressiveBuyMult = V::ComputeReputationAdjustedMultiplier(1.25f, ET::Friendly, 1.0f, 1.0f, 0.3f);
-    const float SameTierSellRate = V::ComputeReputationAdjustedMultiplier(0.4f, ET::Friendly, 1.0f, 1.0f, 1.0f);
-    const float GuardedBuyMult = V::EnforceBuyAboveSellRate(AggressiveBuyMult, SameTierSellRate);
-    const int32 GuardedBuy = ComputeBuyPrice(100, 1, GuardedBuyMult);
-    const int32 SameTierSell = ComputeSalePrice(100, 1, SameTierSellRate);
-    TestTrue(TEXT("guarded friendly buy price >= same-tier sell payout (no buy-low/resell pump)"), GuardedBuy >= SameTierSell);
-    TestEqual(TEXT("the guard lifts the buy mult to exactly the sell rate (0.4), not the raw 0.375"), GuardedBuyMult, 0.4f);
-    TestEqual(TEXT("a modest discount above the sell rate is left untouched"), V::EnforceBuyAboveSellRate(1.0f, 0.4f), 1.0f);
-
+    TestEqual(TEXT("A price never falls below what the vendor pays for the same thing"),
+        UMythicVendorInventory::EnforceBuyAboveSellRate(0.375f, Rate), Rate);
+    TestEqual(TEXT("A price above that is left alone"), UMythicVendorInventory::EnforceBuyAboveSellRate(1.f, Rate), 1.f);
     return true;
 }
 

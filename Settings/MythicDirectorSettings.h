@@ -39,11 +39,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pacing")
     FMythicDirectorConfig Pacing;
 
-    /** Enable standing checks for encounter templates that name a reputation band. Disable to let any reputation qualify. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
-    bool bReputationEncountersEnabled;
-
-    /** Enable bounty hunters for players who reach the first pursuit tier. Disable to stop dispatch without changing faction standing. */
+    /** Enable bounty hunters for players who owe a faction enough coins. Disable to stop them without changing what anybody owes. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Pursuit")
     bool bEnableBountyHunters;
 

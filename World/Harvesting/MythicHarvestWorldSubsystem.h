@@ -3,7 +3,7 @@
 #include "CoreMinimal.h"
 #include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "Subsystems/WorldSubsystem.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestParticipantSnapshot.h"
 #include "World/Harvesting/MythicHarvestReplicationCell.h"
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
@@ -166,7 +166,8 @@ private:
         uint32 Generation = 1;
         uint32 Revision = 1;
         double RespawnServerDeadline = 0.0;
-        FMythicHarvestClaimIdentity ClaimOwner;
+        /** Who worked on it last. Their party may help. */
+        FMythicEntityId ClaimOwner;
         double ClaimExpiryServerTime = 0.0;
         TMap<FString, FMythicHarvestParticipantSnapshot> Contributors;
         bool bMutationInProgress = false;
@@ -241,11 +242,10 @@ private:
 
     const FRuntimeNode *FindNode(const FMythicEntityId &Subject) const;
     static bool FitsTool(const UMythicHarvestableDefinition &Definition, const FMythicCarriedStack &Stack);
-    /** Companions share the claim of their leader. */
-    FMythicHarvestClaimIdentity ResolveClaimIdentity(const FMythicEntityId &User) const;
-    bool IsClaimedByOther(const FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim) const;
+    /** False for everybody in the party of the owner. */
+    bool IsClaimedByOther(const FRuntimeNode &Node, const FMythicEntityId &User) const;
     /** Takes the work off the node and shows it. The caller hands out the rewards afterwards. */
-    void CommitStroke(FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim, FMythicHarvestWork Applied,
+    void CommitStroke(FRuntimeNode &Node, const FMythicEntityId &User, FMythicHarvestWork Applied,
         TMap<FString, FMythicHarvestParticipantSnapshot> &&Contributors);
     void HandOver(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const;
 
@@ -316,8 +316,6 @@ private:
     void ScheduleRespawn(const FRuntimeNode &Node);
     void TickRewardOutbox(double ServerNowSeconds);
     bool HasActiveNodeMutation() const;
-    FMythicHarvestClaimIdentity ResolveClaimIdentity(
-        AMythicPlayerController &Controller) const;
     uint64 IssueServerSequence();
     bool IsRespawnVisibleToLivingPlayer(const FVector &NodeLocation) const;
     static uint16 QuantizeRemainingWork(FMythicHarvestWork Remaining,

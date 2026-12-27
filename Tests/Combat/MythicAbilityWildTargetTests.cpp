@@ -121,7 +121,7 @@ bool FMythicWildTargetsTest::RunTest(const FString &) {
         FightOf(Deer).Opponent = {};
         FightOf(Neighbor).Opponent = Companion.Id;
         TestFalse(TEXT("a neighbor fighting a stranger is not an enemy"), IsEnemy(Neighbor));
-        TestTrue(TEXT("the stranger joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Companion.Id));
+        TestTrue(TEXT("the stranger joins the party"), Parties->AddCompanion(Player->GetPersistentEntityId(), Companion.Id));
         TestTrue(TEXT("a neighbor fighting a companion is an enemy"), IsEnemy(Neighbor));
         FightOf(Neighbor).Opponent = {};
         Stand(Companion, Ahead);

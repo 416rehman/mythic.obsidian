@@ -1,19 +1,18 @@
 
 #include "MythicSocialVerbs.h"
 #include "AI/Party/PartySubsystem.h"
-#include "MassCommonFragments.h"
 #include "MassEntityView.h"
 #include "Mass/MythicNpcAgent.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
-#include "World/LivingWorld/Crime/MythicCrimeConsequenceSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 
@@ -29,9 +28,7 @@ namespace {
 FMythicSocialReactionResult UMythicSocialVerbLibrary::ResolveReaction(
     EMythicSocialVerb V,
     const FMythicPersonalityFragment &P,
-    float Standing,
-    float HostileThreshold,
-    float FriendlyThreshold) {
+    EMythicStance Stance) {
     FMythicSocialReactionResult Out;
     const auto &Law = UMythicRelationsAndLawSettings::Get();
     const auto *Approach = Law.SocialApproaches.FindByPredicate([V](const auto &Row) { return Row.Verb == V; });
@@ -48,10 +45,10 @@ FMythicSocialReactionResult UMythicSocialVerbLibrary::ResolveReaction(
     switch (V) {
     case EMythicSocialVerb::Greet:
     case EMythicSocialVerb::Compliment: {
-        if (Standing <= HostileThreshold) {
+        if (Stance == EMythicStance::Hostile) {
             Out.Reaction = EMythicSocialReaction::Cold;
         } else {
-            Out.Reaction = Standing >= FriendlyThreshold || V == EMythicSocialVerb::Compliment
+            Out.Reaction = Stance == EMythicStance::Friendly || V == EMythicSocialVerb::Compliment
                 ? EMythicSocialReaction::Warm : EMythicSocialReaction::Neutral;
             Out.StandingDelta = Approach->StandingChange;
         }
@@ -92,11 +89,11 @@ bool UMythicSocialVerbLibrary::Respond(AMythicPlayerState &Player, const FMythic
     UWorld *World = Player.GetWorld();
     if (!World || !Player.HasAuthority() || Verb >= EMythicSocialVerb::COUNT) return false;
     auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-    auto *Standing = Player.GetFactionStanding();
+    auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>();
     auto *Known = Player.GetAcquaintanceComponent();
     const auto Row = MythicCurrency::ResolveNpc(*World, Speaker);
     const double Now = UMythicClockSubsystem::Now(*World);
-    if (!Living || !Standing || !Known || !Living->CanRespond(Row, Speaker, Now)) return false;
+    if (!Living || !Justice || !Known || !Living->CanRespond(Row, Speaker, Now)) return false;
 
     const auto &Identity = Row.GetFragmentData<FMythicIdentityFragment>();
     const auto Faction = Identity.GetFaction();
@@ -105,29 +102,29 @@ bool UMythicSocialVerbLibrary::Respond(AMythicPlayerState &Player, const FMythic
     if (!Database || !Database->GetFaction(Faction, Data)) return false;
     const auto *Traits = Row.GetFragmentDataPtr<FMythicPersonalityFragment>();
     const auto Personality = Traits ? *Traits : FMythicNPCGenerator::FindPersonality(*Living, Identity);
-    Result = ResolveReaction(Verb, Personality, Standing->GetStanding(Faction),
-                             Standing->GetHostileThreshold(), Standing->GetFriendlyThreshold());
-
     const auto Source = Player.GetPersistentEntityId();
+    Result = ResolveReaction(Verb, Personality, MythicRegard::Between(*World, Speaker, Source).Stance);
+
     if (Result.bSetHostile) {
         auto *Fight = Row.GetFragmentDataPtr<FMythicNpcFightFragment>();
         if (!Fight || !Source.IsValid()) return false;
         if (auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
-            Parties->RemoveCompanion(Player.GetCanonicalPlayerKey(), Speaker);
+            Parties->RemoveCompanion(Source, Speaker);
         }
         Fight->Order(Source, Now);
     }
-    if (Result.bAlertGuards) {
-        const auto Origin = Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation();
-        UMythicCrimeConsequenceSubsystem::DispatchGuardResponse(*World, Origin, Source, Faction);
-    }
+    if (Result.bAlertGuards) Justice->Accuse(Source, Faction);
 
     if (Verb == EMythicSocialVerb::Compliment && Result.StandingDelta > 0.f) {
         const auto *Contact = Known->FindContact(Speaker);
         if (Contact && Contact->HasFlag(EMythicNpcRelationFlags::Complimented)) Result.StandingDelta = 0.f;
         else Known->ServerRecordInteraction(Speaker, Data.FactionTag, EMythicNpcInteraction::Complimented);
     }
-    if (Result.StandingDelta != 0.f) Standing->ServerAdjustStanding(Faction, Result.StandingDelta);
+    if (Result.StandingDelta != 0.f) {
+        const auto *Approach = UMythicRelationsAndLawSettings::Get().SocialApproaches.FindByPredicate(
+            [Verb](const auto &Other) { return Other.Verb == Verb; });
+        Justice->Credit(Source, Faction, Approach->Act, Result.StandingDelta);
+    }
     return true;
 }
 

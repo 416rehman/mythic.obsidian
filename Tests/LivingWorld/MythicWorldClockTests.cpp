@@ -1112,8 +1112,8 @@ bool FMythicClockFarmAndPursuitCadenceTest::RunTest(const FString &) {
     const auto *ClockSettings = Server.Time;
     const FName CadenceIds[] = {
         ClockSettings->FarmingCadenceId, ClockSettings->AvengerPursuitCadenceId, ClockSettings->BountyPursuitCadenceId,
-        ClockSettings->VendettaPursuitCadenceId, ClockSettings->ApexHuntCadenceId, ClockSettings->RegionalPressureCadenceId,
-        ClockSettings->CampEventsCadenceId, ClockSettings->EncounterEvaluationCadenceId, ClockSettings->CrimeDrainCadenceId,
+        ClockSettings->ApexHuntCadenceId, ClockSettings->RegionalPressureCadenceId,
+        ClockSettings->CampEventsCadenceId, ClockSettings->EncounterEvaluationCadenceId, ClockSettings->JusticeCadenceId,
         ClockSettings->EmergentQuestCleanupCadenceId, ClockSettings->DesignerSpawnerCadenceId, ClockSettings->PlayerFeedbackCadenceId,
         ClockSettings->ScheduleTransitionCadenceId, ClockSettings->NpcEcologyCadenceId, ClockSettings->PopulationSpawnerCadenceId,
         ClockSettings->TerritoryPatrolSpawnerCadenceId, ClockSettings->TravelerRouteCadenceId, ClockSettings->HabitatCadenceId,

@@ -110,6 +110,12 @@ UWorld *UMythicCausalFabric::GetBoundWorld() const {
     return Intake ? Intake->World : nullptr;
 }
 
+FMythicWitnessClaim FMythicWitnessClaim::On(uint32 Act) {
+    FMythicWitnessClaim Claim;
+    if (Act) Claim.Root = MakeShared<uint32, ESPMode::ThreadSafe>(Act);
+    return Claim;
+}
+
 FMythicWitnessClaim UMythicCausalFabric::OpenWitnessClaim() {
     check(IsInGameThread());
     // Unrelated world events stay plain rows. Only the sparse review queue shares a page with the writer.

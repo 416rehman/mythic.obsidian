@@ -77,14 +77,17 @@ struct MYTHIC_API FMythicTradingConfig {
     int32 StallMaxAccruedDrains = 48;
 
 
-    /** Cargo value at which heat saturates (heat = min(value/reference, 1) × danger scale). */
+    /** Cargo value in coins that tempts raiders the most. Raise it to let players haul more before ambushes become likely. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Risk", meta = (ClampMin = "1.0"))
-    float CargoHeatValueReference = 2000.0f;
+    float RaidTemptationValue = 2000.0f;
 
-    /** Danger tier (EMythicDangerTier ordinal) below which cargo heat is ZERO (design: heat needs danger ≥ 2 —
-     *  Moderate — AND valuable cargo; safe roads never manufacture ambushes). */
+    /** Lowest danger tier, from 0 for safe to 4 for extreme, where raiders look at cargo at all. Raise it to keep more roads quiet. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Risk", meta = (ClampMin = "0", ClampMax = "4"))
-    int32 CargoHeatMinDangerTier = 2;
+    int32 RaidMinDangerTier = 2;
+
+    /** Centimeters from a raid within which a player's cargo tempts it, from zero. Raise it to draw raiders to goods from farther away. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Risk", meta = (ClampMin = "0", Units = "cm"))
+    float RaidReach = 30000.0f;
 
     /** Significance of the contraband-sale action submitted to the crime-witness pipeline (trespass is 0.3; kills
      *  are 1.0 — smuggling sits between: seen fencing stolen goods is worse than wandering in). */

@@ -80,7 +80,6 @@ UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UM
     Container->Holder = Key.Holder;
     UMythicContainerInventory::FPlace Place;
     Place.Name = Settings.GetPlaceName(*Living, Key.Site);
-    Place.Ownership = Settings.GetOwnership();
     Place.Location = Living->GetSites()->Find(Key.Site)->Anchor;
     Place.Reach = Settings.Reach;
     Place.bIsStore = Settings.DescribeUse({}).bStored;
@@ -197,9 +196,8 @@ TArray<FMythicOfferedGoods> UMythicWorldStorage::FindGoods(const FMythicParticip
         }
         return Goods;
     }
-    const auto Owner = Settings.GetOwnership().OwnerFactionTag;
     const bool bKnows = Settings.ShowsGoods()
-        || (Owner.IsValid() && Living->GetFactionDatabase()->FindFactionId(Owner) == User.GetFaction());
+        || MythicProperty::IsShared(*Living, MythicProperty::FindOwner(*Living, Site), User.GetId(), User.GetFaction());
     if (const auto *Container = bKnows ? Opened.FindRef({Site}).Get() : nullptr) {
         for (const auto &Definition : ListGoods(*Container, Settings.ShowsGoods())) Goods.Add({Definition.Get()});
         return Goods;
@@ -244,6 +242,7 @@ void UMythicWorldStorage::GatherActions(const FMythicParticipant &User, const FM
     const auto *Settings = FindSettings(Subject);
     if (!Settings || !Settings->OpenAction || !User.HasHands()) return;
     auto &Offer = Offers.Emplace_GetRef(*Settings->OpenAction, Settings->DescribeUse(FindGoods(User, Subject, *Settings)));
+    Offer.Effect.Against(MythicProperty::FindOwner(*Living, Subject));
     if (!Settings->IsOpen(*Living, Subject)) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
 }
 

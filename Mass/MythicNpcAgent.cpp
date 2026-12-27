@@ -21,6 +21,14 @@ void FMythicNpcFightFragment::Order(const FMythicEntityId& Target, double Now) {
     RememberUntil = Now + MythicEncounter::GetTuning().Utility.OrderMemorySeconds;
 }
 
+void FMythicNpcFightFragment::Forgive(const FMythicEntityId& Target) {
+    if (Focus != Target) return;
+    Focus = {};
+    bOrdered = false;
+    ThreatDecay = 0.f;
+    RememberUntil = 0.;
+}
+
 void FMythicNpcFightFragment::RememberWound(const FMythicEntityId& Victim, const FMythicEntityId& Attacker,
         const FMythicDamageOriginRules& Origin, float HealthLost, double Now) {
     if (Attacker == Victim || HealthLost <= 0.f || Origin.ThreatWeight <= 0.f || Origin.DamageSenseWeight <= 0.f) return;

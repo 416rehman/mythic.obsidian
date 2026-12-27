@@ -143,12 +143,13 @@ bool ExerciseFarm(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     const auto* Store = Fixture.Controller->GetInventoryForItemDefinition(Produce);
     if (!Test.TestNotNull(TEXT("A place to carry the produce"), Store)) return false;
     const int32 Carried = Store->GetItemCount(Produce);
-    CastChecked<UMythicFarmPlotComponent>(Plot.Settings.Get())->Ownership.OwnerNpcKey = TEXT("farmer");
+    CastChecked<UMythicFarmPlotComponent>(Plot.Settings.Get())->Ownership =
+        {EMythicPropertyOf::Faction, FGameplayTag::RequestGameplayTag(TEXT("Faction.AzrianRepublic"))};
     Test.TestTrue(TEXT("The crop can be harvested"), Plot.Do(Actions.Harvest));
     const auto& Acts = Fixture.World->GetSubsystem<UMythicActionEventSubsystem>()->GetPendingEvents();
     Test.TestTrue(TEXT("Taking a farmer's crop is a crime above the soil, where people can see it"),
         Acts.ContainsByPredicate([&Plot](const FMythicPendingActionEvent& Act) {
-            return Act.SubjectEntityId == Plot.Id && Act.IncidentLocation.Equals(Plot.Spot.Anchor);
+            return Act.WorldEvent.VictimEntityId == Plot.Id && Act.IncidentLocation.Equals(Plot.Spot.Anchor);
         }));
     Test.TestTrue(TEXT("The player gets the produce"), Store->GetItemCount(Produce) > Carried);
     Test.TestTrue(TEXT("The soil is bare again"), !Farms.FindPlot(Plot.Id) && !Plot.Send().IsSet());

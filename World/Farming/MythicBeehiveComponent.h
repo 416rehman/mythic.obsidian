@@ -62,9 +62,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0", EditCondition = "Proficiency != nullptr"))
     int32 XpNoGainAtOrAboveLevel = 0;
 
-    /** Whose hive it is. Taking its honey is theft when somebody sees it. Leave it empty for a hive anyone may use. */
+    /** Whose hive it is. Taking its honey is theft when somebody sees it. Nobody lets everybody use it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Beehive")
     FMythicOwnership Ownership;
+
+    virtual FMythicOwnership GetOwnership() const override { return Ownership; }
 
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const override;
 

@@ -1,7 +1,6 @@
 #include "GAS/MythicCombatRelationshipLibrary.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "GenericTeamAgentInterface.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/HitResult.h"
@@ -16,17 +15,13 @@
 #include "GameplayEffect.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntityView.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 
 namespace {
 // Only the number travels with a hit. The stack pointer never leaves this thread.
@@ -62,125 +57,44 @@ const AMythicPlayerState *ResolvePlayerForEntity(const UWorld *World, const FMyt
     return Players ? Players->GetPlayerStateForEntity(EntityId) : nullptr;
 }
 
-/** Whether an NPC fights Side or its party, remembers a wound from them, or fights anyone while its kind attacks Side's kind. */
-bool IsFoe(const UWorld &World, const FMythicEntityId &Npc, const FMythicEntityId &Side) {
-    if (Npc.GetDomain() != EMythicEntityDomain::LivingWorld) return false;
-    const auto Row = MythicCurrency::ResolveNpc(World, Npc);
-    const auto *Fight = Row.IsValid() ? Row.GetFragmentDataPtr<FMythicNpcFightFragment>() : nullptr;
-    if (!Fight) return false;
-    const auto IsOnSide = [&](const FMythicEntityId &Foe) {
-        if (!Foe.IsValid()) return false;
-        const auto Relation = UMythicCombatRelationshipLibrary::Resolve(&World, Side, Foe);
-        return Relation != EMythicCombatRelation::NPC && Relation != EMythicCombatRelation::OtherPlayer;
-    };
-    if (IsOnSide(Fight->Opponent) || (Fight->RememberUntil > UMythicClockSubsystem::Now(World) && IsOnSide(Fight->Focus))) return true;
-    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    if (!Living || !Fight->Opponent.IsValid()) return false;
-    // A wolf on a hunt is a danger to every person near it. A guard who fights a thief is not.
-    const auto &Kinds = Living->GetKindRelations();
-    const auto Instinct = Kinds.Get(Kinds.Find(MythicCurrency::ResolveKind(World, Npc)), Kinds.Find(MythicCurrency::ResolveKind(World, Side)));
-    return Instinct.Predation > 0.f || Instinct.Competition > 0.f;
-}
-
-const FMythicNpcAssignment *FindJob(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Npc) {
-    const auto *Registry = Living.GetPersistentNPCRegistry();
-    const auto *Record = Registry ? Registry->FindIdentityRecord(Npc) : nullptr;
-    return Record ? Living.GetRoleCatalog().FindAssignment(Record->Origin.Assignment) : nullptr;
-}
-
 bool IsPracticeTarget(const UWorld &World, const FMythicEntityId &Npc) {
     const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    const auto *Job = Living ? FindJob(*Living, Npc) : nullptr;
+    const auto *Registry = Living ? Living->GetPersistentNPCRegistry() : nullptr;
+    const auto *Record = Registry ? Registry->FindIdentityRecord(Npc) : nullptr;
+    const auto *Job = Record ? Living->GetRoleCatalog().FindAssignment(Record->Origin.Assignment) : nullptr;
     return Job && Job->bPracticeTarget;
 }
 
-ETeamAttitude::Type ResolveMassTeamAttitude(const UWorld &World, const FMythicEntityId &ObserverId, const FMythicEntityId &OtherId) {
-    // A wolf or a deer belongs to no faction. A calm one is nobody's enemy.
-    if (IsFoe(World, ObserverId, OtherId) || IsFoe(World, OtherId, ObserverId)) return ETeamAttitude::Hostile;
-    const auto *LivingWorld = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    const auto *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
-    if (!FactionDB) {
-        return ETeamAttitude::Neutral;
-    }
-    const auto Attitude = [](float Regard) {
-        return UMythicFactionDatabase::BandStanding(Regard, -1.f, 1.f);
-    };
-    const AMythicPlayerState *ObserverPS = ResolvePlayerForEntity(&World, ObserverId);
-    const AMythicPlayerState *OtherPS = ResolvePlayerForEntity(&World, OtherId);
-    const bool bObserverPlayer = ObserverPS != nullptr || UMythicCombatRelationshipLibrary::IsPlayerEntity(&World, ObserverId);
-    const bool bOtherPlayer = OtherPS != nullptr || UMythicCombatRelationshipLibrary::IsPlayerEntity(&World, OtherId);
-    if (bObserverPlayer != bOtherPlayer) {
-        const AMythicPlayerState *PlayerPS = bObserverPlayer ? ObserverPS : OtherPS;
-        const FMythicEntityId &NpcId = bObserverPlayer ? OtherId : ObserverId;
-        const auto NpcFaction = MythicCurrency::ResolveNpcFaction(World, NpcId);
-        if (!NpcFaction.IsValid()) {
-            return ETeamAttitude::Neutral;
-        }
-        const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
-        return Attitude(Factions.RegardFor(NpcFaction, PlayerPS ? PlayerPS->GetFactionStanding() : nullptr));
-    }
+/** The player who answers for one side of a hit. A client knows the player but not their identity. */
+struct FOwner {
+    const AMythicPlayerState *Player = nullptr;
+    FMythicEntityId Id;
 
-    const auto SourceFaction = MythicCurrency::ResolveNpcFaction(World, ObserverId);
-    const auto TargetFaction = MythicCurrency::ResolveNpcFaction(World, OtherId);
-    return Attitude(FactionDB->RegardBetween(SourceFaction, TargetFaction, FindJob(*LivingWorld, ObserverId)).Faction);
-}
+    FOwner(const AActor *Actor, const AMythicPlayerState *InPlayer) : Player(InPlayer) {
+        if (Player) Id = Player->GetPersistentEntityId();
+        else if (Actor && Actor->GetWorld()) Id = MythicRegard::FindOwner(*Actor->GetWorld(), MythicCurrency::ResolveEntityId(Actor));
+    }
+    FOwner(const UWorld &World, const FMythicEntityId &Entity) : Id(MythicRegard::FindOwner(World, Entity)) {}
 
-const FString *BorrowOwnerKey(const UWorld *World, const FMythicEntityId &EntityId, const AMythicPlayerState *Player, FString &Session) {
-    if (!Player && World && EntityId.GetDomain() == EMythicEntityDomain::LivingWorld) {
-        const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
-        const auto *Domestic = Living ? Living->GetDomesticPopulation() : nullptr;
-        if (Domestic) Player = ResolvePlayerForEntity(World, Domestic->KeeperOf(EntityId));
-    }
-    if (Player) {
-        const auto &Id = Player->GetPersistentCharacterId();
-        if (!Id.IsEmpty()) {
-            return &Id;
-        }
-        Session = Player->GetCanonicalPlayerKey();
-        return &Session;
-    }
-    if (EntityId.IsValid() && World) {
-        const auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
-        return Parties ? Parties->FindLeaderKey(EntityId) : nullptr;
-    }
-    return nullptr;
-}
+    bool IsSet() const { return Player || Id.IsValid(); }
+    bool operator==(const FOwner &Other) const { return Player && Other.Player ? Player == Other.Player : Id == Other.Id; }
+};
 
-const FString *BorrowOwnerKey(const AActor *Actor, const AMythicPlayerState *Player, FString &Session) {
-    if (!Actor) return nullptr;
-    return BorrowOwnerKey(Actor->GetWorld(), Player ? FMythicEntityId{} : MythicCurrency::ResolveEntityId(Actor), Player, Session);
-}
-
-EMythicCombatRelation ResolveOwnersFromKeys(const UWorld *World, const FString *SourceKey, const FString *TargetKey,
-                                            bool bSourcePlayer, bool bTargetPlayer) {
-    if (!SourceKey || SourceKey->IsEmpty() || !TargetKey || TargetKey->IsEmpty()) {
-        return EMythicCombatRelation::NPC;
-    }
-    bool bSameParty = false;
-    if (*SourceKey != *TargetKey) {
-        const auto *Membership = World ? World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>() : nullptr;
-        FGuid SourceParty, TargetParty;
-        bSameParty = Membership && Membership->TryResolveParty(*SourceKey, SourceParty)
-            && Membership->TryResolveParty(*TargetKey, TargetParty) && SourceParty == TargetParty;
-    }
-    return FMythicCombatRelationshipRules::RelationFromKeys(false, *SourceKey, *TargetKey,
-        bSourcePlayer, bTargetPlayer, bSameParty);
+EMythicCombatRelation RelateOwners(const UWorld *World, const FOwner &Source, const FOwner &Target, bool bBothPlayerPawns) {
+    const auto *Parties = World ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr;
+    return FMythicCombatRelationshipRules::RelationBetween(Source == Target, bBothPlayerPawns,
+        Parties && Parties->AreTogether(Source.Id, Target.Id));
 }
 
 template <typename TargetOwner>
 EMythicCombatRelation ResolveOwners(const AActor *Source, const AActor *Target,
                                     const AMythicPlayerState *SourcePlayer, TargetOwner &&GetTargetPlayer) {
-    FString SourceSession, TargetSession;
-    const auto *SourceKey = BorrowOwnerKey(Source, SourcePlayer, SourceSession);
-    if (!SourceKey || SourceKey->IsEmpty()) {
-        return EMythicCombatRelation::NPC;
-    }
-    const auto *TargetKey = BorrowOwnerKey(Target, GetTargetPlayer(), TargetSession);
-    if (!TargetKey || TargetKey->IsEmpty()) {
-        return EMythicCombatRelation::NPC;
-    }
-    return ResolveOwnersFromKeys(Source ? Source->GetWorld() : nullptr, SourceKey, TargetKey,
-        UMythicCombatRelationshipLibrary::IsPlayerPawn(Source), UMythicCombatRelationshipLibrary::IsPlayerPawn(Target));
+    const FOwner Mine(Source, SourcePlayer);
+    if (!Mine.IsSet()) return EMythicCombatRelation::NPC;
+    const FOwner Theirs(Target, GetTargetPlayer());
+    if (!Theirs.IsSet()) return EMythicCombatRelation::NPC;
+    return RelateOwners(Source ? Source->GetWorld() : nullptr, Mine, Theirs,
+        UMythicCombatRelationshipLibrary::IsPlayerPawn(Source) && UMythicCombatRelationshipLibrary::IsPlayerPawn(Target));
 }
 
 bool AllowsLiveHarm(const UWorld *World, EMythicCombatRelation Relation) {
@@ -204,19 +118,6 @@ bool SpillsOnto(const UWorld *World, EMythicCombatRelation Relation) {
 
 FMythicEntityId UMythicCombatRelationshipLibrary::ResolveEntityId(const AActor *Actor) {
     return MythicCurrency::ResolveEntityId(Actor);
-}
-
-FString UMythicCombatRelationshipLibrary::ResolveOwnerKey(const AActor *Actor) {
-    FString Session;
-    const FString *Key = Actor ? BorrowOwnerKey(Actor, ResolvePlayer(Actor), Session) : nullptr;
-    return Key ? *Key : FString();
-}
-
-FString UMythicCombatRelationshipLibrary::ResolveOwnerKey(const UWorld *World, const FMythicEntityId &EntityId) {
-    FString Session;
-    const FString *Key = (World && EntityId.IsValid())
-        ? BorrowOwnerKey(World, EntityId, ResolvePlayerForEntity(World, EntityId), Session) : nullptr;
-    return Key ? *Key : FString();
 }
 
 bool UMythicCombatRelationshipLibrary::IsPlayerPawn(const AActor *Actor) {
@@ -262,10 +163,10 @@ EMythicCombatRelation UMythicCombatRelationshipLibrary::Resolve(const UWorld *Wo
     if (SourceEntityId == TargetEntityId) {
         return EMythicCombatRelation::Self;
     }
-    FString SourceSession, TargetSession;
-    const FString *SourceKey = BorrowOwnerKey(World, SourceEntityId, ResolvePlayerForEntity(World, SourceEntityId), SourceSession);
-    const FString *TargetKey = BorrowOwnerKey(World, TargetEntityId, ResolvePlayerForEntity(World, TargetEntityId), TargetSession);
-    return ResolveOwnersFromKeys(World, SourceKey, TargetKey, IsPlayerEntity(World, SourceEntityId), IsPlayerEntity(World, TargetEntityId));
+    const FOwner Mine(*World, SourceEntityId);
+    const FOwner Theirs(*World, TargetEntityId);
+    if (!Mine.IsSet() || !Theirs.IsSet()) return EMythicCombatRelation::NPC;
+    return RelateOwners(World, Mine, Theirs, IsPlayerEntity(World, SourceEntityId) && IsPlayerEntity(World, TargetEntityId));
 }
 
 bool UMythicCombatRelationshipLibrary::CanHarm(const AActor *Source, const AActor *Target) {
@@ -279,7 +180,6 @@ bool UMythicCombatRelationshipLibrary::CanHarm(const UWorld *World, const FMythi
 
 FMythicHarmScope::FMythicHarmScope(const UObject &InAction, const AActor *Source)
     : Action(InAction), Attacker(Source), World(IsValid(Source) && Source->GetNetMode() != NM_Client ? Source->GetWorld() : nullptr),
-      Roster(World ? World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>() : nullptr),
       Companions(World ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr),
       Sequence(++NextHarmSequence), Binding(CurrentHarm, this) {
     check(IsInGameThread());
@@ -407,8 +307,6 @@ bool FMythicHarmScope::FParticipant::Read(const AActor *Actor) {
     Player = ResolvePlayer(Actor);
     if (Player) {
         Identity = Player->GetPersistentEntityId();
-        KeyRevision = Player->GetCharacterKeyRevision();
-        SessionId = Player->GetPlayerId();
         bPlayerPawn = UMythicCombatRelationshipLibrary::IsPlayerPawn(Actor);
         return true;
     }
@@ -423,8 +321,6 @@ bool FMythicHarmScope::FParticipant::Read(const UWorld *QueryWorld, const FMythi
     Player = ResolvePlayerForEntity(QueryWorld, InIdentity);
     if (Player) {
         Identity = Player->GetPersistentEntityId();
-        KeyRevision = Player->GetCharacterKeyRevision();
-        SessionId = Player->GetPlayerId();
         const auto *Players = QueryWorld->GetSubsystem<UMythicPlayerRegistrySubsystem>();
         bPlayerPawn = Players && Players->GetPawnForEntity(InIdentity) != nullptr;
         return true;
@@ -434,16 +330,13 @@ bool FMythicHarmScope::FParticipant::Read(const UWorld *QueryWorld, const FMythi
 }
 
 bool FMythicHarmScope::FParticipant::operator==(const FParticipant &Other) const {
-    return Player == Other.Player && Identity == Other.Identity && KeyRevision == Other.KeyRevision
-        && SessionId == Other.SessionId && bPlayerPawn == Other.bPlayerPawn;
+    return Player == Other.Player && Identity == Other.Identity && bPlayerPawn == Other.bPlayerPawn;
 }
 
 void FMythicHarmScope::RefreshFor(const FParticipant &CurrentSource) {
-    const uint64 CurrentRoster = Roster ? Roster->GetLatestRosterRevision() : 0;
     const uint64 CurrentBindings = Companions ? Companions->GetBindingRevision() : 0;
-    if (!(CurrentSource == Instigator) || RosterRevision != CurrentRoster || BindingRevision != CurrentBindings) {
+    if (!(CurrentSource == Instigator) || BindingRevision != CurrentBindings) {
         Instigator = CurrentSource;
-        RosterRevision = CurrentRoster;
         BindingRevision = CurrentBindings;
         Verdicts.Reset();
         EntityVerdicts.Reset();
@@ -531,25 +424,12 @@ bool UMythicCombatRelationshipLibrary::IsAbilityPartyMember(const AActor *Source
         const APawn *Pawn = Cast<APawn>(Actor);
         return Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
     };
-    const AMythicPlayerState *Owner = FindPlayer(Source);
-    const UWorld *World = Source ? Source->GetWorld() : nullptr;
-    if (!Owner || !World) {
-        return false;
-    }
-    FString SourceSession;
-    const FString &Key = *BorrowOwnerKey(Source, Owner, SourceSession);
-    if (const AMythicPlayerState *Other = FindPlayer(Target)) {
-        const auto *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-        FGuid SourceParty, TargetParty;
-        FString TargetSession;
-        return Membership && Membership->TryResolveParty(Key, SourceParty)
-            && Membership->TryResolveParty(*BorrowOwnerKey(Target, Other, TargetSession), TargetParty) && SourceParty == TargetParty;
-    }
-    if (const auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
-        const auto *Leader = Parties->FindLeaderKey(MythicCurrency::ResolveEntityId(Target));
-        return Leader && *Leader == Key;
-    }
-    return false;
+    const auto *Owner = FindPlayer(Source);
+    const auto *World = Source ? Source->GetWorld() : nullptr;
+    const auto *Parties = Owner && World ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr;
+    const auto *Other = FindPlayer(Target);
+    return Parties && Parties->AreTogether(Owner->GetPersistentEntityId(),
+        Other ? Other->GetPersistentEntityId() : MythicCurrency::ResolveEntityId(Target));
 }
 
 bool UMythicCombatRelationshipLibrary::IsAbilityPartyMember(const UWorld *World, const FMythicEntityId &SourceEntityId,
@@ -560,59 +440,23 @@ bool UMythicCombatRelationshipLibrary::IsAbilityPartyMember(const UWorld *World,
     if (SourceEntityId == TargetEntityId) {
         return true;
     }
-    const AMythicPlayerState *Owner = ResolvePlayerForEntity(World, SourceEntityId);
-    if (!Owner) {
-        return false;
-    }
-    FString SourceSession;
-    const FString *KeyPtr = BorrowOwnerKey(World, SourceEntityId, Owner, SourceSession);
-    if (!KeyPtr || KeyPtr->IsEmpty()) {
-        return false;
-    }
-    const FString &Key = *KeyPtr;
-    if (const AMythicPlayerState *Other = ResolvePlayerForEntity(World, TargetEntityId)) {
-        const auto *Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-        FGuid SourceParty, TargetParty;
-        FString TargetSession;
-        const FString *TargetKey = BorrowOwnerKey(World, TargetEntityId, Other, TargetSession);
-        return Membership && TargetKey && Membership->TryResolveParty(Key, SourceParty)
-            && Membership->TryResolveParty(*TargetKey, TargetParty) && SourceParty == TargetParty;
-    }
-    if (const auto *Parties = World->GetSubsystem<UMythicPartySubsystem>()) {
-        const auto *Leader = Parties->FindLeaderKey(TargetEntityId);
-        return Leader && *Leader == Key;
-    }
-    return false;
+    const auto *Parties = IsPlayerEntity(World, SourceEntityId) ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr;
+    return Parties && Parties->AreTogether(SourceEntityId, TargetEntityId);
 }
 
 bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const AActor *Source, const AActor *Target) {
-    if (!Source || !Target || IsAbilityPartyMember(Source, Target)) {
-        return false;
-    }
-    const EMythicCombatRelation Relation = Resolve(Source, Target);
-    if (Relation != EMythicCombatRelation::NPC) {
-        return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
-            AMythicGameState::ResolveSessionRuleBool(Source->GetWorld(), SESSION_RULE_PVP));
-    }
-    const UWorld *World = Source->GetWorld();
-    const FMythicEntityId SourceId = ResolveEntityId(Source);
-    const FMythicEntityId TargetId = ResolveEntityId(Target);
-    return World && SourceId.IsValid() && TargetId.IsValid()
-        && ResolveMassTeamAttitude(*World, SourceId, TargetId) == ETeamAttitude::Hostile;
+    const auto *World = Source && Target && Source != Target ? Source->GetWorld() : nullptr;
+    if (!World) return false;
+    const auto *Player = ResolvePlayer(Source);
+    const auto *Other = Player ? ResolvePlayer(Target) : nullptr;
+    // Between players only the session rules count, and a client can answer that without knowing who they are.
+    if (Other) return Player != Other && !IsAbilityPartyMember(Source, Target) && IsHostileTarget(Source, Target);
+    return IsHostileForAbilityEffects(World, ResolveEntityId(Source), ResolveEntityId(Target));
 }
 
 bool UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(const UWorld *World, const FMythicEntityId &SourceEntityId,
                                                                   const FMythicEntityId &TargetEntityId) {
-    if (!World || !SourceEntityId.IsValid() || !TargetEntityId.IsValid()
-        || IsAbilityPartyMember(World, SourceEntityId, TargetEntityId)) {
-        return false;
-    }
-    const EMythicCombatRelation Relation = Resolve(World, SourceEntityId, TargetEntityId);
-    if (Relation != EMythicCombatRelation::NPC) {
-        return FMythicCombatRelationshipRules::IsTargetHostile(Relation,
-            AMythicGameState::ResolveSessionRuleBool(World, SESSION_RULE_PVP));
-    }
-    return ResolveMassTeamAttitude(*World, SourceEntityId, TargetEntityId) == ETeamAttitude::Hostile;
+    return World && MythicRegard::Between(*World, SourceEntityId, TargetEntityId).Stance == EMythicStance::Hostile;
 }
 
 bool UMythicCombatRelationshipLibrary::AreaReaches(const AActor *Source, const AActor *Target) {

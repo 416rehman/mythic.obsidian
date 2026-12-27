@@ -2,6 +2,7 @@
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -21,7 +22,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "NativeGameplayTags.h"
@@ -460,19 +461,12 @@ EMythicFactionRelation UMythicEmergentQuestSubsystem::ResolvePlayerRelationToFac
         return EMythicFactionRelation::Neutral;
     }
     const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>();
-    const UMythicFactionStandingComponent *Standing = PS ? PS->GetFactionStanding() : nullptr;
-    if (!Standing) {
+    if (!PS) {
         return EMythicFactionRelation::Neutral;
     }
-    switch (Standing->TierForStanding(Standing->GetStanding(Faction))) {
-    case EMythicStandingTier::Hostile:
-        return EMythicFactionRelation::Hostile;
-    case EMythicStandingTier::Friendly:
-        return EMythicFactionRelation::Friendly;
-    case EMythicStandingTier::Neutral:
-    default:
-        return EMythicFactionRelation::Neutral;
-    }
+    const auto Stance = PS->GetReputation()->GetWord(Faction).Stance;
+    return Stance == EMythicStance::Hostile ? EMythicFactionRelation::Hostile
+        : Stance == EMythicStance::Friendly ? EMythicFactionRelation::Friendly : EMythicFactionRelation::Neutral;
 }
 
 
@@ -502,15 +496,16 @@ void UMythicEmergentQuestSubsystem::ReconcileCompletions() {
             if (!Tracker->FindObjectiveProgress(Q.Objective, Prog) || !Prog.bCompleted) {
                 continue;
             }
-            if (AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>()) {
-                if (UMythicFactionStandingComponent *Standing = PS->GetFactionStanding()) {
-                    Standing->ServerAdjustStanding(Q.RewardFaction, Q.StandingReward);
-                    Q.RewardedTrackers.Add(Tracker);
-                    UE_LOG(Myth, Log, TEXT("EmergentQuest: '%s' completed by %s → +%.0f standing with faction %d"),
-                           *Q.Objective->DisplayText.ToString(), *GetNameSafe(PC), Q.StandingReward,
-                           static_cast<int32>(Q.RewardFaction.Index));
-                }
+            const auto *PS = PC->GetPlayerState<AMythicPlayerState>();
+            auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>();
+            if (!PS || !Justice) {
+                continue;
             }
+            Justice->Credit(PS->GetPersistentEntityId(), Q.RewardFaction, TAG_LIVINGWORLD_ACTION_SERVICE_QUEST, Q.StandingReward);
+            Q.RewardedTrackers.Add(Tracker);
+            UE_LOG(Myth, Log, TEXT("EmergentQuest: '%s' completed by %s: %+.0f standing with faction %d"),
+                   *Q.Objective->DisplayText.ToString(), *GetNameSafe(PC), Q.StandingReward,
+                   static_cast<int32>(Q.RewardFaction.Index));
         }
     }
 }

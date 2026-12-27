@@ -15,7 +15,7 @@ bool FMythicDialogueCoreTest::RunTest(const FString &Parameters) {
     const FGameplayTag TagReached = GAS_EVENT_REACHED_LOCATION;
     const FGameplayTag TagSpared = GAS_EVENT_TALKED_TO_NPC;
     const FGameplayTag TagDead = GAS_EVENT_KILL;
-    const FGameplayTag TagRenown = GAS_EVENT_ITEM_ACQUIRED;
+    const FGameplayTag TagTrophy = GAS_EVENT_ITEM_ACQUIRED;
 
     auto MakeContainer = [](std::initializer_list<FGameplayTag> Tags) {
         FGameplayTagContainer C;
@@ -27,7 +27,7 @@ bool FMythicDialogueCoreTest::RunTest(const FString &Parameters) {
     const FGameplayTagContainer OwnedNone;
     const FGameplayTagContainer OwnedReached = MakeContainer({TagReached});
     const FGameplayTagContainer OwnedSpared = MakeContainer({TagReached, TagSpared});
-    const FGameplayTagContainer OwnedRenown = MakeContainer({TagReached, TagRenown});
+    const FGameplayTagContainer OwnedTrophy = MakeContainer({TagReached, TagTrophy});
 
     UMythicDialogueGraph *Graph = NewObject<UMythicDialogueGraph>(GetTransientPackage());
     Graph->GraphId = TEXT("core.test");
@@ -55,7 +55,7 @@ bool FMythicDialogueCoreTest::RunTest(const FString &Parameters) {
 
         FMythicDialogueChoice Execute;
         Execute.Text = FText::FromString(TEXT("Execute him."));
-        Execute.Condition.RequireAny = MakeContainer({TagRenown});
+        Execute.Condition.RequireAny = MakeContainer({TagTrophy});
         Execute.Condition.BlockAny = MakeContainer({TagSpared, TagDead});
         Execute.GrantTags = MakeContainer({TagDead});
         Execute.bEndsDialogue = true;
@@ -109,24 +109,24 @@ bool FMythicDialogueCoreTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("fresh player sees 2 choices"), Valid.Num(), 2);
         TestTrue(TEXT("fresh: ask [0] offered"), Valid.Contains(0));
         TestTrue(TEXT("fresh: spare [1] offered"), Valid.Contains(1));
-        TestFalse(TEXT("fresh: renown-gated execute [2] hidden (requireAny)"), Valid.Contains(2));
+        TestFalse(TEXT("fresh: standing-gated execute [2] hidden (requireAny)"), Valid.Contains(2));
 
-        Valid = FMythicDialogueCore::FilterValidChoices(Confront, OwnedRenown);
-        TestEqual(TEXT("renowned player sees 3 choices"), Valid.Num(), 3);
+        Valid = FMythicDialogueCore::FilterValidChoices(Confront, OwnedTrophy);
+        TestEqual(TEXT("feared player sees 3 choices"), Valid.Num(), 3);
         TestTrue(TEXT("indices are real + ordered"), Valid == TArray<int32>({0, 1, 2}));
 
-        Valid = FMythicDialogueCore::FilterValidChoices(Confront, MakeContainer({TagReached, TagSpared, TagRenown}));
+        Valid = FMythicDialogueCore::FilterValidChoices(Confront, MakeContainer({TagReached, TagSpared, TagTrophy}));
         TestEqual(TEXT("taken outcome leaves only the ungated ask"), Valid.Num(), 1);
         TestTrue(TEXT("taken: only ask [0] remains"), Valid.Contains(0));
     }
 
     {
         TestTrue(TEXT("valid index + passing condition -> ok"), FMythicDialogueCore::IsChoiceValid(Confront, 1, OwnedReached));
-        TestFalse(TEXT("forged index into renown gate rejected"), FMythicDialogueCore::IsChoiceValid(Confront, 2, OwnedReached));
-        TestTrue(TEXT("same index passes once renown owned"), FMythicDialogueCore::IsChoiceValid(Confront, 2, OwnedRenown));
+        TestFalse(TEXT("forged index into standing gate rejected"), FMythicDialogueCore::IsChoiceValid(Confront, 2, OwnedReached));
+        TestTrue(TEXT("same index passes once the trophy is owned"), FMythicDialogueCore::IsChoiceValid(Confront, 2, OwnedTrophy));
         TestFalse(TEXT("stale one-shot rejected after its tag earned"), FMythicDialogueCore::IsChoiceValid(Confront, 1, OwnedSpared));
-        TestFalse(TEXT("negative index rejected"), FMythicDialogueCore::IsChoiceValid(Confront, -1, OwnedRenown));
-        TestFalse(TEXT("out-of-range index rejected"), FMythicDialogueCore::IsChoiceValid(Confront, 99, OwnedRenown));
+        TestFalse(TEXT("negative index rejected"), FMythicDialogueCore::IsChoiceValid(Confront, -1, OwnedTrophy));
+        TestFalse(TEXT("out-of-range index rejected"), FMythicDialogueCore::IsChoiceValid(Confront, 99, OwnedTrophy));
     }
 
     {

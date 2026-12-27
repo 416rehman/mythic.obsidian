@@ -12,11 +12,15 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
+#include "Player/MythicReputationComponent.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "UI/MythicUIStyle.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
 
 void UMythicQuestClickProxy::HandleClicked() {
     if (UMythicJournalPageWidget *Owner = Page.Get()) {
-        Owner->SelectQuest(Quest);
+        if (Quest) Owner->SelectQuest(Quest);
+        else Owner->SelectFaction(Faction);
     }
 }
 
@@ -73,6 +77,12 @@ UObjectiveTracker *UMythicJournalPageWidget::GetTracker() const {
     return nullptr;
 }
 
+UMythicReputationComponent *UMythicJournalPageWidget::GetReputation() const {
+    const auto *PC = GetOwningPlayer();
+    const auto *PS = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
+    return PS ? PS->GetReputation() : nullptr;
+}
+
 void UMythicJournalPageWidget::Bind() {
     if (bBound) {
         return;
@@ -82,6 +92,9 @@ void UMythicJournalPageWidget::Bind() {
     }
     if (UObjectiveTracker *Tracker = GetTracker()) {
         Tracker->OnObjectivesChanged.AddDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
+    }
+    if (auto *Reputation = GetReputation()) {
+        ReputationHandle = Reputation->OnChanged.AddUObject(this, &UMythicJournalPageWidget::HandleJournalChanged);
     }
     bBound = true;
 }
@@ -95,6 +108,9 @@ void UMythicJournalPageWidget::Unbind() {
     }
     if (UObjectiveTracker *Tracker = GetTracker()) {
         Tracker->OnObjectivesChanged.RemoveDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
+    }
+    if (auto *Reputation = GetReputation()) {
+        Reputation->OnChanged.Remove(ReputationHandle);
     }
     bBound = false;
 }
@@ -202,16 +218,22 @@ void UMythicJournalPageWidget::RefreshQuestList() {
         }
     }
 
+    const int32 Quests = Used;
+    if (Hdr_Quests) Hdr_Quests->SetVisibility(Quests > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Used = AddFactionRows(Used);
     for (int32 i = Used; i < QuestPool.Num(); ++i) {
         QuestPool[i].Button->SetVisibility(ESlateVisibility::Collapsed);
         QuestPool[i].Proxy->Quest = nullptr;
     }
 
-    if (!bSelectionStillListed) {
-        SelectedQuest = Ordered.Num() > 0 ? Ordered[0]->Quest : nullptr;
+    const auto *Reputation = GetReputation();
+    if (SelectedFaction.IsValid() && (!Reputation || !Reputation->Find(SelectedFaction))) SelectedFaction = {};
+    if (!bSelectionStillListed && !SelectedFaction.IsValid()) {
+        SelectedQuest = Quests > 0 ? Ordered[0]->Quest : nullptr;
+        if (!SelectedQuest && Used > 0) SelectedFaction = QuestPool[0].Proxy->Faction;
     }
 
-    const bool bEmpty = Ordered.Num() == 0;
+    const bool bEmpty = Used == 0;
     if (Txt_Empty) {
         Txt_Empty->SetText(NSLOCTEXT("Mythic", "JournalEmpty",
                                      "Undertakings you accept are written here, with what remains of each."));
@@ -224,8 +246,13 @@ void UMythicJournalPageWidget::RefreshQuestList() {
 }
 
 void UMythicJournalPageWidget::RefreshDetail() {
+    if (SelectedFaction.IsValid()) {
+        ShowFaction();
+        return;
+    }
     const UMythicQuestDefinition *Quest = SelectedQuest;
 
+    if (Hdr_Tasks) Hdr_Tasks->SetText(NSLOCTEXT("Mythic", "JournalTasks", "What remains"));
     if (Txt_QuestTitle) {
         Txt_QuestTitle->SetText(Quest ? Quest->JournalTitle
                                       : NSLOCTEXT("Mythic", "JournalNoQuestTitle", "Nothing taken on"));
@@ -251,8 +278,6 @@ void UMythicJournalPageWidget::RefreshDetail() {
             if (!Task) {
                 continue;
             }
-            FMythicJournalTaskRow &Row = GetOrCreateTaskRow(Used++);
-
             FObjectiveProgress Prog;
             const bool bTracked = Tracker && Tracker->FindObjectiveProgress(Task.Get(), Prog);
             const bool bDone = bTracked && Prog.bCompleted;
@@ -262,23 +287,103 @@ void UMythicJournalPageWidget::RefreshDetail() {
                 Line = FText::Format(NSLOCTEXT("Mythic", "TaskProgress", "{0}   {1}/{2}"), Line,
                                      FText::AsNumber(Prog.CurrentCount), FText::AsNumber(Task->RequiredCount));
             }
-            Row.Text->SetText(Line);
-            Row.Text->SetColorAndOpacity(FSlateColor(bDone ? FMythicUIStyle::Get().Positive
-                                                           : (bTracked ? FMythicUIStyle::Get().Ink
-                                                                       : FMythicUIStyle::Get().InkSubtle)));
-            Row.Text->SetVisibility(ESlateVisibility::HitTestInvisible);
+            const auto &Style = FMythicUIStyle::Get();
+            ShowLine(Used++, Line, bDone ? Style.Positive : bTracked ? Style.Ink : Style.InkSubtle);
         }
     }
+    HideLinesFrom(Used);
+}
 
-    for (int32 i = Used; i < TaskPool.Num(); ++i) {
-        TaskPool[i].Text->SetVisibility(ESlateVisibility::Collapsed);
+void UMythicJournalPageWidget::ShowLine(int32 Index, const FText &Line, const FLinearColor &Colour) {
+    auto &Row = GetOrCreateTaskRow(Index);
+    Row.Text->SetText(Line);
+    Row.Text->SetColorAndOpacity(FSlateColor(Colour));
+    Row.Text->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicJournalPageWidget::HideLinesFrom(int32 Index) {
+    for (; Index < TaskPool.Num(); ++Index) TaskPool[Index].Text->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+FText UMythicJournalPageWidget::NameFaction(FMythicFactionId Faction) const {
+    const auto *World = AMythicLivingWorldReplicator::ForWorld(GetWorld());
+    const auto *Known = World ? World->GetFactionProxy(Faction) : nullptr;
+    return Known ? Known->DisplayName : NSLOCTEXT("Mythic", "UnknownFaction", "Unknown people");
+}
+
+int32 UMythicJournalPageWidget::AddFactionRows(int32 Used) {
+    const auto *Reputation = GetReputation();
+    const auto Rows = Reputation ? Reputation->GetRows() : TConstArrayView<FMythicReputationRow>();
+    if (!StandingHeading) {
+        StandingHeading = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
+        StandingHeading->SetText(NSLOCTEXT("Mythic", "JournalStanding", "Standing"));
     }
+    StandingHeading->SetVisibility(Rows.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (Rows.IsEmpty()) return Used;
+    // The heading and the rows below it move behind however many quests there are.
+    QuestList->RemoveChild(StandingHeading);
+    QuestList->AddChild(StandingHeading);
+
+    const auto &Style = FMythicUIStyle::Get();
+    for (const auto &Known : Rows) {
+        auto &Row = GetOrCreateQuestRow(Used++);
+        QuestList->RemoveChild(Row.Button);
+        QuestList->AddChild(Row.Button);
+        Row.Proxy->Quest = nullptr;
+        Row.Proxy->Faction = Known.Faction;
+        const auto &Word = Reputation->GetWord(Known.Faction);
+        Row.Title->SetText(NameFaction(Known.Faction));
+        Row.Title->SetColorAndOpacity(FSlateColor(Style.Ink));
+        const auto State = Known.bWanted ? NSLOCTEXT("Mythic", "FactionWanted", "Wanted")
+            : Known.Bounty > 0 ? FText::Format(NSLOCTEXT("Mythic", "FactionBounty", "{0}, {1} {1}|plural(one=coin,other=coins) owed"), Word.Name, Known.Bounty) : Word.Name;
+        FMythicUIStyle::SetOptionalText(Row.State, State, Known.bWanted || Word.Stance == EMythicStance::Hostile ? Style.Negative
+            : Known.Bounty > 0 ? Style.Caution : Word.Stance == EMythicStance::Friendly ? Style.Positive : Style.InkSubtle);
+        Row.Button->SetVisibility(ESlateVisibility::Visible);
+    }
+    return Used;
+}
+
+void UMythicJournalPageWidget::ShowFaction() {
+    const auto &Style = FMythicUIStyle::Get();
+    const auto &Known = *GetReputation()->Find(SelectedFaction);
+    const auto &Word = GetReputation()->GetWord(SelectedFaction);
+    if (Txt_QuestTitle) Txt_QuestTitle->SetText(NameFaction(SelectedFaction));
+    if (Txt_QuestState) Txt_QuestState->SetText(Word.Name);
+    if (Hdr_Tasks) Hdr_Tasks->SetText(NSLOCTEXT("Mythic", "JournalDeeds", "What they remember"));
+    if (Txt_QuestBody) {
+        Txt_QuestBody->SetText(Known.Bounty > 0
+            ? FText::Format(Known.bWanted
+                ? NSLOCTEXT("Mythic", "BountyWanted", "Their guards are after you for {0} {0}|plural(one=coin,other=coins). Give yourself up to one of them, or stay out of sight.")
+                : NSLOCTEXT("Mythic", "BountyOwed", "You owe them {0} {0}|plural(one=coin,other=coins). Pay one of their guards before they come for it."), Known.Bounty)
+            : NSLOCTEXT("Mythic", "BountyNone", "You owe them nothing."));
+    }
+    if (!TaskList) return;
+    int32 Used = 0;
+    for (const auto &Deed : Known.Deeds) {
+        const auto Name = UMythicRelationsAndLawSettings::Get().NameDeed(Deed);
+        if (Name.IsEmpty()) continue;
+        FNumberFormattingOptions Signed;
+        Signed.SetAlwaysSign(true).SetMaximumFractionalDigits(0);
+        const auto Points = FText::AsNumber(Deed.Standing, &Signed);
+        const auto Line = Deed.Coins > 0 ? FText::Format(NSLOCTEXT("Mythic", "DeedPriced", "{0}   {1} standing, {2} coins"), Name, Points, Deed.Coins)
+            : FText::Format(NSLOCTEXT("Mythic", "Deed", "{0}   {1} standing"), Name, Points);
+        ShowLine(Used++, Line, Deed.Standing < 0.f ? Style.Negative : Style.Positive);
+    }
+    if (!Used) ShowLine(Used++, NSLOCTEXT("Mythic", "NoDeeds", "They remember nothing in particular."), Style.InkSubtle);
+    HideLinesFrom(Used);
+}
+
+void UMythicJournalPageWidget::SelectFaction(FMythicFactionId Faction) {
+    SelectedQuest = nullptr;
+    SelectedFaction = Faction;
+    RefreshDetail();
 }
 
 void UMythicJournalPageWidget::SelectQuest(UMythicQuestDefinition *Quest) {
     if (SelectedQuest == Quest) {
         return;
     }
+    SelectedFaction = {};
     SelectedQuest = Quest;
     RefreshDetail();
 }

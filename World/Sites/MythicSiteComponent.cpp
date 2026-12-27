@@ -73,6 +73,10 @@ void UMythicSiteComponent::FindProblems(TArray<FText>& Problems) const {
     if (!UMythicEntityIdentityDefinition::ResolvePrimaryAssetId(Identity).IsValid()) {
         Problems.Add(NSLOCTEXT("MythicSite", "Identity", "Choose an Identity. It gives the name players read."));
     }
+    const auto Ownership = GetOwnership();
+    if (Ownership.BelongsTo == EMythicPropertyOf::Faction && !Ownership.Faction.IsValid()) {
+        Problems.Add(NSLOCTEXT("MythicSite", "OwnerFaction", "Ownership says that it belongs to a faction. Choose which one."));
+    }
     double Range = UE_BIG_NUMBER;
     for (TFieldIterator<FObjectProperty> It(GetClass()); It; ++It) {
         const auto* Action = Cast<UMythicContextActionDefinition>(It->GetObjectPropertyValue_InContainer(this));

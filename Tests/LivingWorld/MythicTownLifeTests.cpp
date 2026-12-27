@@ -17,6 +17,7 @@
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "World/Ownership/MythicOwnership.h"
 
 namespace {
 using EChange = EMythicTownChange;
@@ -210,7 +211,14 @@ bool FMythicTownConquestTest::RunTest(const FString&) {
         // The conquered land brings its own people along, so it is empty here.
         Server.Edit(Server.Faction, [](auto& Row) { Row.Unsettled = 0.; });
         Server.Edit(Server.Rival, [Share](auto& Row) { Row.Unsettled = 6. * Share; });
+        const auto FindRuler = [&Server] {
+            const FMythicOwnership Shared{EMythicPropertyOf::Town, {}};
+            const auto Center = Server.Living->GetSettlementRegistry()->GetSettlementData(Server.Home)->CenterCell;
+            return MythicProperty::FindOwner(*Server.Living, Shared, Server.Living->GetTerritoryGrid()->CellToWorld(Center)).Faction;
+        };
+        TestTrue(TEXT("What stands in a town belongs to its rulers"), FindRuler() == Server.Faction);
         Server.Conquer(Server.Home, Server.Rival);
+        TestTrue(TEXT("A conquest hands it over"), FindRuler() == Server.Rival);
         TestTrue(TEXT("The new rulers have hardly more people outside than their garrison needs"), Server.Read(Server.Rival).Unsettled < 12. * Share);
         Server.Live(0., 5);
         TestTrue(TEXT("Some still wait to learn their fate"), !Server.Living->GetTownLife()->Find(Server.Home)->Fates.IsEmpty());

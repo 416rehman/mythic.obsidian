@@ -8,11 +8,12 @@
 #include "Itemization/Inventory/MythicTrade.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "Mythic.h"
 
 UMythicTradeContractComponent::UMythicTradeContractComponent() {
@@ -95,12 +96,11 @@ void UMythicTradeContractComponent::ServerAcceptContract_Implementation(int32 Of
         }
     }
     const AMythicPlayerState *PS = ResolveOwningPlayerState();
-    const UMythicFactionStandingComponent *Standing = PS ? PS->GetFactionStanding() : nullptr;
-    if (!Standing) {
+    if (!PS) {
         return;
     }
-    const EMythicStandingTier Tier = Standing->TierForStanding(Standing->GetStanding(Offer->FactionId));
-    if (Tier == EMythicStandingTier::Hostile || (Offer->bRequiresFriendlyStanding && Tier != EMythicStandingTier::Friendly)) {
+    const auto Stance = PS->GetReputation()->GetWord(Offer->FactionId).Stance;
+    if (Stance == EMythicStance::Hostile || (Offer->bRequiresFriendlyStanding && Stance != EMythicStance::Friendly)) {
         return;
     }
 
@@ -207,10 +207,8 @@ void UMythicTradeContractComponent::PayoutCompletion(const FMythicTradeContract 
     if (!PS) {
         return;
     }
-    if (Contract.StandingReward != 0.0f && Contract.FactionId.IsValid()) {
-        if (UMythicFactionStandingComponent *Standing = PS->GetFactionStanding()) {
-            Standing->ServerAdjustStanding(Contract.FactionId, Contract.StandingReward);
-        }
+    if (auto *Justice = GetWorld()->GetSubsystem<UMythicJusticeSubsystem>()) {
+        Justice->Credit(PS->GetPersistentEntityId(), Contract.FactionId, TAG_TRADING_EVENT_CONTRACT_COMPLETED, Contract.StandingReward);
     }
     if (UMythicStatLedgerComponent *Ledger = PS->GetStatLedgerComponent()) {
         Ledger->RecordStat(STAT_TRADE_CONTRACTS_COMPLETED, 1);

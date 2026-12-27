@@ -53,6 +53,7 @@ private:
         float Reach = 0.f;
         float Utility = 0.f;
         float Seconds = 0.f;
+        float Waits = 0.f;
         int32 RoundsLeft = 1;
         /** Where the NPC remembers the subject. Unset once it is there and has seen that nothing changed. */
         TOptional<FVector> Spot;

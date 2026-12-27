@@ -25,6 +25,17 @@ struct FMythicContainerVisit {
     /** True when the player can take goods out and put goods in. Others can only look and trade. */
     UPROPERTY()
     bool bMovesGoods = false;
+
+    /** True when the goods belong to somebody else, so that taking any is a crime. */
+    UPROPERTY()
+    bool bIsTheft = false;
+
+    /** The side that the goods belong to, if there is one. */
+    UPROPERTY()
+    FGameplayTag Owner;
+
+    /** SERVER: whatever is taken during one visit is one theft. */
+    FGuid Incident;
 };
 
 /** The goods in a container that players can open, and what its window shows about it. */
@@ -35,7 +46,6 @@ class MYTHIC_API UMythicContainerInventory : public UMythicInventoryComponent {
 public:
     struct FPlace {
         FText Name;
-        FMythicOwnership Ownership;
         FVector Location = FVector::ZeroVector;
         /** Centimeters a visitor can move away before the window closes. */
         float Reach = 0.f;
@@ -49,7 +59,6 @@ public:
     void SendToVisitorsOnly(int32 GroupNumber);
 
     const FText &GetPlaceName() const { return PlaceName; }
-    const FMythicOwnership &GetOwnership() const { return Ownership; }
     const FVector &GetLocation() const { return Location; }
     bool IsInReach(const AActor *Visitor) const;
     bool IsInReach(const FVector &Place) const { return FVector::DistSquared(Place, Location) <= FMath::Square(Reach); }
@@ -78,8 +87,10 @@ public:
     virtual void Admit(AMythicPlayerController &Visitor);
     void Dismiss(AMythicPlayerController &Visitor);
 
-    /** Submits the crime when these goods have an owner. */
-    void ReportTheft(const FMythicEntityId &Thief) const;
+    /** SERVER: who owns the goods now. */
+    FMythicOwner FindOwner() const;
+    /** Submits the crime when these goods belong to somebody else. */
+    void ReportTheft(const FMythicEntityId &Thief, const FGuid &Incident = FGuid()) const;
 
     /** Reads or writes what the container remembers besides its goods. */
     virtual void SerializeMemory(FArchive &Ar) {}
@@ -107,9 +118,6 @@ protected:
 private:
     UPROPERTY(Replicated)
     FText PlaceName;
-
-    UPROPERTY(Replicated)
-    FMythicOwnership Ownership;
 
     FVector Location = FVector::ZeroVector;
     float Reach = 0.f;

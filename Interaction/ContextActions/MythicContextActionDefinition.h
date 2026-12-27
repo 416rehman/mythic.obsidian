@@ -66,6 +66,9 @@ enum class EMythicContextActionWorldPresentationPolicy : uint8 {
 
     /** An available owner-only grant may earn a bounded Context opportunity lease. */
     ContextWhenAvailable,
+
+    /** Never on the prompt. The player finds it among the replies while they talk to the subject, such as paying a fine. */
+    Conversation,
 };
 
 /**

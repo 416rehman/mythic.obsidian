@@ -10,7 +10,7 @@ class AMythicPlayerController;
 class UCameraRigAsset;
 class UMythicEntityPresentationComponent;
 class UMythicEntityPresentationRegistry;
-class UMythicHarvestClaimMembershipSubsystem;
+class UMythicPartySubsystem;
 
 UENUM(BlueprintType)
 enum class EMythicPingIntent : uint8 { GoHere, Danger, NeedHelp, Loot, Wait, DefendHere, Regroup, Acknowledge };
@@ -100,7 +100,7 @@ private:
     void UpdateLocalLock();
     void ApplyLocalLock(FMythicEntityPresentationInstance Instance);
     void HandleUnregistered(const FMythicEntityPresentationInstance& Instance,UMythicEntityPresentationComponent* Component);
-    void HandleMembershipChanged();
+    void HandlePartnersChanged();
     void RefreshTick();
     double ServerTime() const;
     FMythicEntityPresentationInstance LocalLock;
@@ -125,9 +125,9 @@ private:
     double NextPingRefresh=0;
     double PingTokens=2;
     TWeakObjectPtr<UMythicEntityPresentationRegistry> BoundRegistry;
-    TWeakObjectPtr<UMythicHarvestClaimMembershipSubsystem> BoundMembership;
+    TWeakObjectPtr<UMythicPartySubsystem> BoundParties;
     FDelegateHandle RegistryHandle;
-    FDelegateHandle MembershipHandle;
+    FDelegateHandle PartnersHandle;
     FDelegateHandle OwnerHandle;
     double LockYawSuppressedUntil=0;
     uint64 LastLockYawFrame=MAX_uint64;

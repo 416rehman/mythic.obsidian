@@ -4,9 +4,6 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 
 namespace {
-    constexpr float kHostileThreshold = -50.0f;
-    constexpr float kFriendlyThreshold = 50.0f;
-
     FMythicPersonalityFragment MakePersonality(float Fight = 0.0f, float Flee = 0.0f, float Submit = 0.0f, float Enforce = 0.0f) {
         FMythicPersonalityFragment P;
         for (int32 i = 0; i < static_cast<int32>(EMythicVentChannel::COUNT); ++i) {
@@ -19,8 +16,8 @@ namespace {
         return P;
     }
 
-    FMythicSocialReactionResult Resolve(EMythicSocialVerb V, const FMythicPersonalityFragment &P, float Standing) {
-        return UMythicSocialVerbLibrary::ResolveReaction(V, P, Standing, kHostileThreshold, kFriendlyThreshold);
+    FMythicSocialReactionResult Resolve(EMythicSocialVerb V, const FMythicPersonalityFragment &P, EMythicStance Stance) {
+        return UMythicSocialVerbLibrary::ResolveReaction(V, P, Stance);
     }
 }
 
@@ -33,13 +30,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicSocialGreetBandsTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment P = MakePersonality();
 
-    const FMythicSocialReactionResult Friendly = Resolve(EMythicSocialVerb::Greet, P, 75.0f);
+    const FMythicSocialReactionResult Friendly = Resolve(EMythicSocialVerb::Greet, P, EMythicStance::Friendly);
     TestEqual(TEXT("Greet at friendly standing → Warm"), Friendly.Reaction, EMythicSocialReaction::Warm);
 
-    const FMythicSocialReactionResult Neutral = Resolve(EMythicSocialVerb::Greet, P, 0.0f);
+    const FMythicSocialReactionResult Neutral = Resolve(EMythicSocialVerb::Greet, P, EMythicStance::Neutral);
     TestEqual(TEXT("Greet at neutral standing → Neutral"), Neutral.Reaction, EMythicSocialReaction::Neutral);
 
-    const FMythicSocialReactionResult Hostile = Resolve(EMythicSocialVerb::Greet, P, -75.0f);
+    const FMythicSocialReactionResult Hostile = Resolve(EMythicSocialVerb::Greet, P, EMythicStance::Hostile);
     TestEqual(TEXT("Greet at hostile standing → Cold"), Hostile.Reaction, EMythicSocialReaction::Cold);
 
     TestEqual(TEXT("Greet never changes standing (friendly)"), Friendly.StandingDelta, 0.0f);
@@ -57,15 +54,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicSocialComplimentTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment P = MakePersonality();
 
-    const FMythicSocialReactionResult Neutral = Resolve(EMythicSocialVerb::Compliment, P, 0.0f);
+    const FMythicSocialReactionResult Neutral = Resolve(EMythicSocialVerb::Compliment, P, EMythicStance::Neutral);
     TestEqual(TEXT("Compliment at neutral → Warm"), Neutral.Reaction, EMythicSocialReaction::Warm);
     TestTrue(TEXT("Compliment at neutral gains standing"), Neutral.StandingDelta > 0.0f);
 
-    const FMythicSocialReactionResult Friendly = Resolve(EMythicSocialVerb::Compliment, P, 75.0f);
+    const FMythicSocialReactionResult Friendly = Resolve(EMythicSocialVerb::Compliment, P, EMythicStance::Friendly);
     TestEqual(TEXT("Compliment at friendly → Warm"), Friendly.Reaction, EMythicSocialReaction::Warm);
     TestTrue(TEXT("Compliment at friendly gains standing"), Friendly.StandingDelta > 0.0f);
 
-    const FMythicSocialReactionResult Hostile = Resolve(EMythicSocialVerb::Compliment, P, -75.0f);
+    const FMythicSocialReactionResult Hostile = Resolve(EMythicSocialVerb::Compliment, P, EMythicStance::Hostile);
     TestEqual(TEXT("Compliment at hostile → Cold"), Hostile.Reaction, EMythicSocialReaction::Cold);
     TestEqual(TEXT("Cold compliment grants no standing"), Hostile.StandingDelta, 0.0f);
     return true;
@@ -79,7 +76,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicSocialAngeredTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment Brawler = MakePersonality( 0.9f);
-    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Bully, Brawler, 0.0f);
+    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Bully, Brawler, EMythicStance::Neutral);
     TestEqual(TEXT("High-Fight Bully → Angered"), R.Reaction, EMythicSocialReaction::Angered);
     TestTrue(TEXT("Angered sets hostile"), R.bSetHostile);
     TestFalse(TEXT("Angered does not alert guards"), R.bAlertGuards);
@@ -95,13 +92,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicSocialIntimidatedTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment Coward = MakePersonality( 0.1f, 0.9f, 0.2f, 0.0f);
-    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Threaten, Coward, 0.0f);
+    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Threaten, Coward, EMythicStance::Neutral);
     TestEqual(TEXT("High-Flee low-Fight Threaten → Intimidated"), R.Reaction, EMythicSocialReaction::Intimidated);
     TestFalse(TEXT("Intimidated does not set hostile"), R.bSetHostile);
     TestFalse(TEXT("Intimidated does not alert guards"), R.bAlertGuards);
 
     const FMythicPersonalityFragment Submissive = MakePersonality( 0.1f, 0.1f, 0.9f, 0.0f);
-    const FMythicSocialReactionResult R2 = Resolve(EMythicSocialVerb::Provoke, Submissive, 0.0f);
+    const FMythicSocialReactionResult R2 = Resolve(EMythicSocialVerb::Provoke, Submissive, EMythicStance::Neutral);
     TestEqual(TEXT("High-Submit low-Fight Provoke → Intimidated"), R2.Reaction, EMythicSocialReaction::Intimidated);
     return true;
 }
@@ -114,7 +111,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicSocialCallGuardsTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment Enforcer = MakePersonality( 0.2f, 0.0f, 0.0f, 0.8f);
-    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Provoke, Enforcer, 0.0f);
+    const FMythicSocialReactionResult R = Resolve(EMythicSocialVerb::Provoke, Enforcer, EMythicStance::Neutral);
     TestEqual(TEXT("High-Enforce low-Fight Provoke → CallGuards"), R.Reaction, EMythicSocialReaction::CallGuards);
     TestTrue(TEXT("CallGuards sets alert flag"), R.bAlertGuards);
     TestFalse(TEXT("CallGuards does not personally engage"), R.bSetHostile);
@@ -130,9 +127,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicSocialOrderingTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment Mid = MakePersonality( 0.50f);
 
-    const FMythicSocialReactionResult Bully = Resolve(EMythicSocialVerb::Bully, Mid, 0.0f);
-    const FMythicSocialReactionResult Threaten = Resolve(EMythicSocialVerb::Threaten, Mid, 0.0f);
-    const FMythicSocialReactionResult Provoke = Resolve(EMythicSocialVerb::Provoke, Mid, 0.0f);
+    const FMythicSocialReactionResult Bully = Resolve(EMythicSocialVerb::Bully, Mid, EMythicStance::Neutral);
+    const FMythicSocialReactionResult Threaten = Resolve(EMythicSocialVerb::Threaten, Mid, EMythicStance::Neutral);
+    const FMythicSocialReactionResult Provoke = Resolve(EMythicSocialVerb::Provoke, Mid, EMythicStance::Neutral);
 
     TestEqual(TEXT("Mid-Fight Bully angers (lowest threshold)"), Bully.Reaction, EMythicSocialReaction::Angered);
     TestEqual(TEXT("Mid-Fight Threaten angers (mid threshold)"), Threaten.Reaction, EMythicSocialReaction::Angered);
@@ -156,9 +153,9 @@ bool FMythicSocialDeterminismTest::RunTest(const FString &Parameters) {
     const FMythicPersonalityFragment P = MakePersonality( 0.6f, 0.3f, 0.2f, 0.7f);
     for (uint8 v = 0; v < static_cast<uint8>(EMythicSocialVerb::COUNT); ++v) {
         const EMythicSocialVerb V = static_cast<EMythicSocialVerb>(v);
-        for (const float Standing : {-75.0f, 0.0f, 75.0f}) {
-            const FMythicSocialReactionResult A = Resolve(V, P, Standing);
-            const FMythicSocialReactionResult B = Resolve(V, P, Standing);
+        for (const auto Stance : {EMythicStance::Hostile, EMythicStance::Neutral, EMythicStance::Friendly}) {
+            const FMythicSocialReactionResult A = Resolve(V, P, Stance);
+            const FMythicSocialReactionResult B = Resolve(V, P, Stance);
             TestEqual(TEXT("Reaction is deterministic"), A.Reaction, B.Reaction);
             TestEqual(TEXT("StandingDelta is deterministic"), A.StandingDelta, B.StandingDelta);
             TestEqual(TEXT("bSetHostile is deterministic"), A.bSetHostile, B.bSetHostile);

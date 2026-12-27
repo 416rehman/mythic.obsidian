@@ -10,7 +10,6 @@
 
 class AActor;
 class AMythicPlayerState;
-class UMythicHarvestClaimMembershipSubsystem;
 class UMythicPartySubsystem;
 class UWorld;
 struct FGameplayEffectContextHandle;
@@ -47,8 +46,6 @@ private:
     struct FParticipant {
         const AMythicPlayerState *Player = nullptr;
         FMythicEntityId Identity;
-        uint32 KeyRevision = 0;
-        int32 SessionId = 0;
         bool bPlayerPawn = false;
         bool Read(const AActor *Actor);
         bool Read(const UWorld *World, const FMythicEntityId &InIdentity);
@@ -68,11 +65,9 @@ private:
     const UObject &Action;
     const AActor *Attacker;
     const UWorld *World;
-    const UMythicHarvestClaimMembershipSubsystem *Roster;
     const UMythicPartySubsystem *Companions;
     uint64 Sequence;
     bool bApplying = false;
-    uint64 RosterRevision = 0;
     uint64 BindingRevision = 0;
     FParticipant Instigator;
     TGuardValue<FMythicHarmScope *> Binding;
@@ -88,13 +83,6 @@ class MYTHIC_API UMythicCombatRelationshipLibrary : public UBlueprintFunctionLib
 public:
     /** Resolves canonical FMythicEntityId for any player, companion, pawn, or presented actor. */
     static FMythicEntityId ResolveEntityId(const AActor *Actor);
-
-    /**
-     * Canonical key of the player behind an actor: a PlayerState, a possessed pawn or controller, a ridden or
-     * summoned mount, or a companion through its party leader. Empty when nobody owns it.
-     */
-    static FString ResolveOwnerKey(const AActor *Actor);
-    static FString ResolveOwnerKey(const UWorld *World, const FMythicEntityId &EntityId);
 
     /**
      * True for a PlayerState, a pawn a player stands in, or a pawn whose ability system a PlayerState owns; a mount is
@@ -120,11 +108,7 @@ public:
     static bool IsAbilityPartyMember(const AActor *Source, const AActor *Target);
     static bool IsAbilityPartyMember(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 
-    /**
-     * IsHostileTarget, except a party member never counts and a pair with an unowned side asks AI/faction attitude. An NPC
-     * that is fighting either side's party, or still remembers a wound from it, counts whatever its faction. So does an NPC
-     * in any fight if its kind preys on or competes with the other side's kind.
-     */
+    /** Whether the two are enemies: what one makes of the other, or the PvP rule between players. A party member never counts. */
     static bool IsHostileForAbilityEffects(const AActor *Source, const AActor *Target);
     static bool IsHostileForAbilityEffects(const UWorld *World, const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId);
 

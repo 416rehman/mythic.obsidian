@@ -3,6 +3,7 @@
 #include "Components/ActorComponent.h"
 #include "Engine/AssetUserData.h"
 #include "Engine/Level.h"
+#include "World/Ownership/MythicOwnership.h"
 #include "MythicSiteComponent.generated.h"
 
 class UMythicEntityIdentityDefinition;
@@ -54,6 +55,9 @@ public:
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Site", meta = (MakeEditWidget))
     TArray<FVector> Places;
+
+    /** Whose property it is. MythicProperty turns this into the present owner. */
+    virtual FMythicOwnership GetOwnership() const { return {}; }
 
     /** The object that answers for the actions players can take here. */
     virtual UObject* FindProvider(const UMythicLivingWorldSubsystem& Living) const PURE_VIRTUAL(UMythicSiteComponent::FindProvider, return nullptr;);

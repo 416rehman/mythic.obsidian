@@ -17,7 +17,7 @@
 #include "Settings/MythicDirectorSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -97,8 +97,7 @@ void UMythicAvengerSubsystem::NotifyNpcKilledByPlayer(const FGuid &Incident, uin
         return;
     }
 
-    const auto *Relations = KillerPS->GetFactionStanding();
-    const float Standing = Relations ? Relations->GetStanding(VictimFaction) : 0.f;
+    const float Standing = KillerPS->GetReputation()->GetStanding(VictimFaction);
     FRandomStream Roll(GetTypeHash(Incident));
 
     const double Now = UMythicClockSubsystem::Now(*World);

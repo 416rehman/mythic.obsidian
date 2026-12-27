@@ -6,9 +6,9 @@
 // A new durable section changes the container version. Each owner keeps its existing native schema inside its frame.
 struct FMythicWorldSections {
     enum class EId : uint8 {
-        Clock, Weather, WorldRecord, Factions, Territory, Schemes, Identity, Settlements, Party, Placements, Domestic, PlayerEconomy, Conditions, Storage, PlacedProps, WorldItems, Corpses, Graves, Areas, Switches, Farms, Ties, Minds, Towns, Count
+        Clock, Weather, WorldRecord, Factions, Territory, Schemes, Identity, Settlements, Party, Placements, Domestic, PlayerEconomy, Conditions, Storage, PlacedProps, WorldItems, Corpses, Graves, Areas, Switches, Farms, Ties, Minds, Towns, Reputation, Count
     };
-    static constexpr int32 LivingWorldSaveVersion = 33;
+    static constexpr int32 LivingWorldSaveVersion = 34;
     static constexpr int32 Count = static_cast<int32>(EId::Count);
 
     struct FSectionHeader {

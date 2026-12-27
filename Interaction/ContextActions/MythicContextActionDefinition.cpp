@@ -74,6 +74,9 @@ EDataValidationResult UMythicContextActionDefinition::IsDataValid(FDataValidatio
             "InvalidHoldDuration",
             "Hold Duration Seconds must be zero for a tap, or between 0.10 and 10.0 seconds for a hold."));
     }
+    if (WorldPresentationPolicy == EMythicContextActionWorldPresentationPolicy::Conversation && HoldDurationSeconds > 0.f) {
+        AddError(LOCTEXT("HeldReply", "World Presentation Policy lists this among the replies of a conversation, where nothing is held. Set Hold Duration Seconds to zero."));
+    }
     if (!FMath::IsFinite(MaximumFocusAngleDegrees)
         || MaximumFocusAngleDegrees <= 0.0f
         || MaximumFocusAngleDegrees > 90.0f) {

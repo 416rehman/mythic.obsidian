@@ -47,69 +47,23 @@ struct MYTHIC_API FMythicActionEvent {
 
     FMythicFactionId PerpFactionOverride;
     FMythicFactionId VictimFactionOverride;
-    FMythicFactionId CrimeJurisdictionOverride;
     FMythicFactionId DefenseFaction;
 
     FGuid IncidentId;
     FMythicEntityId SubjectEntityId;
-    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
+    /** Found from the subject when empty, so only somebody who just died needs it. */
+    FGameplayTag SubjectRole;
     EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
-    FMythicFactionLawDecision FactionLawDecision;
-    bool bFactionLawEvaluated = false;
-
-    FString PerpPlayerKey;
+    /** What the law makes of it. UMythicActionEventSubsystem::Judge fills it in once. */
+    TOptional<FMythicFactionLawDecision> Judgement;
+    /** True for another look at an act that nobody had seen yet. Nobody is shocked by it twice. */
+    bool bRepeat = false;
 
     uint8 VisibilityGroup = 0;
 
     float StealthPerceptionScale = 1.0f;
 };
 
-
-enum class EMythicViolenceReportOutcome : uint8 {
-    NotReportable,
-    AwaitingWitness,
-    NoWitness,
-    Confirmed,
-    Upgraded,
-    Duplicate,
-    Rejected
-};
-
-struct FMythicViolenceDecision {
-    FGuid IncidentId;
-    FMythicEntityId SubjectEntityId;
-    FString PerpPlayerKey;
-    FName PerpetratorActorName;
-    FName VictimActorName;
-    FVector Location = FVector::ZeroVector;
-    FMythicCellCoord Cell;
-    FGameplayTag ActionTag;
-    EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
-    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
-    FMythicFactionId Jurisdiction;
-    EMythicViolenceReportOutcome ReportOutcome = EMythicViolenceReportOutcome::NotReportable;
-    int32 DirectWitnessCount = 0;
-    bool bVictimReported = false;
-    TArray<FMythicEntityId, TInlineAllocator<4>> BystanderWitnessIds;
-    double WorldTime = 0.0;
-};
-
-struct FMythicFactionLawReportStatus {
-    EMythicViolenceReportOutcome Outcome = EMythicViolenceReportOutcome::NotReportable;
-    int32 DirectWitnessCount = 0;
-    bool bVictimReported = false;
-};
-
-struct FMythicFactionLawReview {
-    FGuid IncidentId;
-    FMythicEntityId SubjectEntityId;
-    FMythicCellCoord Cell;
-    FGameplayTag ActionTag;
-    double WorldTime = 0.0;
-    FMythicFactionLawDecision Decision;
-    FMythicFactionLawReportStatus TerritoryReport;
-    FMythicFactionLawReportStatus CommandReport;
-};
 
 struct FMythicWitnessResult {
     FMassEntityHandle WitnessEntity;
@@ -133,23 +87,19 @@ struct FMythicWitnessResult {
 struct FMythicPendingActionEvent {
     FMythicWorldEvent WorldEvent;
     FMythicWitnessClaim Claim;
-
-    FGuid IncidentId;
-    FMythicEntityId SubjectEntityId;
-    EMythicCrimeKind CrimeKind = EMythicCrimeKind::None;
-    EMythicViolenceDisposition ViolenceDisposition = EMythicViolenceDisposition::None;
-    FMythicFactionId Jurisdiction;
+    /** One for each faction that calls it a crime. */
+    TArray<FMythicVerdict, TInlineAllocator<1>> Verdicts;
+    /** Whoever holds the land. Everybody who condemns the act can report it to them. */
+    FMythicFactionId Land;
     FMythicFactionId DefenseFaction;
     FVector IncidentLocation = FVector::ZeroVector;
     TWeakObjectPtr<AActor> Perpetrator;
     TWeakObjectPtr<AActor> Victim;
-
     bool bFullyProcessed = false;
     bool bAwaitingPawn = false;
-    bool bProjectWitnessReactions = true;
-
-    FString PerpPlayerKey;
-
+    bool bRepeat = false;
     float WitnessRadius = 0.0f;
     float StealthPerceptionScale = 1.0f;
+
+    bool IsViolent() const { return (WorldEvent.CategoryFlags & EMythicEventCategory::Combat) != 0; }
 };

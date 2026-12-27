@@ -58,9 +58,13 @@ struct MYTHIC_API FMythicActionEffect {
     /** True for an action that takes a place for a while, such as a workbench or a guard post. */
     bool bTakesPlace = false;
     /** Whose property it takes. Unowned when nobody is wronged. */
-    FMythicOwnership Wrongs;
+    FMythicOwner Wrongs;
     /** The side of somebody dead who is laid to rest by it. */
     FMythicFactionId Buries;
+    /** Coins of a bounty that the user is rid of afterwards. */
+    int32 Settles = 0;
+    /** True for a duty of an officer, such as arresting somebody. */
+    bool bUpholds = false;
     /** Coins that the user gives for it. */
     int32 Pays = 0;
     /** Coins that the user's own gear is worth more afterwards. */
@@ -69,6 +73,8 @@ struct MYTHIC_API FMythicActionEffect {
     float Carries = 0.f;
     /** World seconds that one go keeps the user busy. */
     float Seconds = 0.f;
+    /** World seconds that the user stays beside the subject afterwards, such as a guard who wants an answer. Zero for an act that is over once it is done. */
+    float Waits = 0.f;
     /** How often it has to be done before it has its effect, such as the strokes that fell a tree. */
     int32 Rounds = 1;
     /** True for goods that come on another day, such as a harvest. They help nobody who needs them now. */
@@ -93,7 +99,7 @@ struct MYTHIC_API FMythicActionEffect {
     static FMythicActionEffect MendsGear(int32 Coins);
     static FMythicActionEffect CarriesUser(float Speed);
     FMythicActionEffect& And(const FRewardsToGive& Rewards);
-    FMythicActionEffect& Against(const FMythicOwnership& Owner);
+    FMythicActionEffect& Against(const FMythicOwner& Owner);
     FMythicActionEffect& Lasting(float InSeconds, int32 InRounds = 1);
     FMythicActionEffect& For(int32 Coins);
 

@@ -242,9 +242,7 @@ void LoadEncounters(FRoleCatalog& Catalog, EAudit Audit) {
         if (!Missing.RemoveTag(Row.EncounterTag) || Row.DisplayName.IsEmpty() || !bValidRole
             || !(Row.BaseProbability > 0.f && Row.BaseProbability <= 1.f) || Row.MaxConcurrentInstances < 1
             || Row.EntityCount < 1 || !FMath::IsFinite(Row.CooldownSeconds) || Row.CooldownSeconds < 0.f
-            || !FMath::IsFinite(Row.ReputationWeightScale) || Row.ReputationWeightScale < 0.f
-            || (static_cast<double>(Row.EntityCount) + static_cast<int32>(EMythicDangerTier::Extreme))
-                * (1. + Row.ReputationWeightScale) > MAX_int32
+            || Row.FromBounty < 0 || Row.EntityCount > MAX_int32 - static_cast<int32>(EMythicDangerTier::Extreme)
             || !FMath::IsFinite(Row.MaxDurationSeconds) || Row.MaxDurationSeconds <= 0.f) {
             Catalog.Errors.Add(FString::Printf(TEXT("Unreachable or invalid encounter %s for role %s."),
                 *Asset->GetPathName(), *Row.Role.ToString()));

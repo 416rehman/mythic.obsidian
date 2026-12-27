@@ -6,6 +6,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
+#include "World/LivingWorld/Relations/MythicReputationTypes.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "AI/NPCs/MythicSocialVerbs.h"
 #include "MythicRelationsAndLawSettings.generated.h"
@@ -197,29 +198,42 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Public Defense", meta = (ClampMin = "1"))
     int32 PublicDefenseHistory;
 
-    /** Reports settled per world clock crime update, at least one. Raise to shorten the wait for standing and guard orders. Lower to spread the work over more updates. */
-    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "1"))
-    int32 ReportsPerUpdate;
-
-    /** Standing points lost for a disapproved act, at least zero. Raise for a stronger response to minor offenses. */
-    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
-    float DisapprovalLoss;
-
-    /** Standing points lost for assault or another condemned act, at least zero. Raise to reach a faction's guard threshold sooner. */
-    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
-    float CondemnationLoss;
-
-    /** Standing points lost for murder or another hostile act, at least zero. Raise to increase the cost of escalation. An earlier assault counts toward this total. */
-    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
-    float HostileActLoss;
-
     /** Recent verdicts per debugger list, at least one. Raise for more history. Older entries leave the display without changing reports or standing. */
     UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "1"))
     int32 DecisionHistory;
 
-    /** Game seconds before another alarm against the same player in the same faction, at least zero. Raise to space out guard orders or set zero to allow each incident to alert them. */
-    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (ClampMin = "0"))
-    float GuardDispatchCooldownSeconds;
+    /** Every kind of crime, with its price. An act is the crime whose row names it most closely, unless a law rule says otherwise. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Crime"))
+    TArray<FMythicCrimeDefinition> Crimes;
+
+    /** What officers do about somebody who broke the law, from the mildest answer to the hardest. The law climbs one rung each time its answer is ignored. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law", meta = (TitleProperty = "Answer"))
+    TArray<FMythicSanctionRung> Sanctions;
+
+    /** How news of a crime reaches the law, how long somebody is wanted, and how a bounty is settled. */
+    UPROPERTY(Config, EditAnywhere, Category = "Faction Law")
+    FMythicLawTuning Law;
+
+    /** The words for how a faction thinks of somebody, from the lowest standing to the highest. */
+    UPROPERTY(Config, EditAnywhere, Category = "Standing", meta = (TitleProperty = "Word"))
+    TArray<FMythicStandingWord> StandingWords;
+
+    /** What the journal calls each deed that is not a crime, such as a finished contract. A tag also names every act below it. An act without a name is not listed. */
+    UPROPERTY(Config, EditAnywhere, Category = "Standing", meta = (ForceInlineRow, Categories = "LivingWorld"))
+    TMap<FGameplayTag, FText> DeedNames;
+
+    /** What players read about a deed. Empty for an act without a name. */
+    FText NameDeed(const FMythicKnownDeed &Deed) const;
+    /** The least standing at which somebody of a faction joins a party. Null when no word allows it. */
+    const FMythicStandingWord *FindRecruitWord() const;
+
+    /** Highest standing that somebody can have with a faction, in points. The lowest is the same below zero. */
+    UPROPERTY(Config, EditAnywhere, Category = "Standing", meta = (ClampMin = "1"))
+    float StandingLimit = 100.f;
+
+    /** How friends and enemies of a faction take what somebody did to it. */
+    UPROPERTY(Config, EditAnywhere, Category = "Standing")
+    FMythicStandingSpill StandingSpill;
 
     /** Standing credit rules granted when a faction confirms a witnessed public defense or civic recognition event inside its jurisdiction. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Faction Law")
@@ -245,10 +259,6 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
     float GuardCallThreshold;
 
-    /** Minimum faction standing in [-100, 100] required before an NPC of that faction agrees to join a player party on recruit request. Raise to require higher faction trust. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Companions", meta = (ClampMin = "-100.0", ClampMax = "100.0"))
-    float RecruitStandingThreshold = 70.0f;
-
     /** Inter-faction diplomacy weights, alliance and hostility score thresholds, boundary hysteresis, and event scan budgets evaluated by World Simulation. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
     FMythicDiplomacyConfig Diplomacy;
@@ -261,13 +271,20 @@ public:
         return SocialRegard.FindRef(Contact.Relation) * Graph.StrengthAt(Contact, Now);
     }
 
-    uint32 GetRuleRevision() const { return RuleRevision; }
-    virtual void PostReloadConfig(FProperty *PropertyThatWasLoaded) override;
-#if WITH_EDITOR
-    virtual void PostEditChangeProperty(FPropertyChangedEvent &Event) override;
-#endif
+    /** The crime that an act is by default. Null for an act that nobody forbids. */
+    const FMythicCrimeDefinition *FindCrimeFor(FGameplayTag Act) const;
+    const FMythicCrimeDefinition *FindCrime(FGameplayTag Crime) const;
 
-private:
-    // Open incidents compare this alongside their other facts. No rule scan is needed on a repeated hit.
-    uint32 RuleRevision = 0;
+    /** The word for a standing. The lowest word also covers everything below it. */
+    const FMythicStandingWord &GetWord(float Standing) const;
+    const FMythicStandingWord *FindWord(FGameplayTag Word) const;
+    /** How a standing weighs in an encounter: -1 for every hostile word, 1 for every friendly one, and in between for the rest. */
+    float FindRegard(float Standing) const;
+
+    /** Every mistake in the crimes, words and sanctions, each naming the row to fix. */
+    TArray<FText> FindMistakes() const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

@@ -27,10 +27,6 @@ namespace {
     FGameplayTag RuleKey(const UMythicUnlockRule &Rule) {
         return Rule.RuleId.IsValid() ? Rule.RuleId : Rule.EffectPayloadTag;
     }
-    bool RewardIsSet(const FRewardsToGive &R) {
-        return R.XPReward || R.ItemReward || R.LootReward || R.AbilityReward || R.AttributeReward
-            || R.RenownReward;
-    }
 }
 
 UMythicUnlockComponent::UMythicUnlockComponent() {
@@ -209,7 +205,7 @@ bool UMythicUnlockComponent::ApplyRule(const UMythicUnlockRule &Rule) {
     if ((Rule.Effect == EMythicUnlockEffect::GrantSkillSlot || Rule.Effect == EMythicUnlockEffect::GrantSkillModifierSlot) && !OwnerPS->GetSkillComponent()) return false;
     if (Rule.Effect == EMythicUnlockEffect::GrantPerkSlot && !OwnerPS->GetRuneComponent()) return false;
     if ((Rule.Effect == EMythicUnlockEffect::UnlockSkill || Rule.Effect == EMythicUnlockEffect::UnlockPerk) && !Rule.EffectPayloadTag.IsValid()) return false;
-    if (!bIsRestoring && RewardIsSet(Rule.OptionalReward)) {
+    if (!bIsRestoring && Rule.OptionalReward.HasAny()) {
         APlayerController* PC = ResolvePC();
         if (!PC || !Rule.OptionalReward.Give(PC)) return false;
     }

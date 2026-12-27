@@ -22,7 +22,7 @@ class UMythicAttributeSet_Utility;
 class UMythicAttributeSet_Defense;
 class UMythicAttributeSet_Survival;
 class UMythicSurvivalComponent;
-class UMythicFactionStandingComponent;
+class UMythicReputationComponent;
 class UMythicNarrativeStateComponent;
 class UMythicQuestJournalComponent;
 class UMythicEventComponent;
@@ -34,7 +34,6 @@ class UMythicUnlockComponent;
 class UMythicRuneComponent;
 class UMythicSkillComponent;
 class UMythicCodexComponent;
-class UMythicRenownComponent;
 class UMythicDialogueComponent;
 class UMythicAcquaintanceComponent;
 class UMythicDossierComponent;
@@ -109,12 +108,11 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Survival")
     TObjectPtr<UMythicSurvivalComponent> SurvivalComponent;
 
-    // Per-player faction standing (replicated component; drives NPC attitude toward this player).
+    // What every faction thinks of the player and what they owe it. The world keeps the record, and this shows it to the player.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Faction")
-    TObjectPtr<UMythicFactionStandingComponent> FactionStanding;
+    TObjectPtr<UMythicReputationComponent> Reputation;
 
-    // Per-player narrative ledger (replicated component; earned story tags driving tag-gated branching). Mirrors the
-    // FactionStanding component — server-authoritative, replicated COND_OwnerOnly.
+    // Per-player narrative ledger (server-authoritative, owner-only; earned story tags driving tag-gated branching).
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Narrative")
     TObjectPtr<UMythicNarrativeStateComponent> NarrativeState;
 
@@ -126,7 +124,7 @@ protected:
 
 
     // Per-player META-PROGRESSION stat ledger (replicated COND_OwnerOnly component; server-authoritative lifetime
-    // Stat.* counters). Mirrors the FactionStanding/Narrative components — created in the ctor, persisted via
+    // Stat.* counters). Mirrors the Narrative component: created in the ctor, persisted via
     // FSerializedCharacterData::StatCounters. Achievements + the tag-unlock engine ride on it.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Progression")
     TObjectPtr<UMythicStatLedgerComponent> StatLedger;
@@ -162,13 +160,6 @@ protected:
     // UMythicCodexRegistry; only PROGRESS lives here.
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Knowledge")
     TObjectPtr<UMythicCodexComponent> Codex;
-
-    // Per-player RENOWN (replicated COND_OwnerOnly component; server-authoritative scoped-reputation values + the
-    // global aggregate). Mirrors the StatLedger/Narrative components — created in the ctor, persisted via
-    // FSerializedCharacterData::RenownEntries/GlobalRenown. Tier crossings mirror Renown.* story tags into the
-    // narrative ledger (feeding the unlock rules) and grant authored tier payloads.
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Progression")
-    TObjectPtr<UMythicRenownComponent> Renown;
 
     // Per-player DIALOGUE SESSION (replicated COND_OwnerOnly component; server-authoritative branching-conversation
     // state — resolves an NPC's authored graph, gates nodes/choices on the narrative ledger's story tags, applies
@@ -224,8 +215,6 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Replicated, Category = "Identity")
     FString PersistentCharacterId;
 
-    uint32 CharacterKeyRevision = 0;
-
     /**
      * Whether this player may change session rules. Presentation only: the settings page dims rows on it, while the
      * rule RPC re-reads the server copy, so a client that flips its own bit still gets refused.
@@ -258,9 +247,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "Ability System|Affixes")
     UMythicAffixApplicationComponent *GetAffixApplicationComponent() const { return AffixApplicationComponent; }
 
-    // Per-player faction standing store (server-authoritative; replicated to owner).
+    // Standing and bounty with every faction, for the server and the player themselves.
     UFUNCTION(BlueprintPure, Category = "Faction")
-    UMythicFactionStandingComponent *GetFactionStanding() const { return FactionStanding; }
+    UMythicReputationComponent *GetReputation() const { return Reputation; }
 
     // Per-player narrative ledger (server-authoritative; replicated to owner). Earned story tags; feeds tag-gated
     // objective/dialogue branching and persists via the character save (FSerializedCharacterData::StoryTags).
@@ -305,11 +294,6 @@ public:
     // glossary terms; persists via the character save (CodexBestiary / CodexTerms).
     UFUNCTION(BlueprintPure, Category = "Knowledge")
     UMythicCodexComponent *GetCodexComponent() const { return Codex; }
-
-    // Per-player renown (server-authoritative; replicated to owner). Scoped reputation + global aggregate; persists
-    // via the character save (RenownEntries / GlobalRenown).
-    UFUNCTION(BlueprintPure, Category = "Progression")
-    UMythicRenownComponent *GetRenownComponent() const { return Renown; }
 
     UFUNCTION(BlueprintPure, Category = "Narrative")
     UMythicDialogueComponent *GetDialogueComponent() const { return DialogueComponent; }
@@ -381,7 +365,6 @@ public:
     /** Returns the stable character identifier used by persistence; empty until character data has been assigned. */
     UFUNCTION(BlueprintPure, Category = "Identity")
     const FString &GetPersistentCharacterId() const { return PersistentCharacterId; }
-    uint32 GetCharacterKeyRevision() const { return CharacterKeyRevision; }
 
     /**
      * Returns the live registry key: the persistent character id after load, otherwise a session-only fallback.

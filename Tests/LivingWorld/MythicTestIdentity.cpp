@@ -10,11 +10,16 @@
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace MythicTestIdentity {
@@ -34,6 +39,15 @@ FMythicFactionId CivicFaction(const UMythicLivingWorldSubsystem& Living) {
         }
     });
     return Result;
+}
+
+void SetStanding(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, FMythicFactionId Faction, float Standing) {
+    Living.GetWorld()->GetSubsystem<UMythicJusticeSubsystem>()->Credit(Who, Faction, TAG_LIVINGWORLD_ACTION_SERVICE_QUEST,
+        Standing - Living.GetReputation()->GetStanding(Who, Faction));
+}
+
+void MakeEnemy(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, FMythicFactionId Faction) {
+    SetStanding(Living, Who, Faction, -UMythicRelationsAndLawSettings::Get().StandingLimit);
 }
 
 FMassEntityHandle SpawnNpc(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
@@ -76,6 +90,15 @@ FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag
         Entity, Traits, FMythicSocialFragment(), FMythicHydratedTag());
     Manager.FlushCommands();
     return Entity;
+}
+
+void Witnessed(UWorld& World, const FMythicActionEvent& Act, TConstArrayView<FMythicEyewitness> Seen) {
+    auto& Actions = *World.GetSubsystem<UMythicActionEventSubsystem>();
+    Actions.SubmitAction(Act);
+    auto& Pending = Actions.GetPendingEvents();
+    World.GetSubsystem<UMythicJusticeSubsystem>()->Report(Pending.Last(), Seen);
+    Pending.Last().bFullyProcessed = true;
+    Actions.FlushProcessedEvents();
 }
 
 }

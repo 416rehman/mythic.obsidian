@@ -7,6 +7,7 @@
 #include "World/Entity/MythicEntityId.h"
 #include "MythicDialogueComponent.generated.h"
 
+class UMythicContextActionDefinition;
 class UMythicDialogueGraph;
 struct FMythicDialogueNode;
 class UMythicNarrativeImportSubsystem;
@@ -96,18 +97,26 @@ protected:
     TSet<FString> ConsumedRewardChoiceKeys;
 
 private:
-    enum class EReply : uint8 { Story, Chat, Social, Invite, Dismiss, Return };
+    enum class EReply : uint8 { Story, Chat, Act, Social, Invite, Dismiss, Return };
     struct FReply {
         EReply Kind;
         int32 Index;
     };
 
+    /** A world action that the speaker offers as a reply. */
+    struct FAct {
+        TWeakObjectPtr<const UMythicContextActionDefinition> Definition;
+        uint32 Revision;
+    };
+
     TArray<FReply> Replies;
+    TArray<FAct> Acts;
     void BeginReplies(FText Line, const FMythicDialogueNode *Node = nullptr, const FText &Feedback = FText::GetEmpty());
 
     void AddReply(EReply Kind, const FText &Label, int32 Index = INDEX_NONE);
     void SendReplies();
-    void ShowChat(AMythicPlayerState &Player, FText Line);
+    void ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback = FText::GetEmpty());
+    void AddActs(const AMythicPlayerState &Player);
     void Answer(AMythicPlayerState &Player, FReply Reply);
 
     FGameplayTagContainer GatherOwnedTags(const FMythicEntityId &Speaker) const;

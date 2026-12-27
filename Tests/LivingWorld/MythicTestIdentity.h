@@ -5,6 +5,8 @@
 
 class UMythicLivingWorldSubsystem;
 class UWorld;
+struct FMythicActionEvent;
+struct FMythicEyewitness;
 
 namespace MythicTestIdentity {
 int32 CountNpcPawns(const UWorld& World);
@@ -15,6 +17,11 @@ int32 CountNpcPawns(const UWorld& World);
 /** An NPC that makes its own decisions. */
 FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag Role, FMythicFactionId Faction,
                                TOptional<FVector> Position = {});
+
+    /** Moves what a faction thinks of somebody, as deeds for or against it would. */
+    void SetStanding(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, FMythicFactionId Faction, float Standing);
+    /** The faction hates them from now on. */
+    void MakeEnemy(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, FMythicFactionId Faction);
 
     /** Somebody who is in no register. */
     inline FMythicEntityId MakePerson(uint32 Number) {
@@ -64,4 +71,7 @@ FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag
         }
         return {};
     }
+
+/** Submits the act and lets these people see it. */
+void Witnessed(UWorld& World, const FMythicActionEvent& Act, TConstArrayView<FMythicEyewitness> Seen);
 }

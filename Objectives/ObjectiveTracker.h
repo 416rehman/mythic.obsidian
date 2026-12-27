@@ -168,7 +168,7 @@ class MYTHIC_API UObjectiveTracker : public UActorComponent {
 public:
     UObjectiveTracker();
 
-    // SERVER: assign an objective to this player (authority-gated; mirrors FactionStanding's server gate).
+    // SERVER: assign an objective to this player (authority-gated).
     // Idempotent — a no-op if this player already has the objective (active or completed), so a quest-giver NPC
     // can be talked to repeatedly without re-adding or resetting the quest.
     /** Authority-gated, idempotently adds an eligible objective to this player's tracker. */

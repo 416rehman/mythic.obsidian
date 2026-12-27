@@ -1738,15 +1738,12 @@ void UMythicCheatManager::MythLivingWorldParty() {
         return;
     }
 
-    FString PlayerKey;
-    if (const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>()) {
-        PlayerKey = PS->GetCanonicalPlayerKey();
-    }
-
-    const auto Members = PartySys->PartyView(PlayerKey);
+    const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>();
+    const auto LeaderId = PS ? PS->GetPersistentEntityId() : FMythicEntityId();
+    const auto Members = PartySys->PartyView(LeaderId);
 
     UE_LOG(Myth, Warning, TEXT(""));
-    UE_LOG(Myth, Warning, TEXT("=== PARTY (Player %s, %d members) ==="), *PlayerKey, Members.Num());
+    UE_LOG(Myth, Warning, TEXT("=== PARTY (Player %s, %d members) ==="), *LeaderId.ToDebugString(), Members.Num());
 
     for (int32 i = 0; i < Members.Num(); ++i) {
         const FMythicPartyMember &M = Members[i];

@@ -11,26 +11,26 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicBountyTierTest::RunTest(const FString &Parameters) {
     using namespace MythicBounty;
 
-    const TArray<float> Thresholds = {150.0f, 300.0f, 500.0f};
+    const TArray<int32> Thresholds = {150, 300, 500};
 
-    TestEqual(TEXT("empty thresholds → -1"), ResolveBountyTier(1.0e9f, TArray<float>()), -1);
-    TestEqual(TEXT("zero notoriety → -1"), ResolveBountyTier(0.0f, Thresholds), -1);
-    TestEqual(TEXT("just below first threshold → -1"), ResolveBountyTier(149.99f, Thresholds), -1);
-    TestEqual(TEXT("negative notoriety → -1"), ResolveBountyTier(-50.0f, Thresholds), -1);
+    TestEqual(TEXT("empty thresholds → -1"), ResolveBountyTier(1000000, TArray<int32>()), -1);
+    TestEqual(TEXT("no coins owed → -1"), ResolveBountyTier(0, Thresholds), -1);
+    TestEqual(TEXT("just below first threshold → -1"), ResolveBountyTier(149, Thresholds), -1);
+    TestEqual(TEXT("less than nothing owed → -1"), ResolveBountyTier(-50, Thresholds), -1);
 
-    TestEqual(TEXT("exactly at first threshold → tier 0"), ResolveBountyTier(150.0f, Thresholds), 0);
-    TestEqual(TEXT("exactly at second threshold → tier 1"), ResolveBountyTier(300.0f, Thresholds), 1);
-    TestEqual(TEXT("exactly at top threshold → tier 2"), ResolveBountyTier(500.0f, Thresholds), 2);
+    TestEqual(TEXT("exactly at first threshold → tier 0"), ResolveBountyTier(150, Thresholds), 0);
+    TestEqual(TEXT("exactly at second threshold → tier 1"), ResolveBountyTier(300, Thresholds), 1);
+    TestEqual(TEXT("exactly at top threshold → tier 2"), ResolveBountyTier(500, Thresholds), 2);
 
-    TestEqual(TEXT("between tiers 0 and 1 → tier 0"), ResolveBountyTier(299.0f, Thresholds), 0);
-    TestEqual(TEXT("between tiers 1 and 2 → tier 1"), ResolveBountyTier(499.0f, Thresholds), 1);
-    TestEqual(TEXT("far above top → top tier"), ResolveBountyTier(1.0e6f, Thresholds), 2);
+    TestEqual(TEXT("between tiers 0 and 1 → tier 0"), ResolveBountyTier(299, Thresholds), 0);
+    TestEqual(TEXT("between tiers 1 and 2 → tier 1"), ResolveBountyTier(499, Thresholds), 1);
+    TestEqual(TEXT("far above top → top tier"), ResolveBountyTier(1000000, Thresholds), 2);
 
     {
         int32 Prev = -1;
-        for (float N = 0.0f; N <= 600.0f; N += 10.0f) {
-            const int32 Tier = ResolveBountyTier(N, Thresholds);
-            TestTrue(TEXT("tier never decreases as notoriety rises"), Tier >= Prev);
+        for (int32 Coins = 0; Coins <= 600; Coins += 10) {
+            const int32 Tier = ResolveBountyTier(Coins, Thresholds);
+            TestTrue(TEXT("tier never decreases as the bounty rises"), Tier >= Prev);
             Prev = Tier;
         }
     }

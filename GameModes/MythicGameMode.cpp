@@ -1,7 +1,7 @@
 #include "MythicGameMode.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
-#include "Player/MythicSessionPartySubsystem.h"
+#include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerController.h"
 
 #include "Mythic.h"
@@ -130,7 +130,7 @@ void AMythicGameMode::PlacePlayer(FPlayerPlacement Request) {
 
 void AMythicGameMode::Logout(AController *Exiting) {
     WaitingForWorld.RemoveSwap(Exiting);
-    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
+    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     ConsumeGuestChallenge(Exiting);
     CancelPlacement(Exiting);
@@ -293,7 +293,7 @@ void AMythicGameMode::FinishGuestLogin(AMythicPlayerController *Player, const FM
 
 void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &Slot) {
     StampSessionAdmin(NewPlayer);
-    if (auto *Parties = GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()) {
+    if (auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
         Parties->RegisterController(Cast<AMythicPlayerController>(NewPlayer));
     }
     if (UMythicSaveGameSubsystem *SaveSys = GetSaveSubsystem()) {
@@ -398,7 +398,7 @@ bool AMythicGameMode::RemovePlayer(APlayerController *Player, const FText &Reaso
 void AMythicGameMode::HandleSeamlessTravelPlayer(AController*& Controller) {
     Super::HandleSeamlessTravelPlayer(Controller);
     StampSessionAdmin(Controller);
-    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
+    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->RegisterController(Cast<AMythicPlayerController>(Controller));
 }
 
@@ -422,7 +422,7 @@ void AMythicGameMode::BeginPlay() {
         }
     }
 
-    auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>();
     for (auto It=GetWorld()->GetPlayerControllerIterator();It;++It) {
         StampSessionAdmin(It->Get());
         if (Parties) Parties->RegisterController(Cast<AMythicPlayerController>(It->Get()));

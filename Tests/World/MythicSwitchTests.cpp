@@ -28,6 +28,7 @@
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/Secrets/MythicTags_Secrets.h"
 #include "World/Sites/MythicWorldSites.h"
 #include "World/Switches/MythicMovingPartComponent.h"
@@ -217,7 +218,7 @@ bool ExerciseWitness(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     FSwitchStudy Gate(Fixture, 1);
     Gate.Switch->bLocked = true;
     Gate.Switch->PickAction = Gate.Pick.Get();
-    Gate.Switch->Ownership.OwnerFactionTag = OwnerTag;
+    Gate.Switch->Ownership = {EMythicPropertyOf::Faction, OwnerTag};
     if (!Gate.Place()) return false;
     auto* Leaf = NewObject<UMythicMovingPartComponent>(Fixture.World->SpawnActor<AActor>());
     PreparePart(*Leaf);
@@ -231,10 +232,10 @@ bool ExerciseWitness(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Fixture.Pawn->SetActorLocation(DoorPlace.GetLocation() - Apart / 2.);
     FMythicEntityId Seeing;
     for (const double Side : {-1., 1.}) {
-        const auto Guard = MythicTestIdentity::SpawnNpc(*Fixture.Living, MythicTestIdentity::GuardRole(), Owner, DoorPlace.GetLocation() + Apart * Side + Aside);
-        if (!Test.TestTrue(TEXT("A guard on each side"), Fixture.Manager->IsEntityValid(Guard))) return false;
-        Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Guard).GetMutableTransform().SetRotation((-Apart * Side - Aside).ToOrientationQuat());
-        if (Side < 0.) Seeing = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
+        const auto Person = MythicTestIdentity::SpawnNpc(*Fixture.Living, MythicTestIdentity::CivilianRole(), Owner, DoorPlace.GetLocation() + Apart * Side + Aside);
+        if (!Test.TestTrue(TEXT("Somebody on each side"), Fixture.Manager->IsEntityValid(Person))) return false;
+        Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Person).GetMutableTransform().SetRotation((-Apart * Side - Aside).ToOrientationQuat());
+        if (Side < 0.) Seeing = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Person).GetEntityId();
     }
     Fixture.IndexTargets();
     if (!Test.TestTrue(TEXT("The lock can be picked"), Gate.Use(Gate.Pick))) return false;
@@ -243,12 +244,12 @@ bool ExerciseWitness(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Witness->CallInitialize(Fixture.World, Fixture.Manager->AsShared());
     UE::Mass::FProcessingContext Context(*Fixture.Manager, 0.f);
     UE::Mass::Executor::Run(*Witness, Context);
-    const auto* Report = Fixture.World->GetSubsystem<UMythicActionEventSubsystem>()->GetRecentCrimeIncidents().FindByPredicate(
-        [&Gate](const FMythicCrimeRecord& Crime) { return Crime.SubjectEntityId == Gate.Id; });
+    const auto* Report = Fixture.Living->GetReputation()->GetReports().FindByPredicate(
+        [&Gate](const FMythicCrimeReport& Crime) { return Crime.Verdict.Subject == Gate.Id; });
     Parts.Remove(*Leaf);
     if (!Test.TestNotNull(TEXT("Somebody reports a lock picked in front of them"), Report)) return false;
-    return Test.TestTrue(TEXT("The closed door hides the thief from the guard behind it"),
-        Report->BystanderWitnessIds.Num() == 1 && Report->BystanderWitnessIds.Contains(Seeing));
+    return Test.TestTrue(TEXT("The closed door hides the thief from whoever stands behind it"),
+        Report->Witnesses.Num() == 1 && Report->Witnesses[0] == Seeing);
 }
 
 bool ExerciseFind(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {

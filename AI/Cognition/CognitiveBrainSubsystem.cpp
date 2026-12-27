@@ -17,6 +17,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassCommonFragments.h"
@@ -28,7 +29,6 @@
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -660,18 +660,9 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
     if (const APlayerController *PC = Cast<APlayerController>(InteractingPlayer)) {
         if (const AMythicPlayerState *PS = Cast<AMythicPlayerState>(PC->PlayerState)) {
             Vars.TargetName = PS->GetPlayerName();
-            if (const UMythicFactionStandingComponent *Standing = PS->GetFactionStanding()) {
-                const float Rep = Standing->GetStanding(Faction);
-                if (Rep <= Standing->GetHostileThreshold()) {
-                    Vars.PlayerReputationDescriptor = TEXT("hostile");
-                }
-                else if (Rep >= Standing->GetFriendlyThreshold()) {
-                    Vars.PlayerReputationDescriptor = TEXT("friendly");
-                }
-                else {
-                    Vars.PlayerReputationDescriptor = TEXT("neutral");
-                }
-            }
+            const auto Stance = MythicRegard::Between(*PC->GetWorld(), Speaker, PS->GetPersistentEntityId()).Stance;
+            Vars.PlayerReputationDescriptor = Stance == EMythicStance::Hostile ? TEXT("hostile")
+                : Stance == EMythicStance::Friendly ? TEXT("friendly") : TEXT("neutral");
         }
     }
 

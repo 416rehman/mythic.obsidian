@@ -2,7 +2,9 @@
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicCombatComponent.h"
 #include "AI/NPCs/MythicRecruitRules.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "GameModes/GameState/MythicGameState.h"
+#include "GameModes/MythicTags_Session.h"
+#include "Input/MythicCombatUtilityComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
@@ -25,29 +27,20 @@
 #include "MassEntitySubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
+#include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "TimerManager.h"
 
 DEFINE_LOG_CATEGORY(LogMythParty);
 
-namespace {
-void SerializePartyEntityId(FArchive &Ar, FMythicEntityId &EntityId) {
-    uint8 Domain = static_cast<uint8>(EntityId.GetDomain());
-    FGuid Guid = EntityId.GetAuthorityGuid();
-    Ar << Domain;
-    Ar << Guid.A;
-    Ar << Guid.B;
-    Ar << Guid.C;
-    Ar << Guid.D;
-    if (Ar.IsLoading()) {
-        EntityId = FMythicEntityId::FromAuthorityGuid(
-            static_cast<EMythicEntityDomain>(Domain), Guid);
-    }
+void UMythicPartySubsystem::Initialize(FSubsystemCollectionBase &Collection) {
+    Super::Initialize(Collection);
+    Collection.InitializeDependency<UMythicPlayerRegistrySubsystem>();
 }
-}
-
 
 void UMythicPartySubsystem::PostInitialize() {
     Super::PostInitialize();
@@ -77,6 +70,10 @@ void UMythicPartySubsystem::Deinitialize() {
         Clock->OnDayPhaseChanged.RemoveAll(this);
     }
     BoundClock.Reset();
+    bShuttingDown = true;
+    GetWorld()->GetTimerManager().ClearTimer(ReconcileTimer);
+    Joined.Reset();
+    Partners.Reset();
     ResetParties();
     Super::Deinitialize();
 }
@@ -87,7 +84,7 @@ void UMythicPartySubsystem::OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewD
     if (!bEnteringNight && !bLeavingNight) {
         return;
     }
-    for (const TPair<FString, TArray<FMythicPartyMember>> &Pair : PlayerParties) {
+    for (const TPair<FMythicEntityId, TArray<FMythicPartyMember>> &Pair : PlayerParties) {
         if (bEnteringNight) {
             EnterRestPhase(Pair.Key);
         }
@@ -97,14 +94,13 @@ void UMythicPartySubsystem::OnDaytimeChanged(EDayTime PrevDayTime, EDayTime NewD
     }
 }
 
-
 bool UMythicPartySubsystem::AnyPartyContainsEntityIdentity(
-    const TMap<FString, TArray<FMythicPartyMember>> &AllParties,
+    const TMap<FMythicEntityId, TArray<FMythicPartyMember>> &AllParties,
     const FMythicEntityId &EntityId) {
     if (!EntityId.IsValid()) {
         return false;
     }
-    for (const TPair<FString, TArray<FMythicPartyMember>> &Pair : AllParties) {
+    for (const TPair<FMythicEntityId, TArray<FMythicPartyMember>> &Pair : AllParties) {
         for (const FMythicPartyMember &Member : Pair.Value) {
             if (Member.PersistedEntityId == EntityId) {
                 return true;
@@ -117,9 +113,11 @@ bool UMythicPartySubsystem::AnyPartyContainsEntityIdentity(
 EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id) const {
     const auto *World = GetWorld();
     if (!LivingWorld || Leader.GetWorld() != World || !Leader.HasAuthority()) return EMythicPartyOffer::None;
-    const auto Key = Leader.GetCanonicalPlayerKey();
-    if (Key.IsEmpty() || !Leader.GetPawn() || Leader.GetPawn() != GetLeaderPawn(Key)) return EMythicPartyOffer::None;
-    if (const auto *OwnerKey = FindLeaderKey(Id)) return *OwnerKey == Key ? EMythicPartyOffer::Dismiss : EMythicPartyOffer::None;
+    const auto &LeaderId = Leader.GetPersistentEntityId();
+    if (!LeaderId.IsValid() || !Leader.GetPawn() || Leader.GetPawn() != GetLeaderPawn(LeaderId)) return EMythicPartyOffer::None;
+    if (const auto Followed = FindLeader(Id); Followed.IsValid()) {
+        return Followed == LeaderId ? EMythicPartyOffer::Dismiss : EMythicPartyOffer::None;
+    }
 
     const auto Row = MythicCurrency::ResolveNpc(*World, Id);
     if (!LivingWorld->CanRespond(Row, Id, UMythicClockSubsystem::Now(*World))) return EMythicPartyOffer::None;
@@ -128,11 +126,9 @@ EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Lead
     const auto *Post = LivingWorld->GetRoleCatalog().FindAssignment(Identity.GetAssignment());
     if (!Agent || !Agent->CanPauseForTalk() || Agent->Speed <= 0.f || !Identity.GetRoleTag().IsValid()
         || (Post && (!Post->bCanJoinParty || Post->bPracticeTarget))) return EMythicPartyOffer::None;
-    const auto *Reputation = Leader.GetFactionStanding();
     const auto Faction = Identity.GetFaction();
-    if (!Reputation || !Faction.IsValid()) return EMythicPartyOffer::None;
-    if (!FMythicRecruitRules::MeetsStandingGate(Reputation->GetStanding(Faction),
-                                               UMythicRelationsAndLawSettings::Get().RecruitStandingThreshold)) {
+    if (!Faction.IsValid()) return EMythicPartyOffer::None;
+    if (!UMythicRelationsAndLawSettings::Get().GetWord(LivingWorld->GetReputation()->GetStanding(LeaderId, Faction)).bMayRecruit) {
         return EMythicPartyOffer::Standing;
     }
     if (Post && !Post->TagsRequiredToRecruit.IsEmpty()) {
@@ -144,12 +140,12 @@ EMythicPartyOffer UMythicPartySubsystem::GetOffer(const AMythicPlayerState &Lead
 
 bool UMythicPartySubsystem::AnswerOffer(const AMythicPlayerState &Leader, const FMythicEntityId &Id, EMythicPartyOffer Expected) {
     if (GetOffer(Leader, Id) != Expected) return false;
-    if (Expected == EMythicPartyOffer::Dismiss) return RemoveCompanion(Leader.GetCanonicalPlayerKey(), Id);
-    return Expected == EMythicPartyOffer::Invite && AddCompanion(Leader.GetCanonicalPlayerKey(), Id);
+    if (Expected == EMythicPartyOffer::Dismiss) return RemoveCompanion(Leader.GetPersistentEntityId(), Id);
+    return Expected == EMythicPartyOffer::Invite && AddCompanion(Leader.GetPersistentEntityId(), Id);
 }
 
-bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, const FMythicEntityId &Id) {
-    if (!LivingWorld || PlayerKey.IsEmpty() || CompanionByEntityId.Contains(Id)) return false;
+bool UMythicPartySubsystem::AddCompanion(const FMythicEntityId &LeaderId, const FMythicEntityId &Id) {
+    if (!LivingWorld || !LeaderId.IsValid() || CompanionByEntityId.Contains(Id)) return false;
     const auto Row = MythicCurrency::ResolveNpc(*GetWorld(), Id);
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     if (!LivingWorld->CanRespond(Row, Id, Now)) return false;
@@ -157,7 +153,7 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, const FMythic
     const auto *Pose = Row.GetFragmentDataPtr<FTransformFragment>();
     if (!Pose || !Identity.GetRoleTag().IsValid()) return false;
 
-    auto &Party = PlayerParties.FindOrAdd(PlayerKey);
+    auto &Party = PlayerParties.FindOrAdd(LeaderId);
     auto &Member = Party.AddDefaulted_GetRef();
     Member.SourceEntity = Row.GetEntity();
     Member.JoinTime = Now;
@@ -170,14 +166,14 @@ bool UMythicPartySubsystem::AddCompanion(const FString &PlayerKey, const FMythic
     Member.PersistedSpawnCell = Schedule ? Schedule->HomeCell : Identity.Cell;
     Member.CachedDisplayName = FText::FromString(FMythicNPCGenerator::ResolveName(
         LivingWorld->GetPersistentNPCRegistry(), Id, Identity.GetNameSeed(), Identity.GetFaction()));
-    CompanionByEntityId.Add(Id, PlayerParties.FindId(PlayerKey));
+    CompanionByEntityId.Add(Id, PlayerParties.FindId(LeaderId));
     CompanionEntities.Add(Member.SourceEntity);
     ++BindingRevision;
     return true;
 }
 
-bool UMythicPartySubsystem::RemoveCompanion(const FString &PlayerKey, const FMythicEntityId &Id) {
-    auto *Party = PlayerParties.Find(PlayerKey);
+bool UMythicPartySubsystem::RemoveCompanion(const FMythicEntityId &LeaderId, const FMythicEntityId &Id) {
+    auto *Party = PlayerParties.Find(LeaderId);
     if (!Party) return false;
     const int32 Index = Party->IndexOfByPredicate([&](const auto &Member) { return Member.PersistedEntityId == Id; });
     if (Index == INDEX_NONE) return false;
@@ -186,8 +182,7 @@ bool UMythicPartySubsystem::RemoveCompanion(const FString &PlayerKey, const FMyt
 }
 
 bool UMythicPartySubsystem::RemoveCompanionFromAnyParty(const FMythicEntityId &Id) {
-    const auto *Leader = FindLeaderKey(Id);
-    return Leader && RemoveCompanion(*Leader, Id);
+    return RemoveCompanion(FindLeader(Id), Id);
 }
 
 void UMythicPartySubsystem::ResetParties(int32 ExpectedParties) {
@@ -211,32 +206,137 @@ void UMythicPartySubsystem::RebuildCompanionIndices() {
     ++BindingRevision;
 }
 
-const FString *UMythicPartySubsystem::FindLeaderKey(const FMythicEntityId &CompanionEntityId) const {
-    if (!CompanionEntityId.IsValid()) {
-        return nullptr;
-    }
-    const FSetElementId *PartyId = CompanionByEntityId.Find(CompanionEntityId);
-    return PartyId && PlayerParties.IsValidId(*PartyId)
-        ? &PlayerParties.Get(*PartyId).Key : nullptr;
+FMythicEntityId UMythicPartySubsystem::FindLeader(const FMythicEntityId &CompanionId) const {
+    const FSetElementId *PartyId = CompanionByEntityId.Find(CompanionId);
+    return PartyId && PlayerParties.IsValidId(*PartyId) ? PlayerParties.Get(*PartyId).Key : FMythicEntityId();
 }
 
-TConstArrayView<FMythicPartyMember> UMythicPartySubsystem::PartyView(const FString &PlayerKey) const {
-    const auto* Members = PlayerParties.Find(PlayerKey);
+bool UMythicPartySubsystem::AreTogether(const FMythicEntityId &A, const FMythicEntityId &B) const {
+    if (!A.IsValid() || !B.IsValid()) return false;
+    const auto LeaderOf = [this](const FMythicEntityId &Id) {
+        const auto Leader = FindLeader(Id);
+        return Leader.IsValid() ? Leader : Id;
+    };
+    const auto First = LeaderOf(A);
+    const auto Second = LeaderOf(B);
+    return First == Second || (Partners.Contains(First) && Partners.Contains(Second));
+}
+
+void UMythicPartySubsystem::VisitPartners(const FMythicEntityId &Id, TFunctionRef<bool(const FMythicEntityId &)> Visit) const {
+    const auto Leader = FindLeader(Id);
+    const FMythicEntityId Own[] = {Leader.IsValid() ? Leader : Id};
+    const auto Leaders = Partners.Contains(Own[0]) ? MakeArrayView(Partners) : TConstArrayView<FMythicEntityId>(Own);
+    for (const auto &Player : Leaders) {
+        if (Player != Id && !Visit(Player)) return;
+        for (const auto &Companion : PartyView(Player)) {
+            const auto &Follower = Companion.PersistedEntityId;
+            if (Follower.IsValid() && Follower != Id && !Visit(Follower)) return;
+        }
+    }
+}
+
+void UMythicPartySubsystem::RegisterController(AMythicPlayerController *Controller) {
+    if (bShuttingDown || !IsValid(Controller) || !Controller->HasAuthority() || Controller->GetWorld() != GetWorld()) return;
+    auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
+    if (!Player) return;
+    auto *Known = Joined.FindByPredicate([Controller](const auto &Entry) { return Entry.Controller.Get() == Controller; });
+    if (Known) Known->Player = Player;
+    else Joined.Add({Controller, Player});
+    Reconcile();
+}
+
+void UMythicPartySubsystem::UnregisterController(AMythicPlayerController *Controller) {
+    if (!Controller) return;
+    if (auto *Player = Controller->GetPlayerState<AMythicPlayerState>()) {
+        if (auto *Escrow = Player->GetHarvestRewardEscrow()) Escrow->SetStakesOnline(false);
+    }
+    Joined.RemoveAll([Controller](const auto &Entry) { return !Entry.Controller.IsValid() || Entry.Controller.Get() == Controller; });
+    if (auto *Utility = Controller->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->AuthorityEndUtilitySession();
+    Reconcile();
+}
+
+void UMythicPartySubsystem::NotifyPlayerReady(AMythicPlayerState *Player) {
+    // A late load may only refresh a connection that is still here. It cannot bring back one that has left.
+    if (!bShuttingDown && IsValid(Player) && Player->HasAuthority()
+        && Joined.ContainsByPredicate([Player](const auto &Entry) { return Entry.Player.Get() == Player && Entry.Controller.IsValid(); })) Reconcile();
+}
+
+bool UMythicPartySubsystem::IsReadyController(const AMythicPlayerController *Controller) const {
+    if (bShuttingDown || !IsValid(Controller) || Controller->IsActorBeingDestroyed() || !Controller->HasAuthority()
+        || Controller->GetWorld() != GetWorld()) return false;
+    const auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
+    if (!IsValid(Player) || Player->IsActorBeingDestroyed() || Player->IsOnlyASpectator() || Player->IsInactive()
+        || !Player->GetPersistentEntityId().IsValid() || Player->GetPersistentCharacterId().IsEmpty()
+        || Player->GetPlayerController() != Controller) return false;
+    const auto &Id = Player->GetPersistentEntityId();
+    const auto *Registry = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    if (!Registry || Registry->GetPlayerStateForEntity(Id) != Player || Registry->GetPlayerControllerForEntity(Id) != Controller) return false;
+    int32 Connections = 0;
+    bool bJoined = false;
+    for (const auto &Entry : Joined) {
+        if (!Entry.Controller.IsValid() || !Entry.Player.IsValid()) continue;
+        bJoined |= Entry.Controller.Get() == Controller && Entry.Player.Get() == Player;
+        if (Entry.Player->GetPersistentEntityId() == Id) ++Connections;
+    }
+    return bJoined && Connections == 1;
+}
+
+void UMythicPartySubsystem::GetReadyControllers(TArray<AMythicPlayerController *> &Controllers) const {
+    Controllers.Reset();
+    for (const auto &Entry : Joined) {
+        if (auto *Controller = Entry.Controller.Get(); IsReadyController(Controller)) Controllers.Add(Controller);
+    }
+}
+
+bool UMythicPartySubsystem::IsCooperative() const {
+    return ShouldFormCoopParty(AMythicGameState::ResolveSessionRuleBool(GetWorld(), SESSION_RULE_SHAREDPARTY),
+                               AMythicGameState::ResolveSessionRuleBool(GetWorld(), SESSION_RULE_PVP));
+}
+
+void UMythicPartySubsystem::Reconcile() {
+    if (bShuttingDown) return;
+    if (bReconciling) {
+        if (bReconcileQueued) return;
+        bReconcileQueued = true;
+        ReconcileTimer = GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this] {
+            bReconcileQueued = false;
+            Reconcile();
+        }));
+        return;
+    }
+    TGuardValue<bool> Working(bReconciling, true);
+    Joined.RemoveAll([](const auto &Entry) { return !Entry.Controller.IsValid() || !Entry.Player.IsValid(); });
+    TArray<FMythicEntityId> Next;
+    const bool bShared = IsCooperative();
+    for (const auto &Entry : Joined) {
+        const bool bReady = IsReadyController(Entry.Controller.Get());
+        auto *Escrow = Entry.Player->GetHarvestRewardEscrow();
+        if (Escrow && Escrow->HasPendingStakes()) Escrow->SetStakesOnline(bReady);
+        if (bReady && bShared) Next.Add(Entry.Player->GetPersistentEntityId());
+    }
+    if (Next == Partners) return;
+    Partners = MoveTemp(Next);
+    ++BindingRevision;
+    OnPartnersChanged.Broadcast();
+}
+
+TConstArrayView<FMythicPartyMember> UMythicPartySubsystem::PartyView(const FMythicEntityId &LeaderId) const {
+    const auto* Members = PlayerParties.Find(LeaderId);
     return Members ? MakeArrayView(*Members) : TConstArrayView<FMythicPartyMember>();
 }
 
-APawn *UMythicPartySubsystem::GetLeaderPawn(const FString &PlayerKey) const {
+APawn *UMythicPartySubsystem::GetLeaderPawn(const FMythicEntityId &LeaderId) const {
     const UWorld *World = GetWorld();
     const UMythicPlayerRegistrySubsystem *Registry = World ? World->GetSubsystem<UMythicPlayerRegistrySubsystem>() : nullptr;
-    return Registry ? Registry->GetPawnForKey(PlayerKey) : nullptr;
+    return Registry ? Registry->GetPawnForEntity(LeaderId) : nullptr;
 }
 
 bool UMythicPartySubsystem::IsCompanionEntity(FMassEntityHandle Entity) const {
     return Entity.IsValid() && CompanionEntities.Contains(Entity);
 }
 
-void UMythicPartySubsystem::NotifyCompanionLost(const FString &PlayerKey, const FMythicPartyMember &Member, bool bBetrayed) {
-    APawn *Leader = GetLeaderPawn(PlayerKey);
+void UMythicPartySubsystem::NotifyCompanionLost(const FMythicEntityId &LeaderId, const FMythicPartyMember &Member, bool bBetrayed) {
+    APawn *Leader = GetLeaderPawn(LeaderId);
     if (!Leader) {
         return;
     }
@@ -273,14 +373,10 @@ void UMythicPartySubsystem::RemoveMemberAt(TArray<FMythicPartyMember> &Party, in
     ++BindingRevision;
 }
 
+void UMythicPartySubsystem::OnLeaderAction(const FMythicEntityId &LeaderId, const FMythicMoralAction &MoralAction) {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicParty_OnLeaderAction);
 
-void UMythicPartySubsystem::OnPlayerAction(
-    const FString &PlayerKey,
-    const FGameplayTag &EventTag,
-    const FMythicMoralAction &MoralAction) {
-    TRACE_CPUPROFILER_EVENT_SCOPE(MythicParty_OnPlayerAction);
-
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party || Party->Num() == 0) {
         return;
     }
@@ -302,18 +398,18 @@ void UMythicPartySubsystem::OnPlayerAction(
             Commenter = Member.PersistedEntityId;
         }
 
-        CheckCompanionThresholds(PlayerKey, i);
+        CheckCompanionThresholds(LeaderId, i);
     }
 
     if (!Commenter.IsValid()) return;
-    const auto *Leader = GetLeaderPawn(PlayerKey);
+    const auto *Leader = GetLeaderPawn(LeaderId);
     auto *PC = Leader ? Cast<AMythicPlayerController>(Leader->GetController()) : nullptr;
     const auto *Speaker = Party->FindByPredicate([&](const auto &M) { return M.PersistedEntityId == Commenter; });
     if (PC && Speaker) UMythicCognitiveBrainSubsystem::ShareReaction(*PC, *Speaker, CommenterImpact);
 }
 
-void UMythicPartySubsystem::EnterRestPhase(const FString &PlayerKey) {
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+void UMythicPartySubsystem::EnterRestPhase(const FMythicEntityId &LeaderId) {
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party) {
         return;
     }
@@ -331,11 +427,11 @@ void UMythicPartySubsystem::EnterRestPhase(const FString &PlayerKey) {
 
     UE_LOG(LogMythParty, Verbose,
            TEXT("Player %s party entered rest. %d members shared their news."),
-           *PlayerKey, Party->Num());
+           *LeaderId.ToDebugString(), Party->Num());
 }
 
-void UMythicPartySubsystem::ExitRestPhase(const FString &PlayerKey) {
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+void UMythicPartySubsystem::ExitRestPhase(const FMythicEntityId &LeaderId) {
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party) {
         return;
     }
@@ -344,7 +440,6 @@ void UMythicPartySubsystem::ExitRestPhase(const FString &PlayerKey) {
         Member.bInRestPhase = false;
     }
 }
-
 
 void UMythicPartySubsystem::ShareNews(TConstArrayView<FMythicPartyMember> Party) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicParty_ShareNews);
@@ -457,30 +552,29 @@ void UMythicPartySubsystem::UpdateRoutes(FMassEntityManager &Manager) {
     }
 }
 
-int32 UMythicPartySubsystem::IssueOrders(const FString &PlayerKey, EMythicCompanionOrder Order, const FVector &Location,
+int32 UMythicPartySubsystem::IssueOrders(const FMythicEntityId &LeaderId, EMythicCompanionOrder Order, const FVector &Location,
     FMythicEntityId Target) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicParty_IssueOrders);
-    const int32 Count = PartyView(PlayerKey).Num();
+    const int32 Count = PartyView(LeaderId).Num();
     if (!Count) return 0;
     if (Order == EMythicCompanionOrder::AttackTarget) {
-        const auto LeaderId = MythicCurrency::ResolveEntityId(GetLeaderPawn(PlayerKey));
-        if (!Target.IsValid() || FindLeaderKey(Target)
+        if (!Target.IsValid() || FindLeader(Target).IsValid()
             || !UMythicCombatRelationshipLibrary::CanHarm(GetWorld(), LeaderId, Target)
             || !UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(GetWorld(), LeaderId, Target)) return 0;
     }
     // A departing member swaps places with the last member.
     int32 Accepted = 0;
     for (int32 i = Count - 1; i >= 0; --i) {
-        if (IssueCompanionOrder(PlayerKey, i, Order, Location, Target)) ++Accepted;
+        if (IssueCompanionOrder(LeaderId, i, Order, Location, Target)) ++Accepted;
     }
     return Accepted;
 }
 
-bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, int32 MemberIndex, EMythicCompanionOrder Order,
+bool UMythicPartySubsystem::IssueCompanionOrder(const FMythicEntityId &LeaderId, int32 MemberIndex, EMythicCompanionOrder Order,
     const FVector &Location, const FMythicEntityId &Target) {
-    auto *Party = PlayerParties.Find(PlayerKey);
+    auto *Party = PlayerParties.Find(LeaderId);
     const auto *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr;
-    const auto *Leader = GetLeaderPawn(PlayerKey);
+    const auto *Leader = GetLeaderPawn(LeaderId);
     if (!Party || !Party->IsValidIndex(MemberIndex) || !Grid || !Leader) return false;
     auto &Member = (*Party)[MemberIndex];
     const auto Companion = Member.PersistedEntityId;
@@ -548,13 +642,13 @@ bool UMythicPartySubsystem::IssueCompanionOrder(const FString &PlayerKey, int32 
     OrderBelief.InvolvedFaction = Member.OriginalFaction;
     LivingWorld->GetMinds()->Learn(Member.PersistedEntityId, OrderBelief, Now);
     if (bConflict) {
-        CheckCompanionThresholds(PlayerKey, MemberIndex);
+        CheckCompanionThresholds(LeaderId, MemberIndex);
     }
     return true;
 }
 
-void UMythicPartySubsystem::CheckCompanionThresholds(const FString &PlayerKey, int32 MemberIndex) {
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+void UMythicPartySubsystem::CheckCompanionThresholds(const FMythicEntityId &LeaderId, int32 MemberIndex) {
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party || !Party->IsValidIndex(MemberIndex)) {
         return;
     }
@@ -562,17 +656,17 @@ void UMythicPartySubsystem::CheckCompanionThresholds(const FString &PlayerKey, i
     const FMythicPartyMember &Member = (*Party)[MemberIndex];
 
     if (Member.BetrayalPressure >= BetrayalThreshold) {
-        HandleCompanionBetrayal(PlayerKey, MemberIndex);
+        HandleCompanionBetrayal(LeaderId, MemberIndex);
         return;
     }
 
     if (Member.LoyaltyScore <= LoyaltyDepartureThreshold) {
-        HandleCompanionDeparture(PlayerKey, MemberIndex);
+        HandleCompanionDeparture(LeaderId, MemberIndex);
     }
 }
 
-void UMythicPartySubsystem::HandleCompanionDeparture(const FString &PlayerKey, int32 MemberIndex) {
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+void UMythicPartySubsystem::HandleCompanionDeparture(const FMythicEntityId &LeaderId, int32 MemberIndex) {
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party || !Party->IsValidIndex(MemberIndex)) {
         return;
     }
@@ -581,7 +675,7 @@ void UMythicPartySubsystem::HandleCompanionDeparture(const FString &PlayerKey, i
 
     UE_LOG(LogMythParty, Log,
            TEXT("Companion departing Player %s party (Loyalty=%.2f below threshold %.2f)"),
-           *PlayerKey, Member.LoyaltyScore, LoyaltyDepartureThreshold);
+           *LeaderId.ToDebugString(), Member.LoyaltyScore, LoyaltyDepartureThreshold);
 
     if (LivingWorld) {
         FMythicWorldEvent Event;
@@ -591,12 +685,12 @@ void UMythicPartySubsystem::HandleCompanionDeparture(const FString &PlayerKey, i
         LivingWorld->SubmitWorldEvent(Event);
     }
 
-    NotifyCompanionLost(PlayerKey, Member, false);
+    NotifyCompanionLost(LeaderId, Member, false);
     RemoveMemberAt(*Party, MemberIndex);
 }
 
-void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, int32 MemberIndex) {
-    TArray<FMythicPartyMember> *Party = PlayerParties.Find(PlayerKey);
+void UMythicPartySubsystem::HandleCompanionBetrayal(const FMythicEntityId &LeaderId, int32 MemberIndex) {
+    TArray<FMythicPartyMember> *Party = PlayerParties.Find(LeaderId);
     if (!Party || !Party->IsValidIndex(MemberIndex)) {
         return;
     }
@@ -605,7 +699,7 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
 
     UE_LOG(LogMythParty, Warning,
            TEXT("Companion BETRAYAL! Player %s (Pressure=%.2f exceeded threshold %.2f)"),
-           *PlayerKey, Member.BetrayalPressure, BetrayalThreshold);
+           *LeaderId.ToDebugString(), Member.BetrayalPressure, BetrayalThreshold);
 
     if (LivingWorld) {
         FMythicWorldEvent Event;
@@ -618,7 +712,7 @@ void UMythicPartySubsystem::HandleCompanionBetrayal(const FString &PlayerKey, in
         LivingWorld->SubmitWorldEvent(Event);
     }
 
-    NotifyCompanionLost(PlayerKey, Member, true);
+    NotifyCompanionLost(LeaderId, Member, true);
     RemoveMemberAt(*Party, MemberIndex);
 }
 
@@ -649,7 +743,7 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
             auto &Member = bLoad ? Party.AddDefaulted_GetRef() : Party[m];
             Ar << Member.OriginalFaction.Index << Member.LoyaltyScore << Member.BetrayalPressure;
             Ar << Member.JoinTime << Member.bInRestPhase << Member.CachedDisplayName;
-            SerializePartyEntityId(Ar, Member.PersistedEntityId);
+            Member.PersistedEntityId.SerializeAuthority(Ar);
             Ar << Member.PersistedTrueFaction.Index << Member.PersistedSpawnCell.X << Member.PersistedSpawnCell.Y;
             Ar << Member.PersistedRoleTag << Member.Position << Member.RallyPoint << Member.bFollowing;
             if (bLoad) {
@@ -670,17 +764,18 @@ void UMythicPartySubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pendi
     const int32 PartyCount = SerializeCount(PlayerParties.Num());
     if (bLoad) {
         for (int32 p = 0; p < PartyCount && !Ar.IsError(); ++p) {
-            FString PlayerKey;
-            Ar << PlayerKey;
-            if (Ar.IsError() || PlayerKey.IsEmpty() || Pending.Contains(PlayerKey)) {
+            FMythicEntityId LeaderId;
+            LeaderId.SerializeAuthority(Ar);
+            if (Ar.IsError() || LeaderId.GetDomain() != EMythicEntityDomain::PlayerCharacter || Pending.Contains(LeaderId)) {
                 Ar.SetError();
                 return;
             }
-            SerializeMembers(Pending.Add(PlayerKey));
+            SerializeMembers(Pending.Add(LeaderId));
         }
     } else {
         for (auto &Pair : PlayerParties) {
-            Ar << Pair.Key;
+            auto LeaderId = Pair.Key;
+            LeaderId.SerializeAuthority(Ar);
             SerializeMembers(Pair.Value);
         }
     }

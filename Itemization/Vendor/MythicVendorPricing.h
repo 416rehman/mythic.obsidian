@@ -1,20 +1,25 @@
 #pragma once
 
-#include "Player/MythicFactionStandingComponent.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/LivingWorld/Relations/MythicReputationTypes.h"
 
 class FMythicParticipant;
 class UItemDefinition;
 class UMythicContextActionDefinition;
 class UWorld;
+struct FMythicCarriedStack;
 struct FMythicOfferedGoods;
 struct FMythicVendorTerms;
 struct FMythicWorldActionOffer;
 
 /** What a customer brings to the price. The default is a stranger who cannot haggle. */
 struct FMythicPatron {
-    EMythicStandingTier Tier = EMythicStandingTier::Neutral;
+    /** From what the vendor's faction thinks of the customer. */
+    float BuyMultiplier = 1.f;
+    float SellMultiplier = 1.f;
     int32 TradingLevel = 0;
+
+    static FMythicPatron Of(const FMythicStandingWord &Word, int32 TradingLevel) { return {Word.BuyMultiplier, Word.SellMultiplier, TradingLevel}; }
 };
 
 /** What a vendor charges and pays, whether or not anybody is trading at the stall. The terms have to outlive it. */
@@ -35,6 +40,8 @@ public:
     float FindSellRate(const FMythicPatron &Patron, const UItemDefinition *Goods, float RecentlySold) const;
     float FindScarcity(const UItemDefinition *Goods) const;
     bool IsContraband(const UItemDefinition &Goods) const;
+    /** SERVER: true for goods taken from the vendor's own side. A black market asks no questions. */
+    bool KnowsAsStolen(const FMythicCarriedStack &Goods) const;
 
     /** SERVER: adds everything that User could buy from the shelf, sell or have mended. */
     void Offer(const FMythicParticipant &User, UMythicContextActionDefinition &Action, TConstArrayView<FMythicOfferedGoods> Shelf,

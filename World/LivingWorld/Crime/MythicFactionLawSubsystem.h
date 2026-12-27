@@ -8,6 +8,7 @@
 class AMythicPlayerState;
 class UMythicFactionDatabase;
 class UMythicQuestDefinition;
+class UMythicReputation;
 
 UCLASS()
 class MYTHIC_API UMythicFactionLawSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -40,11 +41,11 @@ public:
         return GetQuestAuthorizationDeadline(Player, Quest).IsSet();
     }
 
+    /** What every faction with a say makes of an act. UMythicActionEventSubsystem asks this once for each act. */
     FMythicFactionLawDecision Evaluate(const FMythicFactionLawContext &Context) const;
 
-    /** Returns false and leaves OutDecision untouched for an unchanged assault. Kills always use Evaluate. */
-    bool EvaluateAssaultIfChanged(const AMythicPlayerState &Player, const FMythicAssaultLawInput &Input,
-                                  FMythicAssaultLawState &State, FMythicFactionLawDecision &OutDecision) const;
+    /** The faction that a player serves under an order, whose officer they are for as long as it lasts. */
+    FMythicFactionId FindService(const FMythicEntityId &Player) const;
 
 private:
 #if WITH_AUTOMATION_WORKER
@@ -92,15 +93,16 @@ private:
         TArray<FScopedMissionFact, TInlineAllocator<4>> Missions;
     };
 
-    void PruneGrants(const FString &PlayerKey, double Now);
-    FScope ResolveScope(const AMythicPlayerState *Player, const FString *Key, const FMythicFactionLawContext &Context) const;
+    void PruneGrants(const FMythicEntityId &Player, double Now);
+    FScope ResolveScope(const AMythicPlayerState *Player, const FMythicFactionLawContext &Context) const;
     static FMythicFactionId ResolveCommand(const UMythicFactionDatabase &Factions, FMythicFactionId Territory,
         const FServiceOrder *&Order, TConstArrayView<FScopedMissionFact> Missions);
 
     static FMythicFactionLawDecision EvaluateRules(const FMythicFactionLawContext &Context,
         TConstArrayView<FMythicFactionLawRule> Rules, const UMythicFactionDatabase *Factions, const FServiceOrder *Order,
-        const FGameplayTagContainer &ActorFacts = {}, TConstArrayView<FScopedMissionFact> Missions = {});
+        const FGameplayTagContainer &ActorFacts = {}, TConstArrayView<FScopedMissionFact> Missions = {},
+        const UMythicReputation *Reputation = nullptr);
 
-    TMap<FString, FPlayerGrants> Grants;
+    TMap<FMythicEntityId, FPlayerGrants> Grants;
     uint64 LastGrantId = 0;
 };

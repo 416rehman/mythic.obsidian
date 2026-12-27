@@ -1355,8 +1355,9 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicPartyCrossPartyDuplicateTest::RunTest(const FString &Parameters) {
     using P = UMythicPartySubsystem;
-    TMap<FString, TArray<FMythicPartyMember>> Parties;
+    TMap<FMythicEntityId, TArray<FMythicPartyMember>> Parties;
 
+    const auto MakeLeader = [] { return FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()); };
     const FMythicEntityId EntityA = FMythicEntityId::FromAuthorityGuid(
         EMythicEntityDomain::LivingWorld, FGuid::NewGuid());
     const FMythicEntityId EntityB = FMythicEntityId::FromAuthorityGuid(
@@ -1366,7 +1367,7 @@ bool FMythicPartyCrossPartyDuplicateTest::RunTest(const FString &Parameters) {
 
     FMythicPartyMember M1;
     M1.PersistedEntityId = EntityA;
-    Parties.Add(TEXT("char-p1"), {M1});
+    Parties.Add(MakeLeader(), {M1});
 
     TestTrue(TEXT("EntityA in P1 → match (re-recruit blocked)"),
              P::AnyPartyContainsEntityIdentity(Parties, EntityA));
@@ -1377,7 +1378,7 @@ bool FMythicPartyCrossPartyDuplicateTest::RunTest(const FString &Parameters) {
 
     FMythicPartyMember M2;
     M2.PersistedEntityId = EntityB;
-    Parties.Add(TEXT("char-p2"), {M2});
+    Parties.Add(MakeLeader(), {M2});
     TestTrue(TEXT("EntityB now in P2 → cross-party match (co-op double-recruit blocked)"),
              P::AnyPartyContainsEntityIdentity(Parties, EntityB));
 

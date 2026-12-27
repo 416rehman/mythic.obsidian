@@ -53,7 +53,7 @@ bool FMythicDialogueJsonTest::RunTest(const FString &Parameters) {
               "text": "Execute him.",
               "condition": {
                 "requireAll": [],
-                "requireAny": ["Renown.Global.Honored", "Renown.Global.Exalted"],
+                "requireAny": ["Story.Deserter.Found", "Story.Deserter.Spared"],
                 "blockAny": ["Story.Ashfang.Dead", "Story.Ashfang.Spared"]
               },
               "grantTags": ["Story.Ashfang.Dead"],
@@ -126,7 +126,7 @@ bool FMythicDialogueJsonTest::RunTest(const FString &Parameters) {
             TestEqual(TEXT("choice1.condition.requireAny count"), C1.Condition.RequireAny.Num(), 2);
             if (C1.Condition.RequireAny.Num() == 2) {
                 TestEqual(TEXT("choice1.condition.requireAny[0]"), C1.Condition.RequireAny[0],
-                          FString(TEXT("Renown.Global.Honored")));
+                          FString(TEXT("Story.Deserter.Found")));
             }
             TestEqual(TEXT("choice1.questOfferId"), C1.QuestOfferId, FString(TEXT("ashfang.vengeance")));
             TestTrue(TEXT("choice1.endsDialogue"), C1.bEndsDialogue);
@@ -163,7 +163,7 @@ bool FMythicDialogueJsonTest::RunTest(const FString &Parameters) {
         Node.Speaker = TEXT("Objective.NPC.VillageElder");
         Node.Line = TEXT("Welcome, wanderer.");
         Node.EntryCondition.RequireAll = {TEXT("Story.Prologue.Done")};
-        Node.EntryCondition.RequireAny = {TEXT("Renown.Global.Friendly"), TEXT("Renown.Global.Honored")};
+        Node.EntryCondition.RequireAny = {TEXT("Story.Deserter.Told"), TEXT("Story.Deserter.Found")};
         Node.EntryCondition.BlockAny = {TEXT("Story.Elder.Insulted")};
 
         FMythicDialogueChoiceSpec Choice;

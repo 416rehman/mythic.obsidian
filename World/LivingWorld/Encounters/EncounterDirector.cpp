@@ -30,9 +30,7 @@
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "GAS/Progression/MythicRenownComponent.h"
-#include "World/LivingWorld/Vendetta/MythicVendettaSubsystem.h"
-#include "World/LivingWorld/Encounters/MythicReputationEncounterMath.h"
+#include "Player/MythicReputationComponent.h"
 #include "Settings/MythicDirectorSettings.h"
 #include "World/Trading/MythicTradeLedgerSubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
@@ -242,24 +240,14 @@ bool UMythicEncounterDirector::EvaluateTemplate(
     OutCell = ChosenCells[FMath::RandRange(0, ChosenCells.Num() - 1)];
     OutFaction = ChosenFaction;
 
-    if (Template.RequiredReputationBand.IsValid()) {
-        if (UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
-            const FMythicPartyReputation PartyRep = ComputePartyReputation(OutCell);
-            const float Scaled = FMythicReputationEncounterMath::ScaleWeight(
-                Template.BaseProbability, Template.RequiredReputationBand, PartyRep, Template.ReputationWeightScale);
-            if (Scaled <= 0.0f) {
-                return false;
-            }
-            OutSpawnProbability = FMath::Clamp(Scaled, 0.0f, 1.0f);
-        }
-    }
+    if (!KnowsSomebody(Template, ChosenFaction)) return false;
 
-    if (Template.bCargoHeatAmbush && TerritoryGrid) {
+    if (Template.bDrawnByCargo && TerritoryGrid) {
         if (const UWorld *World = GetWorld()) {
             if (const UMythicTradeLedgerSubsystem *Ledger = World->GetSubsystem<UMythicTradeLedgerSubsystem>()) {
-                const float Heat = Ledger->GetMaxCargoHeatAt(TerritoryGrid->CellToWorld(OutCell));
-                if (Heat > 0.0f) {
-                    OutSpawnProbability = FMath::Clamp(OutSpawnProbability * (1.0f + Heat), 0.0f, 1.0f);
+                const float Temptation = Ledger->FindRaidTemptationAt(TerritoryGrid->CellToWorld(OutCell));
+                if (Temptation > 0.0f) {
+                    OutSpawnProbability = FMath::Clamp(OutSpawnProbability * (1.0f + Temptation), 0.0f, 1.0f);
                 }
             }
         }
@@ -276,46 +264,17 @@ bool UMythicEncounterDirector::EvaluateTemplate(
     return true;
 }
 
-FMythicPartyReputation UMythicEncounterDirector::ComputePartyReputation(const FMythicCellCoord &Cell) const {
-    (void)Cell;
-
-    FMythicPartyReputation Rep;
-    const UWorld *World = GetWorld();
-    if (!World) {
-        return Rep;
+bool UMythicEncounterDirector::KnowsSomebody(const FMythicEncounterTemplate &Template, FMythicFactionId Faction) const {
+    if (Template.RequiredStanding.IsEmpty() && Template.FromBounty <= 0) return true;
+    for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
+        const auto *Player = It->IsValid() ? (*It)->GetPlayerState<AMythicPlayerState>() : nullptr;
+        if (!Player) continue;
+        const auto &Known = *Player->GetReputation();
+        const auto *Row = Known.Find(Faction);
+        const bool bWord = Template.RequiredStanding.IsEmpty() || Template.RequiredStanding.HasTagExact(Known.GetWord(Faction).Word);
+        if (bWord && (Row ? Row->Bounty : 0) >= Template.FromBounty) return true;
     }
-
-    const UMythicVendettaSubsystem *Vendetta = World->GetSubsystem<UMythicVendettaSubsystem>();
-
-    int32 TierSum = 0;
-    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-        const AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
-        if (!PC || !PC->HasAuthority()) {
-            continue;
-        }
-        const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>();
-        if (!PS) {
-            continue;
-        }
-        const UMythicRenownComponent *Renown = PS->GetRenownComponent();
-        if (!Renown) {
-            continue;
-        }
-        const int32 TierIndex = static_cast<int32>(Renown->GetGlobalTier());
-
-        Rep.MaxTier = FMath::Max(Rep.MaxTier, TierIndex);
-        TierSum += TierIndex;
-        ++Rep.NumPlayers;
-
-        if (Vendetta) {
-            Rep.VendettaHeat = FMath::Max(Rep.VendettaHeat, Vendetta->GetMaxThreatForPlayer(PS->GetCanonicalPlayerKey()));
-        }
-    }
-
-    if (Rep.NumPlayers > 0) {
-        Rep.AvgTier = static_cast<float>(TierSum) / static_cast<float>(Rep.NumPlayers);
-    }
-    return Rep;
+    return false;
 }
 
 bool UMythicEncounterDirector::SpawnEncounter(
@@ -344,11 +303,6 @@ bool UMythicEncounterDirector::SpawnEncounter(
 
     const EMythicDangerTier CellDanger = TerritoryGrid->GetCellDangerTier(Cell);
     NewEncounter.EntityCount = MythicEncounters::DangerScaledEntityCount(Template.EntityCount, CellDanger);
-
-    if (Template.RequiredReputationBand.IsValid() && UMythicDirectorSettings::Get().bReputationEncountersEnabled) {
-        NewEncounter.EntityCount = FMythicReputationEncounterMath::ScalePackSize(
-            NewEncounter.EntityCount, Template.RequiredReputationBand, ComputePartyReputation(Cell), Template.ReputationWeightScale);
-    }
 
     FMythicNpcSpawnRequest Request;
     Request.Cell = Cell;

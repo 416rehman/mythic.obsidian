@@ -11,9 +11,4 @@ struct MYTHIC_API FMythicRecruitRules {
         }
         return PlayerTags.HasAll(RequiredTags);
     }
-
-    /** Standing and threshold share the [-100, 100] scale the standing component clamps to. */
-    static bool MeetsStandingGate(float Standing, float Threshold) {
-        return Standing >= Threshold;
-    }
 };

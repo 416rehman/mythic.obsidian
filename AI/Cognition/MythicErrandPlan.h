@@ -17,6 +17,7 @@ struct FMythicOpportunity {
     uint32 Revision = 0;
     float Reach = 0.f;
     float Seconds = 0.f;
+    float Waits = 0.f;
     int32 Rounds = 1;
     TArray<FMythicOfferedGoods, TInlineAllocator<2>> Goods;
     /** Empty for something that can be done at once. */

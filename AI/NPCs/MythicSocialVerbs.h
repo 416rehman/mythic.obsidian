@@ -2,11 +2,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "MythicSocialVerbs.generated.h"
 
 struct FMythicPersonalityFragment;
 struct FMythicEntityId;
+enum class EMythicStance : uint8;
 class AMythicPlayerState;
 
 UENUM(BlueprintType)
@@ -43,6 +45,10 @@ struct MYTHIC_API FMythicSocialApproach {
     /** The line a player can choose when talking to a person. */
     UPROPERTY(EditAnywhere, Category = "Conversation")
     FText Label;
+
+    /** The act that the listener's faction remembers when its standing changes. */
+    UPROPERTY(EditAnywhere, Category = "Conversation", meta = (Categories = "LivingWorld.Action"))
+    FGameplayTag Act;
 
     /** Standing points gained or lost with the listener's faction. More negative values increase the cost of provoking someone. */
     UPROPERTY(EditAnywhere, Category = "Conversation")
@@ -81,9 +87,7 @@ public:
     static FMythicSocialReactionResult ResolveReaction(
         EMythicSocialVerb V,
         const FMythicPersonalityFragment &P,
-        float Standing,
-        float HostileThreshold,
-        float FriendlyThreshold);
+        EMythicStance Stance);
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Social")
     static FText DefaultBarkFor(EMythicSocialVerb V, EMythicSocialReaction Reaction);

@@ -6,6 +6,7 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Conversion/MythicStationComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -29,6 +30,7 @@
 #include "Replication/MythicNpcReplication.h"
 #include "Rewards/LootReward.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
@@ -38,11 +40,14 @@
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
 #include "World/Farming/MythicFarmPlotComponent.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
@@ -181,7 +186,7 @@ struct FErrandStudy {
         Chest->Stock.Tables = {Table};
         Chest->OpenAction = LoadErrandAction(TEXT("Open"));
         Chest->Slots = FStorageStudy::MakeSlots(*Chest, 4);
-        Chest->Ownership.OwnerFactionTag = Owner;
+        if (Owner.IsValid()) Chest->Ownership = {EMythicPropertyOf::Faction, Owner};
         const auto Id = Place(*Chest, Number, TEXT("DA_Identity_Chest"), Offset);
         auto* Goods = Id.IsValid() ? Fixture.Living->GetStorage()->Open(Id) : nullptr;
         if (!Goods || Goods->IsEmpty()) return {};
@@ -354,7 +359,7 @@ bool ExerciseHunger(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Study.Live(8.);
     Test.TestFalse(TEXT("An honest person goes hungry"), Storage.IsEmpty(Foreign));
     auto& Acts = *Fixture.World->GetSubsystem<UMythicActionEventSubsystem>();
-    const auto IsTheft = [&](const FMythicPendingActionEvent& Act) { return Act.SubjectEntityId == Foreign && Act.CrimeKind != EMythicCrimeKind::None; };
+    const auto IsTheft = [&](const FMythicPendingActionEvent& Act) { return Act.WorldEvent.VictimEntityId == Foreign && !Act.Verdicts.IsEmpty(); };
     Test.TestFalse(TEXT("Nobody stole anything"), Acts.GetPendingEvents().ContainsByPredicate(IsTheft));
 
     Study.SetGreed(*Npc, 1.f);
@@ -388,24 +393,60 @@ bool ExerciseTheft(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     if (!Test.TestTrue(TEXT("A guard beside a chest"), Chest.IsValid() && Fixture.Manager->IsEntityValid(Guard))) return false;
     Fixture.Entities.Add(Guard);
     Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Guard).GetMutableTransform().SetRotation((-Aside).ToOrientationQuat());
-    const auto Chases = [&] {
-        const auto& Fight = Fixture.Manager->GetFragmentDataChecked<FMythicNpcFightFragment>(Guard);
-        return Fight.bOrdered && Fight.Focus == Thief->Id;
-    };
+    const auto* Reputation = Fixture.Living->GetReputation();
+    const auto* Theft = UMythicRelationsAndLawSettings::Get().FindCrimeFor(TAG_LIVINGWORLD_ACTION_THEFT_STEAL);
 
     ++Study.Read<FMythicScheduleFragment>(*Thief).HomeCell.X;
     Study.SetGreed(*Thief, 1.f);
     Study.SetHunger(*Thief, 1.f);
     Study.Live(8.);
-    if (!Test.TestTrue(TEXT("The stranger steals"), Fixture.Living->GetStorage()->IsEmpty(Chest) && !Chases())) return false;
+    if (!Test.TestTrue(TEXT("The stranger steals"), Fixture.Living->GetStorage()->IsEmpty(Chest) && !Reputation->Find(Thief->Id, Owner))) return false;
 
     Fixture.IndexTargets();
     auto* Witness = NewObject<UMythicWitnessPerceptionProcessor>(Fixture.World);
     Witness->CallInitialize(Fixture.World, Fixture.Manager->AsShared());
     UE::Mass::FProcessingContext Context(*Fixture.Manager, 0.f);
     UE::Mass::Executor::Run(*Witness, Context);
-    Study.Live(5.);
-    return Test.TestTrue(TEXT("The guard who saw it goes after the thief"), Chases());
+    const auto* Known = Reputation->Find(Thief->Id, Owner);
+    if (!Test.TestTrue(TEXT("The guard who saw it knows the thief"), Theft && Known && Known->Bounty == Theft->Price && Known->IsSuspect())) return false;
+    TArray<FMythicWorldActionOffer> Duties;
+    Fixture.Living->GetWorldActions()->Gather(Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId(), Thief->Id, Duties);
+    return Test.TestTrue(TEXT("and has something to say to them"), Duties.ContainsByPredicate([](const auto& Offer) { return Offer.Effect.bUpholds; }));
+}
+
+/** Nobody tells the guard to stay. The demand itself keeps them there until it is answered. */
+bool ExerciseDemand(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    const auto Thief = Study.Spawn();
+    const auto Guard = Thief ? Study.Spawn(MythicTestIdentity::GuardRole()) : TOptional<FThinker>();
+    if (!Test.TestTrue(TEXT("A guard beside a thief"), Guard.IsSet())) return false;
+    // Walking off ends the matter, so the thief stands still and looks at nothing.
+    Study.Everyone.RemoveAt(0);
+    Study.Read<FMythicScheduleFragment>(*Thief).Phase = EMythicSchedulePhase::Rest;
+    FMythicActionEvent Act;
+    Act.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
+    Act.PerpetratorId = Thief->Id;
+    Act.VictimFactionOverride = Study.Faction;
+    Act.IncidentLocation = Study.FindFeet(*Thief);
+    Act.IncidentId = FGuid::NewGuid();
+    const FMythicEyewitness Seen{Guard->Id, Study.Faction, Study.FindFeet(*Guard), true};
+    MythicTestIdentity::Witnessed(*Fixture.World, Act, MakeArrayView(&Seen, 1));
+    const auto& Actions = *Fixture.Living->GetWorldActions();
+    const auto& Warning = UMythicRelationsAndLawSettings::Get().Sanctions[0];
+    const auto FindRung = [&] {
+        const auto* Row = Fixture.Living->GetReputation()->Find(Thief->Id, Study.Faction);
+        return Row ? Row->Suspicion.Rung : INDEX_NONE;
+    };
+    for (int32 Moment = 0; Moment < 20 && FindRung() == INDEX_NONE; ++Moment) Study.Live(1.);
+    if (!Test.TestEqual(TEXT("The guard has a word with them"), FindRung(), 0)) return false;
+    Study.Live(Warning.Seconds * .5);
+    Test.TestTrue(TEXT("and waits beside them"), Actions.IsUsing(Guard->Id, Thief->Id));
+    Study.Live(Warning.Seconds);
+    Test.TestTrue(TEXT("and asks again without an answer"), FindRung() > 0);
+    const auto& GiveUp = *UMythicRelationsAndLawSettings::Get().Law.GiveUp.LoadSynchronous();
+    Test.TestTrue(TEXT("The thief gives up"), FMythicActionStudy(*Fixture.Living, Thief->Id).Do(Guard->Id, GiveUp.ActionTag));
+    Test.TestFalse(TEXT("which lets the guard go"), Actions.IsUsing(Guard->Id, Thief->Id));
+    return true;
 }
 
 /** Nobody can eat raw meat, but it feeds a settlement. */
@@ -774,6 +815,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandTheftTest, "Mythic.Decision.Errand
 
 bool FMythicErrandTheftTest::RunTest(const FString&) {
     return RunNpcTest(*this, ExerciseTheft);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandDemandTest, "Mythic.Decision.Errand.WaitsForAnswer",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandDemandTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseDemand);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandFamineTest, "Mythic.Decision.Errand.Feeds",

@@ -65,7 +65,7 @@ void UMythicSwitches::GatherActions(const FMythicParticipant& User, const FMythi
     if (!Switch->Key.IsValid()) Use.Refuse(CONTEXT_ACTION_REASON_LOCKED);
     else if (Switch->bUsesUpKey) Use.Require(User, Opens, 1, CONTEXT_ACTION_REASON_LOCKED);
     else Use.RequireTool(User, Opens, CONTEXT_ACTION_REASON_LOCKED);
-    if (!Use.IsAvailable() && Switch->PickAction) Offers.Emplace(*Switch->PickAction, FMythicActionEffect::MovesSwitch(Key).Against(Switch->Ownership));
+    if (!Use.IsAvailable() && Switch->PickAction) Offers.Emplace(*Switch->PickAction, FMythicActionEffect::MovesSwitch(Key).Against(MythicProperty::FindOwner(*Living, Subject)));
 }
 
 bool UMythicSwitches::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
@@ -104,7 +104,7 @@ bool UMythicSwitches::Perform(FMythicParticipant& User, const FMythicEntityId& S
 
 void UMythicSwitches::Pick(const UMythicSwitchComponent& Switch, const FMythicEntityId& Subject, FMythicParticipant& User) {
     // Trying is the crime, whether or not the lock gives way.
-    User.Steal(Switch.Ownership, Living->GetSites()->Find(Subject)->Anchor, Subject);
+    User.Steal(Subject);
     const auto Key = Switch.FindKey(Subject.GetAuthorityGuid());
     auto& Record = Records.FindOrAdd(Key);
     // Every try has a roll of its own, and loading the world again does not change it.

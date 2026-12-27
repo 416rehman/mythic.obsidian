@@ -13,7 +13,6 @@
 #include "FactionDatabase.generated.h"
 
 struct FMythicNpcAssignment;
-class UMythicFactionStandingComponent;
 
 UENUM(BlueprintType)
 enum class EMythicFactionRelation : uint8 {
@@ -530,8 +529,6 @@ public:
             return Rows.IsValidIndex(Id.Index) ? &Rows[Id.Index] : nullptr;
         }
 
-        float RegardFor(FMythicFactionId Id, const UMythicFactionStandingComponent* Reputation) const;
-
         TConstArrayView<FMythicFactionData> Rows;
 
     private:
@@ -552,16 +549,17 @@ public:
 
     EMythicFactionRelation GetRelationship(FMythicFactionId A, FMythicFactionId B) const;
 
-    FMythicRegard RegardBetween(FMythicFactionId Observer, FMythicFactionId Target, const FMythicNpcAssignment* Job) const;
+    /** Unset for a faction that does not exist. */
+    FGameplayTag FindTag(FMythicFactionId Id) const;
+
+    /**
+     * What a member of Observer makes of somebody from Target. Pass no Target for somebody without a side, such as a player.
+     * Standing is what that person has earned with Observer themselves.
+     */
+    FMythicRegard RegardBetween(FMythicFactionId Observer, FMythicFactionId Target, const FMythicNpcAssignment* Job, float Standing = 0.f) const;
 
     /** The authored standing value a diplomatic relation contributes (see RelationStandingBaselines). */
     float GetRelationStandingBaseline(EMythicFactionRelation Relation) const;
-
-    /**
-     * Bands a -100..+100 stance into an attitude with the same thresholds the player-standing branch
-     * uses. Static and pure so tests can pin the banding without a world.
-     */
-    static ETeamAttitude::Type BandStanding(float Stance, float HostileThreshold, float FriendlyThreshold);
 
     int32 GetActiveFactionCount() const;
 

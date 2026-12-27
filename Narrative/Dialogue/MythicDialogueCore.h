@@ -51,7 +51,7 @@ struct FMythicDialogueCore {
 
     static bool HasAnyReward(const FRewardsToGive &Rewards) {
         return Rewards.XPReward || Rewards.ItemReward || Rewards.LootReward || Rewards.AbilityReward ||
-               Rewards.AttributeReward || Rewards.RenownReward;
+               Rewards.AttributeReward;
     }
 
     static FString MakeChoiceConsumedKey(const FString &GraphId, const FString &NodeId, int32 ChoiceIndex) {

@@ -21,6 +21,9 @@
 #include "Settings/MythicReplicationSettings.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 #include "Settings/MythicIdentitySettings.h"
 #include <limits>
 #include "Components/BoxComponent.h"
@@ -509,6 +512,54 @@ bool FMythicPerPlayerAdmissionTest::RunTest(const FString&) {
     auto Fixture = MakeShared<FViewerWorld>();
     if (!Fixture->Start(*this, 4, UMythicPopulationSettings::Get().MaxPreparationDistance)) return false;
     ADD_LATENT_AUTOMATION_COMMAND(FCheckPlayerAdmission(Fixture, this));
+    return true;
+}
+
+DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckOfficerGrudge, TSharedPtr<FViewerWorld>, Fixture, FAutomationTestBase*, Test);
+
+bool FCheckOfficerGrudge::Update() {
+    if (Fixture->Created == GFrameCounter) return false;
+    auto* World = Fixture->Game->GetWorld();
+    auto& Living = *World->GetSubsystemChecked<UMythicLivingWorldSubsystem>();
+    auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    auto& Clock = *World->GetSubsystemChecked<UMythicClockSubsystem>();
+    const auto* State = Fixture->Viewers[0]->GetPlayerState<AMythicPlayerState>();
+    const auto& PlayerId = State->GetPersistentEntityId();
+    const auto Place = Fixture->Viewers[0]->GetPawn()->GetActorLocation() + FVector(150., 0., 0.);
+    const auto Guard = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::GuardRole(), MythicTestIdentity::CivicFaction(Living), Place);
+    if (!Test->TestTrue(TEXT("a guard beside a player"), Guard.IsSet() && FMythicMassViewers::Read(*World).NumPlayers() == 1)) return true;
+    const auto GuardId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
+    float Warmth = 0.f;
+    for (int32 Blow = 0; Blow < 20; ++Blow) {
+        Warmth = State->GetAcquaintanceComponent()->ServerRecordInteraction(GuardId, {}, EMythicNpcInteraction::Attacked);
+    }
+    Test->TestTrue(TEXT("the guard holds a heavy grudge"), Warmth <= -FMythicAcquaintanceRules::WarmthMax * .9f);
+
+    TStrongObjectPtr<UMythicNpcFightProcessor> Processor(NewObject<UMythicNpcFightProcessor>(World));
+    Processor->CallInitialize(World, Manager.AsShared());
+    const auto Fights = [&](double Seconds) {
+        Clock.Restore(Clock.GetWorldTime() + Seconds);
+        UE::Mass::FProcessingContext Context(Manager.AsShared(), .25f);
+        for (int32 Update = 0; Update < 3; ++Update) UE::Mass::Executor::Run(*Processor, Context);
+        return Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).Opponent == PlayerId;
+    };
+    const float Memory = MythicEncounter::GetTuning().Assessment.StruckMemorySeconds;
+    Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).RememberHit(PlayerId, Clock.GetWorldTime(), 10.f, Memory);
+    Test->TestTrue(TEXT("a guard hits back"), Fights(.25));
+    Test->TestFalse(TEXT("and then leaves the grudge to the law"), Fights(Memory + 1.));
+    Test->TestTrue(TEXT("the prompt reads the same"), MythicRegard::Between(*World, GuardId, PlayerId).Stance == EMythicStance::Neutral);
+    Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).Order(PlayerId, Clock.GetWorldTime());
+    Test->TestTrue(TEXT("a hunt sends them after the player"), Fights(.25));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicOfficerGrudgeTest, "Mythic.Crime.Justice.OfficersLeaveGrudges",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicOfficerGrudgeTest::RunTest(const FString&) {
+    auto Fixture = MakeShared<FViewerWorld>();
+    if (!Fixture->Start(*this, 1, 0.)) return false;
+    ADD_LATENT_AUTOMATION_COMMAND(FCheckOfficerGrudge(Fixture, this));
     return true;
 }
 

@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "AI/Party/PartySubsystem.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Settings/MythicCombatSettings.h"
 
@@ -17,7 +18,6 @@
 #include "MassEntitySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicSessionPartySubsystem.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -126,7 +126,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
     FMythicEntityId Expiring;
     TWeakObjectPtr<UMythicHarvestRewardEscrowComponent> OwnerEscrow;
 
-    AMythicPlayerController *Join(UWorld &World, UMythicSessionPartySubsystem &Party) {
+    AMythicPlayerController *Join(UWorld &World, UMythicPartySubsystem &Party) {
         auto *Controller = World.SpawnActor<AMythicPlayerController>(World.GetAuthGameMode()->PlayerControllerClass);
         if (!Controller) return nullptr;
         auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
@@ -165,7 +165,7 @@ class FRunStakeRecovery final : public IAutomationLatentCommand {
         World.InitializeActorsForPlay(FURL());
         auto *State = World.GetGameState<AMythicGameState>();
         auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
-        auto *Party = World.GetSubsystem<UMythicSessionPartySubsystem>();
+        auto *Party = World.GetSubsystem<UMythicPartySubsystem>();
         if (!Test.TestTrue(TEXT("the server owns session rules, Clock and party"), State && Clock && Party)) return;
         Clock->Restore(0., true);
         auto *Owner = Join(World, *Party);

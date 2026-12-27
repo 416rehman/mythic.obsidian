@@ -19,6 +19,10 @@ enum class EMythicRecordRetention : uint8 {
 /** One authority review can outlive the hot ring. Only the writer assigns an id, at append. */
 struct FMythicWitnessClaim {
     bool IsBound() const { return Root.IsValid(); }
+    /** The act that it stands for. Zero until the world record has taken the act in. */
+    uint32 GetAct() const { return Root ? *Root : 0; }
+    /** A claim on an act that is on record. Unbound for zero. */
+    static FMythicWitnessClaim On(uint32 Act);
 
 private:
     friend class UMythicCausalFabric;
@@ -235,7 +239,7 @@ public:
     void VisitEventsByFaction(const FMythicFactionId &Faction, int32 MaxResults,
                               TFunctionRef<bool(const FMythicWorldEvent &)> Visitor) const;
 
-    static constexpr int32 SaveVersion = 6;
+    static constexpr int32 SaveVersion = 7;
     virtual void Serialize(FArchive &Ar) override;
 
     using FCheckpoint = TSharedPtr<FMythicWorldRecordRestore>;

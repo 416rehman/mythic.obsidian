@@ -52,6 +52,8 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     bool bRanged = false;
 
     void Order(const FMythicEntityId& Target, double Now);
+    /** Ends a fight with somebody whom the law is done with. */
+    void Forgive(const FMythicEntityId& Target);
     void RememberWound(const FMythicEntityId& Victim, const FMythicEntityId& Attacker,
         const FMythicDamageOriginRules& Origin, float HealthLost, double Now);
     void RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration);

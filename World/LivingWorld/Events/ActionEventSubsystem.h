@@ -28,11 +28,12 @@ public:
     MythicCombat::FLifeStore &GetCombatLifeStates() { return LifeStates; }
     const MythicCombat::FLifeStore &GetCombatLifeStates() const { return LifeStates; }
     void SubmitAction(const FMythicActionEvent &Action);
-    void ObserveViolence(const FMythicActionEvent &Action);
-    void RecordViolenceDecision(const FMythicActionEvent &Action);
-    TConstArrayView<FMythicViolenceDecision> GetRecentViolenceDecisions() const { return RecentViolenceDecisions; }
-    TConstArrayView<FMythicFactionLawReview> GetRecentFactionLawDecisions() const { return RecentFactionLawDecisions; }
 
+    /** Lets people see an act that the world record gets from somewhere else. */
+    void ObserveViolence(const FMythicActionEvent &Action);
+
+    /** Asks the law of every faction with a say, once for each act. SubmitAction does it for an act that nobody asked about before. */
+    void Judge(FMythicActionEvent &Action) const;
 
     TArray<FMythicPendingActionEvent> &GetPendingEvents() { return PendingEvents; }
 
@@ -47,14 +48,6 @@ public:
     bool HasPendingWork() const { return PendingEvents.Num() > 0 || PendingWitnessResults.Num() > 0; }
 
 
-    FMythicCrimeReportQueue& GetCrimeReportQueue() { return CrimeReports; }
-    void RetireCrimeReports();
-    TConstArrayView<FMythicCrimeRecord> GetRecentCrimeIncidents() const { return RecentCrimeIncidents; }
-    void ConfirmCrime(FMythicCrimeRecord Crime, const FMythicWitnessClaim &Claim = {});
-    float ConsumeAdditionalCrimePenalty(const FMythicCrimeRecord &Crime, float TotalPenalty);
-    bool ClaimGuardDispatch(const FMythicCrimeRecord &Crime);
-
-
     float GetPerceptionMultiplier() const { return PerceptionMultiplier; }
     void SetPerceptionMultiplier(float NewMultiplier) { PerceptionMultiplier = FMath::Clamp(NewMultiplier, 0.01f, 2.0f); }
 
@@ -64,25 +57,8 @@ private:
     MythicCombat::FLifeStore LifeStates;
     enum class EDelivery : uint8 { Record, WitnessesOnly };
     void DispatchAction(const FMythicActionEvent &Action, EDelivery Delivery);
-    struct FCrimeKey {
-        FGuid IncidentId;
-        uint8 FactionIndex;
-
-        bool operator==(const FCrimeKey &) const = default;
-
-        friend uint32 GetTypeHash(const FCrimeKey &Key) {
-            return HashCombine(GetTypeHash(Key.IncidentId), GetTypeHash(Key.FactionIndex));
-        }
-    };
-
-    struct FConfirmedCrime {
-        EMythicCrimeKind Kind = EMythicCrimeKind::None;
-        FMythicEntityId SubjectEntityId;
-        FString PerpPlayerKey;
-        FMythicEntityId PerpEntityId;
-        float AppliedPenalty = 0.0f;
-        bool bGuardDispatchClaimed = false;
-    };
+    /** Fills in who, whom and where. False for an act that happened nowhere. */
+    bool Complete(FMythicActionEvent &Action) const;
 
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorldSubsystem;
@@ -93,29 +69,15 @@ private:
     int32 UnboundClaims = 0;
     int32 WaitingForPawn = 0;
     uint64 WitnessDeadline = 0;
-    void ResumeWitnessClaims(const FString &PlayerKey, APawn *Pawn);
+    void ResumeWitnessClaims(const FMythicEntityId &Player, APawn *Pawn);
     void ExpireWitnessClaims();
     void ReleaseWaiters();
     TArray<FMythicPendingActionEvent> PendingEvents;
 
     TArray<FMythicWitnessResult> PendingWitnessResults;
 
-    FMythicCrimeReportQueue CrimeReports;
-    TArray<FMythicCrimeRecord> RecentCrimeIncidents;
-    TArray<FMythicViolenceDecision> RecentViolenceDecisions;
-    TArray<FMythicFactionLawReview> RecentFactionLawDecisions;
-    TMap<FCrimeKey, FConfirmedCrime> ConfirmedCrimes;
-
-    void AddViolenceDecision(const FMythicPendingActionEvent &Event, bool bQueuedForWitnessReview);
-    void AddFactionLawReview(const FMythicPendingActionEvent &Event, const FMythicFactionLawDecision &Decision,
-                            TConstArrayView<FMythicPendingActionEvent> Reports);
-    /** The open case for this offence, or null when Crime names somebody or something else. */
-    FConfirmedCrime *FindCase(const FMythicCrimeRecord &Crime);
-    void ResolveCrimeReport(const FMythicCrimeRecord &Crime, EMythicViolenceReportOutcome Outcome);
-
     float PerceptionMultiplier = 1.0f;
 
-    FMythicCellCoord ResolveActorCell(const AActor *Actor) const;
 
     FMythicFactionId ResolveActorFaction(const AActor *Actor) const;
 

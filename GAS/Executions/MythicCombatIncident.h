@@ -15,7 +15,6 @@ struct FMythicActionEvent;
 namespace MythicCombat {
 MYTHIC_API bool IsOutlawTarget(const FMythicFactionId &FactionId, FGameplayTag Role, const UMythicLivingWorldSubsystem *LivingWorld);
 MYTHIC_API EMythicViolenceDisposition ClassifyNpcViolence(bool bExempt, bool bNpcInitiated);
-MYTHIC_API bool IsTerritorialViolenceCrime(const FMythicActionEvent &Action);
 MYTHIC_API FHitRollKey ReserveHit(AActor *Source, AActor *Target);
 
 struct FMassVictim {
@@ -32,7 +31,6 @@ struct FIncidentOutcome {
     FGuid IncidentId;
     FMythicWitnessClaim Claim;
     FMythicEntityId KillerId;
-    FMythicFactionId Jurisdiction;
     EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::Unattributed;
     bool bNpcInitiated = false;
     bool bPublicThreatPrecededAttack = false;
@@ -95,9 +93,11 @@ private:
     };
     struct FReview {
         FMythicWitnessClaim Claim;
-        FMythicAssaultLawState Law;
-        FMythicFactionId Jurisdiction;
+        /** What the law made of the first blow. The blows that follow are part of the same incident. */
+        TOptional<FMythicFactionLawDecision> Judgement;
         EMythicViolenceDisposition Disposition = EMythicViolenceDisposition::None;
+        /** When somebody who comes by may see a fight that nobody has reported yet. */
+        double LookAgainAt = 0.;
         bool bNpcInitiated = false;
         bool bPublicThreatPrecededAttack = false;
     };
@@ -108,7 +108,9 @@ private:
     FIncidentOutcome CloseDeath(const FKey &Key, const FParticipant &Dead);
     void RecordImpact(FGuid Id, const FMythicEntityId &Victim, FMythicFactionId Faction, AActor *Source,
         float HealthLost, EMythicActionCategory Category, FStrikeReceipt *Strike);
-    void ReviewAssault(FGuid Id, AActor *Source, FGameplayTag Role, bool bHuntable, bool bLethal);
+    void ReviewAssault(FGuid Id, AActor *Source, const FMassVictim &Victim, bool bLethal);
+    /** True when somebody has already hit Target in a fight that still goes on. */
+    bool HasStruck(const FMythicEntityId &Who, const FMythicEntityId &Target) const;
     void Bind(UWorld &World);
     FGuid Touch(const FKey &Key, double Now);
     void Settle(FGuid Id);

@@ -96,7 +96,7 @@ struct MYTHIC_API FMythicEncounterTemplate {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseProbability = 0.1f;
 
-    /** NPCs before danger and reputation apply, at least one. Raise to send larger groups at every danger tier. */
+    /** NPCs before danger applies, at least one. Raise to send larger groups at every danger tier. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "1"))
     int32 EntityCount = 3;
 
@@ -104,26 +104,17 @@ struct MYTHIC_API FMythicEncounterTemplate {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0"))
     float MaxDurationSeconds = 600.0f;
 
-    /** Optional party reputation band. Choose one to limit this encounter to matching parties and scale its chance and group size. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Reputation.Band"))
-    FGameplayTag RequiredReputationBand;
+    /** What the faction behind the encounter must think of a player before it comes, such as Hated. Leave it empty to accept anybody. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Standing"))
+    FGameplayTagContainer RequiredStanding;
 
-    /** Strength of the matching party's influence, zero or higher. One doubles chance and size at full intensity. Zero only checks eligibility. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0.0"))
-    float ReputationWeightScale = 1.0f;
+    /** Least bounty in coins that a player must owe that faction before the encounter comes. Raise it to keep it for the worst criminals. Zero accepts anybody. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (ClampMin = "0"))
+    int32 FromBounty = 0;
 
-    // ── Cargo-heat ambush bias (WAVE O / O5, INERT-BY-DEFAULT) ──
-    /**
-     * OPT-IN: mark this template as an AMBUSH so it is biased by nearby CARGO HEAT — the risk a player manufactures by
-     * hauling valuable goods through dangerous country. When true, the template's spawn probability is multiplied by
-     * (1 + max cargo heat near the candidate cell). Heat is 0 below danger tier 2 and 0 without valuable cargo, so the
-     * multiplier is exactly 1.0 for anyone not running loaded caravans through bad country — a light traveller is never
-     * punished. FALSE (the default) leaves the template completely untouched.
-     *
-     * This is the "greed manufactures combat content" arrow: profit and danger are the same dial.
-     */
+    /** Turn on for an ambush that comes more often to players who haul valuable goods through dangerous country, up to twice as often. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
-    bool bCargoHeatAmbush = false;
+    bool bDrawnByCargo = false;
 };
 
 

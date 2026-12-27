@@ -60,8 +60,8 @@ public:
     /** What the settlement needs more than the NPC does. Gear, food for a full meal and what is kept for a goal stay in the pack. */
     TArray<FMythicSpareGoods> FindSpare(TConstArrayView<FMythicCarriedStack> Carried, TArray<FMythicWant> Wants) const;
 
-    /** True for property of the NPC's own faction. */
-    bool Shares(const FGameplayTag& OwnerFaction) const;
+    /** True for property of the NPC, of whoever it travels with and of its own faction. */
+    bool Shares(const FMythicOwner& Owner) const;
     /** Share of the combined strength that somebody else has, from zero to one. One means that a fight is hopeless. With
      * bWithWeapon, somebody unarmed counts as if they had found a weapon first. */
     float FindRisk(const FMythicEntityId& Other, bool bWithWeapon) const;

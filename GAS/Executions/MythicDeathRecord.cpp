@@ -34,7 +34,6 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/Entity/MythicCurrencyResolver.h"
@@ -53,7 +52,7 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Crime/MythicEyes.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -65,45 +64,6 @@
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
-
-namespace {
-FMythicFactionId ResolveViolenceJurisdiction(const UMythicLivingWorldSubsystem *LivingWorld, const FVector &Location,
-                                            FMythicFactionId VictimFaction) {
-    if (const UMythicTerritoryGrid *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr) {
-        const FMythicFactionId Territory = Grid->GetDominantFaction(Grid->WorldToCell(Location));
-        if (Territory.IsValid()) {
-            return Territory;
-        }
-    }
-    return VictimFaction;
-}
-
-void EvaluateViolenceLaw(const UWorld *World, const UMythicLivingWorldSubsystem *LivingWorld, const FVector &Location,
-                         FGameplayTag VictimRole, FMythicActionEvent &Action) {
-    const UMythicFactionLawSubsystem *Law = World ? World->GetSubsystem<UMythicFactionLawSubsystem>() : nullptr;
-    if (!Law || Action.PerpPlayerKey.IsEmpty()) {
-        return;
-    }
-
-    FMythicFactionLawContext Context;
-    Context.ActionTag = Action.ActionTag;
-    Context.SubjectEntityId = Action.SubjectEntityId;
-    Context.TerritorialFaction = Action.CrimeJurisdictionOverride;
-    Context.TargetFaction = Action.VictimFactionOverride;
-    Context.TargetRole = VictimRole;
-    Context.DefaultCrimeKind = Action.CrimeKind;
-    Context.PerpPlayerKey = Action.PerpPlayerKey;
-    if (Action.ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers) {
-        Context.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
-    }
-    const UMythicTerritoryGrid *Grid = LivingWorld ? LivingWorld->GetTerritoryGrid() : nullptr;
-    Context.Cell = Grid ? Grid->WorldToCell(Location) : FMythicCellCoord(0, 0);
-    Action.OverrideCell = Context.Cell;
-    Action.FactionLawDecision = Law->Evaluate(Context);
-    Action.bFactionLawEvaluated = true;
-}
-
-}
 
 bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMythicWitnessClaim *Claim) {
     check(IsInGameThread());
@@ -433,45 +393,38 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     const auto &Tags = Victim.Tags;
     const bool bHunted = Tags.HasTag(TAG_NPC_HUNTABLE);
     const bool bOutlaw = MythicCombat::IsOutlawTarget(VictimFaction, VictimRole, LivingWorld);
-    const FString KillerKey = KillerPS ? KillerPS->GetCanonicalPlayerKey() : FString();
     auto ViolenceDisposition = Outcome.Disposition;
     auto *Threats = World->GetSubsystem<UMythicPublicThreatSubsystem>();
-    if (bKilledByOther && !KillerKey.IsEmpty()) {
-        if (ViolenceDisposition == EMythicViolenceDisposition::None || ViolenceDisposition == EMythicViolenceDisposition::Unattributed) {
-            ViolenceDisposition = MythicCombat::ClassifyNpcViolence(!bNonPlayerEntity || bHunted || bOutlaw, Outcome.bNpcInitiated);
-        }
-        if (Threats && Victim.Mass && KillerPawn) {
-            const bool bStartedFight = !Outcome.bNpcInitiated && !Outcome.bPublicThreatPrecededAttack;
-            Threats->ResolveKilledThreat(VictimId, Pose.GetLocation(), *KillerPawn, KillerKey, bStartedFight);
-        }
+    const bool bUnclassified = ViolenceDisposition == EMythicViolenceDisposition::None || ViolenceDisposition == EMythicViolenceDisposition::Unattributed;
+    if (bKilledByOther && bUnclassified) {
+        ViolenceDisposition = MythicCombat::ClassifyNpcViolence(!bNonPlayerEntity || bHunted, Outcome.bNpcInitiated);
+    }
+    if (bKilledByOther && Threats && Victim.Mass && KillerPawn) {
+        const bool bStartedFight = !Outcome.bNpcInitiated && !Outcome.bPublicThreatPrecededAttack;
+        Threats->ResolveKilledThreat(VictimId, Pose.GetLocation(), *KillerPawn, KillerId, bStartedFight);
     }
     if (Threats && Victim.Mass) Threats->ClearPublicThreat(VictimId);
 
     FMythicActionEvent KillAction;
     KillAction.Perpetrator = Source;
+    KillAction.PerpetratorId = KillerId;
+    KillAction.PerpFactionOverride = Source
+        ? MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr)
+        : MythicCurrency::ResolveNpcFaction(*World, KillerId);
     KillAction.Victim = Owner;
     KillAction.VictimFactionOverride = VictimFaction;
-    KillAction.CrimeJurisdictionOverride = Outcome.Jurisdiction;
+    KillAction.SubjectRole = VictimRole;
+    KillAction.IncidentLocation = FMythicEyes::FindFace(*World, VictimId).Get(Pose.GetLocation());
     KillAction.IncidentId = IncidentId;
     KillAction.Claim = Outcome.Claim;
     KillAction.SubjectEntityId = VictimId;
     KillAction.OverrideCell = Cell;
-    const EMythicViolenceDisposition DefaultDisposition = ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers
-        ? MythicCombat::ClassifyNpcViolence(bHunted || bOutlaw, Outcome.bNpcInitiated) : ViolenceDisposition;
-    KillAction.CrimeKind = DefaultDisposition == EMythicViolenceDisposition::Unlawful ? EMythicCrimeKind::Murder : EMythicCrimeKind::None;
     KillAction.ViolenceDisposition = ViolenceDisposition;
-    KillAction.PerpPlayerKey = KillerKey;
     KillAction.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL;
     KillAction.CategoryFlags = EMythicEventCategory::Combat | EMythicEventCategory::Death;
     KillAction.ActionCategory = UMythicCombatSettings::ResolveActionCategory(Origin, Status, KillContext.CauseTags);
-    if (bKilledByOther && bNonPlayerEntity) {
-        if (!Outcome.Jurisdiction.IsValid()) {
-            KillAction.CrimeJurisdictionOverride = ResolveViolenceJurisdiction(LivingWorld, Pose.GetLocation(), VictimFaction);
-        }
-        EvaluateViolenceLaw(World, LivingWorld, Pose.GetLocation(), VictimRole, KillAction);
-    }
-    const bool bTerritorialCrime = MythicCombat::IsTerritorialViolenceCrime(KillAction);
-    if (bTerritorialCrime || KillAction.FactionLawDecision.Command.Verdict == EMythicFactionLawVerdict::Crime) {
+    if (bKilledByOther && Actions) Actions->Judge(KillAction);
+    if (KillAction.Judgement && KillAction.Judgement->IsCrime()) {
         KillAction.MoralVector = FMythicMoralSignature::MakeKillActionMoralVector();
         if (LivingWorld && !KillAction.Claim.IsBound()) {
             if (auto *Record = LivingWorld->GetCausalFabric()) KillAction.Claim = Record->OpenWitnessClaim();
@@ -521,17 +474,6 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     if (bNonPlayerEntity) NotifyMemory(World, CorpseIdentity, KillerPS, KillerController, bKilledByOther ? Killer : nullptr);
     AwardCredit(*World, Victim, EnemyTierTag, CorpseIdentity.SourceTier, !bNonPlayerEntity || bHunted || bOutlaw);
 
-    const auto &TerritorialRuling = KillAction.FactionLawDecision.Territory;
-    const bool bLawfulPublicDefense = ViolenceDisposition == EMythicViolenceDisposition::DefenseOfOthers
-        && TerritorialRuling.bMatchedAuthoredRule && TerritorialRuling.Verdict == EMythicFactionLawVerdict::Allow;
-    if (bKilledByOther && !bTerritorialCrime && !bLawfulPublicDefense
-        && VictimFaction.IsValid() && KillerPS) {
-        if (UMythicFactionStandingComponent *Standing = KillerPS->GetFactionStanding()) {
-            Standing->ServerApplyKillStanding(VictimFaction);
-        }
-    }
-
-
     if (bKilledByOther && !bVictimIsPlayer && KillerPS) {
         const auto BestiaryKey = FMythicBestiaryRules::MakeBestiaryKeyFromOwnedTags(Tags);
         if (auto *Codex = KillerPS->GetCodexComponent(); Codex && BestiaryKey.IsValid()) {
@@ -548,18 +490,9 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     }
 
     if (bKilledByOther && Actions) {
-        KillAction.PerpFactionOverride = Source
-            ? MythicCurrency::ResolveActorFaction(Source, LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr)
-            : MythicCurrency::ResolveNpcFaction(*World, KillerId);
-        // An NPC has no player key or pawn, so without this nobody could tell who the killer was.
-        KillAction.PerpetratorId = KillerId;
         if (bRecorded) Actions->ObserveViolence(KillAction);
         else Actions->SubmitAction(KillAction);
-        if (!KillerKey.IsEmpty()) {
-            if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
-                Party->OnPlayerAction(KillerKey, KillAction.ActionTag, KillAction.MoralVector);
-            }
-        }
+        if (auto *Party = World->GetSubsystem<UMythicPartySubsystem>()) Party->OnLeaderAction(KillerId, KillAction.MoralVector);
     }
 
     if (auto *Life = Victim.Life) {

@@ -3,13 +3,11 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicSessionPartySubsystem.h"
 #include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -103,8 +101,8 @@ void UMythicCombatUtilityComponent::BeginPlay() {
     BoundRegistry=GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
     if (BoundRegistry.IsValid()) RegistryHandle=BoundRegistry->OnPresentationUnregistered.AddUObject(this,&ThisClass::HandleUnregistered);
     if (Controller()->HasAuthority()) {
-        BoundMembership=GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-        if (BoundMembership.IsValid()) MembershipHandle=BoundMembership->OnMembershipChanged.AddUObject(this,&ThisClass::HandleMembershipChanged);
+        BoundParties=GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+        if (BoundParties.IsValid()) PartnersHandle=BoundParties->OnPartnersChanged.AddUObject(this,&ThisClass::HandlePartnersChanged);
     }
     if (Controller()->IsLocalController()) OwnerHandle=Controller()->OnLocalGameplayOwnerChanged.AddUObject(this,&ThisClass::ResetLocalUtilityState);
 }
@@ -115,7 +113,7 @@ void UMythicCombatUtilityComponent::EndPlay(const EEndPlayReason::Type Reason) {
         PC->OnLocalGameplayOwnerChanged.Remove(OwnerHandle);
     }
     if (BoundRegistry.IsValid()) BoundRegistry->OnPresentationUnregistered.Remove(RegistryHandle);
-    if (BoundMembership.IsValid()) BoundMembership->OnMembershipChanged.Remove(MembershipHandle);
+    if (BoundParties.IsValid()) BoundParties->OnPartnersChanged.Remove(PartnersHandle);
     ApplyLocalLock({}); LocalPings.Reset(); Recipients.Reset();
     OnUtilityProjectionChanged.Broadcast(); // Clears passive HUD projection before component teardown.
     Super::EndPlay(Reason);
@@ -507,14 +505,11 @@ bool UMythicCombatUtilityComponent::SubmitPing(EMythicPingIntent Intent,FMythicE
     ServerSubmitPing(Intent,Subject,Point); return true;
 }
 bool UMythicCombatUtilityComponent::IsRecipientAllowed(AMythicPlayerController* Recipient) const {
-    auto* PC=Controller(); auto* Session=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    auto* PC=Controller(); auto* Session=GetWorld()->GetSubsystem<UMythicPartySubsystem>();
     if (!PC || !Session || !Session->IsReadyController(PC) || !Session->IsReadyController(Recipient)) return false;
     if (Recipient==PC) return true;
     const auto* SourcePS=PC->GetPlayerState<AMythicPlayerState>(); const auto* TargetPS=Recipient->GetPlayerState<AMythicPlayerState>();
-    FGuid SourceParty,TargetParty;
-    const auto* Membership=GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-    return SourcePS && TargetPS && Membership && Membership->TryResolveParty(SourcePS->GetCanonicalPlayerKey(),SourceParty)
-        && Membership->TryResolveParty(TargetPS->GetCanonicalPlayerKey(),TargetParty) && SourceParty==TargetParty;
+    return SourcePS && TargetPS && Session->AreTogether(SourcePS->GetPersistentEntityId(),TargetPS->GetPersistentEntityId());
 }
 void UMythicCombatUtilityComponent::DirectCompanions(EMythicPingIntent Intent,
     const FMythicEntityPresentationInstance& Subject, const FVector& Point, TConstArrayView<AMythicPlayerController*> Controllers) {
@@ -546,7 +541,7 @@ void UMythicCombatUtilityComponent::DirectCompanions(EMythicPingIntent Intent,
     for (auto* Recipient : Controllers) {
         if (!IsRecipientAllowed(Recipient)) continue;
         const auto* Player = Recipient->GetPlayerState<AMythicPlayerState>();
-        if (Player) Parties->IssueOrders(Player->GetCanonicalPlayerKey(), Order, Point, Id);
+        if (Player) Parties->IssueOrders(Player->GetPersistentEntityId(), Order, Point, Id);
     }
 }
 
@@ -567,7 +562,7 @@ void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingI
     if (!HasSight(PC, Target.Actor, Point, false)
         || FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Point) > FMath::Square(PingRange)) return;
     TArray<AMythicPlayerController*> Controllers;
-    GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()->GetReadyControllers(Controllers);
+    GetWorld()->GetSubsystem<UMythicPartySubsystem>()->GetReadyControllers(Controllers);
     TArray<TWeakObjectPtr<UMythicCombatUtilityComponent>> EligibleRecipients;
     for (auto* RecipientPC:Controllers) if (IsRecipientAllowed(RecipientPC)) {
         if (auto* Component=RecipientPC->FindComponentByClass<UMythicCombatUtilityComponent>()) EligibleRecipients.Add(Component);
@@ -662,7 +657,7 @@ void UMythicCombatUtilityComponent::PruneLocalPings() {
     const double Now=ServerTime();
     if (LocalPings.RemoveAll([Now](const FMythicPartyPing& Ping){ return Ping.ExpiryServerTime<=Now; })>0) OnUtilityProjectionChanged.Broadcast();
 }
-void UMythicCombatUtilityComponent::HandleMembershipChanged() { RefreshAuthorityPing(true); }
+void UMythicCombatUtilityComponent::HandlePartnersChanged() { RefreshAuthorityPing(true); }
 void UMythicCombatUtilityComponent::HandleUnregistered(const FMythicEntityPresentationInstance& Instance,UMythicEntityPresentationComponent*) {
     if (LocalLock==Instance) ClearTargetLock();
     if (AuthorityLock==Instance) { AuthorityLock.Reset(); ClientSetLock(AuthorityLockRequest,{}); }

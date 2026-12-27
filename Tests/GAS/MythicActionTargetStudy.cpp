@@ -15,7 +15,6 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/ScopeExit.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Progression/Skills/MythicAbilityCatalog.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicCombatSettings.h"
@@ -223,7 +222,7 @@ struct FSearch {
 
     FGuid GrantWard(FAutomationTestBase &Test, UMythicGA_AbilityWindow &Window, FName ActionId,
                     const FMythicAbilityRecipient &Ally, FMythicCondition &Reserve) const {
-        if (!Test.TestTrue(TEXT("Recruit the guard"), Parties.AddCompanion(Player.GetCanonicalPlayerKey(), Ally.Id))) return {};
+        if (!Test.TestTrue(TEXT("Recruit the guard"), Parties.AddCompanion(Player.GetPersistentEntityId(), Ally.Id))) return {};
         FMythicAbilityQuery Query;
         Query.Radius = Radius;
         Query.bParty = true;
@@ -385,7 +384,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
     InitializeAbilityTestPlayer(Player, false);
     auto *Avatar = InitializeAbilityTestAvatar(Player, Mode->DefaultPawnClass.Get());
     if (!Avatar || !MythicAbilityTravel::Begin(*Avatar, Bounds.Radius.Max)) return false;
-    Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
+    MythicTestIdentity::MakeEnemy(*Group.Living, Player->GetPersistentEntityId(), Faction);
     auto &Diplomacy = *Group.Living->GetFactionDatabase();
     const auto Enemy = Diplomacy.FindFactionId(Group.Living->GetRoleCatalog().EnemyFaction);
     if (!Enemy.IsValid() || Enemy == Faction) return false;
@@ -415,7 +414,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group) {
         if (!Search.Expect(Test, Owner, Limit, 0, Repeats) || !Search.Expect(Test, Search.Opponent, Limit, 0, Repeats)) return false;
     }
     const auto &Nearest = Group.Subjects[0].Id;
-    if (!Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Nearest)
+    if (!Parties->AddCompanion(Player->GetPersistentEntityId(), Nearest)
         || !Search.Expect(Test, Owner, 1, 1, 1)
         || !Parties->RemoveCompanionFromAnyParty(Nearest)
         || !Search.Expect(Test, Owner, 1, 0, 1)) return false;

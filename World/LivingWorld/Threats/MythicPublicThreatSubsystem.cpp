@@ -7,19 +7,19 @@
 #include "MassEntityView.h"
 #include "Engine/World.h"
 #include "GAS/MythicGameplayEffectContext.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
@@ -127,7 +127,7 @@ bool UMythicPublicThreatSubsystem::DeclarePublicThreat(const FMythicEntityId& Th
 
     const AMythicPlayerState *ResponsiblePlayer = GetResponsiblePlayer(ResponsibleActor);
     return RegisterThreat(Threat, Settlement, Cell, Location, EMythicPublicThreatSource::Scripted,
-                          ResponsiblePlayer ? ResponsiblePlayer->GetCanonicalPlayerKey() : FString());
+                          ResponsiblePlayer ? ResponsiblePlayer->GetPersistentEntityId() : FMythicEntityId());
 }
 
 bool UMythicPublicThreatSubsystem::ClearPublicThreat(const FMythicEntityId& Threat) {
@@ -144,9 +144,9 @@ bool UMythicPublicThreatSubsystem::ClearPublicThreat(const FMythicEntityId& Thre
     return true;
 }
 
-bool UMythicPublicThreatSubsystem::CanDefendAgainstThreat(const FMythicEntityId& Threat, const FString& PlayerKey) const {
+bool UMythicPublicThreatSubsystem::CanDefendAgainstThreat(const FMythicEntityId& Threat, const FMythicEntityId& Defender) const {
     const auto* Active = ActiveThreats.Find(Threat);
-    if (!Active || PlayerKey.IsEmpty() || PlayerKey == Active->ResponsiblePlayerKey) return false;
+    if (!Active || !Defender.IsValid() || Defender == Active->Responsible) return false;
     const auto* World = GetWorld();
     auto* Living = ResolveDefenseLivingWorld(World);
     if (!Living || Active->HasExpired(UMythicClockSubsystem::Now(*World))) return false;
@@ -161,16 +161,14 @@ bool UMythicPublicThreatSubsystem::CanDefendAgainstThreat(const FMythicEntityId&
 
 bool UMythicPublicThreatSubsystem::RegisterThreat(const FMythicEntityId& EntityId, const FMythicSettlementData &Settlement,
                                                  FMythicCellCoord Cell, const FVector &Location,
-                                                 EMythicPublicThreatSource Source, FString ResponsiblePlayerKey) {
+                                                 EMythicPublicThreatSource Source, const FMythicEntityId& Responsible) {
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
     const double ExpiresAt = Now + UMythicRelationsAndLawSettings::Get().PublicThreatSeconds;
     if (FActiveThreat *Existing = ActiveThreats.Find(EntityId); Existing && !Existing->HasExpired(Now)) {
         if (Existing->SettlementId != Settlement.SettlementId || Existing->Resolution.Faction != Settlement.GoverningFaction) {
             return false;
         }
-        if (Existing->ResponsiblePlayerKey.IsEmpty()) {
-            Existing->ResponsiblePlayerKey = MoveTemp(ResponsiblePlayerKey);
-        }
+        if (!Existing->Responsible.IsValid()) Existing->Responsible = Responsible;
         if (Source == EMythicPublicThreatSource::Scripted && Existing->Resolution.Source != Source) {
             Existing->Resolution.Source = Source;
             Existing->Resolution.WorldTime = Now;
@@ -183,7 +181,7 @@ bool UMythicPublicThreatSubsystem::RegisterThreat(const FMythicEntityId& EntityI
     PruneExpired(Now);
     FActiveThreat &Active = ActiveThreats.Add(EntityId);
     Active.SettlementId = Settlement.SettlementId;
-    Active.ResponsiblePlayerKey = MoveTemp(ResponsiblePlayerKey);
+    Active.Responsible = Responsible;
     Active.ExpiresAt = ExpiresAt;
     if (Source == EMythicPublicThreatSource::HarmToResident) NextExpiry = FMath::Min(NextExpiry, ExpiresAt);
     Active.Resolution.IncidentId = FGuid::NewGuid();
@@ -199,13 +197,13 @@ bool UMythicPublicThreatSubsystem::RegisterThreat(const FMythicEntityId& EntityI
 }
 
 void UMythicPublicThreatSubsystem::ResolveKilledThreat(const FMythicEntityId& Threat, const FVector& Location,
-    APawn& Defender, const FString& DefenderKey, bool bDefenderStartedFight) {
+    APawn& Defender, const FMythicEntityId& DefenderId, bool bDefenderStartedFight) {
     UWorld *World = GetWorld();
     UMythicLivingWorldSubsystem *LivingWorld = ResolveDefenseLivingWorld(World);
     const auto *Player = Defender.GetPlayerState<AMythicPlayerState>();
     if (!LivingWorld || !Threat.IsValid()
         || !IsValid(&Defender) || Defender.GetWorld() != World || !Defender.HasAuthority() || !Player
-        || DefenderKey.IsEmpty() || Player->GetCanonicalPlayerKey() != DefenderKey) {
+        || !DefenderId.IsValid() || Player->GetPersistentEntityId() != DefenderId) {
         return;
     }
 
@@ -224,7 +222,7 @@ void UMythicPublicThreatSubsystem::ResolveKilledThreat(const FMythicEntityId& Th
     if (!FindDefenseSettlement(*LivingWorld, Resolution.Location, Settlement, Resolution.Cell)
         || Settlement.SettlementId != Active.SettlementId || Settlement.GoverningFaction != Resolution.Faction) {
         Resolution.Outcome = EMythicPublicDefenseOutcome::OutsideJurisdiction;
-    } else if (DefenderKey == Active.ResponsiblePlayerKey) {
+    } else if (DefenderId == Active.Responsible) {
         Resolution.Outcome = EMythicPublicDefenseOutcome::ResponsiblePlayer;
     } else if (bDefenderStartedFight) {
         Resolution.Outcome = EMythicPublicDefenseOutcome::DefenderInitiated;
@@ -241,7 +239,7 @@ void UMythicPublicThreatSubsystem::ResolveKilledThreat(const FMythicEntityId& Th
     FPendingDefense &Pending = PendingDefenses.Add(Resolution.IncidentId);
     Pending.Resolution = Resolution;
     Pending.Defender = &Defender;
-    Pending.DefenderKey = DefenderKey;
+    Pending.DefenderId = DefenderId;
 
     FMythicActionEvent Action;
     Action.Perpetrator = &Defender;
@@ -252,21 +250,21 @@ void UMythicPublicThreatSubsystem::ResolveKilledThreat(const FMythicEntityId& Th
     Action.OverrideCell = Resolution.Cell;
     Action.IncidentId = Resolution.IncidentId;
     Action.SubjectEntityId = Resolution.ThreatEntityId;
-    Action.PerpPlayerKey = DefenderKey;
+    Action.PerpetratorId = DefenderId;
     Action.DefenseFaction = Resolution.Faction;
     ActionEvents->SubmitAction(Action);
 }
 
 bool UMythicPublicThreatSubsystem::TakePendingDefense(const FMythicPendingActionEvent &Event, FPendingDefense &Out) {
     const UWorld *World = GetWorld();
-    const FPendingDefense *Pending = PendingDefenses.Find(Event.IncidentId);
+    const FPendingDefense *Pending = PendingDefenses.Find(Event.WorldEvent.IncidentId);
     if (!World || World->GetNetMode() == NM_Client || !Pending
         || Event.WorldEvent.EventTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE
-        || Event.SubjectEntityId != Pending->Resolution.ThreatEntityId || Event.DefenseFaction != Pending->Resolution.Faction
-        || Event.PerpPlayerKey != Pending->DefenderKey || Event.Perpetrator.Get() != Pending->Defender.Get()) {
+        || Event.WorldEvent.VictimEntityId != Pending->Resolution.ThreatEntityId || Event.DefenseFaction != Pending->Resolution.Faction
+        || Event.WorldEvent.PerpEntityId != Pending->DefenderId || Event.Perpetrator.Get() != Pending->Defender.Get()) {
         return false;
     }
-    return PendingDefenses.RemoveAndCopyValue(Event.IncidentId, Out);
+    return PendingDefenses.RemoveAndCopyValue(Event.WorldEvent.IncidentId, Out);
 }
 
 void UMythicPublicThreatSubsystem::CompleteDefenseWitnessPass(const FMythicPendingActionEvent &Event,
@@ -308,16 +306,15 @@ void UMythicPublicThreatSubsystem::CompleteDefenseWitnessPass(const FMythicPendi
     const FMythicFactionRecognitionRule *Rule = FindDefenseRule(*LivingWorld, Resolution.Faction);
     const float ConfiguredDelta = Rule && FMath::IsFinite(Rule->StandingDelta) ? Rule->StandingDelta : 0.0f;
     if (ConfiguredDelta != 0.0f) {
-        const auto *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-        AMythicPlayerState *Player = Registry ? Registry->GetPlayerStateForKey(Pending.DefenderKey) : nullptr;
-        UMythicFactionStandingComponent *Standing = Player ? Player->GetFactionStanding() : nullptr;
-        if (!Standing || !Pending.Defender.IsValid() || Pending.Defender->GetPlayerState() != Player) {
+        auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>();
+        const auto *Reputation = LivingWorld->GetReputation();
+        if (!Justice || !Reputation || !Pending.Defender.IsValid()) {
             Resolution.Outcome = EMythicPublicDefenseOutcome::NoStandingAccount;
         } else {
-            const float PriorStanding = Standing->GetStanding(Resolution.Faction);
-            Standing->ServerAdjustStanding(Resolution.Faction, ConfiguredDelta);
-            Resolution.StandingGain = Standing->GetStanding(Resolution.Faction) - PriorStanding;
-            AMythicPlayerController *Controller = Registry->GetPlayerControllerForKey(Pending.DefenderKey);
+            const float PriorStanding = Reputation->GetStanding(Pending.DefenderId, Resolution.Faction);
+            Justice->Credit(Pending.DefenderId, Resolution.Faction, TAG_LIVINGWORLD_EVENT_PUBLIC_DEFENSE_CONFIRMED, ConfiguredDelta);
+            Resolution.StandingGain = Reputation->GetStanding(Pending.DefenderId, Resolution.Faction) - PriorStanding;
+            auto *Controller = Pending.Defender->GetController<AMythicPlayerController>();
             if (Controller && Resolution.StandingGain != 0.0f) {
                 FMythicHudNotice Notice;
                 Notice.Kind = EMythicNoticeKind::Progression;

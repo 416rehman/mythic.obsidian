@@ -7,7 +7,6 @@
 #include "XPReward.h"
 #include "AbilityReward.h"
 #include "AttributeReward.h"
-#include "GAS/Progression/MythicRenownReward.h"
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
@@ -76,12 +75,6 @@ bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot
         UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Attribute Reward"));
     }
 
-    if (this->RenownReward) {
-        auto Context = FRewardContext(PlayerController);
-        retval = this->RenownReward->Give(Context) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Renown Reward"));
-    }
-
     return retval;
 }
 
@@ -118,13 +111,6 @@ FText FRewardsToGive::GetPreviewText() const {
 
     if (AttributeReward) {
         FText Preview = AttributeReward->GetPreviewText();
-        if (!Preview.IsEmpty()) {
-            Lines.Add(Preview.ToString());
-        }
-    }
-
-    if (RenownReward) {
-        FText Preview = RenownReward->GetPreviewText();
         if (!Preview.IsEmpty()) {
             Lines.Add(Preview.ToString());
         }

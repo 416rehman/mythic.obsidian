@@ -108,8 +108,8 @@ void FMythicWorthRules::ReadShortage(const FMassEntityView& View) {
     bStarves = Side->bFamineActive && Hunger >= Tuning.MealHunger;
 }
 
-bool FMythicWorthRules::Shares(const FGameplayTag& OwnerFaction) const {
-    return OwnerFaction.IsValid() && Faction.IsValid() && Living.GetFactionDatabase()->FindFactionId(OwnerFaction) == Faction;
+bool FMythicWorthRules::Shares(const FMythicOwner& Owner) const {
+    return MythicProperty::IsShared(Living, Owner, Id, Faction);
 }
 
 float FMythicWorthRules::FindRisk(const FMythicEntityId& Other, bool bWithWeapon) const {
@@ -241,8 +241,7 @@ float FMythicWorthRules::WeighHelp(const FMythicEntityId& Other) const {
     const auto& World = *Living.GetWorld();
     const auto* Body = MythicCurrency::ResolveActorForEntity(&World, Other);
     const auto* Party = World.GetSubsystem<UMythicPartySubsystem>();
-    const auto* Leader = Party ? Party->FindLeaderKey(Id) : nullptr;
-    if (Leader && Body && Party->GetLeaderPawn(*Leader) == Body) return Tuning.HelpWeight;
+    if (Party && Other == Party->FindLeader(Id)) return Tuning.HelpWeight;
     const auto Side = Body ? MythicCurrency::ResolveActorFaction(Body, Living.GetFactionDatabase()) : MythicCurrency::ResolveNpcFaction(World, Other);
     return Side.IsValid() && Side == Faction ? Kindness * Tuning.HelpWeight : 0.f;
 }
@@ -258,12 +257,13 @@ float FMythicWorthRules::WeighLesson(const FMythicBelief& Lesson) const {
 }
 
 float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedulePhase Phase) const {
-    const FSource Source{Shares(Effect.Wrongs.OwnerFactionTag), Effect.bStored, Effect.bLater};
+    const FSource Source{Shares(Effect.Wrongs), Effect.bStored, Effect.bLater};
     float Worth = Effect.Helps.IsValid() ? WeighHelp(Effect.Helps) : 0.f;
     for (const auto& Goods : Effect.Goods) Worth = FMath::Max(Worth, Goods.Odds * Weigh(*Goods.Definition, Goods.Count, Source));
     if (bThreatened) return Worth;
     if (Effect.Buries.IsValid() && Effect.Buries == Faction) Worth = FMath::Max(Worth, Kindness * Tuning.HelpWeight);
-    Worth = FMath::Max(Worth, WeighCoins(Effect.Mends, Tuning.WearWeight));
+    if (Effect.bUpholds) Worth = FMath::Max(Worth, Tuning.DutyWeight);
+    Worth = FMath::Max3(Worth, WeighCoins(Effect.Mends, Tuning.WearWeight), WeighCoins(Effect.Settles, Tuning.DebtWeight));
     if (Phase == EMythicSchedulePhase::Social) {
         if (Effect.bTellsNews) Worth = FMath::Max(Worth, Kindness * Tuning.ChatWeight);
         Worth = FMath::Max(Worth, WeighLesson(Effect.Lesson));
@@ -275,5 +275,5 @@ float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedul
 }
 
 float FMythicWorthRules::WeighWrong(const FMythicActionEffect& Effect) const {
-    return Effect.Wrongs.IsOwned() && !Shares(Effect.Wrongs.OwnerFactionTag) ? Tuning.TheftAversion * (1.f - Greed) : 0.f;
+    return Effect.Wrongs.IsOwned() && !Shares(Effect.Wrongs) ? Tuning.TheftAversion * (1.f - Greed) : 0.f;
 }

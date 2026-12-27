@@ -902,7 +902,7 @@ void UMythicItemInstance::ServerApplyTransform(const FGameplayTag &NewItemType,
 }
 
 bool UMythicItemInstance::isStackableWith(const UMythicItemInstance *Other) const {
-    if (!Other || !ItemDefinition || ItemDefinition != Other->ItemDefinition || ItemDefinition->StackSizeMax <= 0
+    if (!Other || !ItemDefinition || ItemDefinition != Other->ItemDefinition || ItemDefinition->StackSizeMax <= 0 || StolenFrom != Other->StolenFrom
         || !AppearanceData.HasSameColors(Other->AppearanceData) || ItemFragments.Num() != Other->ItemFragments.Num()) return false;
 
     for (int32 Index = 0; Index < ItemFragments.Num(); ++Index) {

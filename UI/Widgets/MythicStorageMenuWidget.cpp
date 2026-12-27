@@ -66,7 +66,7 @@ void UMythicStorageMenuWidget::Refresh() {
 }
 
 bool UMythicStorageMenuWidget::IsTheft() const {
-    return MythicTheftCrime::IsTheft(GetContainer()->GetOwnership());
+    return GetPatron()->GetContainerVisit().bIsTheft;
 }
 
 void UMythicStorageMenuWidget::ShowOwner() {
@@ -74,7 +74,7 @@ void UMythicStorageMenuWidget::ShowOwner() {
     Txt_Owner->SetVisibility(bTheft ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (!bTheft) return;
     const auto *Factions = AMythicLivingWorldReplicator::ForWorld(GetWorld());
-    const auto *Faction = Factions ? Factions->FindFactionByTag(GetContainer()->GetOwnership().OwnerFactionTag) : nullptr;
+    const auto *Faction = Factions ? Factions->FindFactionByTag(GetPatron()->GetContainerVisit().Owner) : nullptr;
     Txt_Owner->SetText(Faction
         ? FText::Format(LOCTEXT("OwnedByFaction", "Owner: {0}. Taking anything is theft."), Faction->DisplayName)
         : LOCTEXT("OwnedBySomeone", "This belongs to someone. Taking anything is theft."));

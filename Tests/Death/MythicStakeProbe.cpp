@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Tests/Death/MythicStakeProbe.h"
 
+#include "AI/Party/PartySubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
@@ -16,7 +17,6 @@
 #include "Mythic.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicSessionPartySubsystem.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -98,7 +98,7 @@ bool FMythicStakeProbe::Poll(UWorld &World, TConstArrayView<APlayerController *>
                World.IsNetMode(NM_DedicatedServer), int32(Phase), Passed, (FPlatformTime::Seconds() - Start) * 1000.);
         return true;
     };
-    auto *Party = World.GetSubsystem<UMythicSessionPartySubsystem>();
+    auto *Party = World.GetSubsystem<UMythicPartySubsystem>();
     auto *State = World.GetGameState<AMythicGameState>();
     const auto *Items = GetDefault<UMythicLootSettings>();
     auto *Gold = Items->GetCurrencyItemDefinition();

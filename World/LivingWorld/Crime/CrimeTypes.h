@@ -1,68 +1,30 @@
-
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Mass/EntityHandle.h"
+#include "GameplayTagContainer.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "World/LivingWorld/Morality/MoralSignature.h"
+#include "CrimeTypes.generated.h"
 
-
-enum class EMythicCrimeKind : uint8 { None, Theft, Trespass, ForbiddenMagic, Murder, Assault };
-
+UENUM()
 enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed, DefenseOfOthers };
 
-/** True when somebody can be held to account: a player by their key, or an NPC by its identity. */
-inline bool HasCulprit(const FString &PlayerKey, const FMythicEntityId &Id) {
-    return !PlayerKey.IsEmpty() || Id.GetDomain() == EMythicEntityDomain::LivingWorld;
-}
-
-struct FMythicCrimeRecord {
-    FGuid IncidentId;
-    FMythicEntityId SubjectEntityId;
-    FGameplayTag ActionTag;
-    EMythicCrimeKind Kind = EMythicCrimeKind::None;
-    int32 PerpEntityIndex = INDEX_NONE;
-
-    int32 VictimEntityIndex = INDEX_NONE;
-
-    FMythicFactionId PerpFaction;
-
-    FString PerpPlayerKey;
-
-    FMythicEntityId PerpEntityId;
-
-    FMythicFactionId ViolatedFaction;
-
-    EMythicMoralSeverity Severity = EMythicMoralSeverity::Condemn;
-
-    FMythicMoralAction ActionMoralVector;
-
+/** What one faction makes of one act. A crime counts only once somebody has brought it to that faction's law. */
+struct FMythicVerdict {
+    FGuid Incident;
+    FMythicEntityId Culprit;
+    /** Whom or what it happened to. Unset for an act against a whole faction. */
+    FMythicEntityId Subject;
+    FMythicFactionId Faction;
+    FGameplayTag Act;
+    /** Unset for a good deed and for a slight that no law forbids. */
+    FGameplayTag Crime;
+    /** True for the side that it was done to. Its friends and enemies take sides. */
+    bool bWronged = false;
+    /** Points of standing that it moves, below zero for a crime. */
+    float Standing = 0.f;
+    /** Coins that the culprit owes for it. */
+    int32 Price = 0;
     FMythicCellCoord Cell;
-
-    double WorldTime = 0.0;
-
-    int32 DirectWitnessCount = 0;
-
-    bool bVictimReported = false;
-
-    TArray<FMythicEntityId, TInlineAllocator<4>> BystanderWitnessIds;
-
-    uint8 PropagationHops = 0;
-
-    float Confidence = 1.0f;
-
-    bool bPropagated = false;
-};
-
-
-struct FMythicCrimeReportQueue {
-    TArray<FMythicCrimeRecord> PendingReports;
-
-    int32 Num() const { return PendingReports.Num(); }
-    bool IsEmpty() const { return PendingReports.Num() == 0; }
-
-    void FlushPropagated() {
-        PendingReports.RemoveAll([](const FMythicCrimeRecord& R) { return R.bPropagated; });
-    }
+    double Time = 0.;
 };

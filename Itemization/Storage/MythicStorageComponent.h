@@ -12,13 +12,13 @@ class MYTHIC_API UMythicStorageComponent final : public UMythicContainerComponen
     GENERATED_BODY()
 
 public:
-    /** Whose property the goods are. Taking them is theft, which witnesses can report. Leave empty for goods that belong to nobody. */
+    /** Whose property the goods are. Taking them is theft, which witnesses can report. Give it to the town for anything that a new ruler should inherit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Container")
     FMythicOwnership Ownership;
 
     virtual FMythicOwnership GetOwnership() const override { return Ownership; }
     virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods> Inside) const override {
-        auto Effect = FMythicActionEffect::Gives(Inside).Against(Ownership);
+        auto Effect = FMythicActionEffect::Gives(Inside);
         Effect.bStored = true;
         return Effect;
     }

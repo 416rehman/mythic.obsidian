@@ -116,7 +116,6 @@ void UMythicHarvestWorldSubsystem::Initialize(
     const bool bAuthorityWorld = IsAuthorityWorld(GetWorld());
     if (bAuthorityWorld) {
         Collection.InitializeDependency<UMythicPlayerRegistrySubsystem>();
-        Collection.InitializeDependency<UMythicHarvestClaimMembershipSubsystem>();
         Collection.InitializeDependency<UMythicHarvestRewardOutboxSubsystem>();
     }
     Super::Initialize(Collection);
@@ -704,7 +703,7 @@ void UMythicHarvestWorldSubsystem::UnregisterResourceProvider(
             // Soft claims are provider-lifetime leases. A partial contributor
             // ledger, however, is authoritative session state and must survive
             // World Partition churn with its exact remaining work.
-            Node->ClaimOwner = FMythicHarvestClaimIdentity();
+            Node->ClaimOwner = {};
             Node->ClaimExpiryServerTime = 0.0;
             if (Node->State != EMythicHarvestNodeState::Available
                 || Node->RemainingWork == Node->MaximumWork) {
@@ -1296,7 +1295,7 @@ bool UMythicHarvestWorldSubsystem::RestoreSaveSnapshot(
             : ImplicitAvailableGenerations.FindChecked(Node.NodeId);
         Node.Revision = 1;
         Node.RespawnServerDeadline = 0.0;
-        Node.ClaimOwner = FMythicHarvestClaimIdentity();
+        Node.ClaimOwner = {};
         Node.ClaimExpiryServerTime = 0.0;
         Node.Contributors.Reset();
         Node.bMutationInProgress = false;
@@ -1347,7 +1346,7 @@ bool UMythicHarvestWorldSubsystem::RestoreSaveSnapshot(
         Node->Generation = Saved.Generation;
         Node->Revision = Saved.Revision;
         Node->State = Saved.State;
-        Node->ClaimOwner = FMythicHarvestClaimIdentity();
+        Node->ClaimOwner = {};
         Node->ClaimExpiryServerTime = 0.0;
         Node->Contributors.Reset();
         Node->bMutationInProgress = false;
@@ -1651,43 +1650,6 @@ bool UMythicHarvestWorldSubsystem::ValidateRangeAndLineOfSight(
     return true;
 }
 
-FMythicHarvestClaimIdentity
-UMythicHarvestWorldSubsystem::ResolveClaimIdentity(
-    AMythicPlayerController &Controller) const {
-    UWorld *World = GetWorld();
-    AMythicPlayerState *PlayerState =
-        Controller.GetPlayerState<AMythicPlayerState>();
-    UMythicPlayerRegistrySubsystem *Registry = World
-        ? World->GetSubsystem<UMythicPlayerRegistrySubsystem>() : nullptr;
-    if (!World || !Controller.HasAuthority() || Controller.GetWorld() != World
-        || !PlayerState || !Registry) {
-        return FMythicHarvestClaimIdentity();
-    }
-
-    FString RegisteredControllerKey;
-    FString PersistentPlayerKey;
-    if (!Registry->GetKeyForObject(&Controller, RegisteredControllerKey)
-        || !FMythicHarvestParticipantIdentityPolicy::
-            TryResolveReadyContributorKey(
-                PlayerState->GetPersistentCharacterId(),
-                PlayerState->GetCanonicalPlayerKey(), RegisteredControllerKey,
-                PersistentPlayerKey)
-        || Registry->GetPlayerStateForKey(PersistentPlayerKey) != PlayerState
-        || Registry->GetPlayerControllerForKey(PersistentPlayerKey)
-            != &Controller) {
-        return FMythicHarvestClaimIdentity();
-    }
-
-    const UMythicHarvestClaimMembershipSubsystem *Membership =
-        World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-    FGuid PartyId;
-    if (Membership
-        && Membership->TryResolveParty(PersistentPlayerKey, PartyId)) {
-        return FMythicHarvestClaimIdentity::MakeParty(PartyId);
-    }
-    return FMythicHarvestClaimIdentity::MakePlayer(PersistentPlayerKey);
-}
-
 FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     const FMythicHarvestRequest &Request, FMythicHarvestAttackCycle &Cycle) {
     UWorld *World = GetWorld();
@@ -1783,12 +1745,12 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
         return Reject(EMythicHarvestRejectReason::ToolBroken, Controller);
     }
 
-    const FMythicHarvestClaimIdentity RequestClaim =
-        ResolveClaimIdentity(*Controller);
-    if (!RequestClaim.IsValid()) {
+    const auto *Harvester = Controller->GetPlayerState<AMythicPlayerState>();
+    const auto UserId = Harvester ? Harvester->GetPersistentEntityId() : FMythicEntityId();
+    if (!UserId.IsValid()) {
         return Reject(EMythicHarvestRejectReason::InvalidSource, Controller);
     }
-    if (IsClaimedByOther(*Node, RequestClaim)) {
+    if (IsClaimedByOther(*Node, UserId)) {
         return Reject(EMythicHarvestRejectReason::ClaimedByOther, Controller);
     }
     if (!ValidateRangeAndLineOfSight(Request, *Node, RejectReason)) {
@@ -1947,7 +1909,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     // Durability is a receipt-backed outbox cost below, never a direct
     // world/character split.
     Cycle.ConsumedNodes.Add(Node->NodeId);
-    CommitStroke(*Node, RequestClaim, Applied, MoveTemp(StagedContributors));
+    CommitStroke(*Node, UserId, Applied, MoveTemp(StagedContributors));
 
     FMythicHarvestResult Result;
     Result.Outcome = bWillComplete ? EMythicHarvestOutcome::Completed : EMythicHarvestOutcome::Accepted;
@@ -2015,12 +1977,12 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     return Result;
 }
 
-void UMythicHarvestWorldSubsystem::CommitStroke(FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim, FMythicHarvestWork Applied,
+void UMythicHarvestWorldSubsystem::CommitStroke(FRuntimeNode &Node, const FMythicEntityId &User, FMythicHarvestWork Applied,
     TMap<FString, FMythicHarvestParticipantSnapshot> &&Contributors) {
     const double Now = GetWorld()->GetTimeSeconds();
     Node.RemainingWork = Node.RemainingWork.SubtractClamped(Applied);
     Node.Revision = AdvanceNonZeroRevision(Node.Revision);
-    Node.ClaimOwner = Claim;
+    Node.ClaimOwner = User;
     Node.ClaimExpiryServerTime = Now + UMythicLootSettings::Get().SoftClaimDurationSeconds;
     Node.Contributors = MoveTemp(Contributors);
     if (Node.RemainingWork.IsZero()) {
@@ -2149,21 +2111,10 @@ bool UMythicHarvestWorldSubsystem::FitsTool(const UMythicHarvestableDefinition &
     return Tool && !Stack.bBroken && Tool->ToolType == Definition.RequiredToolType && Tool->ToolTier >= Definition.MinimumToolTier;
 }
 
-FMythicHarvestClaimIdentity UMythicHarvestWorldSubsystem::ResolveClaimIdentity(const FMythicEntityId &User) const {
+bool UMythicHarvestWorldSubsystem::IsClaimedByOther(const FRuntimeNode &Node, const FMythicEntityId &User) const {
+    if (!Node.ClaimOwner.IsValid() || Node.ClaimOwner == User || Node.ClaimExpiryServerTime <= GetWorld()->GetTimeSeconds()) return false;
     const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
-    const auto *Leader = Parties ? Parties->FindLeaderKey(User) : nullptr;
-    const auto *Registry = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    // A player who swings at a node claims it with this key as well.
-    const auto *Player = Registry ? Registry->GetPlayerStateForEntity(User) : nullptr;
-    const auto Key = Leader ? *Leader : Player ? Player->GetCanonicalPlayerKey() : FMythicHarvestParticipantSnapshot::MakeWorldKey(User);
-    const auto *Membership = GetWorld()->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-    FGuid Party;
-    return Membership && Membership->TryResolveParty(Key, Party) ? FMythicHarvestClaimIdentity::MakeParty(Party)
-        : FMythicHarvestClaimIdentity::MakePlayer(Key);
-}
-
-bool UMythicHarvestWorldSubsystem::IsClaimedByOther(const FRuntimeNode &Node, const FMythicHarvestClaimIdentity &Claim) const {
-    return Node.ClaimOwner.IsValid() && !(Node.ClaimOwner == Claim) && Node.ClaimExpiryServerTime > GetWorld()->GetTimeSeconds();
+    return !Parties || !Parties->AreTogether(Node.ClaimOwner, User);
 }
 
 void UMythicHarvestWorldSubsystem::GatherActions(const FMythicParticipant &User, const FMythicEntityId &Subject,
@@ -2185,7 +2136,7 @@ void UMythicHarvestWorldSubsystem::GatherActions(const FMythicParticipant &User,
     // The generation stays the same from the first stroke to the last.
     auto &Offer = Offers.Emplace_GetRef(*Action, FMythicActionEffect::Gives(Goods).Lasting(UMythicLootSettings::Get().StrokeSeconds, Strokes), Node->Generation);
     if (Node->State != EMythicHarvestNodeState::Available || !bWorldReady) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
-    else if (Node->ClaimOwner.IsValid() && IsClaimedByOther(*Node, ResolveClaimIdentity(User.GetId()))) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
+    else if (IsClaimedByOther(*Node, User.GetId())) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
     else Offer.RequireTool(User, Fits, CONTEXT_ACTION_REASON_NO_ITEM);
 }
 
@@ -2225,7 +2176,7 @@ bool UMythicHarvestWorldSubsystem::Perform(FMythicParticipant &User, const FMyth
             || !Outbox->PrepareCompletion(Definition, WorldEpoch, Node->NodeId, Node->Generation, Eligible, Completion).WasPrepared()) return false;
     }
 
-    CommitStroke(*Node, ResolveClaimIdentity(User.GetId()), Applied, MoveTemp(Contributors));
+    CommitStroke(*Node, User.GetId(), Applied, MoveTemp(Contributors));
     const auto OnTheSpot = MoveTemp(Completion.OnTheSpot);
     if (bLast) {
         verify(Outbox->CommitPreparedCompletion(MoveTemp(Completion)) == EMythicHarvestCompletionAdmission::Committed);
@@ -2533,7 +2484,7 @@ bool UMythicHarvestWorldSubsystem::RestoreAvailableNode(
         return false;
     }
 
-    Node.ClaimOwner = FMythicHarvestClaimIdentity();
+    Node.ClaimOwner = {};
     Node.ClaimExpiryServerTime = 0.0;
     Node.Contributors.Reset();
     if (UMythicResourceISM *Provider = Node.Provider.Get()) {

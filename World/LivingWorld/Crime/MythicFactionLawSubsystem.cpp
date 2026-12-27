@@ -21,6 +21,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "GAS/MythicTagComponent.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 
 namespace {
 bool HasMilitaryRole(FGameplayTag Role) {
@@ -45,13 +46,14 @@ const FMythicIdentityFragment *FindLivingNpc(const FMythicEntityId &Id, const UW
         ? Row.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
 }
 
-FString FindRegisteredPlayerKey(const AMythicPlayerState *Player, const UWorld *World) {
+/** Unset for anybody who has no identity in this world yet. */
+FMythicEntityId FindRegisteredPlayer(const AMythicPlayerState *Player, const UWorld *World) {
     if (!World || World->GetNetMode() == NM_Client || !IsValid(Player) || Player->GetWorld() != World || !Player->HasAuthority()) {
         return {};
     }
     const UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    const FString Key = Player->GetCanonicalPlayerKey();
-    return Registry && !Key.IsEmpty() && Registry->GetPlayerStateForKey(Key) == Player ? Key : FString();
+    const FMythicEntityId &Id = Player->GetPersistentEntityId();
+    return Registry && Id.IsValid() && Registry->GetPlayerStateForEntity(Id) == Player ? Id : FMythicEntityId();
 }
 
 bool HasActiveQuest(const AMythicPlayerState &Player, const UMythicQuestDefinition *Quest) {
@@ -59,26 +61,24 @@ bool HasActiveQuest(const AMythicPlayerState &Player, const UMythicQuestDefiniti
     return IsValid(Quest) && Journal && Journal->GetQuestState(Quest) == EMythicQuestState::Active;
 }
 
-template <typename FVisit>
-int32 VisitActorFacts(const UWorld &World, const AMythicPlayerState *Player, bool bIncludeStory, FVisit &&Visit) {
+void CollectActorFacts(const UWorld &World, const AMythicPlayerState *Player, FGameplayTagContainer &Facts) {
+    Facts.Reset();
     if (const auto *Environment = World.GetSubsystem<UMythicEnvironmentSubsystem>()) {
         const FGameplayTag Time = Environment->GetDayTimeTag();
         if (Time.IsValid()) {
-            Visit(Time);
+            Facts.AddTag(Time);
             if (Time == Environment_Time_Night) {
-                Visit(TAG_Law_Night);
+                Facts.AddTag(TAG_Law_Night);
             }
         }
     }
     if (!Player) {
-        return 0;
+        return;
     }
-    int32 StoryCount = 0;
-    if (const auto *Narrative = Player->GetNarrativeState(); bIncludeStory && Narrative) {
+    if (const auto *Narrative = Player->GetNarrativeState()) {
         for (const FGameplayTag Tag : Narrative->GetOwnedTags()) {
             if (Tag.MatchesTag(TAG_Law_Story)) {
-                ++StoryCount;
-                Visit(Tag);
+                Facts.AddTag(Tag);
             }
         }
     }
@@ -87,40 +87,11 @@ int32 VisitActorFacts(const UWorld &World, const AMythicPlayerState *Player, boo
         if (Owned.HasTag(TAG_Law_ActorRole)) {
             for (const FGameplayTag Tag : Owned) {
                 if (Tag.MatchesTag(TAG_Law_ActorRole)) {
-                    Visit(Tag);
+                    Facts.AddTag(Tag);
                 }
             }
         }
     }
-    return StoryCount;
-}
-
-int32 CollectActorFacts(const UWorld &World, const AMythicPlayerState *Player, FGameplayTagContainer &Facts) {
-    Facts.Reset();
-    return VisitActorFacts(World, Player, true, [&](FGameplayTag Tag) { Facts.AddTag(Tag); });
-}
-
-bool MatchesActorFacts(const UWorld &World, const AMythicPlayerState *Player, const FGameplayTagContainer &Facts,
-                       bool bCheckStory, int32 StoryCount) {
-    int32 Count = bCheckStory ? 0 : StoryCount;
-    bool bMatch = true;
-    VisitActorFacts(World, Player, bCheckStory, [&](FGameplayTag Tag) {
-        ++Count;
-        bMatch &= Facts.HasTagExact(Tag);
-    });
-    return bMatch && Count == Facts.Num();
-}
-
-EMythicCrimeKind ResolveCrimeKind(EMythicFactionLawCrimeKind Grade, EMythicCrimeKind DefaultGrade) {
-    switch (Grade) {
-    case EMythicFactionLawCrimeKind::Theft: return EMythicCrimeKind::Theft;
-    case EMythicFactionLawCrimeKind::Trespass: return EMythicCrimeKind::Trespass;
-    case EMythicFactionLawCrimeKind::ForbiddenMagic: return EMythicCrimeKind::ForbiddenMagic;
-    case EMythicFactionLawCrimeKind::Assault: return EMythicCrimeKind::Assault;
-    case EMythicFactionLawCrimeKind::Murder: return EMythicCrimeKind::Murder;
-    case EMythicFactionLawCrimeKind::None: return DefaultGrade;
-    }
-    return EMythicCrimeKind::None;
 }
 
 EMythicFactionLawRelation ResolveLawRelation(EMythicFactionRelation Relation) {
@@ -134,9 +105,35 @@ EMythicFactionLawRelation ResolveLawRelation(EMythicFactionRelation Relation) {
     return EMythicFactionLawRelation::Any;
 }
 
+/** True when fighting Target is no crime to Judge, because it is an enemy or is wanted. */
+bool IsEnemyOf(FMythicFactionId Judge, const FMythicFactionLawContext &Context, const UMythicFactionDatabase *Factions,
+               const UMythicReputation *Reputation) {
+    if (Factions && Context.TargetFaction.IsValid() && Context.TargetFaction != Judge
+        && Factions->GetRelationship(Judge, Context.TargetFaction) == EMythicFactionRelation::Hostile) {
+        return true;
+    }
+    const auto *Known = Reputation ? Reputation->Find(Context.SubjectEntityId, Judge) : nullptr;
+    return Known && (Known->bWanted || UMythicRelationsAndLawSettings::Get().GetWord(Known->Standing).Stance == EMythicStance::Hostile);
+}
+
+/** What a faction makes of an act before its own rules are read. */
+void JudgeByDefault(const FMythicFactionLawContext &Context, const UMythicFactionDatabase *Factions, const UMythicReputation *Reputation,
+                    FMythicFactionLawRuling &Ruling) {
+    const auto *Crime = UMythicRelationsAndLawSettings::Get().FindCrimeFor(Context.ActionTag);
+    // Defending others is only lawful where a rule of the faction allows it.
+    const bool bAttack = Context.Disposition == EMythicViolenceDisposition::Unlawful
+        || Context.Disposition == EMythicViolenceDisposition::DefenseOfOthers;
+    const bool bUnprotected = Context.bOutlaw && Context.TargetFaction != Ruling.Faction;
+    const bool bExcused = Crime && Crime->bViolent && (!bAttack || bUnprotected || IsEnemyOf(Ruling.Faction, Context, Factions, Reputation));
+    const bool bTheirsToJudge = Crime && (Crime->bLandJudges || !Context.TargetFaction.IsValid() || Context.TargetFaction == Ruling.Faction);
+    const bool bCrime = Crime && !bExcused && bTheirsToJudge;
+    Ruling.Crime = bCrime ? Crime->Crime : FGameplayTag();
+    Ruling.Verdict = bCrime ? EMythicFactionLawVerdict::Crime : EMythicFactionLawVerdict::Allow;
+}
+
 void ApplyFactionRules(TConstArrayView<FMythicFactionLawRule> Rules, const UMythicFactionDatabase &Factions,
                        const FMythicFactionLawContext &Context, const FMythicFactionLawDecision &Decision,
-                       EMythicFactionLawAuthority Authority, TConstArrayView<FSoftObjectPath> Missions,
+                       EMythicFactionLawAuthority Authority, FGameplayTag DefaultCrime, TConstArrayView<FSoftObjectPath> Missions,
                        TConstArrayView<FStringView> MissionIds,
                        FMythicFactionLawRuling &Ruling) {
     const UMythicFactionDatabase::FReadScope Read(Factions);
@@ -177,16 +174,16 @@ void ApplyFactionRules(TConstArrayView<FMythicFactionLawRule> Rules, const UMyth
                 continue;
             }
             Ruling.Verdict = Rule.Verdict;
-            Ruling.CrimeKind = EMythicCrimeKind::None;
+            Ruling.Crime = {};
             Ruling.bMatchedAuthoredRule = true;
             return;
         }
 
         if (Rule.Verdict == EMythicFactionLawVerdict::Crime) {
-            const EMythicCrimeKind Grade = ResolveCrimeKind(Rule.CrimeKind, Context.DefaultCrimeKind);
-            if (Grade != EMythicCrimeKind::None) {
+            const FGameplayTag Crime = Rule.Crime.IsValid() ? Rule.Crime : DefaultCrime;
+            if (Crime.IsValid()) {
                 Ruling.Verdict = Rule.Verdict;
-                Ruling.CrimeKind = Grade;
+                Ruling.Crime = Crime;
                 Ruling.bMatchedAuthoredRule = true;
                 return;
             }
@@ -195,8 +192,8 @@ void ApplyFactionRules(TConstArrayView<FMythicFactionLawRule> Rules, const UMyth
 }
 }
 
-void UMythicFactionLawSubsystem::PruneGrants(const FString &PlayerKey, double Now) {
-    auto *Active = Grants.Find(PlayerKey);
+void UMythicFactionLawSubsystem::PruneGrants(const FMythicEntityId &PlayerId, double Now) {
+    auto *Active = Grants.Find(PlayerId);
     if (!Active) return;
     if (Active->Order && (Active->Order->ExpiresAt <= Now || Active->Order->SourceQuest.IsStale())) {
         Active->Order.Reset();
@@ -204,7 +201,7 @@ void UMythicFactionLawSubsystem::PruneGrants(const FString &PlayerKey, double No
     Active->Missions.RemoveAll([Now](const FMissionExemption &Entry) {
         return Entry.ExpiresAt <= Now || !Entry.Quest.IsValid();
     });
-    if (Active->IsEmpty()) Grants.Remove(PlayerKey);
+    if (Active->IsEmpty()) Grants.Remove(PlayerId);
 }
 
 bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player,
@@ -213,8 +210,8 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(const FMythicEntityId &
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
     const auto *Authority = FindLivingNpc(Issuer, World);
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!Factions || !Authority || !HasMilitaryRole(Authority->GetRoleTag()) || PlayerKey.IsEmpty()
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
+    if (!Factions || !Authority || !HasMilitaryRole(Authority->GetRoleTag()) || !PlayerId.IsValid()
         || (ServiceKind != EMythicFactionServiceKind::Enlisted && ServiceKind != EMythicFactionServiceKind::Attached)
         || !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.0f) {
         return false;
@@ -235,14 +232,14 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(const FMythicEntityId &
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    PruneGrants(PlayerKey, Now);
-    const FPlayerGrants *Existing = Grants.Find(PlayerKey);
+    PruneGrants(PlayerId, Now);
+    const FPlayerGrants *Existing = Grants.Find(PlayerId);
     const auto *Previous = Existing ? Existing->Order.GetPtrOrNull() : nullptr;
     if (Previous && Previous->Faction != IssuerFaction) {
         return false;
     }
 
-    FServiceOrder &Order = Grants.FindOrAdd(PlayerKey).Order.Emplace();
+    FServiceOrder &Order = Grants.FindOrAdd(PlayerId).Order.Emplace();
     Order.Id = ++LastGrantId;
     Order.Faction = IssuerFaction;
     Order.OpposingFaction = OpponentId;
@@ -256,15 +253,15 @@ bool UMythicFactionLawSubsystem::IssuePlayerServiceOrder(const FMythicEntityId &
 bool UMythicFactionLawSubsystem::RevokePlayerServiceOrder(const FMythicEntityId &Issuer, AMythicPlayerState *Player) {
     const UWorld *World = GetWorld();
     const auto *Authority = FindLivingNpc(Issuer, World);
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    FPlayerGrants *Active = Grants.Find(PlayerKey);
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
+    FPlayerGrants *Active = Grants.Find(PlayerId);
     if (!Authority || !HasMilitaryRole(Authority->GetRoleTag()) || !Active || !Active->Order
         || Active->Order->Faction != Authority->GetFaction()) {
         return false;
     }
     Active->Order.Reset();
     if (Active->IsEmpty()) {
-        Grants.Remove(PlayerKey);
+        Grants.Remove(PlayerId);
     }
     return true;
 }
@@ -275,8 +272,8 @@ bool UMythicFactionLawSubsystem::GrantMissionExemption(const FMythicEntityId &Is
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
     const auto *Authority = FindLivingNpc(Issuer, World);
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!Factions || !Authority || PlayerKey.IsEmpty() || !Action.IsValid() || !HasActiveQuest(*Player, Quest)
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
+    if (!Factions || !Authority || !PlayerId.IsValid() || !Action.IsValid() || !HasActiveQuest(*Player, Quest)
         || !FMath::IsFinite(DurationSeconds) || DurationSeconds <= 0.0f) {
         return false;
     }
@@ -298,14 +295,14 @@ bool UMythicFactionLawSubsystem::GrantMissionExemption(const FMythicEntityId &Is
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    PruneGrants(PlayerKey, Now);
-    FPlayerGrants *Active = Grants.Find(PlayerKey);
+    PruneGrants(PlayerId, Now);
+    FPlayerGrants *Active = Grants.Find(PlayerId);
     FMissionExemption *Entry = Active ? Active->Missions.FindByPredicate([&](const FMissionExemption &Existing) {
         return Existing.Faction == IssuerFaction && Existing.Quest.Get() == Quest
             && Existing.Action == Action && Existing.TargetFaction == TargetFactionId && Existing.DesignatedTargetId == DesignatedTarget;
     }) : nullptr;
     if (!Entry) {
-        Entry = &Grants.FindOrAdd(PlayerKey).Missions.AddDefaulted_GetRef();
+        Entry = &Grants.FindOrAdd(PlayerId).Missions.AddDefaulted_GetRef();
         Entry->Id = ++LastGrantId;
         Entry->Quest = Quest;
         Entry->Faction = IssuerFaction;
@@ -321,11 +318,11 @@ int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(const FMythicEntityId 
                                                         const UMythicQuestDefinition *Quest) {
     const UWorld *World = GetWorld();
     const auto *Authority = FindLivingNpc(Issuer, World);
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    if (!Authority || !Authority->GetFaction().IsValid() || PlayerKey.IsEmpty() || !IsValid(Quest)) {
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
+    if (!Authority || !Authority->GetFaction().IsValid() || !PlayerId.IsValid() || !IsValid(Quest)) {
         return 0;
     }
-    FPlayerGrants *Active = Grants.Find(PlayerKey);
+    FPlayerGrants *Active = Grants.Find(PlayerId);
     if (!Active) {
         return 0;
     }
@@ -333,7 +330,7 @@ int32 UMythicFactionLawSubsystem::RevokeMissionExemptions(const FMythicEntityId 
         return Entry.Faction == Authority->GetFaction() && Entry.Quest.Get() == Quest;
     });
     if (Active->IsEmpty()) {
-        Grants.Remove(PlayerKey);
+        Grants.Remove(PlayerId);
     }
     return Removed;
 }
@@ -343,11 +340,11 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
     const UWorld *World = GetWorld();
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
     const auto *Authority = FindLivingNpc(Issuer, World);
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
     const FMythicQuestFactionAuthorization &Scope = Quest.FactionAuthorization;
     const bool bService = Scope.ServiceKind == EMythicFactionServiceKind::Enlisted
         || Scope.ServiceKind == EMythicFactionServiceKind::Attached;
-    if (!Factions || !Authority || PlayerKey.IsEmpty()
+    if (!Factions || !Authority || !PlayerId.IsValid()
         || !UMythicCognitiveBrainSubsystem::CanConverse(Player, Issuer)
         || !Scope.IsConfigured() || !FMath::IsFinite(Scope.DurationSeconds) || Scope.DurationSeconds <= 0.0f
         || (!bService && Scope.MissionActions.IsEmpty()) || (bService && !HasMilitaryRole(Authority->GetRoleTag()))) {
@@ -372,13 +369,13 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
     }
 
     const double Now = UMythicClockSubsystem::Now(*World);
-    PruneGrants(PlayerKey, Now);
-    const FPlayerGrants *Existing = Grants.Find(PlayerKey);
+    PruneGrants(PlayerId, Now);
+    const FPlayerGrants *Existing = Grants.Find(PlayerId);
     if (bService && Existing && Existing->Order) {
         return {};
     }
 
-    FPlayerGrants &Active = Grants.FindOrAdd(PlayerKey);
+    FPlayerGrants &Active = Grants.FindOrAdd(PlayerId);
     const double ExpiresAt = Now + Scope.DurationSeconds;
     if (bService) {
         FServiceOrder &Order = Active.Order.Emplace();
@@ -407,14 +404,14 @@ TOptional<double> UMythicFactionLawSubsystem::IssueQuestAuthorization(
 }
 
 void UMythicFactionLawSubsystem::EndQuestAuthorization(AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) {
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, GetWorld());
-    if (FPlayerGrants *Active = Grants.Find(PlayerKey)) {
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, GetWorld());
+    if (FPlayerGrants *Active = Grants.Find(PlayerId)) {
         if (Active->Order && Active->Order->SourceQuest.Get() == &Quest) {
             Active->Order.Reset();
         }
         Active->Missions.RemoveAll([&](const FMissionExemption &Entry) { return Entry.Quest.Get() == &Quest; });
         if (Active->IsEmpty()) {
-            Grants.Remove(PlayerKey);
+            Grants.Remove(PlayerId);
         }
     }
 }
@@ -422,8 +419,8 @@ void UMythicFactionLawSubsystem::EndQuestAuthorization(AMythicPlayerState *Playe
 TOptional<double> UMythicFactionLawSubsystem::GetQuestAuthorizationDeadline(
     const AMythicPlayerState *Player, const UMythicQuestDefinition &Quest) const {
     const UWorld *World = GetWorld();
-    const FString PlayerKey = FindRegisteredPlayerKey(Player, World);
-    const FPlayerGrants *Active = Grants.Find(PlayerKey);
+    const FMythicEntityId PlayerId = FindRegisteredPlayer(Player, World);
+    const FPlayerGrants *Active = Grants.Find(PlayerId);
     if (!Active || !HasActiveQuest(*Player, &Quest)) {
         return {};
     }
@@ -445,9 +442,9 @@ TOptional<double> UMythicFactionLawSubsystem::GetQuestAuthorizationDeadline(
 }
 
 UMythicFactionLawSubsystem::FScope UMythicFactionLawSubsystem::ResolveScope(
-    const AMythicPlayerState *Player, const FString *Key, const FMythicFactionLawContext &Context) const {
+    const AMythicPlayerState *Player, const FMythicFactionLawContext &Context) const {
     FScope Scope;
-    const FPlayerGrants *Active = Player && Key ? Grants.Find(*Key) : nullptr;
+    const FPlayerGrants *Active = Player ? Grants.Find(Player->GetPersistentEntityId()) : nullptr;
     if (!Active) {
         return Scope;
     }
@@ -497,6 +494,12 @@ FMythicFactionId UMythicFactionLawSubsystem::ResolveCommand(const UMythicFaction
     return Command;
 }
 
+FMythicFactionId UMythicFactionLawSubsystem::FindService(const FMythicEntityId &Player) const {
+    const FPlayerGrants *Active = Grants.Find(Player);
+    const auto *Order = Active ? Active->Order.GetPtrOrNull() : nullptr;
+    return Order && Order->ExpiresAt > UMythicClockSubsystem::Now(*GetWorld()) ? Order->Faction : FMythicFactionId();
+}
+
 FMythicFactionLawDecision UMythicFactionLawSubsystem::Evaluate(const FMythicFactionLawContext &Context) const {
     const UWorld *World = GetWorld();
     if (!World || World->GetNetMode() == NM_Client) {
@@ -505,114 +508,18 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::Evaluate(const FMythicFact
 
     const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
     const UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    const AMythicPlayerState *Player = Registry ? Registry->GetPlayerStateForKey(Context.PerpPlayerKey) : nullptr;
-    const FScope Scope = ResolveScope(Player, &Context.PerpPlayerKey, Context);
+    const AMythicPlayerState *Player = Registry ? Registry->GetPlayerStateForEntity(Context.Culprit) : nullptr;
+    const FScope Scope = ResolveScope(Player, Context);
     FGameplayTagContainer Facts;
     CollectActorFacts(*World, Player, Facts);
-    return EvaluateRules(Context, UMythicRelationsAndLawSettings::Get().FactionLawRules, Factions, Scope.Order, Facts, Scope.Missions);
-}
-
-bool UMythicFactionLawSubsystem::EvaluateAssaultIfChanged(const AMythicPlayerState &Player, const FMythicAssaultLawInput &Input,
-    FMythicAssaultLawState &State, FMythicFactionLawDecision &OutDecision) const {
-    const UWorld *World = GetWorld();
-    if (!World || World->GetNetMode() == NM_Client || !IsValid(&Player) || !Player.HasAuthority() || Player.GetWorld() != World) {
-        State = {};
-        return false;
-    }
-
-    FMythicFactionLawContext Context;
-    Context.ActionTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
-    Context.SubjectEntityId = Input.SubjectEntityId;
-    Context.TargetFaction = Input.TargetFaction;
-    Context.TargetRole = Input.TargetRole;
-    Context.TerritorialFaction = Input.TerritorialFaction;
-    Context.Cell = Input.Cell;
-    Context.DefaultCrimeKind = Input.DefaultCrimeKind;
-
-    FMythicAssaultLawState::FFacts Current;
-    Current.Player = &Player;
-    Current.CharacterRevision = Player.GetCharacterKeyRevision();
-    Current.Session = Player.GetPlayerId();
-    Current.Cell = Input.Cell;
-    Current.Target = Input.TargetFaction;
-    Current.TargetRole = Input.TargetRole;
-    Current.Territory = Input.TerritorialFaction;
-    Current.bSubjectKnown = Input.SubjectEntityId.IsValid();
-    Current.Disposition = Input.Disposition;
-    Current.Grade = Input.DefaultCrimeKind;
-
-    const auto *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    const FString &Character = Player.GetPersistentCharacterId();
-    const FString *Key = Character.IsEmpty() && Registry ? Registry->FindKeyForObject(&Player) : &Character;
-    Current.bRegistered = Registry && Key && Registry->GetPlayerStateForKey(*Key) == &Player;
-    if (Current.bRegistered && Character.IsEmpty() && (!State.Facts.bRegistered || State.Facts.Player != Current.Player
-        || State.Facts.CharacterRevision != Current.CharacterRevision || State.Facts.Session != Current.Session)) {
-        Current.bRegistered = *Key == Player.GetCanonicalPlayerKey();
-    }
-    const AMythicPlayerState *Registered = Current.bRegistered ? &Player : nullptr;
-    const UMythicFactionDatabase *Factions = FindLawFactionDatabase(World);
-    FScope Scope = ResolveScope(Registered, Key, Context);
-
-    // A publication pins diplomacy through the ruling. Unrelated faction writes cannot reopen this incident.
-    TOptional<UMythicFactionDatabase::FReadScope> Read;
-    if (Factions) {
-        Read.Emplace(*Factions);
-        Current.Command = ResolveCommand(*Factions, Current.Territory, Scope.Order, Scope.Missions);
-        if (Scope.Order) {
-            Current.Service = Scope.Order->Id;
-            Current.bDesignated = Current.bSubjectKnown && Scope.Order->DesignatedTargetId == Input.SubjectEntityId;
-        }
-        if (const auto *Target = Read->Find(Current.Target)) {
-            Current.bTargetKnown = true;
-            Current.TargetTag = Target->FactionTag;
-        }
-        if (const auto *Territory = Read->Find(Current.Territory)) {
-            Current.TerritoryTag = Territory->FactionTag;
-            if (Current.bTargetKnown) {
-                Current.TerritoryRelation = ResolveLawRelation(Factions->GetRelationship(Current.Territory, Current.Target));
-            }
-        }
-        if (const auto *Command = Read->Find(Current.Command)) {
-            Current.CommandTag = Command->FactionTag;
-            if (Current.bTargetKnown) {
-                Current.CommandRelation = ResolveLawRelation(Factions->GetRelationship(Current.Command, Current.Target));
-            }
-        }
-    }
-
-    const auto *Narrative = Registered ? Registered->GetNarrativeState() : nullptr;
-    const uint64 Revision = Narrative ? Narrative->GetTagRevision() : 0;
-    const auto &Policy = UMythicRelationsAndLawSettings::Get();
-    if (Current == State.Facts && Scope.Missions.Num() == State.Missions.Num() && State.RuleRevision == Policy.GetRuleRevision()) {
-        int32 Index = 0;
-        while (Index < Scope.Missions.Num() && Scope.Missions[Index].Id == State.Missions[Index]) {
-            ++Index;
-        }
-        if (Index == Scope.Missions.Num()
-            && MatchesActorFacts(*World, Registered, State.ActorFacts, State.NarrativeRevision != Revision, State.StoryFactCount)) {
-            State.NarrativeRevision = Revision;
-            return false;
-        }
-    }
-
-    State.RuleRevision = Policy.GetRuleRevision();
-    State.Facts = Current;
-    State.Missions.Reset(Scope.Missions.Num());
-    for (const FScopedMissionFact &Mission : Scope.Missions) {
-        State.Missions.Add(Mission.Id);
-    }
-    State.NarrativeRevision = Revision;
-    State.StoryFactCount = CollectActorFacts(*World, Registered, State.ActorFacts);
-    if (Input.Disposition == EMythicViolenceDisposition::DefenseOfOthers) {
-        Context.ActionFacts.AddTag(TAG_LAW_TARGET_PUBLIC_THREAT);
-    }
-    OutDecision = EvaluateRules(Context, Policy.FactionLawRules, Factions, Scope.Order, State.ActorFacts, Scope.Missions);
-    return true;
+    const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return EvaluateRules(Context, UMythicRelationsAndLawSettings::Get().FactionLawRules, Factions, Scope.Order, Facts, Scope.Missions,
+        Living ? Living->GetReputation() : nullptr);
 }
 
 FMythicFactionLawDecision UMythicFactionLawSubsystem::EvaluateRules(const FMythicFactionLawContext &Context,
     TConstArrayView<FMythicFactionLawRule> Rules, const UMythicFactionDatabase *Factions, const FServiceOrder *Order,
-    const FGameplayTagContainer &ActorFacts, TConstArrayView<FScopedMissionFact> Missions) {
+    const FGameplayTagContainer &ActorFacts, TConstArrayView<FScopedMissionFact> Missions, const UMythicReputation *Reputation) {
     FMythicFactionLawDecision Decision;
     Decision.ActionTag = Context.ActionTag;
     Decision.SubjectEntityId = Context.SubjectEntityId;
@@ -622,9 +529,12 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::EvaluateRules(const FMythi
     SharedFacts.AppendTags(Context.ActionFacts);
     Decision.Territory.Facts = SharedFacts;
     if (Context.TerritorialFaction.IsValid()) {
-        Decision.Territory.CrimeKind = Context.DefaultCrimeKind;
-        Decision.Territory.Verdict = Context.DefaultCrimeKind == EMythicCrimeKind::None
-            ? EMythicFactionLawVerdict::Allow : EMythicFactionLawVerdict::Crime;
+        JudgeByDefault(Context, Factions, Reputation, Decision.Territory);
+    }
+    if (Context.TargetFaction.IsValid() && Context.TargetFaction != Context.TerritorialFaction) {
+        Decision.Victim.Faction = Context.TargetFaction;
+        Decision.Victim.Facts = SharedFacts;
+        JudgeByDefault(Context, Factions, Reputation, Decision.Victim);
     }
     if (!Factions) {
         return Decision;
@@ -661,6 +571,7 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::EvaluateRules(const FMythi
         SharedFacts.AddTag(TAG_Law_ServiceDesignatedTarget);
     }
 
+    const auto *Usual = UMythicRelationsAndLawSettings::Get().FindCrimeFor(Context.ActionTag);
     const auto ApplyRules = [&](EMythicFactionLawAuthority Authority, FMythicFactionLawRuling &Ruling) {
         Ruling.Facts = SharedFacts;
         TArray<FSoftObjectPath, TInlineAllocator<4>> FactionMissions;
@@ -673,10 +584,13 @@ FMythicFactionLawDecision UMythicFactionLawSubsystem::EvaluateRules(const FMythi
                 }
             }
         }
-        ApplyFactionRules(Rules, *Factions, Context, Decision, Authority, FactionMissions, FactionMissionIds, Ruling);
+        ApplyFactionRules(Rules, *Factions, Context, Decision, Authority, Usual ? Usual->Crime : FGameplayTag(), FactionMissions, FactionMissionIds, Ruling);
     };
     if (Decision.Territory.Faction.IsValid()) {
         ApplyRules(EMythicFactionLawAuthority::Territory, Decision.Territory);
+    }
+    if (Decision.Victim.Faction.IsValid()) {
+        ApplyRules(EMythicFactionLawAuthority::Victim, Decision.Victim);
     }
     if (Decision.Command.Faction.IsValid()) {
         ApplyRules(EMythicFactionLawAuthority::Command, Decision.Command);

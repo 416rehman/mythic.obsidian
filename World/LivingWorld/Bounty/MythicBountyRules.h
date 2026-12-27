@@ -11,9 +11,9 @@ USTRUCT(BlueprintType)
 struct FMythicBountyConfig {
     GENERATED_BODY()
 
-    /** Ascending pursuit thresholds in points per bounty tier, zero or more. Raise to delay pursuit or lower for earlier hunters. An empty list disables bounties. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0"))
-    TArray<float> TierThresholds;
+    /** Coins that a player must owe one faction for each tier of hunters, smallest first. Raise them to delay the hunt or lower them for earlier hunters. An empty list sends nobody. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "1"))
+    TArray<int32> TierThresholds;
 
     /** Minimum seconds between pursuits of the same player, zero or more. Raise for longer breaks or lower to allow earlier pursuit. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bounty Hunters", meta = (ClampMin = "0.0"))
@@ -58,10 +58,10 @@ struct FMythicBountyConfig {
 
 
 namespace MythicBounty {
-inline int32 ResolveBountyTier(float Notoriety, TConstArrayView<float> Thresholds) {
+inline int32 ResolveBountyTier(int32 Coins, TConstArrayView<int32> Thresholds) {
     int32 Tier = -1;
     for (int32 i = 0; i < Thresholds.Num(); ++i) {
-        if (Notoriety >= Thresholds[i]) {
+        if (Coins >= Thresholds[i]) {
             Tier = i;
         }
     }

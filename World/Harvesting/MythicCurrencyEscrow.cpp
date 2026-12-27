@@ -10,7 +10,7 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicSessionPartySubsystem.h"
+#include "AI/Party/PartySubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
@@ -44,7 +44,7 @@ FMythicReservedCurrency UMythicHarvestRewardEscrowComponent::FLiveStake::Snapsho
 AMythicPlayerController *UMythicHarvestRewardEscrowComponent::ReadyRecipient() const {
     const auto *Player = Cast<AMythicPlayerState>(GetOwner());
     auto *Controller = Player ? Cast<AMythicPlayerController>(Player->GetPlayerController()) : nullptr;
-    const auto *Party = GetWorld() ? GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>() : nullptr;
+    const auto *Party = GetWorld() ? GetWorld()->GetSubsystem<UMythicPartySubsystem>() : nullptr;
     return Party && Party->IsReadyController(Controller) && Controller->PlayerState == Player ? Controller : nullptr;
 }
 

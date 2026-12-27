@@ -2,10 +2,10 @@
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "GameFramework/GameModeBase.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicSessionPartySubsystem.h"
+#include "Player/MythicReputationComponent.h"
+#include "AI/Party/PartySubsystem.h"
 #include "World/Camping/MythicCampComponent.h"
 #include "World/Camping/MythicCampsiteSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
@@ -346,7 +346,7 @@ bool FindApproach(UWorld& World, UNavigationSystemV1& Nav, const FNavLocation& F
 }
 
 void CollectAllies(APlayerController& Player, TArray<APawn*>& Allies) {
-    const auto* Party = Player.GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>();
+    const auto* Party = Player.GetWorld()->GetSubsystem<UMythicPartySubsystem>();
     if (!Party || !Party->IsCooperative()) return;
     TArray<AMythicPlayerController*> Controllers;
     Party->GetReadyControllers(Controllers);
@@ -424,7 +424,6 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
     const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Grid = Living ? Living->GetTerritoryGrid() : nullptr;
     const auto* Towns = Living ? Living->GetSettlementRegistry() : nullptr;
-    const auto* Standing = State->GetFactionStanding();
     const auto* Roads = World->GetSubsystem<UZoneGraphSubsystem>();
     FZoneGraphTagFilter Routes;
     if (Roads) {
@@ -435,8 +434,8 @@ bool FindPlayerSite(APlayerController& Player, const UClass* PawnClass, TOptiona
     CollectCamps(*World, *State, Allies, Site, Camps);
     const auto& Viewers = FMythicMassViewers::Read(*World);
     TArray<FPlayerCandidate, TInlineAllocator<32>> Candidates;
-    const auto Hostile = [Standing](FMythicFactionId Faction) {
-        return Standing && Faction.IsValid() && Standing->GetStanding(Faction) <= Standing->GetHostileThreshold();
+    const auto Hostile = [State](FMythicFactionId Faction) {
+        return Faction.IsValid() && State->GetReputation()->GetWord(Faction).Stance == EMythicStance::Hostile;
     };
     const auto Consider = [&](FVector Probe, bool bPartyCamp) {
         FNavLocation Floor;

@@ -9,7 +9,6 @@
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntityManager.h"
 #include "Misc/ScopeExit.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
@@ -38,7 +37,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString &) {
         InitializeAbilityTestPlayer(Player);
         auto *Avatar = InitializeAbilityTestAvatar(Player);
         if (!TestNotNull(TEXT("the player has a body"), Avatar)) return false;
-        Player->GetFactionStanding()->SetStanding(Faction, Player->GetFactionStanding()->GetHostileThreshold());
+        MythicTestIdentity::MakeEnemy(Living, Player->GetPersistentEntityId(), Faction);
         if (!FillAbilityTestStamina(*Player->GetCombatComponent(), 100.f)) return false;
         auto *Skills = Player->GetSkillComponent();
         UMythicSkillDefinition *Definitions[] = {
@@ -90,7 +89,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString &) {
         const auto CanHarm = [&](const FMythicEntityId &Target) { return FMythicHarmScope::Admit(*Earlier, &World, Attacker, Target); };
         TestTrue(TEXT("an independent NPC can be hit"), CanHarm(First.Id));
         TestTrue(TEXT("a second check reuses the decision"), CanHarm(First.Id) && Harm->ResolutionCount == 1 && Harm->ReuseCount == 1);
-        TestTrue(TEXT("the guard joins the party"), Parties->AddCompanion(Player->GetCanonicalPlayerKey(), First.Id));
+        TestTrue(TEXT("the guard joins the party"), Parties->AddCompanion(Player->GetPersistentEntityId(), First.Id));
         TestFalse(TEXT("recruitment invalidates the previous verdict"), CanHarm(First.Id));
         TestTrue(TEXT("the companion leaves the party"), Parties->RemoveCompanionFromAnyParty(First.Id));
         TestTrue(TEXT("departure restores ordinary harm"), CanHarm(First.Id));
@@ -105,7 +104,7 @@ bool FAbilityMassRecipientRecycleTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("clients can see the second guard"), IsPublished(Second.Entity, Second.Id))) return false;
         TestTrue(TEXT("a different person stands in the same place"), Second.Id != First.Id && Second.Entity != First.Entity
             && Views->Find(Second.Entity)->Frame.Instance != Instance);
-        TestNull(TEXT("the second guard has no party"), Parties->FindLeaderKey(Second.Id));
+        TestFalse(TEXT("the second guard has no party"), Parties->FindLeader(Second.Id).IsValid());
         TestTrue(TEXT("the second guard receives a fresh verdict"), CanHarm(Second.Id) && Harm->ResolutionCount == Decided + 1);
         Harm.Reset();
 

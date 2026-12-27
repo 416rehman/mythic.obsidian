@@ -17,10 +17,9 @@ class USoundBase;
 class UWorld;
 struct FGameplayCueParameters;
 struct FMythicBelief;
-struct FMythicOwnership;
 struct FMythicSecretDef;
 struct FRewardsToGive;
-enum class EMythicStandingTier : uint8;
+struct FMythicStandingWord;
 
 /** One stack that a participant carries, whether it is a live item or a line in an NPC's record. */
 struct MYTHIC_API FMythicCarriedStack {
@@ -38,6 +37,8 @@ struct MYTHIC_API FMythicCarriedStack {
     bool bBroken = false;
     /** In use as a weapon, armour or tool. */
     bool bWorn = false;
+    /** The side that it was stolen from, whose merchants and officers know it again. */
+    FGameplayTag StolenFrom;
 
     /** One new unit, to test whether goods of this kind would do. */
     static FMythicCarriedStack Of(const UItemDefinition& Definition);
@@ -55,8 +56,10 @@ enum class EMythicNews : uint8 {
     Progress,
     /** Something that went on while the user was busy elsewhere. */
     Report,
-    /** Why something did not work. */
+    /** Bad news to take in at a glance, such as why something did not work. */
     Trouble,
+    /** What somebody says to the user. */
+    Speech,
 };
 
 /**
@@ -85,8 +88,10 @@ public:
     virtual int32 GetCombatLevel() const = 0;
     /** What the participant has learned or was born with, such as schematics and traits. */
     virtual FGameplayTagContainer GetTraits() const = 0;
-    /** How a faction regards the participant. */
-    virtual EMythicStandingTier GetStanding(FMythicFactionId Side) const = 0;
+    /** What the participant has earned with a faction, in points. */
+    virtual float GetStanding(FMythicFactionId Side) const = 0;
+    /** What that faction thinks of the participant, and what comes with it. */
+    const FMythicStandingWord& GetWord(FMythicFactionId Side) const;
 
     /** Visits what the participant carries until Visit returns false. */
     virtual void VisitCarried(TFunctionRef<bool(const FMythicCarriedStack&)> Visit) const = 0;
@@ -128,8 +133,8 @@ public:
     virtual void RememberTrade(const FMythicEntityId& Keeper, FMythicFactionId Side) = 0;
     /** Remembers how to make a dish that was found by trying. */
     virtual void LearnRecipe(const UMythicCookingRecipe& Recipe) = 0;
-    /** Reports a crime by this participant when the property has an owner. Witnesses must be able to see Place. */
-    void Steal(const FMythicOwnership& Owner, const FVector& Place, const FMythicEntityId& Subject) const;
+    /** Reports a crime by this participant when what stands at the site belongs to somebody else. */
+    void Steal(const FMythicEntityId& Site) const;
 
     /** Gives access to an open container. A player gets a window and an NPC takes the goods that do most for it. */
     virtual bool Visit(UMythicContainerInventory& Container) = 0;

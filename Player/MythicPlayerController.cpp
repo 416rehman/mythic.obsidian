@@ -111,7 +111,7 @@
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
@@ -1054,7 +1054,8 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     TArray<FMythicWorldActionOffer> Offers;
     if (PS && Living) Living->GetWorldActions()->Gather(PS->GetPersistentEntityId(), Target, Offers);
     Offers.RemoveAll([&](FMythicWorldActionOffer &Offer) {
-        return !MythicFitContextActionOfferToView(Offer, this, Presentation.GetOwner(), SubjectLocation, Policy);
+        return Offer.Definition->WorldPresentationPolicy == EMythicContextActionWorldPresentationPolicy::Conversation
+            || !MythicFitContextActionOfferToView(Offer, this, Presentation.GetOwner(), SubjectLocation, Policy);
     });
     Grants->AuthorityReplaceActionOffers(
         Subject, Offers, Policy.MaximumProjectedOffers,
@@ -1187,7 +1188,13 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     if (ContainerVisit.Container == &Container) return true;
     CloseContainer();
     ContainerVisit.Container = &Container;
-    ContainerVisit.bMovesGoods = Container.LetsMoveGoods(MythicCurrency::ResolveEntityId(this));
+    const auto Id = MythicCurrency::ResolveEntityId(this);
+    const auto Keeper = Container.FindOwner();
+    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    ContainerVisit.bMovesGoods = Container.LetsMoveGoods(Id);
+    ContainerVisit.bIsTheft = Living && MythicProperty::IsTheft(*Living, Keeper, Id);
+    ContainerVisit.Owner = Living ? Living->GetFactionDatabase()->FindTag(Keeper.Faction) : FGameplayTag();
+    ContainerVisit.Incident = FGuid::NewGuid();
     ++ContainerVisit.Number;
     MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
     Container.Admit(*this);
@@ -1752,17 +1759,30 @@ void AMythicPlayerController::ClientReceiveInventoryActionReceipt_Implementation
 
 EMythicInventoryActionResult AMythicPlayerController::TransferItem(
     const FMythicInventorySourceLocator &Source, UMythicInventoryComponent *Target, int32 &OutMoved) {
-    const UMythicItemInstance *Item = Source.Inventory->GetItem(Source.SlotIndex);
+    UMythicItemInstance *Item = Source.Inventory->GetItem(Source.SlotIndex);
     if (!Item) return EMythicInventoryActionResult::StaleSource;
     if (!Source.Inventory->CanPlayerTakeFromSlot(Source.SlotIndex)) return EMythicInventoryActionResult::SourceProtected;
     if (!Target) Target = GetInventoryForItemDefinition(Item->GetItemDefinition());
-    return Target ? Source.Inventory->TryTransferPlayerItemToAnySlot(Source, Target, OutMoved)
-        : EMythicInventoryActionResult::IncompatibleTarget;
+    if (!Target) return EMythicInventoryActionResult::IncompatibleTarget;
+
+    // The mark comes first, because goods with another mark go into a stack of their own.
+    const auto FindOwner = [](const UMythicInventoryComponent *Goods) {
+        const auto *Container = Cast<UMythicContainerInventory>(Goods);
+        return Container ? Container->FindOwner() : FMythicOwner();
+    };
+    const auto Before = Item->GetStolenFrom();
+    if (const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        Item->SetStolenFrom(MythicProperty::FindStolenMark(*Living, FindOwner(Source.Inventory), FindOwner(Target),
+            MythicCurrency::ResolveEntityId(this), Before));
+    }
+    const auto Result = Source.Inventory->TryTransferPlayerItemToAnySlot(Source, Target, OutMoved);
+    if (auto *Left = Source.Inventory->GetItem(Source.SlotIndex); Left == Item) Item->SetStolenFrom(Before);
+    return Result;
 }
 
 void AMythicPlayerController::ReportTheftFrom(const UMythicInventoryComponent &Container) {
     const auto *Goods = Cast<UMythicContainerInventory>(&Container);
-    if (Goods) Goods->ReportTheft(MythicCurrency::ResolveEntityId(this));
+    if (Goods) Goods->ReportTheft(MythicCurrency::ResolveEntityId(this), ContainerVisit.Incident);
 }
 
 int32 AMythicPlayerController::GetCarriedCurrency() const {
@@ -3041,10 +3061,9 @@ void AMythicPlayerController::CheckZoneEntry() {
     if (DomFaction.Index != LastTerritoryFactionIndex) {
         LastTerritoryFactionIndex = DomFaction.Index;
 
-        AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>();
-        UMythicFactionStandingComponent *Standing = PS ? PS->GetFactionStanding() : nullptr;
-        const bool bUnwelcome = DomFaction.IsValid() && Standing
-            && Standing->TierForStanding(Standing->GetStanding(DomFaction)) == EMythicStandingTier::Hostile;
+        const AMythicPlayerState *PS = GetPlayerState<AMythicPlayerState>();
+        const bool bUnwelcome = DomFaction.IsValid() && PS
+            && PS->GetReputation()->GetWord(DomFaction).Stance == EMythicStance::Hostile;
         if (bUnwelcome) {
             if (UMythicActionEventSubsystem *ActionSub = GetWorld() ? GetWorld()->GetSubsystem<UMythicActionEventSubsystem>() : nullptr) {
                 FMythicActionEvent Trespass;
@@ -3053,9 +3072,6 @@ void AMythicPlayerController::CheckZoneEntry() {
                 Trespass.OverrideCell = Cell;
                 Trespass.ActionTag = TAG_LIVINGWORLD_ACTION_PROPERTY_TRESPASS;
                 Trespass.CategoryFlags = EMythicEventCategory::Social;
-                if (PS) {
-                    Trespass.PerpPlayerKey = PS->GetCanonicalPlayerKey();
-                }
                 ActionSub->SubmitAction(Trespass);
             }
         }

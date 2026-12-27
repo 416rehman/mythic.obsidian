@@ -5,29 +5,30 @@
 #include "Itemization/Vendor/MythicVendorInventory.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicTradingCargoHeatTest,
-    "Mythic.Trading.Risk.CargoHeat",
+    FMythicRaidTemptationTest,
+    "Mythic.Trading.Risk.RaidTemptation",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicTradingCargoHeatTest::RunTest(const FString &Parameters) {
+bool FMythicRaidTemptationTest::RunTest(const FString &Parameters) {
     using namespace MythicCargoRisk;
     const float ValueRef = 2000.0f;
+    const int32 MinTier = 2;
 
-    TestEqual(TEXT("Safe cell → 0"), ComputeCargoHeat(1.0e6f, 0, ValueRef), 0.0f);
-    TestEqual(TEXT("Low cell → 0"), ComputeCargoHeat(1.0e6f, 1, ValueRef), 0.0f);
-    TestEqual(TEXT("No cargo → 0"), ComputeCargoHeat(0.0f, 4, ValueRef), 0.0f);
-    TestEqual(TEXT("Negative cargo guards to 0"), ComputeCargoHeat(-100.0f, 4, ValueRef), 0.0f);
+    TestEqual(TEXT("Safe cell → 0"), ComputeRaidTemptation(1.0e6f, 0, ValueRef, MinTier), 0.0f);
+    TestEqual(TEXT("Low cell → 0"), ComputeRaidTemptation(1.0e6f, 1, ValueRef, MinTier), 0.0f);
+    TestEqual(TEXT("No cargo → 0"), ComputeRaidTemptation(0.0f, 4, ValueRef, MinTier), 0.0f);
+    TestEqual(TEXT("Negative cargo guards to 0"), ComputeRaidTemptation(-100.0f, 4, ValueRef, MinTier), 0.0f);
 
-    TestTrue(TEXT("Saturated cargo in Extreme = 1"), FMath::IsNearlyEqual(ComputeCargoHeat(ValueRef, 4, ValueRef), 1.0f, 1e-4f));
+    TestTrue(TEXT("Saturated cargo in Extreme = 1"), FMath::IsNearlyEqual(ComputeRaidTemptation(ValueRef, 4, ValueRef, MinTier), 1.0f, 1e-4f));
     TestTrue(TEXT("Monotonic in value"),
-             ComputeCargoHeat(1500.0f, 3, ValueRef) > ComputeCargoHeat(500.0f, 3, ValueRef));
+             ComputeRaidTemptation(1500.0f, 3, ValueRef, MinTier) > ComputeRaidTemptation(500.0f, 3, ValueRef, MinTier));
     TestTrue(TEXT("Monotonic in danger"),
-             ComputeCargoHeat(1000.0f, 4, ValueRef) > ComputeCargoHeat(1000.0f, 2, ValueRef));
-    TestTrue(TEXT("Never above 1"), ComputeCargoHeat(1.0e9f, 99, ValueRef) <= 1.0f);
-    TestTrue(TEXT("Never negative"), ComputeCargoHeat(1.0f, 2, ValueRef) >= 0.0f);
+             ComputeRaidTemptation(1000.0f, 4, ValueRef, MinTier) > ComputeRaidTemptation(1000.0f, 2, ValueRef, MinTier));
+    TestTrue(TEXT("Never above 1"), ComputeRaidTemptation(1.0e9f, 99, ValueRef, MinTier) <= 1.0f);
+    TestTrue(TEXT("Never negative"), ComputeRaidTemptation(1.0f, 2, ValueRef, MinTier) >= 0.0f);
     TestTrue(TEXT("Min-tier saturated cargo = 1/3"),
-             FMath::IsNearlyEqual(ComputeCargoHeat(ValueRef, 2, ValueRef), 1.0f / 3.0f, 1e-4f));
-    TestTrue(TEXT("Degenerate ValueReference guarded"), ComputeCargoHeat(10.0f, 4, 0.0f) <= 1.0f);
+             FMath::IsNearlyEqual(ComputeRaidTemptation(ValueRef, 2, ValueRef, MinTier), 1.0f / 3.0f, 1e-4f));
+    TestTrue(TEXT("Degenerate ValueReference guarded"), ComputeRaidTemptation(10.0f, 4, 0.0f, MinTier) <= 1.0f);
 
     return true;
 }

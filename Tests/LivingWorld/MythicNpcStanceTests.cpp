@@ -88,7 +88,7 @@ bool FMythicNpcStanceTest::RunTest(const FString&) {
     auto* Database = NewObject<UMythicFactionDatabase>();
     Database->Initialize(Settings);
     const auto Enemy = Database->FindFactionId(Roles.EnemyFaction);
-    const float Regard = UMythicFactionDatabase::FReadScope(*Database).RegardFor(Enemy, nullptr);
+    const float Regard = Database->RegardBetween(Enemy, {}, nullptr).Faction;
     const auto Grudge = Stance(Human, Human, {Regard});
     TestTrue(TEXT("Bandit danger comes from the authored faction"), Grudge.Layer == ELayer::Faction && Grudge.Grievance > 0.f);
     TestTrue(TEXT("Neutral travellers have no inherited grudge"), Stance(Human, Human).Grievance == 0.f);

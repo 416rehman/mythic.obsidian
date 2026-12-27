@@ -38,7 +38,7 @@ private:
 
     void EvaluatePlayer(class AMythicPlayerController *PC, double Now);
 
-    void TelegraphHunt(const FString &PlayerKey, class AMythicPlayerController *PC, int32 Tier,
+    void TelegraphHunt(const FMythicEntityId &Id, class AMythicPlayerController *PC, int32 Tier,
                        FMythicFactionId Faction, double Now);
 
     int32 SpawnHunters(APawn *TargetPawn, int32 Tier);
@@ -49,8 +49,8 @@ private:
 
     bool IsAuthority() const;
 
-    TMap<FString, FPendingBountyDispatch> PendingDispatches;
-    TMap<FString, double> LastDispatchTime;
+    TMap<FMythicEntityId, FPendingBountyDispatch> PendingDispatches;
+    TMap<FMythicEntityId, double> LastDispatchTime;
 
     UPROPERTY()
     TObjectPtr<UMythicLivingWorldSubsystem> LivingWorld = nullptr;

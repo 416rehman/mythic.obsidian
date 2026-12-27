@@ -232,7 +232,7 @@ public:
     void CloseContainer();
 
     UMythicContainerInventory *GetOpenContainer() const { return ContainerVisit.Container; }
-    uint8 GetContainerVisitNumber() const { return ContainerVisit.Number; }
+    const FMythicContainerVisit &GetContainerVisit() const { return ContainerVisit; }
     bool CanUseOpenContainer(const UMythicContainerInventory *Container) const;
 
     /** Raised on this player's machine when a container opens or closes. */

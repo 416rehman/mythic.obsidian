@@ -12,16 +12,16 @@
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
-#include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {
 bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     auto &Living = *Fixture.Living;
-    const auto *Actions = Fixture.World->GetSubsystem<UMythicActionEventSubsystem>();
+    const auto *Justice = Fixture.World->GetSubsystem<UMythicJusticeSubsystem>();
     const auto Faction = MythicTestIdentity::CivicFaction(Living);
-    if (!Actions || !Fixture.SpawnPlayer()) return false;
+    if (!Justice || !Fixture.SpawnPlayer()) return false;
     auto &Player = *Fixture.Player->GetCombatComponent();
     FMassEntityHandle People[3];
     for (auto &Person : People) {
@@ -31,7 +31,11 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     }
     const auto [Civilian, Ambusher, Bystander] = People;
     TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
-    const auto Decisions = [&] { return Actions->GetRecentViolenceDecisions(); };
+    const auto Decisions = [&] { return Justice->GetReviews(); };
+    const auto Charged = [](const FMythicLawReview &Review, const TCHAR *Crime) {
+        const auto Tag = FGameplayTag::RequestGameplayTag(Crime);
+        return Review.Reports.ContainsByPredicate([&Tag](const auto &Report) { return Report.Verdict.Crime == Tag; });
+    };
     const int32 Baseline = Decisions().Num();
     constexpr float Tap = 10.f;
 
@@ -43,9 +47,9 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
         Decisions().Num(), Baseline + 1)) return false;
     const auto Assault = Decisions().Last();
     Test.TestTrue(TEXT("first hit is unlawful assault"), Assault.Disposition == EMythicViolenceDisposition::Unlawful
-        && Assault.CrimeKind == EMythicCrimeKind::Assault);
-    Test.TestEqual(TEXT("first hit is an attack action"), Assault.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK));
-    Test.TestTrue(TEXT("assault has a stable incident ID"), Assault.IncidentId.IsValid());
+        && Charged(Assault, TEXT("Crime.Assault")));
+    Test.TestEqual(TEXT("first hit is an attack action"), Assault.Decision.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK));
+    Test.TestTrue(TEXT("assault has a stable incident ID"), Assault.Incident.IsValid());
 
     const auto Wounded = Fixture.Read(Civilian);
     const float Lethal = Wounded.MaxHealth * 10.f;
@@ -60,9 +64,9 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const auto Murder = Decisions().Last();
     Test.TestEqual(TEXT("a lethal follow-up records only the death"), Decisions().Num(), Baseline + 2);
     Test.TestTrue(TEXT("civilian death escalates to murder"), Murder.Disposition == EMythicViolenceDisposition::Unlawful
-        && Murder.CrimeKind == EMythicCrimeKind::Murder);
-    Test.TestEqual(TEXT("death reuses the assault incident"), Murder.IncidentId, Assault.IncidentId);
-    Test.TestEqual(TEXT("death retains the assault's legal jurisdiction"), Murder.Jurisdiction.Index, Assault.Jurisdiction.Index);
+        && Charged(Murder, TEXT("Crime.Murder")));
+    Test.TestEqual(TEXT("death reuses the assault incident"), Murder.Incident, Assault.Incident);
+    Test.TestEqual(TEXT("death retains the assault's legal jurisdiction"), Murder.Decision.Territory.Faction.Index, Assault.Decision.Territory.Faction.Index);
 
     if (!Test.TestTrue(TEXT("the ambusher strikes the player first"),
         MythicMassHit::NpcHitsPlayer(Living, Ambusher, *Fixture.Pawn, Tap).Lost > 0.f)) return false;
@@ -74,9 +78,9 @@ bool ExerciseViolence(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     MythicMassHit::PlayerHitsNpc(Living, Player, Bystander, Lethal);
     const auto Unprovoked = Decisions().Last();
     Test.TestEqual(TEXT("an unprovoked kill in one blow records only the kill"), Decisions().Num(), Baseline + 4);
-    Test.TestTrue(TEXT("it is still murder"), Unprovoked.CrimeKind == EMythicCrimeKind::Murder);
-    Test.TestEqual(TEXT("it is recorded as a kill"), Unprovoked.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL));
-    Test.TestNotEqual(TEXT("a different victim receives a different incident ID"), Unprovoked.IncidentId, Assault.IncidentId);
+    Test.TestTrue(TEXT("it is still murder"), Charged(Unprovoked, TEXT("Crime.Murder")));
+    Test.TestEqual(TEXT("it is recorded as a kill"), Unprovoked.Decision.ActionTag, FGameplayTag(TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL));
+    Test.TestNotEqual(TEXT("a different victim receives a different incident ID"), Unprovoked.Incident, Assault.Incident);
     return true;
 }
 }

@@ -40,6 +40,7 @@
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/MythicBirthTies.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Settlements/MythicTownLife.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
@@ -203,6 +204,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     SocialGraph->Reset();
     Minds->Reset();
     TownLife->Reset();
+    Reputation->Reset();
     ClearConditionDeadlines();
     Combat.Reset();
     SimulationWorld.Reset();
@@ -331,6 +333,7 @@ void UMythicLivingWorldSubsystem::Deinitialize() {
     SocialGraph = nullptr;
     Minds = nullptr;
     TownLife = nullptr;
+    Reputation = nullptr;
     SchemeEngine = nullptr;
     FactionConfig = nullptr;
     TerritoryConfig = nullptr;
@@ -956,6 +959,7 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
     if (!PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)) return EMythicEntityRetirementResult::RejectedInvalid;
     SocialGraph->RemoveAllEdges(EntityId);
     Minds->Remove(EntityId);
+    Reputation->Remove(EntityId);
     DropDetached();
     return EMythicEntityRetirementResult::Retired;
 }
@@ -1201,6 +1205,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Minds->Initialize(*this);
     TownLife = NewObject<UMythicTownLife>(this);
     TownLife->Initialize(*this);
+    Reputation = NewObject<UMythicReputation>(this);
+    Reputation->Initialize(*this);
 
     SchemeEngine = NewObject<UMythicSchemeEngine>(this);
     SchemeEngine->Initialize(FactionDB, CausalFabric, TerritoryGrid, WorldSim.Schemes);
@@ -1414,6 +1420,7 @@ void UMythicLivingWorldSubsystem::BeginEntityIdentityRestoreBarrier() {
     SocialGraph->Reset();
     Minds->Reset();
     TownLife->Reset();
+    Reputation->Reset();
     if (UMythicEncounterDirector *EncounterDirector =
             World->GetSubsystem<UMythicEncounterDirector>()) {
         EncounterDirector->ResetForLivingWorldRestore();
@@ -1514,7 +1521,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Farms, Living.Farms.Get(), Farms)
             && Visit(EId::Ties, Living.SocialGraph.Get(), Ties)
             && Visit(EId::Minds, Living.Minds.Get(), Minds)
-            && Visit(EId::Towns, Living.TownLife.Get(), Towns);
+            && Visit(EId::Towns, Living.TownLife.Get(), Towns)
+            && Visit(EId::Reputation, Living.Reputation.Get(), Standings);
     }
 
     template <typename T, typename Storage>
@@ -1734,6 +1742,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicSocialGraph::FCheckpoint Ties;
     UMythicNpcMinds::FCheckpoint Minds;
     UMythicTownLife::FCheckpoint Towns;
+    UMythicReputation::FCheckpoint Standings;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

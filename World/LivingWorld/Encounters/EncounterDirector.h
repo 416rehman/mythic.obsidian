@@ -11,7 +11,6 @@ class UMythicFactionDatabase;
 class UMythicTerritoryGrid;
 class UMythicLivingWorldSubsystem;
 class UObjectiveDefinition;
-struct FMythicPartyReputation;
 
 struct FMythicEncounterRequest {
     FGameplayTag Type;
@@ -55,13 +54,15 @@ public:
     void ResetForLivingWorldRestore();
 
 private:
+    friend class FMythicEncounterAudienceTest;
 
     void EvaluationTick();
 
     bool EvaluateTemplate(const FMythicEncounterTemplate &Template, FMythicCellCoord &OutCell, FMythicFactionId &OutFaction,
                           float &OutSpawnProbability) const;
 
-    FMythicPartyReputation ComputePartyReputation(const FMythicCellCoord &Cell) const;
+    /** Whether the faction knows a player in the way that the encounter asks for. */
+    bool KnowsSomebody(const FMythicEncounterTemplate &Template, FMythicFactionId Faction) const;
 
     bool SpawnEncounter(const FMythicEncounterTemplate &Template, const FMythicCellCoord &Cell, FMythicFactionId Faction, float KindDraw);
 

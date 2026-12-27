@@ -149,10 +149,6 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName BountyPursuitCadenceId;
 
-    /** Cadence row scheduling authority vendetta evaluations in world seconds. Lower for quicker vendetta progression or raise to lower evaluation overhead. */
-    UPROPERTY(Config, EditAnywhere, Category = "Schedule")
-    FName VendettaPursuitCadenceId;
-
     /** Cadence row scheduling authority apex hunt evaluations in world seconds. Lower to refresh hunt offers sooner or raise to check less frequently. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName ApexHuntCadenceId;
@@ -169,9 +165,9 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
     FName EncounterEvaluationCadenceId;
 
-    /** Cadence row scheduling authority crime queue drains in world seconds. Lower to apply notoriety sooner or raise to batch more crimes per drain. */
+    /** Cadence row on which reports of crimes land and officers look for suspects, in world seconds. Lower to make the law react sooner, or raise to save server time. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")
-    FName CrimeDrainCadenceId;
+    FName JusticeCadenceId;
 
     /** Cadence row scheduling authority emergent quest expiration and cleanup in world seconds. Lower to retire stale quests faster or raise to run cleanup less often. */
     UPROPERTY(Config, EditAnywhere, Category = "Schedule")

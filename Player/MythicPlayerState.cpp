@@ -1,7 +1,7 @@
 #include "MythicPlayerState.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Character/Appearance/MythicAppearanceComponent.h"
-#include "Player/MythicSessionPartySubsystem.h"
+#include "AI/Party/PartySubsystem.h"
 
 #include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 
@@ -15,7 +15,7 @@
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/Survival/MythicSurvivalComponent.h"
-#include "MythicFactionStandingComponent.h"
+#include "MythicReputationComponent.h"
 #include "Narrative/MythicNarrativeStateComponent.h"
 #include "Narrative/MythicQuestJournalComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
@@ -24,7 +24,6 @@
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Knowledge/MythicCodexComponent.h"
-#include "GAS/Progression/MythicRenownComponent.h"
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
@@ -62,7 +61,7 @@ AMythicPlayerState::AMythicPlayerState() {
 
     SurvivalAttributes = CreateDefaultSubobject<UMythicAttributeSet_Survival>(TEXT("SurvivalAttributes"));
 
-    FactionStanding = CreateDefaultSubobject<UMythicFactionStandingComponent>(TEXT("FactionStanding"));
+    Reputation = CreateDefaultSubobject<UMythicReputationComponent>(TEXT("Reputation"));
 
     NarrativeState = CreateDefaultSubobject<UMythicNarrativeStateComponent>(TEXT("NarrativeState"));
 
@@ -82,8 +81,6 @@ AMythicPlayerState::AMythicPlayerState() {
     Skills = CreateDefaultSubobject<UMythicSkillComponent>(TEXT("Skills"));
 
     Codex = CreateDefaultSubobject<UMythicCodexComponent>(TEXT("Codex"));
-
-    Renown = CreateDefaultSubobject<UMythicRenownComponent>(TEXT("Renown"));
 
 
     DialogueComponent = CreateDefaultSubobject<UMythicDialogueComponent>(TEXT("DialogueComponent"));
@@ -135,13 +132,12 @@ void AMythicPlayerState::SetPersistentCharacterId(const FString &InCharacterId) 
         return;
     }
     PersistentCharacterId = InCharacterId;
-    ++CharacterKeyRevision;
     if (UWorld *World = GetWorld()) {
         if (UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>()) {
             AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(GetPlayerController());
             Registry->RegisterPlayer(GetCanonicalPlayerKey(), this, MythicPC);
         }
-        if (auto* Parties=World->GetSubsystem<UMythicSessionPartySubsystem>()) Parties->NotifyPlayerReady(this);
+        if (auto* Parties=World->GetSubsystem<UMythicPartySubsystem>()) Parties->NotifyPlayerReady(this);
     }
 }
 
@@ -167,8 +163,9 @@ bool AMythicPlayerState::AuthoritySetPersistentEntityId(
             Registry->RegisterPlayerEntityIdentity(PersistentEntityId, this, MythicPC);
         }
     }
+    Reputation->Refresh();
     PersistentEntityIdentityReady.Broadcast(PersistentEntityId);
-    if (GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>()) Parties->NotifyPlayerReady(this);
+    if (GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>()) Parties->NotifyPlayerReady(this);
     return true;
 }
 
@@ -223,7 +220,7 @@ EDataValidationResult AMythicPlayerState::IsDataValid(FDataValidationContext &Co
 #endif
 
 void AMythicPlayerState::EndPlay(const EEndPlayReason::Type EndPlayReason) {
-    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicSessionPartySubsystem>())
+    if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(GetPlayerController()));
     if (HasAuthority()) {
         if (UWorld *World = GetWorld()) {

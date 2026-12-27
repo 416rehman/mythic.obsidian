@@ -59,9 +59,6 @@ public:
     /** What a player pays to take back an item somebody sold, or zero when the vendor no longer offers it. */
     int32 GetBuybackPrice(const UMythicItemInstance *Item) const;
 
-    /** True when standing changes the prices here. */
-    bool HasReputationPricing() const;
-
     /** The coin this vendor pays with. */
     UItemDefinition *ResolveCurrencyItemDefinition() const { return GetPricing().FindCoin(); }
 
@@ -81,7 +78,6 @@ public:
     FMythicTradePlan Server_ExecuteRepairAll(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory);
     FMythicTradePlan Server_ExecuteBuyback(AMythicPlayerController *Buyer, UMythicItemInstance *Item);
 
-    static float ComputeReputationAdjustedMultiplier(float BaseMultiplier, EMythicStandingTier Tier, float HostileMult, float NeutralMult, float FriendlyMult);
     static float EnforceBuyAboveSellRate(float EffBuyMultiplier, float EffSellRate);
     static bool TradeConsumesWholeStack(int32 PlanQuantity, int32 AvailableStacks);
     static float ComputeTradingXpReward(float XpPerCoin, int32 Coins, int32 TraderLevel, int32 NoGainAtOrAboveLevel);

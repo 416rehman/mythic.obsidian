@@ -9,7 +9,6 @@ class ULootReward;
 class UAbilityReward;
 class UAttributeReward;
 class UXPReward;
-class URenownReward;
 class AMythicPlayerController;
 struct FItemRewardContext;
 struct FLootRewardContext;
@@ -62,10 +61,6 @@ struct FRewardsToGive {
     /** Optional source-addressed permanent stat reward granted by this bundle. */
     UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Rewards")
     TObjectPtr<UAttributeReward> AttributeReward;
-
-    /** Optional scoped faction, region, or global renown reward granted by this bundle. */
-    UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Rewards")
-    TObjectPtr<URenownReward> RenownReward;
 
     /** True when at least one kind of reward is set. */
     bool HasAny() const;

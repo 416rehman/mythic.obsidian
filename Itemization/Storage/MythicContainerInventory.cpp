@@ -6,6 +6,7 @@
 #include "Net/Subsystems/NetworkSubsystem.h"
 #include "Net/UnrealNetwork.h"
 #include "Player/MythicPlayerController.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicContainerInventory)
 
@@ -20,12 +21,10 @@ void VisitOpeners(const UMythicContainerInventory &Container, TFunctionRef<void(
 
 void UMythicContainerInventory::Describe(const FPlace &Place) {
     PlaceName = Place.Name;
-    Ownership = Place.Ownership;
     Location = Place.Location;
     Reach = Place.Reach;
     bIsStore = Place.bIsStore;
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicContainerInventory, PlaceName, this);
-    MARK_PROPERTY_DIRTY_FROM_NAME(UMythicContainerInventory, Ownership, this);
 }
 
 void UMythicContainerInventory::SendToVisitorsOnly(int32 GroupNumber) {
@@ -74,8 +73,13 @@ void UMythicContainerInventory::PutAwayIfUnused() {
     if (!IsOpen() && !IsBusy()) OnUnused.ExecuteIfBound();
 }
 
-void UMythicContainerInventory::ReportTheft(const FMythicEntityId &Thief) const {
-    MythicTheftCrime::TrySubmitTheft(*GetWorld(), Thief, Ownership, Location, Subject);
+FMythicOwner UMythicContainerInventory::FindOwner() const {
+    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return Living && Living->GetFactionDatabase() ? MythicProperty::FindOwner(*Living, Subject) : FMythicOwner();
+}
+
+void UMythicContainerInventory::ReportTheft(const FMythicEntityId &Thief, const FGuid &Incident) const {
+    MythicProperty::ReportTheft(*GetWorld(), Thief, FindOwner(), Location, Subject, nullptr, Incident);
 }
 
 void UMythicContainerInventory::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -83,5 +87,4 @@ void UMythicContainerInventory::GetLifetimeReplicatedProps(TArray<FLifetimePrope
     FDoRepLifetimeParams Params;
     Params.bIsPushBased = true;
     DOREPLIFETIME_WITH_PARAMS_FAST(UMythicContainerInventory, PlaceName, Params);
-    DOREPLIFETIME_WITH_PARAMS_FAST(UMythicContainerInventory, Ownership, Params);
 }

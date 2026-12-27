@@ -6,7 +6,6 @@
 #include "Debug/MythicLivingWorldDecisionHistory.h"
 #include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicTagComponent.h"
@@ -33,11 +32,12 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
-#include "World/Harvesting/MythicHarvestClaimMembershipSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -77,6 +77,7 @@ struct FObserver {
     FMythicEncounterBias Bias;
     bool bInPursuitRange = false;
     int32 FactionPolicy = INDEX_NONE;
+    bool bOfficer = false;
     float PeripheralCosine = -1.f;
     float HomeRadius = 0.f;
     FDecision Choice;
@@ -130,6 +131,7 @@ struct FMythicNpcNeighbourhood {
         FMythicEncounterBias Bias;
         float PeripheralCosine = -1.f;
         int32 FactionPolicy = INDEX_NONE;
+        bool bOfficer = false;
     };
     /** Kind, role, assignment and faction. */
     using FPreferenceKey = TTuple<FGameplayTag, FGameplayTag, FGameplayTag, FMythicFactionId>;
@@ -156,7 +158,8 @@ struct FMythicNpcNeighbourhood {
     /** Each faction with an assignment of its members. */
     TArray<TPair<FMythicFactionId, FGameplayTag>> FactionPolicies;
     TArray<FMythicRegard> Standing;
-    TArray<FGuid, TInlineAllocator<4>> Parties;
+    /** One player of each party. */
+    TArray<FMythicEntityId, TInlineAllocator<4>> Parties;
     /** How well each NPC knows a player who dealt with it. */
     TMap<FIntPoint, float> Memories;
     /** What each row feels about everybody it has a tie to. */
@@ -209,6 +212,8 @@ struct FMythicNpcNeighbourhood {
                 Job ? Job->Traits : Kind->Traits, Conditions);
         }
         if (Faction.IsValid()) Result.FactionPolicy = FactionPolicies.AddUnique({Faction, Assignment});
+        const auto* Trade = Living.GetRoleCatalog().Find(Role);
+        Result.bOfficer = Trade && Trade->IsMilitary();
         return Result;
     }
 
@@ -217,6 +222,7 @@ struct FMythicNpcNeighbourhood {
         Scan.Bias = Known.Bias;
         Scan.PeripheralCosine = Known.PeripheralCosine;
         Scan.FactionPolicy = Known.FactionPolicy;
+        Scan.bOfficer = Known.bOfficer;
     }
 
     FObserver& Configure(int32 Index, const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
@@ -237,12 +243,29 @@ struct FMythicNpcNeighbourhood {
             for (int32 i = 0; i < Width; ++i) {
                 const auto& Policy = FactionPolicies[i];
                 const auto* Job = Living.GetRoleCatalog().FindAssignment(Policy.Value);
-                Standing[Factions.Num() * Width + i].Faction = Snapshot.RegardFor(Policy.Key, nullptr);
+                Standing[Factions.Num() * Width + i] = Database->RegardBetween(Policy.Key, {}, Job);
                 for (int32 j = 0; j < Factions.Num(); ++j) {
                     Standing[j * Width + i] = Database->RegardBetween(Policy.Key, Factions[j], Job);
                 }
             }
+            // Somebody who made a name for themselves is weighed on their own, not only as one of their side.
+            for (const auto& [Id, Record] : Living.GetReputation()->GetPeople()) {
+                const int32 Row = Record.IsEmpty() ? INDEX_NONE : Find(Id);
+                if (Row != INDEX_NONE) Rows[Row].FactionSlot = AddStanding(Living, Id, Rows[Row].Faction);
+            }
         }
+    }
+
+    /** What each group of observers makes of one person. INDEX_NONE when nobody observes. */
+    int32 AddStanding(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id, FMythicFactionId Side) {
+        const auto* Database = Living.GetFactionDatabase();
+        if (!Database || FactionPolicies.IsEmpty()) return INDEX_NONE;
+        const int32 Slot = Standing.Num() / FactionPolicies.Num();
+        for (const auto& [Faction, Assignment] : FactionPolicies) {
+            const auto* Job = Living.GetRoleCatalog().FindAssignment(Assignment);
+            Standing.Add(Database->RegardBetween(Faction, Side, Job, Living.GetReputation()->GetStanding(Id, Faction)));
+        }
+        return Slot;
     }
 
     /** Each row can have its own thread. The ties can change before the NPCs act, so this copies them. */
@@ -259,14 +282,11 @@ struct FMythicNpcNeighbourhood {
     void CaptureStanding(const UMythicLivingWorldSubsystem& Living, const AMythicPlayerState& Player,
                          FOpponent& Other, int32 Index, double Now) {
         const UWorld* World = Player.GetWorld();
-        const auto Key = UMythicCombatRelationshipLibrary::ResolveOwnerKey(&Player);
-        const auto* Membership = World->GetSubsystem<UMythicHarvestClaimMembershipSubsystem>();
-        FGuid Team;
-        if (!Membership || !Membership->TryResolveParty(Key, Team)) Team = Other.Handle.Id.GetAuthorityGuid();
-        if (Team.IsValid()) Other.Party = Parties.AddUnique(Team);
-        const auto* Followers = World->GetSubsystem<UMythicPartySubsystem>();
-        if (Followers) {
-            for (const auto& Member : Followers->PartyView(Key)) {
+        const auto& Id = Other.Handle.Id;
+        if (const auto* Company = World->GetSubsystem<UMythicPartySubsystem>()) {
+            Other.Party = Parties.IndexOfByPredicate([&](const auto& Partner) { return Company->AreTogether(Partner, Id); });
+            if (Other.Party == INDEX_NONE) Other.Party = Parties.Add(Id);
+            for (const auto& Member : Company->PartyView(Id)) {
                 const int32 Slot = Find(Member.PersistedEntityId);
                 if (Slot != INDEX_NONE) Rows[Slot].Party = Other.Party;
             }
@@ -288,12 +308,7 @@ struct FMythicNpcNeighbourhood {
                 }
             }
         }
-        const auto* Database = Living.GetFactionDatabase();
-        const auto* Reputation = Player.GetFactionStanding();
-        if (!Database || FactionPolicies.IsEmpty()) return;
-        Other.FactionSlot = Standing.Num() / FactionPolicies.Num();
-        const UMythicFactionDatabase::FReadScope View(*Database);
-        for (const auto& Policy : FactionPolicies) Standing.Add(FMythicRegard{View.RegardFor(Policy.Key, Reputation)});
+        Other.FactionSlot = AddStanding(Living, Id, {});
     }
 
     FMythicRegard Regard(int32 Index, int32 Target, const FOpponent& Other) const {
@@ -310,9 +325,12 @@ struct FMythicNpcNeighbourhood {
             }
         }
         Result.bPack = Self.SharesPack(Other);
-        if (!Memories.IsEmpty()) Result.Memory = Memories.FindRef({Index, Target});
+        const bool bOfficer = Observers[Index].bOfficer;
+        if (!Memories.IsEmpty()) Result.Memory = MythicRegard::Feeling(Memories.FindRef({Index, Target}), Result.Faction, bOfficer);
         const auto* Bond = Bonds[Index].FindByPredicate([&Other](const auto& Row) { return Row.Key == Other.Handle.Id; });
-        if (Bond) Result.Memory += Bond->Value;
+        if (Bond) Result.Memory += MythicRegard::Feeling(Bond->Value, Result.Faction, bOfficer);
+        // People without a side only have a bad name with this faction, which is for the law to answer.
+        if (!Other.Faction.IsValid()) Result.Faction = MythicRegard::Feeling(Result.Faction, Result.Faction, bOfficer);
         return Result;
     }
 

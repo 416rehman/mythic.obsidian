@@ -30,7 +30,8 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Context.TerritorialFaction = Blackrose;
     Context.TargetFaction = Blackrose;
     Context.TargetRole = MythicTestIdentity::SoldierRole();
-    Context.DefaultCrimeKind = EMythicCrimeKind::Murder;
+    Context.Disposition = EMythicViolenceDisposition::Unlawful;
+    const auto Murder = FGameplayTag::RequestGameplayTag(TEXT("Crime.Murder"));
 
     FMythicFactionLawRule CommandRule;
     CommandRule.JusticeFaction = FGameplayTag::RequestGameplayTag(FName(TEXT("Faction.AzrianRepublic")));
@@ -50,7 +51,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     };
 
     FMythicFactionLawDecision Decision = Evaluate(&Order);
-    TestEqual(TEXT("The local authority keeps its own murder grade"), Decision.Territory.CrimeKind, EMythicCrimeKind::Murder);
+    TestEqual(TEXT("The local authority keeps its own murder grade"), Decision.Territory.Crime, Murder);
     TestEqual(TEXT("An explicit command rule can allow combat without a hostile diplomatic relation"),
         Decision.Command.Verdict, EMythicFactionLawVerdict::Allow);
     TestEqual(TEXT("Attachment is recorded as formal service"), Decision.ServiceKind, EMythicFactionServiceKind::Attached);
@@ -81,7 +82,7 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
         FGameplayTag::RequestGameplayTag(FName(TEXT("Law.Fact.Service.TargetOutsideScope"))));
     Rules.Add(ScopeCrime);
     TestEqual(TEXT("Command can explicitly charge a service member's out-of-scope conduct"),
-        Evaluate(&Order).Command.CrimeKind, EMythicCrimeKind::Murder);
+        Evaluate(&Order).Command.Crime, Murder);
     Rules.Pop();
 
     Context.TargetFaction = Blackrose;
@@ -139,15 +140,15 @@ bool FMythicFactionLawRulingsTest::RunTest(const FString &Parameters) {
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestEqual(TEXT("Explicit authorization for this exact quest covers the civilian target in its scoped grant"),
         Decision.Command.Verdict, EMythicFactionLawVerdict::Allow);
-    TestEqual(TEXT("Foreign mission permission leaves the territorial murder charge intact"), Decision.Territory.CrimeKind,
-        EMythicCrimeKind::Murder);
+    TestEqual(TEXT("Foreign mission permission leaves the territorial murder charge intact"), Decision.Territory.Crime,
+        Murder);
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, &Order, ActorFacts, Missions);
     TestEqual(TEXT("The same issuer's exact quest can authorize a target outside its military order"),
         Decision.Command.Verdict, EMythicFactionLawVerdict::Allow);
     Missions.Add({Freehands, Quest, {}});
     Decision = UMythicFactionLawSubsystem::EvaluateRules(Context, Rules, Factions, nullptr, ActorFacts, Missions);
     TestFalse(TEXT("Ambiguous foreign issuers produce no command ruling"), Decision.Command.Faction.IsValid());
-    TestEqual(TEXT("Ambiguous issuers preserve the territorial charge"), Decision.Territory.CrimeKind, EMythicCrimeKind::Murder);
+    TestEqual(TEXT("Ambiguous issuers preserve the territorial charge"), Decision.Territory.Crime, Murder);
 
     Missions.Pop();
     Rules.Last().RequiredMission.Reset();

@@ -15,10 +15,13 @@
 #include "MassEntityView.h"
 #include "Rewards/ItemReward.h"
 #include "Rewards/RewardBase.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
+#include "World/Ownership/MythicOwnership.h"
 #include "World/Sites/MythicSiteComponent.h"
 #include "World/Sites/MythicWorldSites.h"
 
@@ -99,7 +102,7 @@ FMythicActionEffect& FMythicActionEffect::And(const FRewardsToGive& Rewards) {
     return *this;
 }
 
-FMythicActionEffect& FMythicActionEffect::Against(const FMythicOwnership& Owner) {
+FMythicActionEffect& FMythicActionEffect::Against(const FMythicOwner& Owner) {
     Wrongs = Owner;
     return *this;
 }
@@ -149,6 +152,7 @@ FMythicCarriedStack FMythicCarriedStack::Of(const UMythicItemInstance& Item) {
     Item.AppendTypeTags(Stack.Types);
     Stack.Grade = UYieldQualityFragment::GetTierOfInstance(&Item);
     Stack.Quantity = Item.GetStacks();
+    Stack.StolenFrom = Item.GetStolenFrom();
     if (const auto* Wear = Item.GetFragment<UDurabilityFragment>()) {
         Stack.Condition = Wear->GetCurrentDurability();
         Stack.MaxCondition = Wear->GetMaxDurability();
@@ -166,8 +170,12 @@ TOptional<FMythicCarriedStack> FMythicParticipant::FindCarried(TFunctionRef<bool
     return Found;
 }
 
-void FMythicParticipant::Steal(const FMythicOwnership& Owner, const FVector& Place, const FMythicEntityId& Subject) const {
-    MythicTheftCrime::TrySubmitTheft(World, Id, Owner, Place, Subject);
+const FMythicStandingWord& FMythicParticipant::GetWord(FMythicFactionId Side) const {
+    return UMythicRelationsAndLawSettings::Get().GetWord(GetStanding(Side));
+}
+
+void FMythicParticipant::Steal(const FMythicEntityId& Site) const {
+    MythicProperty::ReportTheft(World, Id, Site);
 }
 
 void UMythicWorldActions::Initialize(UMythicLivingWorldSubsystem& InLiving) {
@@ -190,8 +198,10 @@ void UMythicWorldActions::VisitProviders(const FMythicEntityId& Subject, TFuncti
     if (Subject.GetDomain() == EMythicEntityDomain::LivingWorld) {
         Ask(Living->GetDomesticPopulation());
         Ask(GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>());
+        Ask(GetWorld()->GetSubsystem<UMythicJusticeSubsystem>());
         return;
     }
+    if (Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) Ask(GetWorld()->GetSubsystem<UMythicJusticeSubsystem>());
     if (Subject.GetDomain() == EMythicEntityDomain::AuthoredWorld) {
         Ask(GetWorld()->GetSubsystem<UMythicHarvestWorldSubsystem>());
     }
@@ -294,7 +304,8 @@ bool UMythicWorldActions::Perform(const FMythicEntityId& User, const FMythicEnti
             : Chosen->Refusal;
         bDone = !Failure.IsValid() && Owner->Perform(*Participant, Subject, *Chosen, Failure);
     }
-    if (bDone && (Chosen->Effect.bTakesPlace || Chosen->Effect.Rounds > 1)) Occupy(User, Subject, Chosen->Definition->MaximumRangeCentimeters);
+    const bool bStays = bDone && (Chosen->Effect.bTakesPlace || Chosen->Effect.Rounds > 1 || Chosen->Effect.Waits > 0.f);
+    if (bStays) Occupy(User, Subject, Chosen->Definition->MaximumRangeCentimeters);
     else if (const auto* Mine = SubjectByUser.Find(User); Mine && *Mine == Subject) Release(User);
     return bDone;
 }

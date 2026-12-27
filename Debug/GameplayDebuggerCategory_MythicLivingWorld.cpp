@@ -37,6 +37,8 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -66,7 +68,6 @@
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicAbilityIntentComponent.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Objectives/ObjectiveTracker.h"
@@ -114,9 +115,6 @@ constexpr uint16 EventMasks[] = {0, EMythicEventCategory::Combat | EMythicEventC
     EMythicEventCategory::Diplomacy | EMythicEventCategory::Trade, EMythicEventCategory::Magic | EMythicEventCategory::Scheme,
     EMythicEventCategory::Territory, EMythicEventCategory::Social, EMythicEventCategory::Environment, EMythicEventCategory::Encounter};
 static_assert(UE_ARRAY_COUNT(EventFilterNames) == UE_ARRAY_COUNT(EventMasks));
-constexpr const TCHAR* CrimeFilterNames[] = {TEXT("all"), TEXT("assault"), TEXT("murder"), TEXT("theft"), TEXT("trespass"), TEXT("forbidden magic")};
-constexpr EMythicCrimeKind CrimeKinds[] = {EMythicCrimeKind::None, EMythicCrimeKind::Assault, EMythicCrimeKind::Murder,
-    EMythicCrimeKind::Theft, EMythicCrimeKind::Trespass, EMythicCrimeKind::ForbiddenMagic};
 constexpr const TCHAR* ThreatFilterNames[] = {TEXT("all outcomes"), TEXT("active and awaiting witnesses"), TEXT("resolved")};
 
 FString FormatObserverDistance(double DistanceCm) {
@@ -124,48 +122,9 @@ FString FormatObserverDistance(double DistanceCm) {
                                   : FString::Printf(TEXT("%.0f m"), DistanceCm / 100.0);
 }
 
-const TCHAR *CrimeKindName(EMythicCrimeKind Kind) {
-    switch (Kind) {
-    case EMythicCrimeKind::None: return TEXT("No crime");
-    case EMythicCrimeKind::Theft: return TEXT("Theft");
-    case EMythicCrimeKind::Trespass: return TEXT("Trespass");
-    case EMythicCrimeKind::ForbiddenMagic: return TEXT("Forbidden magic");
-    case EMythicCrimeKind::Murder: return TEXT("Murder");
-    case EMythicCrimeKind::Assault: return TEXT("Assault");
-    default: return TEXT("Unclassified");
-    }
-}
-
-const TCHAR *ViolenceDispositionName(EMythicViolenceDisposition Disposition) {
-    switch (Disposition) {
-    case EMythicViolenceDisposition::Unlawful: return TEXT("unlawful");
-    case EMythicViolenceDisposition::SelfDefense: return TEXT("self-defense");
-    case EMythicViolenceDisposition::ExemptTarget: return TEXT("exempt target");
-    case EMythicViolenceDisposition::Unattributed: return TEXT("unattributed");
-    case EMythicViolenceDisposition::DefenseOfOthers: return TEXT("defense of others");
-    default: return TEXT("unclassified");
-    }
-}
-
-const TCHAR *ViolenceReportOutcomeName(EMythicViolenceReportOutcome Outcome) {
-    switch (Outcome) {
-    case EMythicViolenceReportOutcome::NotReportable: return TEXT("no legal report");
-    case EMythicViolenceReportOutcome::AwaitingWitness: return TEXT("checking witnesses");
-    case EMythicViolenceReportOutcome::NoWitness: return TEXT("no witness report");
-    case EMythicViolenceReportOutcome::Confirmed: return TEXT("confirmed");
-    case EMythicViolenceReportOutcome::Upgraded: return TEXT("upgraded");
-    case EMythicViolenceReportOutcome::Duplicate: return TEXT("already reported");
-    case EMythicViolenceReportOutcome::Rejected: return TEXT("report rejected");
-    default: return TEXT("unknown");
-    }
-}
-
-FString DescribeViolence(const FMythicViolenceDecision &Decision) {
-    return FString::Printf(TEXT("%s %s | %s | %s | attacker %s | faction %d | %u witnesses%s"),
-        *Decision.IncidentId.ToString(EGuidFormats::Short), CrimeKindName(Decision.CrimeKind),
-        ViolenceDispositionName(Decision.Disposition), ViolenceReportOutcomeName(Decision.ReportOutcome),
-        *Decision.PerpetratorActorName.ToString(), Decision.Jurisdiction.Index, Decision.DirectWitnessCount,
-        Decision.bVictimReported ? TEXT(" including victim") : TEXT(""));
+FString DescribeCrimeFilter(uint8 Filter) {
+    const auto& Crimes = UMythicRelationsAndLawSettings::Get().Crimes;
+    return Crimes.IsValidIndex(Filter - 1) ? Crimes[Filter - 1].Name.ToString() : TEXT("all");
 }
 
 const TCHAR *PublicDefenseOutcomeName(EMythicPublicDefenseOutcome Outcome) {
@@ -188,48 +147,6 @@ FString DescribePublicDefense(const FMythicPublicDefenseResolution &Resolution) 
     return FString::Printf(TEXT("%s %s | %s | witnesses %d | standing %+.1f"),
         *Resolution.IncidentId.ToString(EGuidFormats::Short), *Resolution.SettlementName.ToString(),
         PublicDefenseOutcomeName(Resolution.Outcome), Resolution.WitnessIds.Num(), Resolution.StandingGain);
-}
-
-FString DescribeFactionRuling(const FMythicFactionLawRuling &Ruling, EMythicViolenceReportOutcome Report,
-                              uint16 WitnessCount, const UMythicFactionDatabase *Factions) {
-    if (!Ruling.Faction.IsValid() || Ruling.Verdict == EMythicFactionLawVerdict::NotApplicable) {
-        return TEXT("no applicable ruling");
-    }
-
-    FMythicFactionData Faction;
-    const FString FactionName = Factions && Factions->GetFaction(Ruling.Faction, Faction)
-        ? Faction.DisplayName.ToString() : FString::Printf(TEXT("Faction %d"), Ruling.Faction.Index);
-    const TCHAR *Rule = Ruling.bMatchedAuthoredRule ? TEXT("authored rule") : TEXT("default law");
-    static const FGameplayTag Night = FGameplayTag::RequestGameplayTag(TEXT("Law.Fact.Time.Night"), false);
-    static const FGameplayTag Mission = FGameplayTag::RequestGameplayTag(TEXT("Law.Fact.MissionAuthorized"), false);
-    FString Evidence;
-    if (Ruling.Facts.HasTagExact(Night)) {
-        Evidence += TEXT(" | night");
-    }
-    if (Ruling.Facts.HasTagExact(Mission)) {
-        Evidence += TEXT(" | active mission authorization");
-    }
-    if (Ruling.Verdict == EMythicFactionLawVerdict::Allow) {
-        return FString::Printf(TEXT("%s permits (%s)%s"), *FactionName, Rule, *Evidence);
-    }
-    return FString::Printf(TEXT("%s %s (%s), %s, %u witnesses%s"), *FactionName, CrimeKindName(Ruling.CrimeKind),
-        Rule, ViolenceReportOutcomeName(Report), WitnessCount, *Evidence);
-}
-
-FString DescribeFactionLaw(const FMythicFactionLawReview &Review, const UMythicFactionDatabase *Factions) {
-    const FMythicFactionLawDecision &Decision = Review.Decision;
-    const TCHAR *Service = TEXT("");
-    if (Decision.ServiceKind == EMythicFactionServiceKind::Enlisted) {
-        Service = TEXT(" | enlisted");
-    } else if (Decision.ServiceKind == EMythicFactionServiceKind::Attached) {
-        Service = TEXT(" | attached");
-    }
-    return FString::Printf(TEXT("%s%s%s%s\n    Territory %s\n    Command %s"),
-        *Review.IncidentId.ToString(EGuidFormats::Short), Service,
-        Decision.bAuthorizedServiceCombatant ? TEXT(" | scoped combatant") : TEXT(""),
-        Decision.bAuthorizedDesignatedTarget ? TEXT(" | named target") : TEXT(""),
-        *DescribeFactionRuling(Decision.Territory, Review.TerritoryReport.Outcome, Review.TerritoryReport.DirectWitnessCount, Factions),
-        *DescribeFactionRuling(Decision.Command, Review.CommandReport.Outcome, Review.CommandReport.DirectWitnessCount, Factions));
 }
 
 FColor FactionColor(const FMythicFactionId Id) {
@@ -297,46 +214,6 @@ const TCHAR *VentChannelName(int32 Idx) {
                                    TEXT("Exploit"), TEXT("Tend"), TEXT("Rally"), TEXT("Submit")};
     return (Idx >= 0 && Idx < VentChannelCount) ? Names[Idx] : TEXT("?");
 }
-
-FColor MoralSeverityColor(EMythicMoralSeverity S) {
-    switch (S) {
-    case EMythicMoralSeverity::Hostile:
-        return FColor::Red;
-    case EMythicMoralSeverity::Condemn:
-        return FColor::Orange;
-    case EMythicMoralSeverity::Disapprove:
-        return FColor::Yellow;
-    default:
-        return FColor(150, 150, 150);
-    }
-}
-
-const TCHAR *MoralSeverityTint(EMythicMoralSeverity S) {
-    switch (S) {
-    case EMythicMoralSeverity::Hostile:
-        return TEXT("{red}");
-    case EMythicMoralSeverity::Condemn:
-        return TEXT("{orange}");
-    case EMythicMoralSeverity::Disapprove:
-        return TEXT("{yellow}");
-    default:
-        return TEXT("{grey}");
-    }
-}
-
-const TCHAR *MoralSeverityName(EMythicMoralSeverity S) {
-    switch (S) {
-    case EMythicMoralSeverity::Hostile:
-        return TEXT("Hostile");
-    case EMythicMoralSeverity::Condemn:
-        return TEXT("Condemn");
-    case EMythicMoralSeverity::Disapprove:
-        return TEXT("Disapprove");
-    default:
-        return TEXT("Ignore");
-    }
-}
-
 
 FString TagNameLeaf(const FName &TagName) {
     FString Full = TagName.ToString();
@@ -709,7 +586,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::OnCycleEventFilter() {
 }
 void FGameplayDebuggerCategory_MythicLivingWorld::OnCycleCrimeFilter() {
     bShowCrime = true;
-    CrimeFilter = (CrimeFilter + 1) % UE_ARRAY_COUNT(CrimeFilterNames);
+    CrimeFilter = (CrimeFilter + 1) % (UMythicRelationsAndLawSettings::Get().Crimes.Num() + 1);
 }
 void FGameplayDebuggerCategory_MythicLivingWorld::OnCycleThreatFilter() {
     bShowThreats = true;
@@ -790,7 +667,7 @@ FString FGameplayDebuggerCategory_MythicLivingWorld::ControlsSummary() const {
         bShowTerritory ? TEXT("on") : TEXT("off"), bShowSettlements ? TEXT("on") : TEXT("off"),
         bShowHomes ? TEXT("on") : TEXT("off"), bShowRelationships ? TEXT("on") : TEXT("off"),
         bShowEvents ? EventFilterNames[EventFilter] : TEXT("off"),
-        bShowCrime ? CrimeFilterNames[CrimeFilter] : TEXT("off"), bShowThreats ? ThreatFilterNames[ThreatFilter] : TEXT("off"),
+        bShowCrime ? *DescribeCrimeFilter(CrimeFilter) : TEXT("off"), bShowThreats ? ThreatFilterNames[ThreatFilter] : TEXT("off"),
         bShowPressure ? TEXT("on") : TEXT("off"));
 }
 
@@ -923,20 +800,8 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectInspector(APlayerContro
         }
     }
     if (InspectionTopic == EMythicInspectionTopic::Law && Target.Id.IsValid()) {
-        if (const auto* Events = OwnerPC.GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()) {
-            const auto Decisions = Events->GetRecentFactionLawDecisions();
-            for (int32 Index = Decisions.Num() - 1; Index >= 0; --Index) {
-                if (Decisions[Index].SubjectEntityId == Target.Id) {
-                    Detail += FString::Printf(TEXT("{white}Law %s | %s\n"), *Decisions[Index].ActionTag.ToString(),
-                        *DescribeFactionLaw(Decisions[Index], LW.GetFactionDatabase()));
-                }
-            }
-            const auto Incidents = Events->GetRecentViolenceDecisions();
-            for (int32 Index = Incidents.Num() - 1; Index >= 0; --Index) {
-                if (Incidents[Index].SubjectEntityId == Target.Id) {
-                    Detail += FString::Printf(TEXT("{white}Violence | %s\n"), *DescribeViolence(Incidents[Index]));
-                }
-            }
+        if (const auto* Justice = OwnerPC.GetWorld()->GetSubsystem<UMythicJusticeSubsystem>()) {
+            for (const auto& Line : Justice->Describe(Target.Id)) Detail += FString::Printf(TEXT("{white}%s\n"), *Line);
         }
         if (const auto* Threats = OwnerPC.GetWorld()->GetSubsystem<UMythicPublicThreatSubsystem>()) {
             for (const auto& Resolution : Threats->GetRecentDefenseResolutions()) {
@@ -1767,26 +1632,29 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
 
     const int32 BeforeCrime = ShapesDrawn;
     if (bShowCrime) {
-        if (const UMythicActionEventSubsystem *AE = World->GetSubsystem<UMythicActionEventSubsystem>()) {
-            const TConstArrayView<FMythicCrimeRecord> Reports = AE->GetRecentCrimeIncidents();
+        if (const auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>()) {
+            const auto &Crimes = UMythicRelationsAndLawSettings::Get().Crimes;
+            const auto Wanted = Crimes.IsValidIndex(CrimeFilter - 1) ? Crimes[CrimeFilter - 1].Crime : FGameplayTag();
+            const auto Reviews = Justice->GetReviews();
             int32 Markers = 0;
             const int32 Limit = FMath::Min(MaxCrimeMarkers, MarkerFilter.GetBudget());
-            for (int32 Index = Reports.Num() - 1; Index >= 0 && Markers < Limit; --Index) {
-                const FMythicCrimeRecord &Crime = Reports[Index];
-                if (ShapesDrawn >= GMaxShapes) {
-                    break;
-                }
-                if (RecordTime - Crime.WorldTime > CrimeMarkerLifetime || (CrimeFilter && Crime.Kind != CrimeKinds[CrimeFilter])
-                    || !IsWithinMarkerRange(ObserverLocation, Grid->CellToWorld(Crime.Cell))) {
+            for (int32 Index = Reviews.Num() - 1; Index >= 0 && Markers < Limit && ShapesDrawn < GMaxShapes; --Index) {
+                const auto &Cell = Reviews[Index].Decision.Cell;
+                const auto *Report = Reviews[Index].Reports.FindByPredicate([&Wanted](const auto &Row) {
+                    return !Wanted.IsValid() || Row.Verdict.Crime == Wanted;
+                });
+                if (!Report || RecordTime - Report->Verdict.Time > CrimeMarkerLifetime
+                    || !IsWithinMarkerRange(ObserverLocation, Grid->CellToWorld(Cell))) {
                     continue;
                 }
-                const FVector Pos = GroundCell(Crime.Cell) + FVector(0.0f, 0.0f, 210.0f);
-                RememberMarker(Pos, FString::Printf(TEXT("Crime | %s"), CrimeKindName(Crime.Kind)),
-                    FString::Printf(TEXT("Incident %s | faction %d | %u direct witnesses | server time %.1fs"),
-                        *Crime.IncidentId.ToString(), Crime.ViolatedFaction.Index, Crime.DirectWitnessCount, Crime.WorldTime));
-                AddWorldLabel(Pos, MoralSeverityColor(Crime.Severity), bShowEntityLabels
-                    ? FString::Printf(TEXT("Crime | %s | faction %d | %u witnesses"), CrimeKindName(Crime.Kind),
-                        Crime.ViolatedFaction.Index, Crime.DirectWitnessCount) : FString(), true);
+                const FVector Pos = GroundCell(Cell) + FVector(0.0f, 0.0f, 210.0f);
+                const auto Crime = TagNameLeaf(Report->Verdict.Crime.GetTagName());
+                const auto Outcome = UEnum::GetValueAsString(Report->Outcome);
+                RememberMarker(Pos, FString::Printf(TEXT("Crime | %s"), *Crime),
+                    FString::Printf(TEXT("Incident %s | faction %d | %d witnesses | %s"), *Reviews[Index].Incident.ToString(),
+                        Report->Verdict.Faction.Index, Report->Witnesses, *Outcome));
+                AddWorldLabel(Pos, FColor::Orange, bShowEntityLabels
+                    ? FString::Printf(TEXT("Crime | %s | faction %d | %s"), *Crime, Report->Verdict.Faction.Index, *Outcome) : FString(), true);
                 ++ShapesDrawn;
                 ++Markers;
             }
@@ -2015,40 +1883,15 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             if (!Leader && PS->GetPlayerController()) {
                 Leader = PS->GetPlayerController()->GetPawn();
             }
-            const auto Members = PartySys->PartyView(Key);
+            const auto Members = PartySys->PartyView(PS->GetPersistentEntityId());
             const int32 N = Members.Num();
             const FString PersistId = PS->GetPersistentCharacterId();
             Detail += FString::Printf(TEXT("{white}Player {yellow}%s{white} | Party: {yellow}%d{white} | id {grey}%s{white}\n"),
                                       *Key, N, PersistId.IsEmpty() ? TEXT("<unsaved>") : *PersistId);
 
-            if (const UMythicFactionStandingComponent *Standing = PS->GetFactionStanding()) {
-                const TArray<FMythicFactionStandingEntry> &Entries = Standing->GetStandings();
-                FString StandLine;
-                int32 ShownStand = 0;
-                for (const FMythicFactionStandingEntry &E : Entries) {
-                    if (FMath::IsNearlyZero(E.Value) || ShownStand >= 12) {
-                        continue;
-                    }
-                    ++ShownStand;
-                    const EMythicStandingTier StandTier = Standing->TierForStanding(E.Value);
-                    const TCHAR *Tint = (StandTier == EMythicStandingTier::Hostile) ? TEXT("{red}")
-                                        : (StandTier == EMythicStandingTier::Friendly) ? TEXT("{green}")
-                                                                                       : TEXT("{white}");
-                    const TCHAR *TierName = (StandTier == EMythicStandingTier::Hostile) ? TEXT("Hostile")
-                                            : (StandTier == EMythicStandingTier::Friendly) ? TEXT("Friendly")
-                                                                                           : TEXT("Neutral");
-                    FString FacName = FString::Printf(TEXT("F%d"), E.Faction.Index);
-                    if (FDB && E.Faction.IsValid()) {
-                        FMythicFactionData FD;
-                        if (FDB->GetFaction(E.Faction, FD)) {
-                            FacName = FD.DisplayName.ToString();
-                        }
-                    }
-                    StandLine += FString::Printf(TEXT(" %s%s %.0f [%s]{white}"), Tint, *FacName, E.Value, TierName);
-                }
-                if (ShownStand > 0) {
-                    Detail += FString::Printf(TEXT("    {white}Standing:%s (host<=%.0f friend>=%.0f)\n"),
-                                              *StandLine, Standing->GetHostileThreshold(), Standing->GetFriendlyThreshold());
+            if (const auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>()) {
+                for (const auto &Line : Justice->Describe(PS->GetPersistentEntityId())) {
+                    Detail += FString::Printf(TEXT("    {white}%s\n"), *Line);
                 }
             }
 
@@ -2266,55 +2109,20 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     case HistoryPane: {
         Detail += TEXT("{cyan}World history (crime / witness){white}\n");
         if (UMythicActionEventSubsystem *AE = World->GetSubsystem<UMythicActionEventSubsystem>()) {
-            FMythicCrimeReportQueue &Queue = AE->GetCrimeReportQueue();
-            Detail += FString::Printf(TEXT("{white}Pipeline: pending {yellow}%d{white} witnessResults {yellow}%d{white} crimeReports {yellow}%d{white} perc {yellow}x%.2f{white}\n"),
-                                      AE->GetPendingEvents().Num(), AE->GetPendingWitnessResults().Num(),
-                                      Queue.PendingReports.Num(), AE->GetPerceptionMultiplier());
-            const int32 Start = FMath::Max(0, Queue.PendingReports.Num() - 16);
-            for (int32 i = Queue.PendingReports.Num() - 1; i >= Start; --i) {
-                const FMythicCrimeRecord &Cr = Queue.PendingReports[i];
-                const double Age = RecordTime - Cr.WorldTime;
-                Detail += FString::Printf(TEXT("  %s%s{white} F%d>F%d @(%d,%d) wit %d hops %d conf {yellow}%.2f{white} %s {grey}%.0fs ago{white}\n"),
-                                          MoralSeverityTint(Cr.Severity), MoralSeverityName(Cr.Severity),
-                                          Cr.PerpFaction.Index, Cr.ViolatedFaction.Index, Cr.Cell.X, Cr.Cell.Y,
-                                          Cr.DirectWitnessCount, Cr.PropagationHops, Cr.Confidence,
-                                          Cr.bPropagated ? TEXT("{green}propagated{white}") : TEXT("{grey}pending{white}"), Age);
-            }
-            if (Queue.PendingReports.Num() == 0) {
-                Detail += TEXT("{grey}(no crimes in the report queue)\n");
-            }
-            const TConstArrayView<FMythicCrimeRecord> Recent = AE->GetRecentCrimeIncidents();
-            for (int32 Index = Recent.Num() - 1; Index >= FMath::Max(Recent.Num() - 6, 0); --Index) {
-                const FMythicCrimeRecord &Crime = Recent[Index];
-                Detail += FString::Printf(TEXT("  %s %s subject %s faction %d witnesses %u\n"),
-                    *Crime.IncidentId.ToString(EGuidFormats::Short), CrimeKindName(Crime.Kind),
-                    *Crime.SubjectEntityId.ToDebugString(), Crime.ViolatedFaction.Index, Crime.DirectWitnessCount);
-            }
-            const TConstArrayView<FMythicViolenceDecision> Decisions = AE->GetRecentViolenceDecisions();
-            if (!Decisions.IsEmpty()) {
-                Detail += TEXT("\n{cyan}Recent violence{white}\n");
-                for (int32 Index = Decisions.Num() - 1; Index >= FMath::Max(Decisions.Num() - 6, 0); --Index) {
-                    const FMythicViolenceDecision &Decision = Decisions[Index];
-                    Detail += FString::Printf(TEXT("  %s | %s [%s] at (%d,%d)\n"),
-                        *DescribeViolence(Decision), *Decision.VictimActorName.ToString(), *Decision.SubjectEntityId.ToDebugString(),
-                        Decision.Cell.X, Decision.Cell.Y);
-                    if (!Decision.BystanderWitnessIds.IsEmpty()) {
-                        Detail += TEXT("    Bystander IDs");
-                        for (const FMythicEntityId &WitnessId : Decision.BystanderWitnessIds) {
-                            Detail += FString::Printf(TEXT(" %s"), *WitnessId.ToDebugString());
-                        }
-                        Detail += TEXT("\n");
+            Detail += FString::Printf(TEXT("{white}Acts waiting for witnesses {yellow}%d{white}, how well witnesses see {yellow}x%.2f{white}\n"),
+                                      AE->GetPendingEvents().Num(), AE->GetPerceptionMultiplier());
+            if (const auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>()) {
+                const auto Reviews = Justice->GetReviews();
+                for (int32 Index = Reviews.Num() - 1; Index >= 0; --Index) {
+                    const auto &Review = Reviews[Index];
+                    Detail += FString::Printf(TEXT("  %s by %s at (%d,%d), %s\n"), *TagNameLeaf(Review.Decision.ActionTag.GetTagName()),
+                        *Review.Culprit.ToDebugString(), Review.Decision.Cell.X, Review.Decision.Cell.Y,
+                        *UEnum::GetValueAsString(Review.Disposition));
+                    for (const auto &Report : Review.Reports) {
+                        Detail += FString::Printf(TEXT("    {yellow}%s{white} faction %d, %d witnesses: %s\n"),
+                            *TagNameLeaf(Report.Verdict.Crime.GetTagName()), Report.Verdict.Faction.Index, Report.Witnesses,
+                            *UEnum::GetValueAsString(Report.Outcome));
                     }
-                }
-            }
-            const TConstArrayView<FMythicFactionLawReview> Reviews = AE->GetRecentFactionLawDecisions();
-            if (!Reviews.IsEmpty()) {
-                Detail += TEXT("\n{cyan}Faction law{white}\n");
-                for (int32 Index = Reviews.Num() - 1; Index >= FMath::Max(Reviews.Num() - 4, 0); --Index) {
-                    const FMythicFactionLawReview &Review = Reviews[Index];
-                    Detail += FString::Printf(TEXT("  %s | %s at (%d,%d)\n"), *TagNameLeaf(Review.ActionTag.GetTagName()),
-                        *Review.SubjectEntityId.ToDebugString(), Review.Cell.X, Review.Cell.Y);
-                    Detail += FString::Printf(TEXT("    %s\n"), *DescribeFactionLaw(Review, FDB));
                 }
             }
         } else {

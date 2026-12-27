@@ -22,7 +22,7 @@ private:
     virtual int32 GetLevel(const UProficiencyDefinition* Skill) const override;
     virtual int32 GetCombatLevel() const override;
     virtual FGameplayTagContainer GetTraits() const override;
-    virtual EMythicStandingTier GetStanding(FMythicFactionId Side) const override;
+    virtual float GetStanding(FMythicFactionId Side) const override;
 
     virtual void VisitCarried(TFunctionRef<bool(const FMythicCarriedStack&)> Visit) const override;
     virtual bool Consume(const FMythicCarriedStack& Stack, int32 Count) override;

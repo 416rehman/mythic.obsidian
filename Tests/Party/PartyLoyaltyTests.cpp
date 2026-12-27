@@ -39,8 +39,8 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
     InitializeAbilityTestPlayer(Player, false);
     auto *Leader = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
     if (!Leader) return false;
-    const auto Key = Player->GetCanonicalPlayerKey();
-    Players->RegisterPlayer(Key, Player, CastChecked<AMythicPlayerController>(Leader->GetController()));
+    const auto Key = Player->GetPersistentEntityId();
+    Players->RegisterPlayer(Player->GetCanonicalPlayerKey(), Player, CastChecked<AMythicPlayerController>(Leader->GetController()));
     auto &Manager = Mass->GetMutableEntityManager();
     const auto Faction = MythicTestIdentity::CivicFaction(*Living);
     const auto *Grid = Living->GetTerritoryGrid();
@@ -97,9 +97,8 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("new handle and intact identity"), !Manager.IsEntityValid(Original[i]) && Manager.IsEntityActive(Entity)
             && Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId() == Ids[i]
             && Parties->IsCompanionEntity(Entity) && Member.PersistedEntityId == Ids[i])) return false;
-        const auto *Owner = Parties->FindLeaderKey(Ids[i]);
         const auto *Mind = Living->GetMinds()->Find(Ids[i]);
-        TestTrue(TEXT("restored membership, intention and memory"), Owner && *Owner == Key && !Member.bFollowing
+        TestTrue(TEXT("restored membership, intention and memory"), Parties->FindLeader(Ids[i]) == Key && !Member.bFollowing
             && Member.RallyPoint.Equals(Destination) && Mind && !Mind->Beliefs.IsEmpty());
         const MythicNpcSpawner::FAgentSite Site{Entity, Member.Position};
         MythicNpcSpawner::ActivateAgents(Manager, *Living, MakeArrayView(&Site, 1));
@@ -112,7 +111,7 @@ bool FMythicCompanionRoutesTest::RunTest(const FString &) {
     const auto Leaving = Restored[0].SourceEntity;
     TestTrue(TEXT("a companion can depart"), Parties->RemoveCompanion(Key, Ids[0]));
     TestFalse(TEXT("departure hands control back to the NPC"), Parties->IsCompanionEntity(Leaving)
-        || Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Leaving).bInParty || Parties->FindLeaderKey(Ids[0]));
+        || Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Leaving).bInParty || Parties->FindLeader(Ids[0]).IsValid());
     return true;
 }
 #endif

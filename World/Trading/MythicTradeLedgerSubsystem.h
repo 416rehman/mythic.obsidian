@@ -74,15 +74,13 @@ public:
 
     float ComputeCargoValueForPlayer(AMythicPlayerController *PC) const;
 
-    /** Cargo heat [0,1] for a player at their pawn's location: pure MythicCargoRisk::ComputeCargoHeat over their
-     *  cargo value and the live danger tier (0 below danger tier Trading.CargoHeatMinDangerTier). */
+    /** How much a player's cargo tempts raiders where they stand, from zero to one. Zero in safe country. */
     UFUNCTION(BlueprintCallable, Category = "Trading")
-    float GetCargoHeatForPlayer(AMythicPlayerController *PC) const;
+    float FindRaidTemptation(AMythicPlayerController *PC) const;
 
-    /** The HIGHEST cargo heat among players within Radius of Location — the single call the EncounterDirector
-     *  ambush-weight one-liner consumes (0 with no players near / no valuable cargo / low danger). */
+    /** The most tempting cargo that any player carries within reach of a raid at Location, from zero to one. */
     UFUNCTION(BlueprintCallable, Category = "Trading")
-    float GetMaxCargoHeatAt(const FVector &Location, float Radius = 30000.0f) const;
+    float FindRaidTemptationAt(const FVector &Location) const;
 
 protected:
     virtual bool ShouldCreateAuthoritySubsystem(const UWorld &World) const override;

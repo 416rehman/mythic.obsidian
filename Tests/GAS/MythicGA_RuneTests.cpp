@@ -59,7 +59,6 @@
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Input/MythicControlsSettings.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #endif
@@ -864,8 +863,7 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     const auto Guard = MythicTestIdentity::SpawnNpc(*Group.Living, MythicTestIdentity::GuardRole(), Faction, (Start + End) * .5);
     if (!Guard.IsSet()) return false;
     const auto Id = Group.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
-    auto *Standing = Player->GetFactionStanding();
-    Standing->SetStanding(Faction, Standing->GetHostileThreshold());
+    MythicTestIdentity::MakeEnemy(*Group.Living, Player->GetPersistentEntityId(), Faction);
     ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), .5f);
     const float Before = Life->GetCurrentStamina();
     const auto Dash = [&] {
@@ -879,7 +877,7 @@ bool FMythicRunePassageTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("The enemy earns one refund at the discounted price"),
             Charged > 0.f && Charged < Settings.DashStaminaCost && Life->GetCurrentStamina() == Before
             && Runes->GetRuneHudState(0) == EMythicRuneHudState::Active)) return false;
-    if (!Parties->AddCompanion(Player->GetCanonicalPlayerKey(), Id)) return false;
+    if (!Parties->AddCompanion(Player->GetPersistentEntityId(), Id)) return false;
     if (!TestTrue(TEXT("The same guard as a companion gives no refund"),
             Dash() == Charged && Life->GetCurrentStamina() == Before - Charged * 2.f
             && Runes->GetRuneHudState(0) == EMythicRuneHudState::Cooldown)) return false;

@@ -17,7 +17,7 @@ class MYTHIC_API UMythicNpcMinds : public UObject {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 1;
+    static constexpr int32 SaveVersion = 2;
     using FCheckpoint = TArray<TPair<FMythicEntityId, FMythicMind>>;
 
     void Initialize(UMythicLivingWorldSubsystem& InLiving) { Living = &InLiving; }

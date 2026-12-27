@@ -128,6 +128,7 @@ namespace MythicTrade {
             case EMythicTradeResult::NoRoom:
             case EMythicTradeResult::NotForSale:
             case EMythicTradeResult::NotSellable:
+            case EMythicTradeResult::Stolen:
             case EMythicTradeResult::VendorCannotPay:
             case EMythicTradeResult::NothingToRepair:
             case EMythicTradeResult::RequiresStation:
@@ -149,6 +150,8 @@ namespace MythicTrade {
                 return LOCTEXT("NotForSale", "Not for sale");
             case EMythicTradeResult::NotSellable:
                 return LOCTEXT("NotSellable", "Can't sell that");
+            case EMythicTradeResult::Stolen:
+                return LOCTEXT("Stolen", "They know these goods were stolen from them");
             case EMythicTradeResult::VendorCannotPay:
                 return LOCTEXT("VendorCannotPay", "Merchant can't pay");
             case EMythicTradeResult::NothingToRepair:

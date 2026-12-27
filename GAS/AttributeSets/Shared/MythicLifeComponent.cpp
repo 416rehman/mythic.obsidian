@@ -42,6 +42,7 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "Net/UnrealNetwork.h"
@@ -268,6 +269,10 @@ void UMythicLifeComponent::ResolveLethalDamage(AActor *Killer) {
     if (!LifeSet || !AbilitySystemComponent || !AbilitySystemComponent->IsOwnerActorAuthoritative() || IsDead()) return;
     // A reaction may have saved the victim while the lethal hit was being reported.
     if (LifeSet->ConsumeDeathHandled() || GetHealth() > 0.f) return;
+    // This comes before they fall, because nobody can hand anything over once they are down.
+    if (auto *Justice = GetWorld()->GetSubsystem<UMythicJusticeSubsystem>()) {
+        Justice->TakeIn(GetEntityId(), LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer));
+    }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     const auto *Origin = Settings ? Settings->DamageOrigins.Find(LethalOrigin) : nullptr;
     const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
@@ -504,11 +509,8 @@ void UMythicLifeComponent::ThankReviver(const FMythicEntityId &ReviverId) {
         Mercy.CategoryFlags = EMythicEventCategory::Social;
         Actions->SubmitAction(Mercy);
     }
-    const auto *Pawn = Cast<APawn>(Body);
-    const auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (auto *Party = Player ? World.GetSubsystem<UMythicPartySubsystem>() : nullptr) {
-        Party->OnPlayerAction(Player->GetCanonicalPlayerKey(), TAG_LIVINGWORLD_ACTION_MERCY_TEND,
-            FMythicMoralSignature::MakeMercyActionMoralVector());
+    if (auto *Party = World.GetSubsystem<UMythicPartySubsystem>()) {
+        Party->OnLeaderAction(ReviverId, FMythicMoralSignature::MakeMercyActionMoralVector());
     }
 }
 

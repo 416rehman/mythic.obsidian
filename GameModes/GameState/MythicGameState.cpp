@@ -11,7 +11,7 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/WorldSettings.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicSessionPartySubsystem.h"
+#include "AI/Party/PartySubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicSessionSettings.h"
@@ -397,7 +397,7 @@ void AMythicGameState::NotifySessionRuleChanged(const FGameplayTag &Rule, float 
     if (!World) {
         return;
     }
-    if (UMythicSessionPartySubsystem *Party = World->GetSubsystem<UMythicSessionPartySubsystem>()) {
+    if (UMythicPartySubsystem *Party = World->GetSubsystem<UMythicPartySubsystem>()) {
         Party->Reconcile();
     }
     if (!bRaiseNotice) {

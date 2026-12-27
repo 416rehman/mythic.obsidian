@@ -10,7 +10,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
+#include "Player/MythicReputationComponent.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "GAS/MythicCombatComponent.h"
@@ -69,23 +69,6 @@ bool UMythicVendorInventory::IsTrading(const AMythicPlayerController *Player) co
 
 TUniquePtr<FMythicParticipant> UMythicVendorInventory::Serve(const AMythicPlayerController *Player) const {
     return IsTrading(Player) ? FMythicParticipant::Find(*GetWorld(), MythicCurrency::ResolveEntityId(Player)) : nullptr;
-}
-
-float UMythicVendorInventory::ComputeReputationAdjustedMultiplier(float BaseMultiplier, EMythicStandingTier Tier, float HostileMult, float NeutralMult, float FriendlyMult) {
-    float TierMult;
-    switch (Tier) {
-    case EMythicStandingTier::Hostile:
-        TierMult = HostileMult;
-        break;
-    case EMythicStandingTier::Friendly:
-        TierMult = FriendlyMult;
-        break;
-    case EMythicStandingTier::Neutral:
-    default:
-        TierMult = NeutralMult;
-        break;
-    }
-    return BaseMultiplier * FMath::Max(0.0f, TierMult);
 }
 
 float UMythicVendorInventory::EnforceBuyAboveSellRate(float EffBuyMultiplier, float EffSellRate) {
@@ -150,30 +133,16 @@ void UMythicVendorInventory::RecordContrabandSale(FMythicParticipant &Seller, in
     Sale.Significance = GetDefault<UMythicWorldSimulationSettings>()->Trading.ContrabandCrimeSignificance;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Authority)] = -0.5f;
     Sale.MoralVector.AxisValues[static_cast<int32>(EMythicMoralAxis::Loyalty)] = -0.2f;
-    const auto *Pawn = Cast<APawn>(Sale.Perpetrator);
-    const auto *Player = Pawn ? Pawn->GetPlayerState<AMythicPlayerState>() : nullptr;
-    if (Player) Sale.PerpPlayerKey = Player->GetCanonicalPlayerKey();
     Actions->SubmitAction(Sale);
 }
 
-bool UMythicVendorInventory::HasReputationPricing() const {
-    if (!Faction.IsValid()) {
-        return false;
-    }
-    const FVendorReputationPricing &P = Terms.ReputationPricing;
-    return P.HostileBuyMultiplier != 1.0f || P.FriendlyBuyMultiplier != 1.0f
-        || P.HostileSellMultiplier != 1.0f || P.FriendlySellMultiplier != 1.0f;
-}
-
 FMythicPatron UMythicVendorInventory::FindPatron(const AMythicPlayerController *Player) const {
-    FMythicPatron Patron;
     const auto *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
-    const auto *Standing = State && Faction.IsValid() ? State->GetFactionStanding() : nullptr;
-    if (Standing) Patron.Tier = Standing->TierForStanding(Standing->GetStanding(Faction));
+    int32 TradingLevel = 0;
     if (const auto *Skills = Player ? Player->GetProficiencyComponent() : nullptr) {
-        Skills->TryGetLevelForDefinition(Terms.TradingProficiency, Patron.TradingLevel);
+        Skills->TryGetLevelForDefinition(Terms.TradingProficiency, TradingLevel);
     }
-    return Patron;
+    return State ? FMythicPatron::Of(State->GetReputation()->GetWord(Faction), TradingLevel) : FMythicPatron();
 }
 
 float UMythicVendorInventory::CountSold(const FGameplayTag &Type) const {
@@ -277,6 +246,10 @@ FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const 
     const bool bContraband = Pricing.IsContraband(Def);
     if (bContraband && !Terms.bBlackMarket) {
         Reject.Result = EMythicTradeResult::NotSellable;
+        return Reject;
+    }
+    if (Pricing.KnowsAsStolen(Stack)) {
+        Reject.Result = EMythicTradeResult::Stolen;
         return Reject;
     }
     auto *Coin = Pricing.FindCoin();

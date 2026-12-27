@@ -6,7 +6,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Relations/MythicReputation.h"
 #include "World/LivingWorld/Encounters/EncounterDirector.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "Objectives/ObjectiveDefinition.h"
@@ -18,7 +18,6 @@
 #include "Replication/MythicMassViewers.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "Player/MythicFactionStandingComponent.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
@@ -101,49 +100,32 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
     if (!PS) {
         return;
     }
-    const FString PlayerKey = PS->GetCanonicalPlayerKey();
-    if (PlayerKey.IsEmpty()) {
-        return;
-    }
-    const UMythicFactionStandingComponent *Standing = PS->GetFactionStanding();
-    if (!Standing) {
+    const auto &Id = PS->GetPersistentEntityId();
+    const auto *Reputation = LivingWorld ? LivingWorld->GetReputation() : nullptr;
+    if (!Id.IsValid() || !Reputation) {
         return;
     }
 
-    const UMythicFactionDatabase *FactionDB = LivingWorld ? LivingWorld->GetFactionDatabase() : nullptr;
-
-    float Notoriety = 0.0f;
-    FMythicFactionId WorstFaction;
-    for (const FMythicFactionStandingEntry &Entry : Standing->GetStandings()) {
-        if (!Entry.Faction.IsValid()) {
-            continue;
-        }
-        // Factions that cannot negotiate sit outside society (bandits, undead) — being hated by them is
-        // not a crime, so their standing never buys a bounty. Without this, lawful bandit-slaying parks
-        // the slayer at permanent max notoriety.
-        if (FactionDB) {
-            FMythicFactionData Data;
-            if (FactionDB->GetFaction(Entry.Faction, Data) && !Data.bCanNegotiate) {
-                continue;
-            }
-        }
-        const float Heat = -Entry.Value;
-        if (Heat > Notoriety) {
-            Notoriety = Heat;
-            WorstFaction = Entry.Faction;
+    int32 Coins = 0;
+    FMythicFactionId Hunter;
+    for (const auto &Row : Reputation->Read(Id)) {
+        // Somebody who was given time to earn the coins is left alone until then.
+        if (Row.Bounty > Coins && Now >= Row.Suspicion.ParoleUntil) {
+            Coins = Row.Bounty;
+            Hunter = Row.Faction;
         }
     }
 
-    const int32 Tier = MythicBounty::ResolveBountyTier(Notoriety, Config.TierThresholds);
+    const int32 Tier = MythicBounty::ResolveBountyTier(Coins, Config.TierThresholds);
 
     if (Tier < 0) {
-        if (PendingDispatches.Remove(PlayerKey) > 0) {
-            UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: the trail on '%s' went cold — pending hunt called off"), *PlayerKey);
+        if (PendingDispatches.Remove(Id) > 0) {
+            UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: nobody pays for '%s' any more, so the hunt is off"), *Id.ToDebugString());
         }
         return;
     }
 
-    if (PendingDispatches.Contains(PlayerKey)) {
+    if (PendingDispatches.Contains(Id)) {
         return;
     }
 
@@ -163,21 +145,22 @@ void UMythicBountySubsystem::EvaluatePlayer(AMythicPlayerController *PC, double 
         }
     }
 
-    const double *Last = LastDispatchTime.Find(PlayerKey);
+    const double *Last = LastDispatchTime.Find(Id);
     const double TimeSinceLast = Last ? (Now - *Last) : TNumericLimits<double>::Max();
     const auto* Director = World->GetSubsystem<UMythicEncounterDirector>();
     if (!Director) return;
     const int32 LiveHunters = Director->CountPursuers(Config.HunterAssignment, PC->GetPawn());
 
+    const FRandomStream Roll(HashCombineFast(GetTypeHash(Id), GetTypeHash(Now)));
     if (!MythicBounty::ShouldDispatchHunters(Tier, TimeSinceLast, Config.CooldownSeconds, LiveHunters,
-                                             Config.MaxSimultaneousHunters, FMath::FRand(), Config.SpawnChancePerCheck)) {
+                                             Config.MaxSimultaneousHunters, Roll.FRand(), Config.SpawnChancePerCheck)) {
         return;
     }
 
-    TelegraphHunt(PlayerKey, PC, Tier, WorstFaction, Now);
+    TelegraphHunt(Id, PC, Tier, Hunter, Now);
 }
 
-void UMythicBountySubsystem::TelegraphHunt(const FString &PlayerKey, AMythicPlayerController *PC, int32 Tier,
+void UMythicBountySubsystem::TelegraphHunt(const FMythicEntityId &Id, AMythicPlayerController *PC, int32 Tier,
                                            FMythicFactionId Faction, double Now) {
     const auto &Config = UMythicDirectorSettings::Get().BountyHunters;
     const int32 PackCount =
@@ -189,11 +172,11 @@ void UMythicBountySubsystem::TelegraphHunt(const FString &PlayerKey, AMythicPlay
     Pending.Tier = Tier;
     Pending.DueTime = Now + FMath::Max(0.0f, Config.TelegraphDelaySeconds);
     Pending.Faction = Faction;
-    PendingDispatches.Add(PlayerKey, Pending);
+    PendingDispatches.Add(Id, Pending);
 
     UE_LOG(LogMythLivingWorld, Log,
            TEXT("Bounty: hunt telegraphed on '%s' (tier %d, pack %d, spawns in %.0fs)"),
-           *PlayerKey, Tier, PackCount, Config.TelegraphDelaySeconds);
+           *Id.ToDebugString(), Tier, PackCount, Config.TelegraphDelaySeconds);
 }
 
 
@@ -214,15 +197,15 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
 
     UMythicPlayerRegistrySubsystem *Registry = World->GetSubsystem<UMythicPlayerRegistrySubsystem>();
 
-    TArray<FString> Completed;
-    for (const TPair<FString, FPendingBountyDispatch> &Pair : PendingDispatches) {
+    TArray<FMythicEntityId> Completed;
+    for (const TPair<FMythicEntityId, FPendingBountyDispatch> &Pair : PendingDispatches) {
         if (Pair.Value.DueTime > Now) {
             continue;
         }
-        APawn *TargetPawn = Registry ? Registry->GetPawnForKey(Pair.Key) : nullptr;
+        APawn *TargetPawn = Registry ? Registry->GetPawnForEntity(Pair.Key) : nullptr;
         if (!TargetPawn) {
             Completed.Add(Pair.Key);
-            UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: target '%s' gone at dispatch time — hunt dissolved"), *Pair.Key);
+            UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: '%s' is not here any more, so the hunters turn back"), *Pair.Key.ToDebugString());
             continue;
         }
 
@@ -245,9 +228,9 @@ void UMythicBountySubsystem::ProcessDueDispatches(double Now) {
         Completed.Add(Pair.Key);
 
         UE_LOG(LogMythLivingWorld, Log, TEXT("Bounty: dispatched %d hunter(s) after '%s' (tier %d)"),
-               Spawned, *Pair.Key, Pair.Value.Tier);
+               Spawned, *Pair.Key.ToDebugString(), Pair.Value.Tier);
     }
-    for (const FString &Key : Completed) {
+    for (const auto &Key : Completed) {
         PendingDispatches.Remove(Key);
     }
 }
@@ -278,7 +261,7 @@ UObjectiveDefinition *UMythicBountySubsystem::BuildBountyObjective(int32 Tier, i
     Args.Add(TEXT("Tier"), FText::AsNumber(Tier + 1));
     Obj->DisplayText = FText::Format(
         FTextFormat(NSLOCTEXT("Mythic", "BountyTelegraph",
-                              "Your crimes have a price — hunters are asking about you. Defeat {Count} when they come (wanted tier {Tier}).")),
+                              "Your crimes have a price, and hunters are asking about you. Defeat {Count} when they come (wanted tier {Tier}).")),
         Args);
     Obj->CompletedText = NSLOCTEXT("Mythic", "BountyCleared", "The hunters lie dead — for now, no one collects.");
     Obj->QuestName = NSLOCTEXT("Mythic", "BountyGroup", "Bounty");

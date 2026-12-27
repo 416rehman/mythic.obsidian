@@ -7,36 +7,6 @@
 class UItemDefinition;
 class UProficiencyDefinition;
 
-/** How a player's standing with the vendor's faction changes prices. One leaves the price alone. */
-USTRUCT(BlueprintType)
-struct FVendorReputationPricing {
-    GENERATED_BODY()
-
-    /** Multiplies what a player the faction hates pays, from zero. Raise it above one for a surcharge. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float HostileBuyMultiplier = 1.0f;
-
-    /** Multiplies what a player the faction does not know pays, from zero. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float NeutralBuyMultiplier = 1.0f;
-
-    /** Multiplies what a friend of the faction pays, from zero. Lower it below one for a discount. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float FriendlyBuyMultiplier = 1.0f;
-
-    /** Multiplies what the vendor pays a player the faction hates, from zero. Lower it to pay them less. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float HostileSellMultiplier = 1.0f;
-
-    /** Multiplies what the vendor pays a player the faction does not know, from zero. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float NeutralSellMultiplier = 1.0f;
-
-    /** Multiplies what the vendor pays a friend of the faction, from zero. Raise it to pay them more, up to the item's full value. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Standing", meta = (ClampMin = "0.0"))
-    float FriendlySellMultiplier = 1.0f;
-};
-
 /** What a vendor charges, pays and accepts. */
 USTRUCT(BlueprintType)
 struct FMythicVendorTerms {
@@ -53,10 +23,6 @@ struct FMythicVendorTerms {
     /** The coin this vendor pays with. Leave it empty to use the coin in the project's loot settings. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Prices")
     TObjectPtr<UItemDefinition> CurrencyItemDefinition = nullptr;
-
-    /** How standing with the keeper's faction moves both prices. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Prices")
-    FVendorReputationPricing ReputationPricing;
 
     /** Share taken off the price for each Trading level, from zero. At 0.005, level 10 pays 5% less. The discount stops at half the price. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Prices", meta = (ClampMin = "0.0"))

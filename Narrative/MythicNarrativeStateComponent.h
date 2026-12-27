@@ -16,7 +16,7 @@ public:
     UMythicNarrativeStateComponent();
 
     // SERVER: record an earned story tag (idempotent — a container add of an already-present tag is a no-op).
-    // Authority-gated; mirrors UMythicFactionStandingComponent::ServerAdjustStanding (a plain call, not a client RPC).
+    // Authority-gated (a plain call, not a client RPC).
     UFUNCTION(BlueprintCallable, Category = "Narrative")
     void ServerSetStoryTag(FGameplayTag Tag);
 
@@ -46,8 +46,8 @@ public:
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
 protected:
-    // The earned story tags. Owner-only: private per-player narrative state on a net-everyone PlayerState (mirrors
-    // FactionStanding::Standings). In-place mutation replicates on the next net update.
+    // The earned story tags. Owner-only: private per-player narrative state on a net-everyone PlayerState.
+    // In-place mutation replicates on the next net update.
     UPROPERTY(Replicated, BlueprintReadOnly, Category = "Narrative")
     FGameplayTagContainer StoryTags;
 

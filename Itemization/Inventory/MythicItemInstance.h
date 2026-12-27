@@ -73,6 +73,10 @@ protected:
     UPROPERTY(ReplicatedUsing=OnRep_MarkedJunk, BlueprintReadOnly, Category = "Item", SaveGame)
     bool bMarkedJunk = false;
 
+    /** The faction that it was stolen from. Its merchants refuse the item and its officers take it back. */
+    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Item", SaveGame)
+    FGameplayTag StolenFrom;
+
     UFUNCTION()
     void OnRep_Quantity();
 
@@ -109,6 +113,7 @@ public:
         DOREPLIFETIME_CONDITION(UMythicItemInstance, ItemInstanceGuid, COND_OwnerOnly);
         DOREPLIFETIME(UMythicItemInstance, ItemTags);
         DOREPLIFETIME(UMythicItemInstance, bMarkedJunk);
+        DOREPLIFETIME(UMythicItemInstance, StolenFrom);
         DOREPLIFETIME_CONDITION(UMythicItemInstance, AppearanceData, COND_OwnerOnly);
     }
 
@@ -187,6 +192,11 @@ public:
     /** Returns the replicated manual junk mark; automatic loot-filter classification is evaluated separately. */
     UFUNCTION(BlueprintCallable, Category = "Item")
     bool IsMarkedJunk() const { return bMarkedJunk; }
+
+    /** The faction that it was stolen from, or nothing for honest goods. */
+    const FGameplayTag &GetStolenFrom() const { return StolenFrom; }
+    /** SERVER: set it before the item joins a stack, because stolen goods never mix with honest ones. */
+    void SetStolenFrom(const FGameplayTag &Faction) { StolenFrom = Faction; }
 
     void ServerSetMarkedJunk(bool bJunk);
 

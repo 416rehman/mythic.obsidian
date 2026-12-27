@@ -206,6 +206,10 @@ void CheckSales(FStorageStudy &Study) {
     auto *Sample = Study.Give(*Player, BladePath);
     if (!Test.TestNotNull(TEXT("a blade to compare prices with"), Sample)) return;
     const int32 Usual = Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player));
+    Sample->SetStolenFrom(Study.Living->GetFactionDatabase()->FindTag(Study.Living->GetVendors()->FindDuty(Study.Id)->Faction));
+    Test.TestTrue(TEXT("a merchant refuses what was stolen from their side"),
+        Goods->Server_ExecuteSell(Player, Bag, Sample->GetSlot(), 1).Result == EMythicTradeResult::Stolen && Sample->GetSlot() != INDEX_NONE);
+    Sample->SetStolenFrom({});
     struct FSale {
         FGuid Item;
         int32 Price = 0;

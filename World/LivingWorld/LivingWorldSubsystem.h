@@ -53,6 +53,7 @@ class UMythicSpoor;
 class UMythicFarms;
 class UMythicNpcMinds;
 class UMythicTownLife;
+class UMythicReputation;
 class UMythicSwitches;
 class UMythicWorldActions;
 class UMythicWorldItems;
@@ -132,6 +133,7 @@ public:
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
     UMythicNpcMinds *GetMinds() const { return Minds; }
     UMythicTownLife *GetTownLife() const { return TownLife; }
+    UMythicReputation *GetReputation() const { return Reputation; }
 
     UMythicSchemeEngine *GetSchemeEngine() const { return SchemeEngine; }
 
@@ -437,6 +439,9 @@ private:
 
     UPROPERTY()
     TObjectPtr<UMythicTownLife> TownLife;
+
+    UPROPERTY()
+    TObjectPtr<UMythicReputation> Reputation;
 
     uint64 TownLifeCadence = 0;
     void LiveInTowns();
