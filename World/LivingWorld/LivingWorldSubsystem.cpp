@@ -37,7 +37,6 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Social/MythicBirthTies.h"
@@ -98,6 +97,9 @@
 #include "Misc/ScopeExit.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
 
 UMythicLivingWorldSubsystem::~UMythicLivingWorldSubsystem() {
     StopSimulation();
@@ -184,7 +186,19 @@ void UMythicLivingWorldSubsystem::LiveInTowns() {
     if (Cadence && IsSystemActive()) TownLife->Step(Cadence->BudgetFor(World.GetNetMode()), UMythicClockSubsystem::Now(World));
 }
 
+void UMythicLivingWorldSubsystem::StartRanking(TUniqueFunction<void()> Work) {
+    FinishRanking();
+    Ranking = UE::Tasks::Launch(TEXT("MythicNpcRanking"), MoveTemp(Work));
+}
+
+void UMythicLivingWorldSubsystem::FinishRanking() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicNpcAwaitRanking);
+    if (Ranking.IsValid()) Ranking.Wait();
+    Ranking = {};
+}
+
 void UMythicLivingWorldSubsystem::ReleaseWorld() {
+    FinishRanking();
     ResetVitalEffects();
     if (!SimulationWorld.IsValid() && !SimThread) return;
     StopSimulation();
@@ -196,6 +210,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (DesignerSpawnerRegistry) DesignerSpawnerRegistry->Stop();
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
+    if (Signs) Signs->Reset();
     if (SettlementRegistry) {
         SettlementRegistry->DetachForTravel();
     }
@@ -214,6 +229,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
 }
 
 bool UMythicLivingWorldSubsystem::LoadSpawnCatalog() {
+    FinishRanking();
     const auto& Catalog = MythicNpcSpawner::GetKinds();
     Kinds = &Catalog;
     UE_LOG(LogMythLivingWorld, Log, TEXT("%s"), *Catalog.Report());
@@ -792,7 +808,7 @@ bool UMythicLivingWorldSubsystem::ReadBodyCondition(FMassEntityHandle Entity, co
     return true;
 }
 
-bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death,
+bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, const FMythicDeathImpact *Death,
                                                   const FMythicWitnessClaim *Claim) {
     check(IsInGameThread());
     if (!CausalFabric || !SimulationWorld.IsValid() || !TerritoryGrid || !TerritoryGrid->IsValidCoord(Event.Cell)) {
@@ -811,7 +827,7 @@ bool UMythicLivingWorldSubsystem::SubmitWorldEvent(FMythicWorldEvent &Event, flo
             Event.bRetainSubject = PersistentNPCRegistry->KeepsHistory(*Identity);
         }
     }
-    CausalFabric->Submit(Event, OutWitnessRadius, Death, 1.f, Claim);
+    CausalFabric->Submit(Event, Death, 1.f, Claim);
     return true;
 }
 
@@ -1230,6 +1246,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Graves->Initialize(*this);
     Spoor = NewObject<UMythicSpoor>(this);
     Spoor->Initialize(*this);
+    Signs = NewObject<UMythicSigns>(this);
+    Signs->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);
@@ -1346,16 +1364,17 @@ void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
 
 TArray<FMythicWorldSimThread::FSanitation> UMythicLivingWorldSubsystem::SampleSettlementSanitation() const {
     const UWorld *World = SimulationWorld.Get();
-    const auto *Hazard = World ? World->GetSubsystem<UMythicCorpseHazardSubsystem>() : nullptr;
     TArray<FMythicWorldSimThread::FSanitation> Samples;
-    if (!Hazard || !TerritoryGrid || !SettlementRegistry || !Corpses || Corpses->GetRecords().IsEmpty()) return Samples;
+    if (!World || !TerritoryGrid || !SettlementRegistry) return Samples;
+    const auto Influences = UMythicInfluenceSubsystem::Read(*World);
+    if (!Influences->Find(TAG_Influence_Filth)) return Samples;
 
-    // Only the game thread reads bodies. The worker applies each town's cost on every accepted step.
+    // Only the game thread reads influences. The worker applies each town's cost on every accepted step.
     const UMythicSettlementRegistry::FReadScope Towns(*SettlementRegistry);
     for (const int32 Id : SettlementRegistry->GetActiveIds()) {
         const auto *Town = SettlementRegistry->GetSettlementData(Id);
         if (!Town) continue;
-        const float Penalty = Hazard->GetSanitationPenaltyForLocation(TerritoryGrid->CellToWorld(Town->CenterCell));
+        const float Penalty = Influences->TotalOnMap(TAG_Influence_Filth, TerritoryGrid->CellToWorld(Town->CenterCell));
         if (Penalty > 0.f) Samples.Add({Id, Penalty});
     }
     return Samples;

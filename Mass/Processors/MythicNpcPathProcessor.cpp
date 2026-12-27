@@ -40,6 +40,7 @@
 #include "SmoothOrientation/MassSmoothOrientationFragments.h"
 #include "Steering/MassSteeringFragments.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
@@ -242,6 +243,8 @@ void UMythicNpcPathProcessor::Admit(FMassEntityManager& Manager, FMassExecutionC
         }
         Arrivals.Add({Entity, Point, &Record, {}, bAtAnchor});
     }
+    // The other threads read the shelters that this publishes.
+    UMythicInfluenceSubsystem::Read(*Manager.GetWorld());
     // Room and cover take many traces, and nobody appears before all of them are done.
     ParallelFor(TEXT("MythicNpcAdmission"), Arrivals.Num(), 1, [&](int32 Index) {
         auto& Arrival = Arrivals[Index];
@@ -557,7 +560,7 @@ void UMythicNpcPathProcessor::Execute(FMassEntityManager& Manager, FMassExecutio
                 }
             }
             if (Route.NavPath) Target.DesiredSpeed.Set(Agent.RouteSpeed());
-            if (Agent.bQueued || Agent.Request || (Route.NavPath && !Agent.bRefresh) || Now < Agent.RetryAt) continue;
+            if (Agent.bQueued || Agent.Request || (Route.NavPath && !Agent.bRefresh) || Now < Agent.RetryAt || Agent.IsWatching(Now)) continue;
             if (!Agent.WantsRoute(Key)) continue;
             Notice.bWantsRoute = true;
             Agent.bQueued = true;

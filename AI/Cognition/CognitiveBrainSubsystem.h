@@ -50,6 +50,9 @@ public:
     /** An NPC reached a closed door on its way. It tries the door before the next decisions. */
     void MeetDoor(const FMythicEntityId &Id, const FVector &Door) { DoorsMet.Add({Id, Door}); }
 
+    /** Lets an NPC that noticed something decide at world time At whether to go and see, even from a post. */
+    void LookInto(FMassEntityHandle Entity, const FMythicEntityId &Id, double At);
+
     /**
      * Fights and searches share the time of an update, so fights say what they expect to need in the next one. Seconds is for
      * the decision under way, and NextSeconds for the start of another when it is due by then.

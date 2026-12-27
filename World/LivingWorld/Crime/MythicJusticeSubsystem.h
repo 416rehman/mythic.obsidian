@@ -7,6 +7,7 @@
 #include "World/LivingWorld/Crime/CrimeTypes.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "World/LivingWorld/Relations/MythicReputationTypes.h"
+#include "World/LivingWorld/Senses/MythicSightLines.h"
 #include "MythicJusticeSubsystem.generated.h"
 
 struct FMassEntityView;
@@ -120,7 +121,10 @@ private:
     void LandReports(double Time);
     /** Starts a round with everybody whom a faction wants something from, and forgets factions that are gone. */
     void ListSuspects();
+    /** Asks which officers have a clear view of a suspect. */
     void SeekSuspect(const FMythicEntityId& Id, FMythicReputationRow& Row, double Time);
+    /** Officers who have a clear view act on it. */
+    void AnswerLooks(double Time);
     void Resolve(const FMythicVerdict& Verdict, EMythicReportOutcome Outcome, int32 Witnesses = 0);
 
     /** The rung that the law should climb to next. INDEX_NONE while it waits or has nothing to ask. */
@@ -154,6 +158,16 @@ private:
     UPROPERTY()
     TObjectPtr<UMythicContextActionDefinition> AskPardon;
 
+    /** Officers who would recognise a suspect, unless something stands in between. */
+    struct FLook {
+        FMythicEntityId Suspect;
+        FMythicFactionId Faction;
+        TArray<FMythicEntityId> Officers;
+        /** One for each officer. */
+        FMythicSightLines Lines;
+    };
+
+    TArray<FLook> Looks;
     TArray<FMythicLawReview> Reviews;
     /** Whoever the officers have not looked for yet in this round. */
     TArray<FMythicEntityId> Suspects;

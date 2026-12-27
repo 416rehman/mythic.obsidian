@@ -44,11 +44,11 @@
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/Chronicle/MythicWorldChronicleSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "Algo/MaxElement.h"
 #include "Async/ParallelFor.h"
 #include "MassSimulationSubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "ProfilingDebugging/CountersTrace.h"
+#include "World/Death/MythicCorpses.h"
 
 DEFINE_LOG_CATEGORY(LogMythCognition);
 
@@ -421,6 +421,12 @@ void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(const FMythicEntityI
     });
 }
 
+void UMythicCognitiveBrainSubsystem::LookInto(FMassEntityHandle Entity, const FMythicEntityId &Id, double At) {
+    check(IsInGameThread());
+    if (!Errands) Errands = MakePimpl<FMythicErrands>(*GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>());
+    Errands->LookInto(Entity, Id, At);
+}
+
 TConstArrayView<FMythicWant> UMythicCognitiveBrainSubsystem::FindWants(const FMythicEntityId &Id) const {
     return Errands ? Errands->FindWants(Id) : TConstArrayView<FMythicWant>();
 }
@@ -546,6 +552,12 @@ void UMythicCognitiveBrainSubsystem::RunDue(float DeltaSeconds) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCognition_Beliefs);
         const auto Reads = MakeArrayView(Work.Reads.GetData(), Work.CellSlots.Num());
         Fabric->ReadCellsSince(Reads, Start, Now, BeliefMemory.MaxFabricQueriesPerThink);
+        // Nobody hears what was done to the dead until somebody finds the body or saw them die.
+        for (auto &Read : Reads) {
+            Read.Events.RemoveAll([Living](const FMythicWorldEvent &Event) {
+                return Living->GetCorpses()->IsUnfound(Event.VictimEntityId);
+            });
+        }
         for (int32 Index = 0; Index < Work.Rows.Num(); ++Index) {
             const auto &Recipient = Work.Recipients[Index];
             const auto &Read = Reads[Recipient.ReadIndex];
@@ -603,6 +615,11 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
     FMythicDialogueContext Context;
     Context.RoleTag = Role;
 
+    if (const auto *Mind = Living.GetMinds()->Find(Speaker)) Context.Memories = Mind->Beliefs;
+    Context.Now = Now;
+    const auto *Listener = Cast<APlayerController>(InteractingPlayer);
+    const auto *ListenerState = Listener ? Listener->GetPlayerState<AMythicPlayerState>() : nullptr;
+    if (ListenerState) Context.Listener = ListenerState->GetPersistentEntityId();
     Context.bIsCompanionCommentary = bCompanionCommentary;
     Context.PlayerActionMoralScore = PlayerActionMoralScore;
 
@@ -657,21 +674,16 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
         }
     }
 
-    if (const APlayerController *PC = Cast<APlayerController>(InteractingPlayer)) {
-        if (const AMythicPlayerState *PS = Cast<AMythicPlayerState>(PC->PlayerState)) {
-            Vars.TargetName = PS->GetPlayerName();
-            const auto Stance = MythicRegard::Between(*PC->GetWorld(), Speaker, PS->GetPersistentEntityId()).Stance;
-            Vars.PlayerReputationDescriptor = Stance == EMythicStance::Hostile ? TEXT("hostile")
-                : Stance == EMythicStance::Friendly ? TEXT("friendly") : TEXT("neutral");
-        }
+    if (ListenerState) {
+        Vars.TargetName = ListenerState->GetPlayerName();
+        const auto Stance = MythicRegard::Between(*Listener->GetWorld(), Speaker, Context.Listener).Stance;
+        Vars.PlayerReputationDescriptor = Stance == EMythicStance::Hostile ? TEXT("hostile")
+            : Stance == EMythicStance::Friendly ? TEXT("friendly") : TEXT("neutral");
     }
 
     Vars.NPCName = MoveTemp(Name);
 
-    if (const auto *Mind = Living.GetMinds()->Find(Speaker); Mind && !Mind->Beliefs.IsEmpty()) {
-        const auto *Vivid = Algo::MaxElementBy(Mind->Beliefs, [Now](const auto &Belief) { return Belief.Recall(Now); });
-        Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Vivid->EventTag);
-    }
+    if (Result.Memory) Vars.RecentEvent = UMythicWorldChronicleSubsystem::EventTagToReadable(Result.Memory->EventTag);
 
     FMythicSettlementData HomeSettlement;
     if (Living.CopySettlementAtCell(HomeCell, HomeSettlement)) {

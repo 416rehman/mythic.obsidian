@@ -26,6 +26,22 @@ void UMythicSpoor::Initialize(UMythicLivingWorldSubsystem& InLiving) {
     Living = &InLiving;
     Look = Rules.Tracks.LoadSynchronous();
     ReadAction = Rules.ReadAction.LoadSynchronous();
+    Living->GetWeatherView().OnWeatherChanged.AddUObject(this, &ThisClass::HandleWeather);
+}
+
+float UMythicSpoor::FindWear() const {
+    const auto* Weather = GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>();
+    const bool bRaining = Weather && Weather->MatchesWeather(Environment_Weather_Rain);
+    return bRaining ? UMythicDirectorSettings::Get().Spoor.RainLifetimeMultiplier : 1.f;
+}
+
+void UMythicSpoor::HandleWeather() {
+    const float Next = FindWear();
+    if (Next == Wear) return;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    for (auto& [Id, Trail] : Trails) Trail.FadesAt = Now + FMath::Max(0., Trail.FadesAt - Now) * Next / Wear;
+    Wear = Next;
+    ScheduleFade();
 }
 
 FMythicEntityId UMythicSpoor::Leave(const FVector& Hunter, FMassEntityHandle Quarry) {
@@ -89,10 +105,9 @@ TOptional<FVector> UMythicSpoor::FindNext(const FMythicEntityId& Id, const FTrai
 
 void UMythicSpoor::Show(const FMythicEntityId& Id, FTrail& Trail, const FVector& Tracks) {
     const auto& Rules = UMythicDirectorSettings::Get().Spoor;
-    const auto* Weather = GetWorld()->GetSubsystem<UMythicEnvironmentSubsystem>();
-    const bool bRaining = Weather && Weather->MatchesWeather(Environment_Weather_Rain);
+    HandleWeather();
     Trail.Tracks = Tracks;
-    Trail.FadesAt = UMythicClockSubsystem::Now(*GetWorld()) + Rules.Lifetime * (bRaining ? Rules.RainLifetimeMultiplier : 1.f);
+    Trail.FadesAt = UMythicClockSubsystem::Now(*GetWorld()) + Rules.Lifetime * Wear;
     auto Site = FMythicWorldSite::MakeStone(*Look, Tracks, *this);
     if (const auto Quarry = FindQuarry(Trail)) Site.Pose.SetRotation(FRotator(0., (*Quarry - Tracks).Rotation().Yaw, 0.).Quaternion());
     Living->GetSites()->Add(Id, Site);

@@ -60,7 +60,8 @@ bool FMythicNpcBody::IsValid(bool bModular) const {
         || !(AccelerationSeconds > 0.f && FMath::IsFinite(AccelerationSeconds))
         || !FMath::IsFinite(JumpHeight) || JumpHeight < 0.f
         || !(StopSpeed >= 0.f && StartSpeed >= 0.f && (StartSpeed == 0.f || StartSpeed >= StopSpeed))
-        || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight)
+        || !(LoseSight >= Sight && Sight >= 0.f) || !FMath::IsFinite(LoseSight) || !Senses.IsValid()
+        || !FMath::IsWithinInclusive(PeripheralVisionAngleDegrees, 0.f, 180.f)
         || GetAITierInt(Tier) < 0 || Effects.IsEmpty()
         || Effects.ContainsByPredicate([](const auto& Effect) { return !Effect; })) return false;
     if (StrikeError(*this, bModular)) return false;

@@ -39,17 +39,13 @@ FMythicDialogueResult FMythicDialogueSelector::SelectTemplate(
             }
         }
 
-        if (Template.SituationTags.Num() > 0) {
-            int32 Overlap = 0;
-            for (const FGameplayTag& Tag : Template.SituationTags) {
-                if (Context.SituationTags.HasTag(Tag)) {
-                    ++Overlap;
-                }
-            }
-            if (Overlap == 0) {
+        const auto* Memory = FindMemory(Template, Context);
+        if (!Template.Remembers.IsEmpty() || Template.bAboutListener) {
+            if (!Memory) {
                 continue;
             }
-            Score += Overlap * 10;
+            // News beats the small talk of a role and faction, and what the player did themselves beats other news.
+            Score += Template.bAboutListener ? 60 : 40;
         }
 
         if (Context.RecentEventSeverity >= Template.MinSeverity
@@ -70,6 +66,7 @@ FMythicDialogueResult FMythicDialogueSelector::SelectTemplate(
         if (Score > BestScore) {
             BestScore = Score;
             BestTemplate = &Template;
+            Result.Memory = Memory;
         }
     }
 
@@ -79,6 +76,16 @@ FMythicDialogueResult FMythicDialogueSelector::SelectTemplate(
     }
 
     return Result;
+}
+
+const FMythicBelief* FMythicDialogueSelector::FindMemory(const FMythicDialogueTemplate& Template, const FMythicDialogueContext& Context) {
+    const FMythicBelief* Clearest = nullptr;
+    for (const auto& Memory : Context.Memories) {
+        if (!Template.Remembers.IsEmpty() && !Memory.EventTag.MatchesAny(Template.Remembers)) continue;
+        if (Template.bAboutListener && (!Context.Listener.IsValid() || Memory.Culprit != Context.Listener)) continue;
+        if (!Clearest || Memory.Recall(Context.Now) > Clearest->Recall(Context.Now)) Clearest = &Memory;
+    }
+    return Clearest;
 }
 
 bool FMythicDialogueSelector::TemplateConstrainsSeverity(uint8 MinSeverity, uint8 MaxSeverity) {

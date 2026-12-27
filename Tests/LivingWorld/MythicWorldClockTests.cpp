@@ -37,7 +37,6 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "World/Farming/MythicCropDefinition.h"
@@ -50,6 +49,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 #include "World/LivingWorld/Settlements/SettlementRegistry.h"
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
@@ -308,9 +308,7 @@ bool FMythicOneDayBand::RunTest(const FString &) {
     Witness->CallInitialize(Server.World, Manager.AsShared());
     Schedule->CallInitialize(Server.World, Manager.AsShared());
     const auto Midnight = FTimespan::FromDays(Server.Clock->GetTimespan().GetDays() + 1);
-    const auto &Perception = UMythicKnowledgeSettings::Get().Perception;
     const auto &ScheduleConfig = UMythicDecisionSettings::Get().Schedule;
-    const float Weather = Server.Living->GetWeatherView().GetWeather().bImpairsPerception ? Perception.WeatherPerceptionMultiplier : 1.f;
 
     const auto Observe = [&](float Hour, EDayTime Expected) {
         Server.Clock->SetTimespan(Midnight + FTimespan::FromHours(Hour));
@@ -336,8 +334,7 @@ bool FMythicOneDayBand::RunTest(const FString &) {
         TestEqual(TEXT("Clock resolves the requested day band"), Server.Clock->GetDayPhase(), Expected);
         TestEqual(TEXT("the guard keeps the authored personal schedule offset"), Phase,
                   UMythicScheduleTransitionProcessor::GetPhaseForHour(Staggered, ScheduleConfig));
-        TestTrue(TEXT("witness perception applies the night penalty only at night"), FMath::IsNearlyEqual(
-            Actions->GetPerceptionMultiplier(), Weather * (bDay ? 1.f : Perception.NightPerceptionMultiplier)));
+        TestEqual(TEXT("everybody who looks around has daylight only by day"), FMythicAir::Read(*Server.World).Light > 0.f, bDay);
         return true;
     };
     return Observe(0.f, Night) && Observe(6.5f, Morning) && Observe(Server.Time->NightHour, Night);

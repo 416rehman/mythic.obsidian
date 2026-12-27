@@ -166,6 +166,13 @@ public:
     EMythicContextActionLineOfSightPolicy LineOfSightPolicy =
         EMythicContextActionLineOfSightPolicy::ViewerPawnToSubject;
 
+    /**
+     * The noise that this action makes at its subject, such as the creak of a door, whoever does it. Signs in Mythic Knowledge
+     * says how far it carries and who comes to look. Leave it empty for something that nobody hears.
+     */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action|World", meta = (Categories = "Sign.Noise"))
+    FGameplayTag Noise;
+
     /** When true, a safe UnavailableWithReason offer may remain visible; false makes unavailable offers project as hidden. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Context Action|Presentation")
     bool bExplainWhenUnavailable = true;

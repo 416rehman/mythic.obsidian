@@ -36,14 +36,12 @@ FMythicCombatSight::FMythicCombatSight(const UWorld& InWorld, const AActor* Prox
     if (Proxy) Params.AddIgnoredActor(Proxy);
 }
 
-bool FMythicCombatSight::Allows(const FVector& From, const FVector& To, const AActor* Target) const {
+bool FMythicCombatSight::Allows(const FVector& From, const FVector& To, uint32 Target) const {
     if (From.ContainsNaN() || To.ContainsNaN()) return false;
     if (!Target) return !World.LineTraceTestByChannel(From, To, ECC_Visibility, Params);
-    FHitResult Hit;
-    if (!World.LineTraceSingleByChannel(Hit, From, To, ECC_Visibility, Params)) return true;
-    // The actor handle of a hit may only be read on the game thread.
-    const auto* Blocker = Hit.GetComponent();
-    return Blocker && Blocker->GetOwner() == Target;
+    auto Query = Params;
+    Query.AddIgnoredActor(Target);
+    return !World.LineTraceTestByChannel(From, To, ECC_Visibility, Query);
 }
 
 namespace {
@@ -321,7 +319,7 @@ bool HasLineOfSightInternal(const UWorld &World, const AActor *ProxyActor, const
                             const FVector &To, const AActor *IgnoreSource, const AActor *TargetActor,
                             const bool bApplyHeightOffset) {
     const FVector Offset = FVector::UpVector * (bApplyHeightOffset ? HeightOffsetCm : 0.f);
-    return FMythicCombatSight(World, ProxyActor, IgnoreSource).Allows(From + Offset, To + Offset, TargetActor);
+    return FMythicCombatSight(World, ProxyActor, IgnoreSource).Allows(From + Offset, To + Offset, TargetActor ? TargetActor->GetUniqueID() : 0);
 }
 
 bool PassesHarmAndLOSFields(const UWorld &World, const FQueryServices &Services, const FMythicCombatQueryFilter &Filter,

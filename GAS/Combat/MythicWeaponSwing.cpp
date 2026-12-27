@@ -32,6 +32,8 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
 #include "Stats/MythicTags_Stats.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWeaponSwing)
 
@@ -199,6 +201,7 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     if (Player.HasAuthority()) {
         Player.SwingPlayback = Playback;
         Player.ForceNetUpdate();
+        UMythicSigns::MakeNoiseAt(Player, Node.IsValid() ? TAG_Sign_Noise_Tool : TAG_Sign_Noise_Fight);
     }
 
     const auto Started = Handle;

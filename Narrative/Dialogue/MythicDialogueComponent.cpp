@@ -36,6 +36,7 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 #define LOCTEXT_NAMESPACE "MythicDialogue"
 
@@ -231,6 +232,13 @@ FGameplayTagContainer UMythicDialogueComponent::GatherOwnedTags(const FMythicEnt
         }
         const auto Side = MythicCurrency::ResolveNpcFaction(*GetWorld(), Speaker);
         if (Side.IsValid()) Owned.AddTag(MythicPS->GetReputation()->GetWord(Side).Word);
+        // A story can ask whether the speaker knows what this player did.
+        const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        if (const auto *Mind = Living ? Living->GetMinds()->Find(Speaker) : nullptr) {
+            for (const auto &Fact : Mind->Beliefs) {
+                if (Fact.Culprit == MythicPS->GetPersistentEntityId()) Owned.AddTag(Fact.EventTag);
+            }
+        }
     }
     return Owned;
 }

@@ -13,6 +13,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Farming/MythicFarms.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Props/MythicPropLayout.h"
 #include "World/Props/MythicPropSubsystem.h"
@@ -36,7 +37,7 @@ FMythicEntityId UMythicPlacedProps::Place(const FMythicEntityId& Owner, UMythicI
     const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid());
     Records.Add(Id, MoveTemp(Record));
     if (AddSite(Id) && Living->GetSites()->Show(Manager, Id)) return Id;
-    Living->GetSites()->Remove(Id);
+    RemoveSite(Id);
     Records.Remove(Id);
     return {};
 }
@@ -54,7 +55,14 @@ bool UMythicPlacedProps::AddSite(const FMythicEntityId& Id) {
     Site.Item = Record.Kind;
     if (!Living->GetSites()->Add(Id, MoveTemp(Site))) return false;
     LongestReach = FMath::Max(LongestReach, Layout->Body.Min.GetAbs().ComponentMax(Layout->Body.Max.GetAbs()).Size2D());
+    if (auto* World = UMythicInfluenceSubsystem::Find(GetWorld())) World->AddProp(*Layout, Record.Pose, Influences.Add(Id));
     return true;
+}
+
+void UMythicPlacedProps::RemoveSite(const FMythicEntityId& Id) {
+    Living->GetSites()->Remove(Id);
+    TArray<uint64> Areas;
+    if (Influences.RemoveAndCopyValue(Id, Areas)) UMythicInfluenceSubsystem::Find(GetWorld())->Remove(Areas);
 }
 
 int32 UMythicPlacedProps::CountOwned(const FMythicEntityId& Owner) const {
@@ -106,7 +114,7 @@ bool UMythicPlacedProps::Perform(FMythicParticipant& User, const FMythicEntityId
         Failure = CONTEXT_ACTION_REASON_INVENTORY_FULL;
         return false;
     }
-    Living->GetSites()->Remove(Subject);
+    RemoveSite(Subject);
     Living->GetStorage()->Forget(Subject);
     Living->GetFarms()->Forget(Subject);
     Records.Remove(Subject);
@@ -157,7 +165,7 @@ void UMythicPlacedProps::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending)
 }
 
 void UMythicPlacedProps::InstallCheckpoint(FCheckpoint&& Pending) {
-    for (const auto& [Id, Record] : Records) Living->GetSites()->Remove(Id);
+    for (const auto& [Id, Record] : Records) RemoveSite(Id);
     Records = MoveTemp(Pending.Records);
     TSet<FName> Kinds;
     for (const auto& [Id, Record] : Records) Kinds.Add(Record.Kind);

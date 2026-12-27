@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include "AI/Cognition/CognitiveTypes.h"
 #include "CoreMinimal.h"
 #include "World/LivingWorld/Dialogue/MythicDialogueTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
@@ -12,7 +13,10 @@ struct FMythicDialogueContext {
 
     FGameplayTag FactionTag;
 
-    FGameplayTagContainer SituationTags;
+    /** What the speaker knows, and the player they talk to. */
+    TConstArrayView<FMythicBelief> Memories;
+    FMythicEntityId Listener;
+    double Now = 0.;
 
     const float* PressureChannels = nullptr;
     int32 PressureChannelCount = 0;
@@ -27,6 +31,8 @@ struct FMythicDialogueContext {
 
 struct FMythicDialogueResult {
     const FMythicDialogueTemplate* Template = nullptr;
+    /** What the line is about, or else what the speaker remembers best. Null for somebody who remembers nothing. */
+    const FMythicBelief* Memory = nullptr;
 
     FText ResolvedText;
 
@@ -44,6 +50,9 @@ struct FMythicDialogueVariables {
 };
 
 struct MYTHIC_API FMythicDialogueSelector {
+    /** The clearest memory that Template can be about. */
+    static const FMythicBelief* FindMemory(const FMythicDialogueTemplate& Template, const FMythicDialogueContext& Context);
+
     static FMythicDialogueResult SelectTemplate(
         TConstArrayView<FMythicDialogueTemplate> Templates,
         const FMythicDialogueContext& Context);

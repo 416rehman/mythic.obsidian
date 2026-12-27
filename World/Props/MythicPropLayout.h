@@ -6,6 +6,7 @@
 #include "NavAreas/NavArea_Null.h"
 
 class UInstancedStaticMeshComponent;
+class UMythicInfluenceSourceComponent;
 class UMythicPropScheduleComponent;
 class UMythicSiteComponent;
 
@@ -49,6 +50,8 @@ struct MYTHIC_API FMythicPropLayout {
     TArray<TPart<UStaticMeshComponent>> Meshes;
     TArray<TPart<USceneComponent>> Flames;
     const UMythicPropScheduleComponent* Schedule = nullptr;
+    /** Null for a prop that does nothing to the place around it. */
+    const UMythicInfluenceSourceComponent* Influence = nullptr;
     /** Null for a prop that players cannot act on. */
     const UMythicSiteComponent* Site = nullptr;
     /** Around every mesh and its collision, in the prop's own space. */

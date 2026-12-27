@@ -22,9 +22,14 @@ struct MYTHIC_API FMythicDialogueTemplate {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Faction"))
     FGameplayTag RequiredFaction;
 
-    /** Situational context tags (combat, greeting, trade, crime witness, etc.) */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "Dialogue.Situation"))
-    FGameplayTagContainer SituationTags;
+    /** The speaker only says this while they remember one of these, whether they saw it, heard of it or found a body. The text can name it with
+     * {recent_event}. Leave it empty for a line that fits at any time. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta = (Categories = "LivingWorld,World.Event"))
+    FGameplayTagContainer Remembers;
+
+    /** Turn on for a line about something that the listening player did. The speaker has to know that it was them, by seeing their face or being told. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    bool bAboutListener = false;
 
     /** Moral axis filter — template only valid when the relevant pressure channel is active */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)

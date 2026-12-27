@@ -179,12 +179,13 @@ private:
     TUniquePtr<FMassQueryRunner> QueryRunner;
 };
 
-/** A batch shares the proxy exclusion. Point tests can run in parallel without resolving actors. */
+/** A batch shares the proxy exclusion. Many threads can use one at the same time, also while the game goes on. */
 class MYTHIC_API FMythicCombatSight {
 public:
     explicit FMythicCombatSight(const UWorld& World);
     FMythicCombatSight(const UWorld& World, const AActor* Proxy, const AActor* Source);
-    bool Allows(const FVector& From, const FVector& To, const AActor* Target = nullptr) const;
+    /** Target is the unique id of an actor whose own body is never in the way, or zero. */
+    bool Allows(const FVector& From, const FVector& To, uint32 Target = 0) const;
 
 private:
     const UWorld& World;

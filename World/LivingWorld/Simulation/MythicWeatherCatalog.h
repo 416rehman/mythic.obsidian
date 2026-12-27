@@ -8,7 +8,8 @@ struct FMythicWeatherEntry {
     FGameplayTag Tag;
     float MinDurationInMinutes;
     float MaxDurationInMinutes;
-    bool bImpairsPerception;
+    float Haze;
+    float Drowns;
     bool bGeneratesWorldNews;
     float WorldNewsSignificance;
 };

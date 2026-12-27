@@ -22,8 +22,12 @@ bool FMythicWeatherCatalog::Initialize() {
     Catalog.Entries.Reserve(Count);
     for (int32 From = 0; From < Count; ++From) {
         const UWeatherType &Type = *Catalog.Assets[From];
+        if (!FMath::IsWithinInclusive(Type.Haze, 0.f, 1.f) || !FMath::IsWithinInclusive(Type.Drowns, 0.f, 1.f)) {
+            UE_LOG(Myth_Environment, Error, TEXT("Haze and Drowns of %s must be between 0 and 1."), *Type.GetName());
+            return false;
+        }
         Catalog.Entries.Add({Type.Tag, Type.MinDurationInMinutes, Type.MaxDurationInMinutes,
-                             Type.bImpairsPerception, Type.bGeneratesWorldNews, Type.WorldNewsSignificance});
+                             Type.Haze, Type.Drowns, Type.bGeneratesWorldNews, Type.WorldNewsSignificance});
         for (int32 To = 0; To < Count; ++To) {
             Allowed[From * Count + To] = Type.CanTransitionTo(*Catalog.Assets[To]);
         }

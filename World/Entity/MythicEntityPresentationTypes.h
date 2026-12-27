@@ -105,6 +105,21 @@ struct TStructOpsTypeTraits<FMythicEntityPresentationInstance>
     };
 };
 
+/** An NPC that noticed somebody who sneaks. */
+USTRUCT()
+struct FMythicWatcher {
+    GENERATED_BODY()
+
+    UPROPERTY()
+    FMythicEntityPresentationInstance Npc;
+
+    /** False for an NPC that only sees that there is somebody. */
+    UPROPERTY()
+    bool bSees = false;
+
+    bool operator==(const FMythicWatcher &Other) const = default;
+};
+
 /**
  * Complete safe identity state replicated with an embodied actor.
  *

@@ -335,7 +335,6 @@ bool FLivingWorldIntegrationFullPipelineTest::RunTest(const FString &Parameters)
     WitnessResult.EventSignificance = KillEvent.Significance;
     WitnessResult.EventWorldTime = KillEvent.WorldTime;
     WitnessResult.EventCell = KillEvent.Cell;
-    WitnessResult.PerpFaction = KillEvent.PrimaryFaction;
 
     const float SeverityMagnitude = 1.0f * WitnessResult.EventSignificance;
     const bool bIsCombat = (WitnessResult.EventCategoryFlags & EMythicEventCategory::Combat) != 0;

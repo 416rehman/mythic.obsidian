@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
+#include "Async/Async.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
@@ -10,6 +11,8 @@
 #include "MassProcessingContext.h"
 #include "Settings/MythicClockSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -42,6 +45,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Mass/Processors/MythicHabitatProcessor.h"
 #include "Settings/MythicDecisionSettings.h"
+#include "Tests/LivingWorld/MythicViewerWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -50,15 +54,6 @@
 
 namespace {
 constexpr int32 AttackersPerViewer = 60;
-
-struct FViewerWorld {
-    TStrongObjectPtr<UGameInstance> Game{NewObject<UGameInstance>(GEngine)};
-    TArray<APlayerController*> Viewers;
-    bool Start(FAutomationTestBase& Test, int32 Count, double Separation);
-    const uint64 Created = GFrameCounter;
-
-    ~FViewerWorld() { DestroyOwnedAbilityTestWorld(Game.Get()); }
-};
 }
 
 DEFINE_LATENT_AUTOMATION_COMMAND_TWO_PARAMETER(FCheckMassViewers, TSharedPtr<FViewerWorld>, Fixture, FAutomationTestBase*, Test);
@@ -161,30 +156,6 @@ bool FMythicViewerOneWalkTest::RunTest(const FString&) {
     TSharedPtr<FViewerWorld> Fixture = MakeShared<FViewerWorld>();
     if (!Fixture->Start(*this, 2, 300.)) return false;
     ADD_LATENT_AUTOMATION_COMMAND(FCheckMassViewers(Fixture, this));
-    return true;
-}
-
-bool FViewerWorld::Start(FAutomationTestBase& Test, int32 Count, double Separation) {
-    Game->InitializeStandalone();
-    UWorld* World = Game->GetWorld();
-    if (!World || !World->SetGameMode(FURL())) return false;
-    World->InitializeActorsForPlay(FURL());
-    auto* Mode = World->GetAuthGameMode();
-    if (!Test.TestTrue(TEXT("The game mode supplies the player Blueprint"),
-        Mode && Mode->DefaultPawnClass && Mode->DefaultPawnClass->IsChildOf(AMythicCharacter_Player::StaticClass()))) return false;
-    Viewers.SetNumZeroed(Count);
-    for (int32 Index = 0; Index < Viewers.Num(); ++Index) {
-        auto* State = World->SpawnActor<AMythicPlayerState>();
-        if (!Test.TestNotNull(TEXT("Player state"), State)) return false;
-        InitializeAbilityTestPlayer(State, false);
-        auto* Pawn = InitializeAbilityTestAvatar(State, Mode->DefaultPawnClass.Get());
-        auto* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
-        if (!Test.TestTrue(TEXT("The observer possesses the actual pawn"), PC && PC->GetPawn() == Pawn)) return false;
-        Pawn->SetActorLocation(FVector(0., Index * Separation, 200.), false, nullptr, ETeleportType::TeleportPhysics);
-        PC->SetViewTarget(Pawn);
-        PC->SetControlRotation(FRotator::ZeroRotator);
-        Viewers[Index] = PC;
-    }
     return true;
 }
 
@@ -681,6 +652,18 @@ bool FMythicSpawnProtectionPlacementTest::RunTest(const FString& Parameters) {
     Protection->DestroyComponent();
     TestEqual(TEXT("Removing the protection permits a fresh bounds check"),
               MythicPlacement::CheckSpawn(World, Params, LowerFloor), EMythicSpawnPlacementResult::Ready);
+
+    auto* Influences = UMythicInfluenceSubsystem::Find(World);
+    if (TestNotNull(TEXT("Influences"), Influences)) {
+        const auto Shelter = Influences->Add({TAG_Influence_Shelter, 300.f}, LowerFloor);
+        UMythicInfluenceSubsystem::Read(*World);
+        // Arrivals look for room on other threads while the game thread waits.
+        const auto Inside = Async(EAsyncExecution::Thread, [&] { return MythicPlacement::CheckSpawn(World, Params, LowerFloor); });
+        TestEqual(TEXT("Nobody new appears inside a shelter"), Inside.Get(), EMythicSpawnPlacementResult::Protected);
+        Influences->Remove(Shelter);
+        TestEqual(TEXT("The ground is free again without the shelter"),
+            MythicPlacement::CheckSpawn(World, Params, LowerFloor), EMythicSpawnPlacementResult::Ready);
+    }
 
     UStaticMesh* RoofMesh = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
     if (TestNotNull(TEXT("Structural mesh fixture"), RoofMesh)) {

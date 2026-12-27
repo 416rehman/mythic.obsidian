@@ -217,6 +217,25 @@ bool UMythicMovingPartSubsystem::BlocksSight(const UWorld& World, const FVector&
     return World.LineTraceTestByChannel(Hit.ImpactPoint, Aim, Channel, Query);
 }
 
+FVector UMythicMovingPartSubsystem::FindSurface(const FGuid& Switch, const FVector& Eye, const FVector& Aim) const {
+    const auto* Row = Parts.Find(Switch);
+    for (int32 Index = 0; Row && Index < Row->Num(); ++Index) {
+        const auto& Part = (*Row)[Index];
+        const auto* Settings = Part.Settings.Get();
+        const auto* Mesh = Settings ? Settings->GetStaticMesh().Get() : nullptr;
+        if (!Mesh) continue;
+        const auto Pose = Settings->FindPose(Part.Rest, Part.Travel);
+        const auto Box = Mesh->GetBoundingBox();
+        const FVector Inside = Pose.InverseTransformPosition(Aim);
+        if (!Box.IsInsideOrOn(Inside)) continue;
+        FVector Place, Normal;
+        float Share = 0.f;
+        const bool bOutside = FMath::LineExtentBoxIntersection(Box, Pose.InverseTransformPosition(Eye), Inside, FVector::ZeroVector, Place, Normal, Share);
+        return bOutside ? FMath::Lerp(Eye, Aim, FMath::Max(0.f, Share - UE_KINDA_SMALL_NUMBER)) : Eye;
+    }
+    return Aim;
+}
+
 void UMythicMovingPartSubsystem::SetLocked(const FGuid& Switch, bool bLocked) {
     if (Locked.Contains(Switch) == bLocked) return;
     if (bLocked) Locked.Add(Switch);

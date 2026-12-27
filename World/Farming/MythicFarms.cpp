@@ -10,7 +10,6 @@
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
-#include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
@@ -22,6 +21,8 @@
 #include "World/Farming/MythicFarmPlotComponent.h"
 #include "World/Farming/MythicFarmingRules.h"
 #include "World/Farming/MythicTags_Farming.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
@@ -130,7 +131,7 @@ void UMythicFarms::Grow(FPlot& Plot, float Seconds, bool bRaining) const {
     const auto* Crop = USeedFragment::FindCrop(Plot.Seed);
     if (!Crop || Seconds <= 0.f) return;
     const auto& Rules = GetFarmRules();
-    const bool bWatered = bRaining || UMythicInfluenceSourceComponent::GetTotalInfluenceAt(GetWorld(), Plot.Place, TAG_Influence_Irrigation) > 0.f;
+    const bool bWatered = bRaining || UMythicInfluenceSubsystem::Read(*GetWorld())->Total(TAG_Influence_Irrigation, Plot.Place) > 0.f;
     const float Before = Plot.Moisture;
     float Wet = Seconds;
     if (bWatered) {

@@ -31,7 +31,8 @@
 #include "Itemization/Inventory/Fragments/Passive/PlaceableFragment.h"
 #include "Materials/MaterialInterface.h"
 #include "NavigationSystem.h"
-#include "World/Camping/MythicInfluenceSourceComponent.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 #include "World/LivingWorld/Spawn/MythicSpawnProtectionComponent.h"
 #include "World/Props/MythicPlacedProps.h"
 
@@ -260,6 +261,9 @@ EMythicSpawnPlacementResult CheckSpawn(const UWorld* World, const FMythicPlaceme
     const auto* Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto* Placed = Living && Params.bRespectSpawnProtection ? Living->GetPlacedProps() : nullptr;
     if (Placed && Placed->Covers(CapsuleCenter, Radius, HalfHeight)) return EMythicSpawnPlacementResult::Protected;
+    if (Params.bRespectSpawnProtection && UMythicInfluenceSubsystem::Read(*World)->Total(TAG_Influence_Shelter, CapsuleCenter) > 0.f) {
+        return EMythicSpawnPlacementResult::Protected;
+    }
 
     TArray<FOverlapResult> Overlaps;
     World->OverlapMultiByChannel(Overlaps, CapsuleCenter, FQuat::Identity, ECC_Pawn, Capsule, Query);
@@ -270,8 +274,7 @@ EMythicSpawnPlacementResult CheckSpawn(const UWorld* World, const FMythicPlaceme
             continue;
         }
 
-        if (Params.bRespectSpawnProtection
-            && (Component->IsA<UMythicSpawnProtectionComponent>() || Component->IsA<UMythicShelterAuraComponent>())) {
+        if (Params.bRespectSpawnProtection && Component->IsA<UMythicSpawnProtectionComponent>()) {
             return EMythicSpawnPlacementResult::Protected;
         }
         if (!Params.bWaterCapable && Component->GetCollisionProfileName() == WaterCollisionProfile) {

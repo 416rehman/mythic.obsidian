@@ -122,6 +122,7 @@
 #include "World/Switches/MythicMovingPartSubsystem.h"
 #include "Stats/MythicTags_Stats.h"
 #include "Player/Proficiency/MythicProficiencyLevels.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 
 namespace {
 // Local input on a listen host can overlap a Mass phase. Validate the whole request at flush.
@@ -3001,6 +3002,25 @@ void AMythicPlayerController::ClientReceiveCombatFeedback_Implementation(
                     3.0f, Event.bCritical ? 1.0f : 0.75f);
             }
         }
+    }
+}
+
+void AMythicPlayerController::ShowWatchers(TArray<FMythicWatcher> &&Watchers) {
+    if (Watchers.IsEmpty()) return;
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    // A message can get lost, so the next one comes while the last one still shows.
+    if (Watchers == ShownWatchers && Now < WatchersShownAt + FMythicSensesConfig::Get().AwarenessSeconds * 0.5f) return;
+    ClientShowWatchers(Watchers);
+    ShownWatchers = MoveTemp(Watchers);
+    WatchersShownAt = Now;
+}
+
+void AMythicPlayerController::ClientShowWatchers_Implementation(const TArray<FMythicWatcher> &Watchers) {
+    auto *Attention = GetLocalPlayer() ? GetLocalPlayer()->GetSubsystem<UMythicEntityAttentionSubsystem>() : nullptr;
+    if (!Attention) return;
+    for (const auto &Watcher : Watchers) {
+        Attention->NotifyAttentionSignal(Watcher.Npc, EMythicEntityAttentionSignalKind::Awareness,
+            FMythicSensesConfig::Get().AwarenessSeconds, Watcher.bSees ? 1.f : .5f);
     }
 }
 

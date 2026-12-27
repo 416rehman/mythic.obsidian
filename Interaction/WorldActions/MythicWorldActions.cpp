@@ -20,6 +20,7 @@
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/Ownership/MythicOwnership.h"
 #include "World/Sites/MythicSiteComponent.h"
@@ -94,6 +95,13 @@ FMythicActionEffect FMythicActionEffect::MendsGear(int32 Coins) {
 FMythicActionEffect FMythicActionEffect::CarriesUser(float Speed) {
     FMythicActionEffect Effect;
     Effect.Carries = Speed;
+    return Effect;
+}
+
+FMythicActionEffect FMythicActionEffect::Answers(float Urgency, float Seconds) {
+    FMythicActionEffect Effect;
+    Effect.Urgency = Urgency;
+    Effect.Seconds = Seconds;
     return Effect;
 }
 
@@ -195,6 +203,10 @@ void UMythicWorldActions::VisitProviders(const FMythicEntityId& Subject, TFuncti
         if (Provider != Kind) Ask(Provider);
         return;
     }
+    if (Living->GetSigns()->Find(Subject)) {
+        Ask(Living->GetSigns());
+        return;
+    }
     if (Subject.GetDomain() == EMythicEntityDomain::LivingWorld) {
         Ask(Living->GetDomesticPopulation());
         Ask(GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>());
@@ -223,6 +235,7 @@ TArray<FVector> UMythicWorldActions::FindPlaces(const FMythicEntityId& Subject) 
 
 TOptional<FVector> UMythicWorldActions::FindLocation(const FMythicEntityId& Subject) const {
     if (const auto* Site = Living->GetSites()->Find(Subject)) return Site->Anchor;
+    if (const auto* Sign = Living->GetSigns()->Find(Subject)) return Sign->Spot;
     const auto Row = MythicCurrency::ResolveNpc(*GetWorld(), Subject);
     if (const auto* Shape = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr) {
         return Shape->CenterAt(Row.GetFragmentData<FTransformFragment>().GetTransform().GetLocation());
@@ -264,6 +277,10 @@ void UMythicWorldActions::GatherAll(const FMythicParticipant& User, const FMythi
     CheckPlaces(User, Subject, MakeArrayView(Offers).RightChop(First));
 }
 
+void UMythicWorldActions::NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) const {
+    VisitProviders(Subject, [&](IMythicWorldActionProvider& Provider) { Provider.NoteSeen(By, Subject); });
+}
+
 void UMythicWorldActions::CheckPlaces(const FMythicParticipant& User, const FMythicEntityId& Subject,
     TArrayView<FMythicWorldActionOffer> Offers) const {
     for (auto& Offer : Offers) {
@@ -303,6 +320,7 @@ bool UMythicWorldActions::Perform(const FMythicEntityId& User, const FMythicEnti
             : Chosen->Effect.bTakesPlace && IsFull(Subject, User, true) ? CONTEXT_ACTION_REASON_IN_USE.GetTag()
             : Chosen->Refusal;
         bDone = !Failure.IsValid() && Owner->Perform(*Participant, Subject, *Chosen, Failure);
+        if (bDone && Definition.Noise.IsValid()) Living->GetSigns()->MakeNoise(User, Definition.Noise, *Place);
     }
     const bool bStays = bDone && (Chosen->Effect.bTakesPlace || Chosen->Effect.Rounds > 1 || Chosen->Effect.Waits > 0.f);
     if (bStays) Occupy(User, Subject, Chosen->Definition->MaximumRangeCentimeters);

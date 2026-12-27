@@ -15,6 +15,8 @@ class MYTHIC_API UMythicSpoor final : public UObject, public IMythicWorldActionP
 
 public:
     void Initialize(UMythicLivingWorldSubsystem& InLiving);
+    /** Rain washes away what lies on the ground, and dry weather spares what is left. */
+    void HandleWeather();
 
     /** Leaves the first tracks on the way from a hunter to the quarry. The id is not valid when no ground there can hold them. */
     FMythicEntityId Leave(const FVector& Hunter, FMassEntityHandle Quarry);
@@ -45,6 +47,8 @@ private:
     TOptional<FVector> FindQuarry(const FTrail& Trail) const;
     /** What the tracks say about the quarry and where it went. */
     FMythicBelief FindLesson(const FTrail& Trail) const;
+    /** Share of their usual lifetime that tracks have in this weather. */
+    float FindWear() const;
     void Fade();
     void ScheduleFade();
 
@@ -59,4 +63,6 @@ private:
 
     TMap<FMythicEntityId, FTrail> Trails;
     uint64 FadeHandle = 0;
+    /** The wear that the times of all trails were set with. */
+    float Wear = 1.f;
 };

@@ -134,23 +134,6 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Blueprintable)
     AActor *LookAtActor;
 
-    // ─── Stealth → Living-World witness perception (Feature L3) ───
-    // Server-authoritative sneak intent. A character that is sneaking OR crouched is perceived from a shorter range by
-    // the Living-World witness pipeline (UMythicActionEventSubsystem::SubmitAction reads GetStealthPerceptionScale and
-    // rides it into the action event). bIsCrouched is ACharacter's own replicated pose flag; bIsSneaking is an explicit
-    // stealth intent independent of the crouch pose (e.g. a slow walk). Toggle via the server RPC; getters are pure.
-    UFUNCTION(BlueprintCallable, Server, Reliable, Category = "Mythic|Stealth")
-    void ServerSetSneaking(bool bNewSneaking);
-
-    UFUNCTION(BlueprintPure, Category = "Mythic|Stealth")
-    bool IsSneaking() const { return bIsSneaking; }
-
-    // True while stealthed (explicitly sneaking OR crouched). Drives the witness perception scale.
-    UFUNCTION(BlueprintPure, Category = "Mythic|Stealth")
-    bool IsStealthed() const { return bIsSneaking || bIsCrouched; }
-
-    float GetStealthPerceptionScale() const { return IsStealthed() ? StealthPerceptionScale : 1.0f; }
-
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     /**
@@ -171,14 +154,6 @@ protected:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Input")
     TObjectPtr<class UMythicInputConfig> InputConfig;
-
-    // Replicated sneak intent (server-authoritative; toggled via ServerSetSneaking). See the stealth API above.
-    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Mythic|Stealth")
-    bool bIsSneaking = false;
-
-    // Perception range multiplier applied while stealthed (crouched or sneaking). (0,1]; lower = harder to perceive.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Stealth", meta = (ClampMin = "0.01", ClampMax = "1.0"))
-    float StealthPerceptionScale = 0.4f;
 
 
 public:

@@ -12,8 +12,20 @@ const FMythicCorpseConfig& FMythicCorpseConfig::Get() {
     return UMythicWorldSimulationSettings::Get().Bodies;
 }
 
+float FMythicCorpseInfluence::ReadStrength(EMythicDecompStage Stage) const {
+    switch (Stage) {
+    case EMythicDecompStage::Fresh: return Fresh;
+    case EMythicDecompStage::Bloated: return Bloated;
+    case EMythicDecompStage::Decayed: return Decayed;
+    default: return Skeletal;
+    }
+}
+
 #if WITH_EDITOR
 void FMythicCorpseConfig::FindProblems(TArray<FText>& Problems) const {
+    if (Influences.ContainsByPredicate([](const auto& Influence) { return !Influence.Tag.IsValid() || Influence.Radius <= 0.f; })) {
+        Problems.Add(LOCTEXT("Influence", "Bodies: every entry of Influences needs a tag and a radius above zero."));
+    }
     if (!SearchAction.LoadSynchronous()) Problems.Add(LOCTEXT("NoSearch", "Bodies: set Search Action, or nobody can search bodies."));
     if (!SkinAction.LoadSynchronous()) Problems.Add(LOCTEXT("NoSkin", "Bodies: set Skin Action, or nobody can skin bodies."));
     if (!HuntingSkill.LoadSynchronous()) Problems.Add(LOCTEXT("NoSkill", "Bodies: set Hunting Skill, or everybody skins like a beginner."));

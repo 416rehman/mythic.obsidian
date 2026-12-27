@@ -51,13 +51,19 @@ FMythicBelief FMythicBelief::About(const FMythicWorldEvent &Event, float Confide
     Fact.SourceEventId = Event.EventId;
     // A killing and the death it causes are recorded one by one, but they are the same news.
     const bool bGone = Fact.Subject.IsValid() && Fact.Subject.GetDomain() != EMythicEntityDomain::PlayerCharacter;
-    if (bGone && (Event.CategoryFlags & EMythicEventCategory::Death)) Fact.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
+    if (bGone && (Event.CategoryFlags & EMythicEventCategory::Death) && !Fact.IsDeath()) Fact.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
     return Fact;
+}
+
+bool FMythicBelief::IsDeath() const {
+    return EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT || EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND;
 }
 
 bool FMythicBelief::IsSame(const FMythicBelief &Other) const {
     if (SourceEventId && SourceEventId == Other.SourceEventId) return true;
-    if (Subject.IsValid() || Other.Subject.IsValid()) return Subject == Other.Subject && EventTag == Other.EventTag;
+    if (Subject.IsValid() || Other.Subject.IsValid()) {
+        return Subject == Other.Subject && (EventTag == Other.EventTag || (IsDeath() && Other.IsDeath()));
+    }
     return !SourceEventId && !Other.SourceEventId && EventTag == Other.EventTag && Cell == Other.Cell && InvolvedFaction == Other.InvolvedFaction;
 }
 
@@ -80,10 +86,13 @@ bool FMythicBelief::Merge(const FMythicBelief &Other) {
     const auto Known = Culprit.IsValid() ? Culprit : Other.Culprit;
     const auto Whom = Subject.IsValid() ? Subject : Other.Subject;
     const bool bConcerns = bPersonal || Other.bPersonal;
+    const bool bFound = EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND || Other.EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND;
     // Hearing the same account again makes nobody surer.
     const bool bNewAccount = SourceEventId != Other.SourceEventId || Other.PropagationHops < PropagationHops;
     if (bNewAccount && Other.Confidence > Recall(Other.FormationTime)) *this = Other;
     Culprit = Known;
+    // A body is a riddle until somebody knows who did it.
+    if (bFound) EventTag = Known.IsValid() ? TAG_WORLD_EVENT_DEATH_PERMANENT.GetTag() : TAG_LIVINGWORLD_EVENT_BODY_FOUND.GetTag();
     Subject = Whom;
     bPersonal = bConcerns;
     return bNames;

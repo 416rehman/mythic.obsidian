@@ -94,7 +94,6 @@ public class Mythic : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"InputCore",
-			"GameplayStateTreeModule",
 			"Landscape",
 			"Slate",
 			"SlateCore",

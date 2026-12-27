@@ -29,6 +29,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_BURN_DURATION_MULTIPLIER, "Stat.Attribute.Bu
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_BURN_RESISTANCE, "Stat.Attribute.BurnResistance", "Share of burn attempts this character shakes off: 0.25 stops a quarter of them, 0 stops none");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_COMBAT_PROFICIENCY, "Stat.Attribute.CombatProficiency", "Lifetime Combat XP earned from fighting and defeating enemies");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_COMBAT_PROFICIENCY_MAX, "Stat.Attribute.CombatProficiencyMax", "The Combat XP that fills the track, in points. More makes every level on it take longer");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_CONCEALMENT, "Stat.Attribute.Concealment", "Share of the usual distance at which others can no longer make out this character: 0 hides nothing, 0.25 means they have to come a quarter closer");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_CONSTRUCTION_PROFICIENCY, "Stat.Attribute.ConstructionProficiency", "Lifetime Construction XP earned from building and repairing structures");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_CONSTRUCTION_PROFICIENCY_MAX, "Stat.Attribute.ConstructionProficiencyMax", "The Construction XP that fills the track, in points. More makes every level on it take longer");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_CONTROL_POTENCY, "Stat.Attribute.ControlPotency", "Makes the slows, weakens and terror this character applies stronger, as a fraction: 0.25 adds 25%");
@@ -77,6 +78,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_MAX_WETNESS, "Stat.Attribute.MaxWetness", "H
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_MINING_PROFICIENCY, "Stat.Attribute.MiningProficiency", "Lifetime Mining XP earned from digging and extracting ore");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_MINING_PROFICIENCY_MAX, "Stat.Attribute.MiningProficiencyMax", "The Mining XP that fills the track, in points. More makes every level on it take longer");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_MOVEMENT_SPEED_MULTIPLIER, "Stat.Attribute.MovementSpeedMultiplier", "Multiplies walking and running speed: 1 is normal, 2 is twice as fast");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_NOISE, "Stat.Attribute.Noise", "How much farther this character's steps are heard, as a fraction: 0 is normal, 0.5 carries half as far again, -0.5 half as far");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_NOURISHMENT, "Stat.Attribute.Nourishment", "Food left right now, in points. Low food slows stamina and weakens hits, plenty heals");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_NOURISHMENT_CHANGE, "Stat.Attribute.NourishmentChange", "Nourishment added by one meal. Food adds to it and it is spent as it arrives.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_NOURISHMENT_DECAY_RATE, "Stat.Attribute.NourishmentDecayRate", "Food lost each second of world time, in points. Raising it brings hunger sooner");

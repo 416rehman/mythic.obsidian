@@ -65,7 +65,7 @@ private:
     void ApplyDeadline(double NewDeadline);
     void HandleBurnOut();
     void SetLit(bool bNewLit);
-    void SyncWarmthAura();
+    void SwitchInfluence();
     double WorldNow() const;
 
     double BurnDeadline = 0.0;

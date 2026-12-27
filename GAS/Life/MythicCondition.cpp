@@ -161,6 +161,8 @@ bool FMythicCondition::Capture(UMythicCombatComponent &ASC, FName *OutFailure) {
     MaxStamina = FMath::Max(0.f, ASC.GetStat(STAT_MAX_STAMINA));
     Stamina = {Body->GetCurrentStamina(), FMath::Max(0.f, ASC.GetStat(STAT_STAMINA_REGEN_RATE))};
     MovementMultiplier = FMath::Max(0.f, ASC.GetStat(STAT_MOVEMENT_SPEED_MULTIPLIER));
+    Concealment = ASC.GetStat(STAT_CONCEALMENT);
+    Noise = ASC.GetStat(STAT_NOISE);
     Strain = Body->ReadEncounterStrain(WrittenAt);
     EffectivePressure = static_cast<float>(ASC.GetCachedEffectivePressure(ASC.GetWorld(), ASC.GetAvatarActor()));
     const auto &Meters = Body->GetStatusMeters();

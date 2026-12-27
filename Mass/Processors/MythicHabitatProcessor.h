@@ -42,7 +42,6 @@ private:
     FMassEntityQuery Members;
     TSet<FMythicCellCoord> Visited;
     TSet<FVector> Anchors;
-    TMap<FMythicCellCoord, float> CarrionByCell;
     TArray<FMythicHabitatAdmission> Pending;
     uint64 SimulationRun = 0;
     int32 NextMember = 0;

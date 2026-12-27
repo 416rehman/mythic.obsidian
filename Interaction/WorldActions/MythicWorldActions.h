@@ -43,6 +43,11 @@ public:
     /** True when nobody else can set out for the subject. */
     bool IsTaken(const FMythicEntityId& Subject, const FMythicEntityId& User) const { return IsFull(Subject, User, false); }
     int32 CountClaims() const { return SubjectByUser.Num(); }
+    /** Ends every claim to something that is gone. */
+    void ForgetSubject(const FMythicEntityId& Subject);
+
+    /** Lets whatever stands for the subject tell By what there is to see. */
+    void NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) const;
 
 private:
     struct FClaim {
@@ -62,7 +67,6 @@ private:
     bool IsFull(const FMythicEntityId& Subject, const FMythicEntityId& User, bool bOnlyInUse) const;
     FClaim& AddClaim(const FMythicEntityId& User, const FMythicEntityId& Subject);
     void Occupy(const FMythicEntityId& User, const FMythicEntityId& Subject, float Reach);
-    void ForgetSubject(const FMythicEntityId& Subject);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicLivingWorldSubsystem> Living;

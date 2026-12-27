@@ -28,7 +28,7 @@ bool FMythicWeatherCatalogTest::RunTest(const FString &Parameters) {
     for (int32 Index = 0; Index < Catalog.Num(); ++Index) {
         const UWeatherType *Asset = Catalog.GetAsset(Index);
         TestEqual(TEXT("asset identity survives compilation"), Catalog.FindAsset(Asset), Index);
-        TestEqual(TEXT("witness visibility comes from the asset"), Catalog.GetEntry(Index).bImpairsPerception, Asset->bImpairsPerception);
+        TestTrue(TEXT("sight and hearing come from the asset"), Catalog.GetEntry(Index).Haze == Asset->Haze && Catalog.GetEntry(Index).Drowns == Asset->Drowns);
         if (Asset->Tag == Environment_Weather_Overcast) {
             if (Asset->OnlyAllowTransitionToWeather.IsValid()) {
                 Cloudy = Index;

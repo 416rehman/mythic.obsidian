@@ -54,6 +54,8 @@ struct FMythicNpcTestWorld {
     void AdvanceTo(double Time);
     /** Moves the clock, then ticks the whole world until every scheduled job inside that time has run. */
     void Step(double Seconds);
+    /** Walls that were asked for between two frames are looked at in the next one and answer in the one after. */
+    static void FinishSightLines(UWorld &World);
     FMythicCondition Read(FMassEntityHandle Entity) const;
     const UMythicCorpses::FRecord *FindCorpse(const FMythicEntityId &Subject) const;
     /** The body of a bandit who died at this place just now, without a killer. */

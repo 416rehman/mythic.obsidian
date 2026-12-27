@@ -244,6 +244,8 @@ bool ExerciseWitness(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Witness->CallInitialize(Fixture.World, Fixture.Manager->AsShared());
     UE::Mass::FProcessingContext Context(*Fixture.Manager, 0.f);
     UE::Mass::Executor::Run(*Witness, Context);
+    Fixture.FinishSightLines(*Fixture.World);
+    UE::Mass::Executor::Run(*Witness, Context);
     const auto* Report = Fixture.Living->GetReputation()->GetReports().FindByPredicate(
         [&Gate](const FMythicCrimeReport& Crime) { return Crime.Verdict.Subject == Gate.Id; });
     Parts.Remove(*Leaf);

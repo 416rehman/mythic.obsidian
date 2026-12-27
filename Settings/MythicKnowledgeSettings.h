@@ -2,31 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 #include "World/LivingWorld/Social/MythicTieRules.h"
 #include "MythicKnowledgeSettings.generated.h"
 
 class UMythicCodexLibrary;
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicNpcPerceptionConfig {
-    GENERATED_BODY()
-
-    /** Territory grid cell radius within which entities hear action events and register as witnesses, 0 to 5 cells. Raise for wider rumor spread or set zero for same-cell hearing only. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "5"))
-    int32 WitnessHearingRadius = 2;
-
-    /** Target NPC evaluations per frame, at least one. Each incident finishes as a unit. Raise to reduce witness delays or lower to spread busy town reports over more frames. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "1"))
-    int32 MaxWitnessEvalsPerFrame = 64;
-
-    /** Sight and hearing range multiplier applied during night hours, from 0.1 to 1.0, stacking with weather modifiers. Lower to make nighttime stealth stronger or set 1.0 to disable. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0.1", ClampMax = "1.0"))
-    float NightPerceptionMultiplier = 0.5f;
-
-    /** Sight and hearing range multiplier applied during rain, snow, or storm weather, from 0.1 to 1.0, stacking with night modifiers. Lower to strengthen weather cover or set 1.0 to disable. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0.1", ClampMax = "1.0"))
-    float WeatherPerceptionMultiplier = 0.6f;
-};
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicBeliefMemoryConfig {
@@ -68,9 +48,9 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Secrets")
     FText SecretFoundText;
 
-    /** Authority witness hearing radius, per-frame evaluation cap, and night or weather perception multipliers used by witness and AI perception checks. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Perception")
-    FMythicNpcPerceptionConfig Perception;
+    /** What people and animals can see and hear, by day and night and in every weather, and what they do when they notice something. One rule serves fights, witnesses, officers and passers-by. */
+    UPROPERTY(Config, EditAnywhere, Category = "Senses")
+    FMythicSensesConfig Senses;
 
     /** Read budget per decision and confidence decay for NPCs. Larger reads reduce delays. Slower decay keeps evidence in circulation longer. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Beliefs")

@@ -13,7 +13,8 @@
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
@@ -136,8 +137,7 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
         }
     }
 
-    const auto *Hazard = GetWorld()->GetSubsystem<UMythicCorpseHazardSubsystem>();
-    if (Hazard) Hazard->CollectCarrion(Grid, CarrionByCell);
+    const auto Influences = UMythicInfluenceSubsystem::Read(*GetWorld());
     const double CellSize = Grid.GetCellSize();
     for (const auto &Viewer : Viewers.All()) {
         if (!Viewer.bTracksBody) continue;
@@ -155,7 +155,7 @@ void UMythicHabitatProcessor::Gather(UMythicLivingWorldSubsystem &Living, const 
                 Visited.Add(Cell, &bSeen);
                 if (bSeen || Living.IsSettlementCell(Cell)) continue;
                 const auto Kinds = Living.FindWildKinds(Grid.GetBiomeAtCell(Cell));
-                const float Carrion = Hazard ? CarrionByCell.FindRef(Cell) : 0.f;
+                const float Carrion = Influences->TotalOnMap(TAG_Influence_Carrion, Home);
                 for (const auto *Kind : Kinds) {
                     const auto Draw = FMythicHomeDraw::ForCell(*Kind, Cell, WorldSeed, Carrion);
                     if (Draw.Size) GatherHome(*Kind, Cell, Draw, nullptr);

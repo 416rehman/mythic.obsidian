@@ -47,7 +47,6 @@ AMythicCharacter::AMythicCharacter(const FObjectInitializer &ObjectInitializer) 
 
 void AMythicCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME(AMythicCharacter, bIsSneaking);
     DOREPLIFETIME_CONDITION(AMythicCharacter, SpawnGrounding, COND_OwnerOnly);
 }
 
@@ -418,10 +417,6 @@ void AMythicCharacter::ServerReportSpawnGrounding_Implementation(uint32 Revision
     if (!HasAuthority() || !Arrival || !PC || Arrival->Owner != PC || GetOwner() != PC || PC->GetPawn() != this
         || !SpawnGrounding.bPending || !SpawnGrounding.bOffered || SpawnGrounding.Revision != Revision) return;
     if (Result == EArrival::Ready || Result == EArrival::Streaming || RejectedFloor(Result)) Arrival->OwnerReport = Result;
-}
-
-void AMythicCharacter::ServerSetSneaking_Implementation(bool bNewSneaking) {
-    bIsSneaking = bNewSneaking;
 }
 
 void AMythicCharacter::Landed(const FHitResult &Hit) {

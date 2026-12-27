@@ -65,6 +65,8 @@ struct MYTHIC_API FMythicActionEffect {
     int32 Settles = 0;
     /** True for a duty of an officer, such as arresting somebody. */
     bool bUpholds = false;
+    /** How much it matters to find out what a noise or a figure in the dark was, from zero to one. */
+    float Urgency = 0.f;
     /** Coins that the user gives for it. */
     int32 Pays = 0;
     /** Coins that the user's own gear is worth more afterwards. */
@@ -98,6 +100,8 @@ struct MYTHIC_API FMythicActionEffect {
     static FMythicActionEffect LaysToRest(FMythicFactionId Side);
     static FMythicActionEffect MendsGear(int32 Coins);
     static FMythicActionEffect CarriesUser(float Speed);
+    /** For a look at whatever somebody noticed. */
+    static FMythicActionEffect Answers(float Urgency, float Seconds);
     FMythicActionEffect& And(const FRewardsToGive& Rewards);
     FMythicActionEffect& Against(const FMythicOwner& Owner);
     FMythicActionEffect& Lasting(float InSeconds, int32 InRounds = 1);
@@ -168,6 +172,9 @@ private:
     /** The offers behind an action that lets its user choose. A player sees them in a window once the action is under way. */
     virtual void GatherChoices(const FMythicParticipant& User, const FMythicEntityId& Subject,
         TArray<FMythicWorldActionOffer>& Offers) const {}
+
+    /** By came across the subject and can see it. */
+    virtual void NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) {}
 
     /** Carries out an offer that was gathered again in the same call. False means that nothing changed. */
     virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,

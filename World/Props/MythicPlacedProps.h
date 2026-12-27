@@ -54,6 +54,7 @@ private:
 
     UMythicPropSubsystem& GetProps() const;
     bool AddSite(const FMythicEntityId& Id);
+    void RemoveSite(const FMythicEntityId& Id);
     /** True when nothing is stored in it and nothing grows in it. */
     bool IsUnused(const FMythicEntityId& Id) const;
 
@@ -61,6 +62,8 @@ private:
     TObjectPtr<UMythicLivingWorldSubsystem> Living;
 
     TMap<FMythicEntityId, FRecord> Records;
+    /** What each prop does to the place around it. */
+    TMap<FMythicEntityId, TArray<uint64>> Influences;
     /** Centimeters on the ground from the middle of the widest prop to its farthest corner. */
     double LongestReach = 0.;
 };

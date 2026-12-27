@@ -136,11 +136,13 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World News", meta = (UIMin = "0.0"))
     float WorldNewsSignificance = 0.5f;
 
-    // If true, while this weather is active NPC crime-witness perception (hearing range) is reduced by the living-world
-    // WeatherPerceptionMultiplier — storms/fog/blizzards let crimes go less noticed (stacks with the night penalty).
-    // Default false = no effect (clear/fair weather). Designer-authored per weather; the magnitude is the shared setting.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception")
-    bool bImpairsPerception = false;
+    /** How much rain, snow or mist hides what is far away, from 0 for clear air to 1. Each kind of NPC has a curve for what it still sees in it. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Senses", meta = (ClampMin = "0", ClampMax = "1"))
+    float Haze = 0.f;
+
+    /** Share of every noise that this weather covers, from 0 for silence to 1. Raise it for storms, so that nobody hears steps or a fight from afar. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Senses", meta = (ClampMin = "0", ClampMax = "1"))
+    float Drowns = 0.f;
 
     bool CanTransitionTo(const UWeatherType &TargetWeather) const {
         if (OnlyAllowTransitionToWeather.IsValid()) {

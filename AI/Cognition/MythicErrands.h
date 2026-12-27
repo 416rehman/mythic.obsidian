@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/LivingWorld/Senses/MythicSightLines.h"
 
 class FMythicParticipant;
 class FMythicWorthRules;
@@ -30,6 +31,8 @@ public:
     void Consider(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, double Now);
     /** Lets those whose turn it is look around and set out, in the time that the fights of this frame leave. */
     void LookAround(FMassEntityManager& Manager, double Now, double FightSeconds = 0.);
+    /** From world time At on, lets an NPC decide whether to go to a sign or a body that it noticed, even from a post. */
+    void LookInto(FMassEntityHandle Entity, const FMythicEntityId& Id, double At);
     void Reset(FMassEntityManager& Manager);
 
     int32 Num() const { return Errands.Num(); }
@@ -93,15 +96,25 @@ private:
         bool bStands = false;
         /** True for something that the NPC remembers. */
         bool bRemembered = false;
+        /** Its sight line in the search. Unset for something too far away to see. */
+        int32 Line = INDEX_NONE;
     };
     /** An NPC that waits for its turn to search, or is in the middle of it. */
     struct FSearch {
         FMassEntityHandle Entity;
         FMythicEntityId Id;
-        bool bBegun = false;
+        /** True for a look at nothing but signs and bodies. */
+        bool bGlance = false;
         TArray<FSubject> Subjects;
+        FMythicSightLines Lines;
         int32 Next = 0;
         TArray<FMythicOpportunity> Found;
+    };
+    /** An NPC that noticed something and watches before it decides. */
+    struct FGlance {
+        FMassEntityHandle Entity;
+        FMythicEntityId Id;
+        double At = 0.;
     };
     /** What an NPC knows about itself while it looks around. */
     struct FSeeker;
@@ -118,9 +131,15 @@ private:
     /** Residents leave what their settlement is short of where they live or work. */
     void HandIn(const FMassEntityView& View, const FMythicEntityId& Id, const FMythicWorthRules& Rules, const TArray<FMythicWant>& Kept);
     bool UseCarried(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, const FMythicWorthRules& Rules);
-    TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const;
-    /** Adds what the NPC could do with Subject to Found. */
-    void LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
+    TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self, bool bGlance) const;
+    /** Where a subject is now. Unset for somebody who left. */
+    static TOptional<FVector> FindAnchor(const FMassEntityManager& Manager, const FSubject& Subject);
+    /** The point that must be in view to see a subject. Unset for one that is too far away. */
+    TOptional<FVector> FindAim(const FMassEntityManager& Manager, const FSeeker& Self, const FSubject& Subject) const;
+    /** Lists what there is to look at and asks what is in view. With bAtOnce the answers do not take until the next frame. */
+    void BeginSearch(const FMassEntityManager& Manager, const FSeeker& Self, FSearch& Search, bool bAtOnce = false) const;
+    /** Adds what the NPC could do with a subject of its search to what it found. */
+    void LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, FSearch& Search) const;
     /** Adds what the NPC remembers of Subject, which is out of its sight. */
     void Recall(const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
     void AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const;
@@ -143,6 +162,9 @@ private:
     /** What refused an NPC or could not be reached. */
     TMap<FMythicEntityId, TArray<FAvoided>> Avoided;
     TRingBuffer<FSearch> Searches;
+    /** Those that wait for their sight lines or for time to look at the rest. */
+    TRingBuffer<FSearch> Begun;
+    TArray<FGlance> Glances;
     /** True when fights took all the time of the last update. */
     bool bWaited = false;
 };

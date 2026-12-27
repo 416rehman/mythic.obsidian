@@ -824,7 +824,7 @@ void SerializeWitnessClaims(FArchive &Ar, TArray<FMythicPendingActionEvent> &Row
         auto &Row = Ar.IsLoading() ? Rows.AddDefaulted_GetRef() : Rows[Index];
         auto &Event = Row.WorldEvent;
         SerializeWorldRecordEvent(Ar, Event);
-        Ar << Row.Land.Index << Row.IncidentLocation << Row.bRepeat << Row.WitnessRadius << Row.StealthPerceptionScale;
+        Ar << Row.Land.Index << Row.IncidentLocation << Row.bRepeat << Row.Share;
         MythicArchive::VisitRows(Ar, Row.Verdicts, sizeof(uint8) + sizeof(float) + sizeof(int32), [&Ar, &Event](FMythicVerdict &Verdict) {
             uint8 bWronged = Verdict.bWronged;
             Ar << Verdict.Faction.Index;
@@ -843,8 +843,7 @@ void SerializeWitnessClaims(FArchive &Ar, TArray<FMythicPendingActionEvent> &Row
             || Event.ActionCategory >= EMythicActionCategory::COUNT || !Event.EventTag.IsValid()
             || !FMath::IsFinite(Event.WorldTime) || Event.WorldTime < 0.0 || !FMath::IsFinite(Event.Significance)
             || !FMath::IsFinite(Event.HealthLost) || Event.HealthLost < 0.0 || Row.IncidentLocation.ContainsNaN()
-            || !FMath::IsFinite(Row.WitnessRadius) || Row.WitnessRadius < 0.f
-            || !FMath::IsFinite(Row.StealthPerceptionScale) || Row.StealthPerceptionScale < 0.f
+            || !FMath::IsWithinInclusive(Row.Share, 0.f, 1.f)
             || Row.Verdicts.IsEmpty() || !Event.PerpEntityId.IsValid()) {
             Ar.SetError();
             return;

@@ -6,12 +6,12 @@
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "World/Death/MythicCemeteryRules.h"
 #include "World/Death/MythicCorpseConfig.h"
-#include "World/Death/MythicCorpseHazard.h"
 #include "World/Death/MythicEpitaph.h"
 #include "World/Farming/MythicFarmingRules.h"
 #include "World/Farming/MythicLivestockGenome.h"
 #include "World/Fishing/MythicFishStockRules.h"
 #include "World/Gathering/MythicHarvestPressureRules.h"
+#include "World/Influence/MythicInfluence.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureRules.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
 #include "World/Trading/MythicTradingConfig.h"
@@ -662,19 +662,18 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Bodies")
     FMythicCorpseConfig Bodies;
 
-    /** Sets the cost and strength of corpse disease, settlement sanitation and carrion attraction.
-     * Raise budgets to cover more bodies or lower them to reduce server work. */
-    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
-    FMythicCorpseHazardConfig CorpseHazards;
+    /** What each kind of area does to the people in it and to what others can see: the warmth of a fire, the shelter of a tent, the light of a
+     * lamp, smoke, bad air around the dead or the company of friends. Give a prop a Mythic Influence Source to spread one. */
+    UPROPERTY(Config, EditAnywhere, Category = "Influences")
+    TArray<FMythicInfluenceRule> Influences;
 
-    /** Required authority Clock cadence ID. Shorter intervals refresh disease sooner at higher server cost.
-     * Longer intervals reduce overlap work and lengthen the resulting disease effects. */
-    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
-    FName CorpseHazardCadenceId;
+    /** What every player spreads wherever they go. The player who spreads it does not get it, so Influence.Company counts the others nearby. */
+    UPROPERTY(Config, EditAnywhere, Category = "Influences")
+    TArray<FMythicInfluence> AroundPlayers;
 
-    /** Status applied to nearby bodies when a corpse becomes contagious. Select a world exposure whose curves use disease severity as their input. */
-    UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards", meta = (Categories = "Status.Type"))
-    FGameplayTag DiseaseStatus;
+    /** The cadence in Mythic Clock at which influences with a Status build it up. A shorter interval notices sooner that somebody walked in, at a higher server cost. */
+    UPROPERTY(Config, EditAnywhere, Category = "Influences")
+    FName ExposureCadenceId;
 
     /** Rules controlling which deaths warrant graves in settlement or wild Cemeteries and how grave yards are spaced and capped. Raise thresholds to reserve memorials for major figures or lower them to record more fallen townsfolk. */
     UPROPERTY(Config, EditAnywhere, Category = "Cemetery")
@@ -691,5 +690,7 @@ public:
 
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+    /** Names every row of Influences that cannot do what it says. */
+    void FindInfluenceProblems(TArray<FText> &Problems) const;
 #endif
 };

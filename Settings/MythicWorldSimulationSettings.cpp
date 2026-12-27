@@ -9,7 +9,10 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 #if WITH_EDITOR
+#include "GAS/Effects/MythicEffect.h"
+#include "GAS/MythicEffectProjection.h"
 #include "Misc/DataValidation.h"
+#include "Settings/MythicClockSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #endif
 
@@ -39,6 +42,7 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
     Cemetery.FindProblems(Problems);
     Farming.FindProblems(Problems);
     Demographics.FindProblems(Problems);
+    FindInfluenceProblems(Problems);
     for (const FText &Problem : Problems) {
         Context.AddError(Problem);
     }
@@ -50,6 +54,31 @@ EDataValidationResult UMythicWorldSimulationSettings::IsDataValid(FDataValidatio
 #endif
 
 #if WITH_EDITOR
+void UMythicWorldSimulationSettings::FindInfluenceProblems(TArray<FText> &Problems) const {
+    const auto Report = [&Problems](FGameplayTag Tag, const FText &Problem) {
+        Problems.Add(FText::Format(NSLOCTEXT("MythicInfluence", "Rule", "Influences, {0}: {1}"), FText::FromString(Tag.ToString()), Problem));
+    };
+    const auto &Cadences = GetDefault<UMythicClockSettings>()->Cadences;
+    const int32 Exposure = GetDefault<UMythicClockSettings>()->FindCadence(ExposureCadenceId);
+    TSet<FGameplayTag> Seen;
+    for (const auto &Rule : Influences) {
+        bool bAgain = false;
+        Seen.Add(Rule.Tag, &bAgain);
+        if (bAgain || !Rule.Tag.IsValid()) Report(Rule.Tag, NSLOCTEXT("MythicInfluence", "Once", "Every row needs a tag of its own."));
+        if (Rule.Status.IsValid() && (!Cadences.IsValidIndex(Exposure) || Rule.StatusSeconds <= Cadences[Exposure].IntervalSeconds)) {
+            Report(Rule.Tag, NSLOCTEXT("MythicInfluence", "Short", "Status Seconds must be longer than the interval of the Exposure cadence, or the status stops between two passes."));
+        }
+        const TSubclassOf<UMythicEffect> Effect = Rule.Effect.LoadSynchronous();
+        if (Rule.Effect.IsNull()) continue;
+        const auto Unsupported = Effect ? MythicEffectTranslation::UnsupportedHold(*Effect.GetDefaultObject(), true)
+            : NSLOCTEXT("MythicInfluence", "Missing", "Its effect no longer exists.");
+        if (!Unsupported.IsEmpty()) Report(Rule.Tag, Unsupported);
+    }
+    for (const auto &Influence : AroundPlayers) {
+        if (!Influence.IsValid()) Report(Influence.Tag, NSLOCTEXT("MythicInfluence", "Around", "Around Players needs a tag, a radius above zero and a strength above zero."));
+    }
+}
+
 void FMythicWorldSimDemographicsConfig::FindProblems(TArray<FText> &Problems) const {
     if (PeoplePerResident < 1) {
         Problems.Add(NSLOCTEXT("MythicPopulation", "PeoplePerResident", "Demographics: People Per Resident must be at least 1."));

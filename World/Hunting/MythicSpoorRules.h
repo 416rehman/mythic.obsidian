@@ -21,7 +21,7 @@ struct MYTHIC_API FMythicSpoorConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spoor", meta = (ClampMin = "10.0", Units = "s"))
     float Lifetime = 0.f;
 
-    /** Share of the lifetime that is left for tracks made in the rain, from near zero to one. Lower it to make rain wash trails away sooner. */
+    /** Share of the time that tracks have left when it starts to rain, from near zero to one. They get it back when the rain ends. Lower it to make rain wash trails away sooner. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Spoor", meta = (ClampMin = "0.05", ClampMax = "1.0"))
     float RainLifetimeMultiplier = 0.f;
 

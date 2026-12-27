@@ -3,7 +3,7 @@
 
 #include "World/Camping/MythicCampfireFuel.h"
 #include "World/Camping/MythicCampsiteSubsystem.h"
-#include "World/Survival/MythicWarmthAuraComponent.h"
+#include "World/Influence/MythicInfluenceSourceComponent.h"
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
@@ -82,11 +82,11 @@ void UMythicCampfireComponent::HandleBurnOut() {
 
 void UMythicCampfireComponent::SetLit(bool bNewLit) {
     if (bLit == bNewLit) {
-        SyncWarmthAura();
+        SwitchInfluence();
         return;
     }
     bLit = bNewLit;
-    SyncWarmthAura();
+    SwitchInfluence();
     OnLitChanged.Broadcast(bLit);
 
     if (const UWorld *World = GetWorld()) {
@@ -96,13 +96,13 @@ void UMythicCampfireComponent::SetLit(bool bNewLit) {
     }
 }
 
-void UMythicCampfireComponent::SyncWarmthAura() {
+void UMythicCampfireComponent::SwitchInfluence() {
     AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority()) {
         return;
     }
-    if (UMythicWarmthAuraComponent *Aura = Owner->FindComponentByClass<UMythicWarmthAuraComponent>()) {
-        Aura->SetCollisionEnabled(bLit ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+    if (auto *Source = Owner->FindComponentByClass<UMythicInfluenceSourceComponent>()) {
+        Source->SetActive(bLit);
     }
 }
 

@@ -158,6 +158,8 @@ struct MYTHIC_API FMythicConditionValues {
     float Strain = 0.f;
     float EffectivePressure = 0.f;
     float MovementMultiplier = 1.f;
+    float Concealment = 0.f;
+    float Noise = 0.f;
     float Buildups[FMythicStatusMeters::Count] = {};
     FMythicEntityLifeState Life;
 

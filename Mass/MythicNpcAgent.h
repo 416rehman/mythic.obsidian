@@ -120,6 +120,8 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     double LockedOutUntil = 0.;
     double SpeedValidUntil = MAX_dbl;
     double RetryAt = 0.;
+    /** Until then the NPC stands and looks where it noticed something, unless a fight comes first. */
+    double WatchUntil = 0.;
     uint32 Request = 0;
     uint32 Walk = 0;
     float Speed = 0.f;
@@ -140,6 +142,7 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool IsAirborne() const { return Jump == EMythicNpcJump::Airborne; }
     bool WantsJump() const { return Jump == EMythicNpcJump::Requested || Jump == EMythicNpcJump::CheckBarrier; }
     bool CanPauseForTalk() const { return !bEngaged && !bEscaping && !IsAirborne(); }
+    bool IsWatching(double Now) const { return Now < WatchUntil && CanPauseForTalk(); }
 
     bool RequestJump(bool bCheckBarrier) {
         if (Jump != EMythicNpcJump::Grounded || JumpHeight <= 0.f || !Floor.bPrecise || TopSpeed() <= 0.f) return false;

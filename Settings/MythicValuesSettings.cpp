@@ -34,8 +34,6 @@ EDataValidationResult UMythicValuesSettings::IsDataValid(FDataValidationContext 
     Check(SurvivalWellFedEffect, LOCTEXT("WellFed", "Survival Well Fed Effect"), Need);
     Check(SurvivalDehydratedEffect, LOCTEXT("Dehydrated", "Survival Dehydrated Effect"), Need);
     Check(SurvivalColdEffect, LOCTEXT("Cold", "Survival Cold Effect"), Need);
-    Check(CamaraderieEffect, LOCTEXT("Camaraderie", "Camaraderie Effect"),
-        [](const UMythicEffect &Effect) { return MythicEffectTranslation::UnsupportedHold(Effect, true); });
     return Result;
 }
 

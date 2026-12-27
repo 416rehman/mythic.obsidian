@@ -6,11 +6,9 @@
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "UObject/UObjectHash.h"
 #include "World/Camping/MythicCampsiteSubsystem.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Digging/MythicDiggingSubsystem.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
-#include "World/Feedback/MythicCamaraderieAttachSubsystem.h"
 #include "World/Feedback/MythicRegionTrackerAttachSubsystem.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
@@ -44,6 +42,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
 
 namespace {
 bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) {
@@ -65,7 +64,6 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicEncounterDirector>(), TEXT("encounter director"));
     Check(World.GetSubsystem<UMythicPartySubsystem>(), TEXT("companion parties"));
     Check(World.GetSubsystem<UMythicCognitiveBrainSubsystem>(), TEXT("cognitive decisions"));
-    Check(World.GetSubsystem<UMythicCamaraderieAttachSubsystem>(), TEXT("camaraderie attachment"));
     Check(World.GetSubsystem<UMythicRegionTrackerAttachSubsystem>(), TEXT("region tracker attachment"));
     Check(World.GetSubsystem<UMythicApexHuntSubsystem>(), TEXT("apex hunts"));
     Check(World.GetSubsystem<UMythicEmergentQuestSubsystem>(), TEXT("emergent quests"));
@@ -75,7 +73,7 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicFactionLawSubsystem>(), TEXT("faction law"));
     Check(World.GetSubsystem<UMythicPublicThreatSubsystem>(), TEXT("public threats"));
     Check(World.GetSubsystem<UMythicPacingDirectorSubsystem>(), TEXT("pacing director"));
-    Check(World.GetSubsystem<UMythicCorpseHazardSubsystem>(), TEXT("corpse hazards"));
+    Check(World.GetSubsystem<UMythicInfluenceSubsystem>(), TEXT("influences"));
     Check(World.GetSubsystem<UMythicHarvestRewardOutboxSubsystem>(), TEXT("harvest reward outbox"));
 
     const auto &Director = UMythicDirectorSettings::Get();

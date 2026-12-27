@@ -20,7 +20,6 @@
 #include "World/LivingWorld/Simulation/SchemeEngine.h"
 #include "World/LivingWorld/Simulation/SchemeTypes.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
-#include "World/LivingWorld/MythicCellSpatialIndex.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Mass/MythicNpcAgent.h"
@@ -295,59 +294,6 @@ bool FLivingWorldTerritoryGridInitTest::RunTest(const FString &Parameters) {
     FMythicTerritoryCell Cell = Grid->GetCell(FMythicCellCoord(0, 0));
     TestFalse(TEXT("Default cell should have no valid faction"), Cell.DominantFaction.IsValid());
     TestNearlyEqual(TEXT("Default influence should be 0"), Cell.Influence, 0.0f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldSpatialIndexQueryTest,
-    "Mythic.LivingWorld.SpatialIndex.QueryRange",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldSpatialIndexQueryTest::RunTest(const FString &Parameters) {
-    FMythicCellSpatialIndex Index;
-
-    const FMassEntityHandle E1(1, 1);
-    const FMassEntityHandle E2(2, 1);
-    const FMassEntityHandle E3(3, 1);
-    const FMassEntityHandle E4(4, 1);
-    Index.Insert(FMythicCellCoord(5, 5), E1);
-    Index.Insert(FMythicCellCoord(5, 6), E2);
-    Index.Insert(FMythicCellCoord(6, 5), E3);
-    Index.Insert(FMythicCellCoord(9, 9), E4);
-
-    TestEqual(TEXT("Num indexed"), Index.Num(), 4);
-    TestEqual(TEXT("Per-cell count (5,5)"), Index.GetCellCount(FMythicCellCoord(5, 5)), 1);
-    TestEqual(TEXT("Per-cell count empty"), Index.GetCellCount(FMythicCellCoord(0, 0)), 0);
-
-    TArray<FMassEntityHandle> R1;
-    Index.QueryRange(FMythicCellCoord(5, 5), 1, R1);
-    TestEqual(TEXT("r=1 returns 3 candidates"), R1.Num(), 3);
-    TestTrue(TEXT("r=1 contains E1"), R1.Contains(E1));
-    TestTrue(TEXT("r=1 contains E2"), R1.Contains(E2));
-    TestTrue(TEXT("r=1 contains E3"), R1.Contains(E3));
-    TestFalse(TEXT("r=1 excludes far E4"), R1.Contains(E4));
-
-    TArray<FMassEntityHandle> R0;
-    Index.QueryRange(FMythicCellCoord(5, 5), 0, R0);
-    TestEqual(TEXT("r=0 returns 1"), R0.Num(), 1);
-    TestTrue(TEXT("r=0 is E1"), R0.Contains(E1));
-
-    TArray<FMassEntityHandle> RNeg;
-    Index.QueryRange(FMythicCellCoord(5, 5), -1, RNeg);
-    TestEqual(TEXT("negative radius no-op"), RNeg.Num(), 0);
-
-    TArray<FMassEntityHandle> RBig;
-    Index.QueryRange(FMythicCellCoord(5, 5), 8, RBig);
-    TestEqual(TEXT("r=8 returns all 4"), RBig.Num(), 4);
-
-    Index.Reset();
-    TestEqual(TEXT("Num after reset"), Index.Num(), 0);
-    TestEqual(TEXT("Per-cell count after reset"), Index.GetCellCount(FMythicCellCoord(5, 5)), 0);
-    TArray<FMassEntityHandle> RAfter;
-    Index.QueryRange(FMythicCellCoord(5, 5), 2, RAfter);
-    TestEqual(TEXT("Query after reset is empty"), RAfter.Num(), 0);
 
     return true;
 }

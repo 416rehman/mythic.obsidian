@@ -11,7 +11,6 @@
 #include "GameFramework/WorldSettings.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpses.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GAS/Effects/MythicEffect.h"
@@ -20,7 +19,6 @@
 #include "Player/MythicPlayerState.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
-#include "World/Feedback/MythicCamaraderieComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "Stats/MythicTags_Stats.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -112,6 +110,8 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "Settings/MythicClockSettings.h"
+#include "Tests/World/MythicInfluenceStudy.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
 
 namespace {
 float FindBaseline(const UMythicEffect *Effect, const FMythicStat &Attribute) {
@@ -1307,11 +1307,12 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
             auto &World = *Fixture->World;
             auto &Living = *Fixture->Living;
             auto &Manager = *Fixture->Manager;
-            auto *Hazards = World.GetSubsystem<UMythicCorpseHazardSubsystem>();
+            auto *Influences = World.GetSubsystem<UMythicInfluenceSubsystem>();
+            const auto *Rule = MythicInfluenceStudy::FindRule(TAG_Influence_Disease);
+            const auto *Spread = MythicInfluenceStudy::FindFromBody(TAG_Influence_Disease);
             auto *Clock = World.GetSubsystem<UMythicClockSubsystem>();
-            if (!TestTrue(TEXT("The authority owns world hazards"), Hazards && Clock) || !Fixture->SpawnWearer(*this)) return;
-            const auto &Config = Hazards->GetConfig();
-            Fixture->Pawn->SetActorLocation(FVector::ForwardVector * (Config.DiseaseRadius * .5f), false, nullptr, ETeleportType::TeleportPhysics);
+            if (!TestTrue(TEXT("Bodies spread a disease"), Influences && Rule && Spread && Clock) || !Fixture->SpawnWearer(*this)) return;
+            Fixture->Pawn->SetActorLocation(FVector::ForwardVector * (Spread->Radius * .5f), false, nullptr, ETeleportType::TeleportPhysics);
             World.Tick(LEVELTICK_All, 0.f);
             auto *ASC = Fixture->Player->GetCombatComponent();
             const auto Entity = Fixture->Create(MythicTestIdentity::BanditRole());
@@ -1320,17 +1321,19 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
             Fixture->IndexTargets();
             const FMythicStrikeTarget Npc{Entity, Fixture->Read(Entity).Subject};
             const auto &Ages = FMythicCorpseConfig::Get().StageAges;
-            const double Early = Ages[static_cast<int32>(Config.DiseaseStartStage) - 1];
+            int32 First = 0;
+            while (Spread->ReadStrength(static_cast<EMythicDecompStage>(First)) <= 0.f) ++First;
+            const double Early = Ages[First - 1];
             const auto Strong = Fixture->LayBody();
             Clock->Restore(Clock->GetWorldTime() + Ages.Last() - Early);
             const auto Weak = Fixture->LayBody();
-            Clock->Restore(Clock->GetWorldTime() + Early);
-            const auto *Disease = Hazards->Disease.Get();
+            Fixture->Step(Early);
+            const auto *Disease = Fixture->Game->GetSubsystem<UMythicStatusRegistry>()->FindStatus(Rule->Status);
             if (!TestTrue(TEXT("Both bodies start the disease"), Strong.IsValid() && Weak.IsValid() && Disease)) return;
             FMythicCombatQueryFilter Filter;
             Filter.bRequireAbilityTarget = true;
             TArray<FMythicCombatQueryHit> Nearby;
-            FMythicCombatQueryResolver::QuerySphere(World, Living.GetCorpses()->Find(Strong)->GetLocation(), Config.DiseaseRadius, Filter, Nearby);
+            FMythicCombatQueryResolver::QuerySphere(World, Living.GetCorpses()->Find(Strong)->GetLocation(), Spread->Radius, Filter, Nearby);
             const auto *Player = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.Actor.Get() == Fixture->Pawn; });
             const auto *Bandit = Nearby.FindByPredicate([&](const auto &Hit) { return Hit.MassEntity == Entity; });
             if (!TestTrue(TEXT("The player's grid and collision hits share one pawn while the bandit stays in Mass"),
@@ -1338,8 +1341,8 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
                     && Bandit && Bandit->Kind == EMythicCombatQueryHitKind::MassEntity)) return;
             const auto Sample = [&](const FMythicEntityId &Expected) {
                 const auto &Bodies = *Living.GetCorpses();
-                const auto Level = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Bodies.GetStage(*Bodies.Find(Expected))), Config);
-                Hazards->TickHazards();
+                const float Level = Spread->ReadStrength(Bodies.GetStage(*Bodies.Find(Expected)));
+                Influences->Expose();
                 TArray<FMythicPlayerEffect> Held;
                 if (const auto Effects = FMythicVitalSchedule::ForStatus(*ASC)) {
                     Effects->VisitEffects(*ASC, [&](const FMythicPlayerEffect &Effect) {
@@ -1355,7 +1358,7 @@ bool FMythicMassExposureTest::RunTest(const FString &) {
                 const auto &Group = Saved.Statuses[0];
                 return TestTrue(TEXT("The world owns one renewable status"), Group.bWorldSource
                     && !Group.Source.IsValid() && Group.Status == Disease->StatusType && Group.Level == Level
-                    && Group.Stacks == 1 && Group.Remaining == Hazards->DiseaseDurationSeconds && Group.Rolls.IsValid()
+                    && Group.Stacks == 1 && Group.Remaining == Rule->StatusSeconds && Group.Rolls.IsValid()
                     && Living.MassCombat().CanReceive(Manager, Npc));
             };
             if (!Sample(Strong)) return;
@@ -2059,17 +2062,16 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     if (!Fixture.Open(*this)) return false;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
-    const auto *Disease = Registry ? Registry->FindStatus(GetDefault<UMythicWorldSimulationSettings>()->DiseaseStatus) : nullptr;
+    const auto *Disease = Registry ? Registry->FindStatus(MythicInfluenceStudy::FindRule(TAG_Influence_Disease)->Status) : nullptr;
     if (!Clock || !Disease || !Fixture.SpawnPlayer()) return false;
     Clock->SetPaused(true);
     auto *ASC = Fixture.Player->GetCombatComponent();
-    const auto &Config = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
     const auto &Power = STAT_POWER;
     const auto &Regen = STAT_HEALTH_REGEN_RATE;
     const auto Read = [&](const FMythicStat &Attribute) { return ASC->GetStat(Attribute); };
     // Leave room under Power for the worst authored severity.
     float Drain = 0.f;
-    const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(FMythicCorpseHazardRules::MaxStageInt, Config);
+    const float Severity = MythicInfluenceStudy::FindFromBody(TAG_Influence_Disease)->Skeletal;
     const auto *Effect = Disease->EffectToApply.GetDefaultObject();
     const auto *Weakness = Effect->Modifiers.FindByPredicate([&](const auto &Mod) { return Mod.Stat == Power; });
     if (!TestTrue(TEXT("Disease takes Power"), Weakness
@@ -2265,29 +2267,23 @@ bool FMythicHeldSourcesTest::RunTest(const FString &) {
     Hazard->DestroyComponent();
     TestTrue(TEXT("nothing outlives the hazard component"), ASC->GetStat(Regen) == Rested && !CountHeldEffects(*ASC, NoRegen));
 
-    auto &Settings = *GetMutableDefault<UMythicValuesSettings>();
-    TGuardValue<TSoftClassPtr<UMythicEffect>> Effect(Settings.CamaraderieEffect, TSoftClassPtr<UMythicEffect>(Power.Get()));
-    TGuardValue<float> PerAlly(Settings.PerAllyBonus, 3.f);
-    TGuardValue<bool> Enabled(Settings.bCamaraderieEnabled, true);
+    auto &Company = *const_cast<FMythicInfluenceRule *>(MythicInfluenceStudy::FindRule(TAG_Influence_Company));
+    TGuardValue<TSoftClassPtr<UMythicEffect>> Effect(Company.Effect, TSoftClassPtr<UMythicEffect>(Power.Get()));
+    TGuardValue<float> PerAlly(Company.AmountPerStack, 3.f);
+    auto &Influences = *Fixture.World->GetSubsystem<UMythicInfluenceSubsystem>();
     const float Alone = ASC->GetStat(Strength);
-    auto *Camaraderie = NewObject<UMythicCamaraderieComponent>(Fixture.Player);
-    Fixture.Player->DispatchBeginPlay();
-    Camaraderie->RegisterComponent();
     const auto Self = std::exchange(Fixture.Player, nullptr);
     const auto Seat = std::exchange(Fixture.Controller, nullptr);
     const auto Body = std::exchange(Fixture.Pawn, nullptr);
     if (!Fixture.SpawnPlayer()) return false;
     auto *Friend = Fixture.Pawn;
-    const auto Wait = [&](int32 Allies) {
-        for (int32 I = 0; I < 200 && Camaraderie->GetCamaraderieStacks() != Allies; ++I) Fixture.World->Tick(LEVELTICK_All, .1f);
-        return Camaraderie->GetCamaraderieStacks() == Allies;
-    };
     Friend->SetActorLocation(Body->GetActorLocation(), false, nullptr, ETeleportType::TeleportPhysics);
-    TestTrue(TEXT("a nearby ally grants the authored effect"), Wait(1) && CountHeldEffects(*ASC, Power) == 1);
+    Influences.TouchPlayers();
+    TestEqual(TEXT("a nearby ally grants the authored effect"), CountHeldEffects(*ASC, Power), 1);
     TestEqual(TEXT("each ally adds the configured amount"), ASC->GetStat(Strength), Alone + 3.f);
-    Friend->SetActorLocation(Body->GetActorLocation() + FVector(Settings.CamaraderieRadius * 4.f, 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
-    TestTrue(TEXT("it ends when the ally leaves"), Wait(0) && ASC->GetStat(Strength) == Alone);
-    Camaraderie->DestroyComponent();
+    Friend->SetActorLocation(Body->GetActorLocation() + FVector(GetDefault<UMythicWorldSimulationSettings>()->AroundPlayers[0].Radius * 4.f, 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
+    Influences.TouchPlayers();
+    TestTrue(TEXT("it ends when the ally leaves"), !CountHeldEffects(*ASC, Power) && ASC->GetStat(Strength) == Alone);
     return Self && Seat;
 }
 

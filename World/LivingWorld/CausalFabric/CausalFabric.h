@@ -169,8 +169,8 @@ class MYTHIC_API UMythicCausalFabric : public UObject {
 public:
     void Initialize(int32 InCapacity);
 
-    void PrepareEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, float SignificanceScale = 1.f) const;
-    uint32 Submit(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
+    void PrepareEvent(FMythicWorldEvent &Event, float SignificanceScale = 1.f) const;
+    uint32 Submit(FMythicWorldEvent &Event, const FMythicDeathImpact *Death = nullptr,
                   float SignificanceScale = 1.f, const FMythicWitnessClaim *Claim = nullptr);
     FMythicWitnessClaim OpenWitnessClaim();
 

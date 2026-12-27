@@ -59,6 +59,7 @@ TOptional<FMythicWorthRules> FMythicWorthRules::Read(UMythicLivingWorldSubsystem
     Rules.Faction = View.GetFragmentData<FMythicIdentityFragment>().GetAllegiance();
     Rules.Greed = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Exploit)];
     Rules.Kindness = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Tend)];
+    Rules.Courage = 1.f - Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Flee)];
     Rules.MissingNourishment = Rules.Hunger * UMythicValuesSettings::Get().NourishmentCapacity;
     const auto& Body = View.GetFragmentData<FMythicConditionFragment>().Values;
     if (Body.IsSet() && Body.MaxHealth > 0.f) {
@@ -88,8 +89,8 @@ float FMythicWorthRules::FindNeed(const UMythicLivingWorldSubsystem& Living, con
 }
 
 FString FMythicWorthRules::Describe() const {
-    auto Text = FString::Printf(TEXT("hunger %.2f, injury %.2f, danger %.2f, greed %.2f, kindness %.2f, supplies the settlement: %s"),
-        Hunger, Injury, Danger, Greed, Kindness, bSupplies ? TEXT("yes") : bStarves ? TEXT("with food") : TEXT("no"));
+    auto Text = FString::Printf(TEXT("hunger %.2f, injury %.2f, danger %.2f, greed %.2f, kindness %.2f, courage %.2f, supplies the settlement: %s"),
+        Hunger, Injury, Danger, Greed, Kindness, Courage, bSupplies ? TEXT("yes") : bStarves ? TEXT("with food") : TEXT("no"));
     for (int32 I = 0; I < ResourceTypeCount; ++I) {
         if (Shortage[I] > 0.f) Text.Appendf(TEXT(", short of %s %.2f"), *StaticEnum<EMythicResourceType>()->GetNameStringByIndex(I), Shortage[I]);
     }
@@ -263,6 +264,8 @@ float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedul
     if (bThreatened) return Worth;
     if (Effect.Buries.IsValid() && Effect.Buries == Faction) Worth = FMath::Max(Worth, Kindness * Tuning.HelpWeight);
     if (Effect.bUpholds) Worth = FMath::Max(Worth, Tuning.DutyWeight);
+    // Guards have to know what goes on. Others go only as far as they dare.
+    Worth = FMath::Max(Worth, Effect.Urgency * (bLabors ? Tuning.CuriosityWeight * Courage : Tuning.DutyWeight));
     Worth = FMath::Max3(Worth, WeighCoins(Effect.Mends, Tuning.WearWeight), WeighCoins(Effect.Settles, Tuning.DebtWeight));
     if (Phase == EMythicSchedulePhase::Social) {
         if (Effect.bTellsNews) Worth = FMath::Max(Worth, Kindness * Tuning.ChatWeight);

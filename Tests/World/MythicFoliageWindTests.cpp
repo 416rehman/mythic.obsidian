@@ -19,6 +19,7 @@
 #include "World/EnvironmentController/MythicEnvironmentController.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 #include "World/Survival/MythicSurvivalComponent.h"
 
 struct FMythicWeatherFixture {
@@ -67,7 +68,8 @@ bool FMythicFoliageWindTest::RunTest(const FString &Parameters) {
     const auto &Projection = LivingWorld->GetWeatherView().GetProjection();
     TestTrue(TEXT("a wind marker needs no presenter or material"), Projection.Wind.bIsSet && Projection.Wind.Position == Marker);
     TestEqual(TEXT("the world owns the completed weather"), LivingWorld->GetWeatherView().GetWeather().Tag, Rain->Tag);
-    TestEqual(TEXT("witness visibility follows the same weather"), LivingWorld->GetWeatherView().GetWeather().bImpairsPerception, Rain->bImpairsPerception);
+    const auto Air = FMythicAir::Read(*World);
+    TestTrue(TEXT("rain hinders eyes and ears"), Rain->Haze > 0.f && Rain->Drowns > 0.f && Air.Haze == Rain->Haze && Air.Quiet == 1.f - Rain->Drowns);
     TestTrue(TEXT("rain persists without a presenter"), Env->MatchesWeather(Environment_Weather_Rain));
     TestTrue(TEXT("weather matches its parent tag"), Env->MatchesWeather(Environment_Weather));
     TestFalse(TEXT("rain is not snow"), Env->MatchesWeather(Environment_Weather_Snow));

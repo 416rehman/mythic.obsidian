@@ -46,6 +46,10 @@ struct FRoleCatalog {
     TArray<FMythicNpcAssignment> Assignments;
     TMap<FGameplayTag, TArray<int32>> Candidates;
     float GuardSearchRadius = 0.f;
+    /** The farthest that anybody sees by day, in centimeters. */
+    float FarthestSight = 0.f;
+    /** How much farther than ordinary ears the best ones hear. */
+    float BestHearing = 0.f;
     int32 AssignmentKeys = 0;
     int32 ActivityKeys = 0;
     int32 DialogueKeys = 0;

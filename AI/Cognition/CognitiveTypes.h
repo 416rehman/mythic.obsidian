@@ -85,6 +85,8 @@ struct MYTHIC_API FMythicBelief {
 
     bool IsSet() const { return EventTag.IsValid(); }
     bool IsSame(const FMythicBelief &Other) const;
+    /** True for the news that somebody is dead, however it came out. */
+    bool IsDeath() const;
     /** How sure they still are at Now. */
     float Recall(double Now) const;
     /** How much it still alarms them. That passes sooner than the memory, and nobody is alarmed by something long ago. */

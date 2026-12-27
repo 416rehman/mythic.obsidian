@@ -9,11 +9,10 @@ const TSharedPtr<const UMythicWorldRecordSettings::FRuleTable> &UMythicWorldReco
         Table->Reserve(RecordRules.Num());
         for (const auto &Rule : RecordRules) {
             if (!ensure(Rule.Tag.IsValid() && !Table->Contains(Rule.Tag)
-                && FMath::IsFinite(Rule.Significance) && Rule.Significance >= 0.f && Rule.Significance <= 1.f
-                && FMath::IsFinite(Rule.WitnessRadius) && Rule.WitnessRadius >= 0.f)) {
+                && FMath::IsFinite(Rule.Significance) && Rule.Significance >= 0.f && Rule.Significance <= 1.f)) {
                 continue;
             }
-            FMythicResolvedRecordRule Resolved{{}, Rule.Significance, Rule.WitnessRadius, Rule.Retention, Rule.bRequiresRuling};
+            FMythicResolvedRecordRule Resolved{{}, Rule.Significance, Rule.Retention, Rule.bRequiresRuling};
             for (const auto &[Axis, Weight] : Rule.Axes) {
                 const int32 Index = static_cast<int32>(Axis);
                 if (ensure(Index < MoralAxisCount && FMath::IsFinite(Weight))) {

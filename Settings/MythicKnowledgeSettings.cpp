@@ -8,6 +8,9 @@ void UMythicKnowledgeSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &Out
     if (!DefaultCodexLibrary.IsNull()) {
         OutPaths.Add(DefaultCodexLibrary.ToSoftObjectPath());
     }
+    if (!Senses.LookAction.IsNull()) {
+        OutPaths.Add(Senses.LookAction.ToSoftObjectPath());
+    }
 }
 
 #if WITH_EDITOR
@@ -20,6 +23,7 @@ EDataValidationResult UMythicKnowledgeSettings::IsDataValid(FDataValidationConte
     if (MinConfidenceToTell < BeliefMemory.BeliefPruneThreshold) {
         Errors.Add(TEXT("Min Confidence To Tell in Mythic Knowledge is below Belief Prune Threshold, so people would pass on what they no longer remember."));
     }
+    Senses.FindProblems(Errors);
     for (const auto &Error : Errors) Context.AddError(FText::FromString(Error));
     return Errors.IsEmpty() ? CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid) : EDataValidationResult::Invalid;
 }

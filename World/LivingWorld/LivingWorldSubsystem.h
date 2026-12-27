@@ -7,6 +7,7 @@
 #include "Mass/EntityHandle.h"
 #include "MassAbilities/Timeline.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
+#include "Tasks/Task.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
@@ -50,6 +51,7 @@ class UMythicPlacedProps;
 class UMythicAreas;
 class UMythicCorpses;
 class UMythicGraves;
+class UMythicSigns;
 class UMythicSpoor;
 class UMythicFarms;
 class UMythicNpcMinds;
@@ -125,10 +127,15 @@ public:
     UMythicCorpses *GetCorpses() const { return Corpses; }
     UMythicGraves *GetGraves() const { return Graves; }
     UMythicSpoor *GetSpoor() const { return Spoor; }
+    UMythicSigns *GetSigns() const { return Signs; }
     UMythicAreas *GetAreas() const { return Areas; }
     UMythicSwitches *GetSwitches() const { return Switches; }
     UMythicWorldActions *GetWorldActions() const { return WorldActions; }
     UMythicFarms *GetFarms() const { return Farms; }
+
+    /** Runs Work on other threads. Until FinishRanking returns it may read the catalogs and the walls of this world. */
+    void StartRanking(TUniqueFunction<void()> Work);
+    void FinishRanking();
     UMythicWorldVendors *GetVendors() const { return Vendors; }
 
     UMythicSocialGraph *GetSocialGraph() const { return SocialGraph; }
@@ -183,7 +190,7 @@ public:
     void CancelNpcAttack(FMassEntityHandle Entity);
     bool HasCombatAction(FMassEntityHandle Entity) const;
 
-    bool SubmitWorldEvent(FMythicWorldEvent &Event, float *OutWitnessRadius = nullptr, const FMythicDeathImpact *Death = nullptr,
+    bool SubmitWorldEvent(FMythicWorldEvent &Event, const FMythicDeathImpact *Death = nullptr,
                           const FMythicWitnessClaim *Claim = nullptr);
 
     void RegisterSettlement(AMythicSettlement *Settlement);
@@ -443,6 +450,11 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicSpoor> Spoor;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicSigns> Signs;
+
+    UE::Tasks::FTask Ranking;
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicAreas> Areas;

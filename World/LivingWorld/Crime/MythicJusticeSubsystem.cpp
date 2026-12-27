@@ -20,7 +20,6 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
-#include "World/LivingWorld/Crime/MythicEyes.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -30,6 +29,9 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Relations/MythicReputation.h"
+#include "World/LivingWorld/Senses/MythicEyes.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
 
 #define LOCTEXT_NAMESPACE "MythicJustice"
 
@@ -162,6 +164,7 @@ void UMythicJusticeSubsystem::Report(const FMythicPendingActionEvent& Act, TCons
                 VisitOfficers(Verdict.Faction, Witness.Place, Law.CallRange, [&](const FMassEntityView&, const FMythicEntityId& Officer) {
                     if (Officer == Verdict.Culprit) return true;
                     Report.LandsAt = Time + Law.CallSeconds;
+                    Living->GetSigns()->MakeNoise(Witness.Id, TAG_Sign_Noise_Shout, Witness.Place);
                     return false;
                 });
             }
@@ -193,6 +196,7 @@ void UMythicJusticeSubsystem::Step() {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicJustice_Step);
     const double Time = Now();
     LandReports(Time);
+    AnswerLooks(Time);
     const float RoundSeconds = UMythicRelationsAndLawSettings::Get().Law.SeekSeconds;
     // A loaded world can be younger than the round.
     if (Suspects.IsEmpty() && (Time >= RoundBegan + RoundSeconds || Time < RoundBegan)) {
@@ -290,7 +294,7 @@ void UMythicJusticeSubsystem::Convict(const FMythicCrimeReport& Report) {
     News.VictimEntityId = Verdict.Subject;
     News.Significance = 1.f;
     News.CategoryFlags = EMythicEventCategory::Crime;
-    if (News.EventTag.IsValid()) Living->SubmitWorldEvent(News, nullptr, nullptr, &Report.Claim);
+    if (News.EventTag.IsValid()) Living->SubmitWorldEvent(News, nullptr, &Report.Claim);
 
     if (Culprit) {
         const auto Name = NameFaction(Verdict.Faction);
@@ -420,30 +424,28 @@ void UMythicJusticeSubsystem::SeekSuspect(const FMythicEntityId& Id, FMythicRepu
     const auto& Policy = UMythicRelationsAndLawSettings::Get();
     auto& Suspicion = Row.Suspicion;
     const int32 Due = FindDue(Row, Time);
-    const auto& World = *GetWorld();
+    auto& World = *GetWorld();
     const auto Face = Row.bWanted || Due != INDEX_NONE ? FMythicEyes::FindFace(World, Id) : TOptional<FVector>();
     const auto* Life = World.GetSubsystem<UMythicActionEventSubsystem>()->GetCombatLifeStates().FindEntry(Id);
     const bool bStands = !Life || Life->State.IsAlive();
     // Nobody can answer the law while they lie on the ground.
     if (!bStands && Policy.Sanctions.IsValidIndex(Suspicion.Rung)) Suspicion.AnswerBy = Time + Policy.Sanctions[Suspicion.Rung].Seconds;
-    if (Face && bStands) {
+    const bool bAsked = Looks.ContainsByPredicate([&](const FLook& Look) { return Look.Suspect == Id && Look.Faction == Row.Faction; });
+    if (Face && bStands && !bAsked) {
         FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicOfficerSight), false, MythicCurrency::ResolveActorForEntity(&World, Id));
         Query.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(World));
+        const auto Air = FMythicAir::Read(World);
+        const auto Suspect = FMythicEyes::FindPresence(World, Id, Air);
+        FLook Look{Id, Row.Faction};
         VisitOfficers(Row.Faction, *Face, Living->GetRoleCatalog().GuardSearchRadius, [&](const FMassEntityView& Npc, const FMythicEntityId& Officer) {
-            const auto Eyes = Officer == Id ? TOptional<FMythicEyes>() : FMythicEyes::Of(*Living, Npc, Officer, Time);
-            if (!Eyes || !Eyes->See(World, *Face, Query)) return true;
-            if (!Row.bWanted && Policy.Sanctions[Due].Answer != EMythicSanction::Hunt) {
-                // One officer is enough for a word. The errand itself finds the way and the moment.
-                if (auto* Agent = Npc.GetFragmentDataPtr<FMythicNpcAgentFragment>()) Agent->bReplan = true;
-                return false;
+            const auto Eyes = Officer == Id ? TOptional<FMythicViewpoint>() : FMythicEyes::Of(*Living, Npc, Officer, Time, Air);
+            if (Eyes && FMythicSightCheck::Make(*Eyes, *Face, Suspect, Air).Judge() == EMythicSight::Seen) {
+                Look.Officers.Add(Officer);
+                Look.Lines.Add(World, Eyes->Eye, *Face, Query);
             }
-            const bool bIgnoredArrest = Policy.Sanctions.IsValidIndex(Suspicion.Rung)
-                && Policy.Sanctions[Suspicion.Rung].Answer == EMythicSanction::Arrest;
-            StartHunt(Id, Row, bIgnoredArrest);
-            Suspicion.SeenAt = Time;
-            if (auto* Fight = Npc.GetFragmentDataPtr<FMythicNpcFightFragment>()) Fight->Order(Id, Time);
             return true;
         });
+        if (!Look.Officers.IsEmpty()) Looks.Add(MoveTemp(Look));
     }
     if (Row.bWanted) {
         if (Time - Suspicion.SeenAt <= Policy.Law.WantedSeconds) return;
@@ -453,6 +455,34 @@ void UMythicJusticeSubsystem::SeekSuspect(const FMythicEntityId& Id, FMythicRepu
     } else if (Row.Bounty == 0 && !Suspicion.bOpen && Time >= Suspicion.AnswerBy) {
         Suspicion.Close();
     }
+}
+
+void UMythicJusticeSubsystem::AnswerLooks(double Time) {
+    const auto& Policy = UMythicRelationsAndLawSettings::Get();
+    int32 Answered = 0;
+    for (; Answered < Looks.Num() && Looks[Answered].Lines.AreReady(); ++Answered) {
+        const auto& Look = Looks[Answered];
+        auto* Rows = Record->State.People.Find(Look.Suspect);
+        auto* Row = Rows ? Rows->FindByPredicate([&Look](const auto& Other) { return Other.Faction == Look.Faction; }) : nullptr;
+        const int32 Due = Row ? FindDue(*Row, Time) : INDEX_NONE;
+        if (!Row || (!Row->bWanted && Due == INDEX_NONE)) continue;
+        const bool bHunted = Row->bWanted || Policy.Sanctions[Due].Answer == EMythicSanction::Hunt;
+        for (int32 I = 0; I < Look.Officers.Num(); ++I) {
+            const auto Npc = MythicCurrency::ResolveNpc(*GetWorld(), Look.Officers[I]);
+            if (!Look.Lines.IsClear(I) || !Npc.IsSet()) continue;
+            if (!bHunted) {
+                // One officer is enough for a word. The errand itself finds the way and the moment.
+                if (auto* Agent = Npc.GetFragmentDataPtr<FMythicNpcAgentFragment>()) Agent->bReplan = true;
+                break;
+            }
+            const bool bIgnoredArrest = Policy.Sanctions.IsValidIndex(Row->Suspicion.Rung)
+                && Policy.Sanctions[Row->Suspicion.Rung].Answer == EMythicSanction::Arrest;
+            StartHunt(Look.Suspect, *Row, bIgnoredArrest);
+            Row->Suspicion.SeenAt = Time;
+            if (auto* Fight = Npc.GetFragmentDataPtr<FMythicNpcFightFragment>()) Fight->Order(Look.Suspect, Time);
+        }
+    }
+    Looks.RemoveAt(0, Answered);
 }
 
 FMythicFactionId UMythicJusticeSubsystem::FindOffice(const FMythicEntityId& Id) const {

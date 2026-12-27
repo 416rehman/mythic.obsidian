@@ -71,6 +71,8 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcBody {
     GENERATED_BODY()
 
+    double GetViewCosine() const { return FMath::Cos(FMath::DegreesToRadians(PeripheralVisionAngleDegrees)); }
+
     /** Bind rig for the single mesh or modular outfit. A single mesh must match the animation provider. */
     UPROPERTY(EditDefaultsOnly, Category = "Body")
     TObjectPtr<USkeletalMesh> Rig;
@@ -118,6 +120,15 @@ struct MYTHIC_API FMythicNpcBody {
     /** Distance in centimetres before contact is lost. Must be at least Sight. */
     UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))
     float LoseSight = 0.f;
+
+    /** Half of the horizontal sight cone, from 0 to 180 degrees, for everybody of this kind without a job that sets its own.
+     * Hunters look ahead at about 100, and prey sees almost all around at 160. A wider cone makes it harder to sneak up from behind. */
+    UPROPERTY(EditDefaultsOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "180", Units = "deg"))
+    float PeripheralVisionAngleDegrees = 90.f;
+
+    /** How this kind sees in the dark and in bad weather, and how well it hears. Curves left empty follow Ordinary in Mythic Knowledge. */
+    UPROPERTY(EditDefaultsOnly, Category = "Perception")
+    FMythicSenses Senses;
 
     /** Base threat tier before encounter and world scaling. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat", meta = (Categories = "AI.Tier"))

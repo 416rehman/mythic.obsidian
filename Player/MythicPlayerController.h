@@ -583,6 +583,12 @@ public:
     UFUNCTION(Client, Unreliable, Category = "Combat")
     void ClientReceiveCombatFeedback(const TArray<FMythicResolvedCombatTextEvent> &Events, const TArray<FMythicWorldCue> &Cues);
 
+    /** Shows a player who sneaks which NPCs noticed them. It comes with every look around that the NPCs take. */
+    void ShowWatchers(TArray<FMythicWatcher> &&Watchers);
+
+    UFUNCTION(Client, Unreliable, Category = "Stealth")
+    void ClientShowWatchers(const TArray<FMythicWatcher> &Watchers);
+
     UFUNCTION(Client, Reliable, Category = "Combat")
     void ClientNotifyExhausted(bool bExhausted);
 
@@ -779,6 +785,9 @@ private:
     TArray<FMythicResolvedCombatTextEvent> PendingResolvedCombatText;
     TArray<FMythicWorldCue> PendingWorldCues;
     FTimerHandle CombatFeedbackTimer;
+    /** What the player was told last, and when. */
+    TArray<FMythicWatcher> ShownWatchers;
+    double WatchersShownAt = 0.;
 
     UFUNCTION()
     void OnRep_ContainerVisit();

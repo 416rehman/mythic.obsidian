@@ -1,34 +1,6 @@
 
 #include "Misc/AutomationTest.h"
-#include "Mass/Processors/WitnessPerceptionProcessor.h"
 #include "AI/Party/PartySubsystem.h"
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicLivingWorldStealthTest,
-    "Mythic.LivingWorld.Stealth",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicLivingWorldStealthTest::RunTest(const FString &Parameters) {
-    constexpr float BaseRange = 10.0f;
-
-    TestEqual(TEXT("Scale 1.0 leaves the range unchanged"),
-              UMythicWitnessPerceptionProcessor::ComputeStealthPerceptionRange(BaseRange, 1.0f), BaseRange);
-
-    const float Sneaking = UMythicWitnessPerceptionProcessor::ComputeStealthPerceptionRange(BaseRange, 0.4f);
-    TestTrue(TEXT("Scale 0.4 shrinks the range below Base"), Sneaking < BaseRange);
-    TestEqual(TEXT("Scale 0.4 scales the range proportionally"), Sneaking, BaseRange * 0.4f);
-
-    const float Deeper = UMythicWitnessPerceptionProcessor::ComputeStealthPerceptionRange(BaseRange, 0.2f);
-    TestTrue(TEXT("A deeper stealth scale shrinks the range further"), Deeper < Sneaking);
-
-    TestEqual(TEXT("Scale > 1.0 clamps to Base (never amplifies)"),
-              UMythicWitnessPerceptionProcessor::ComputeStealthPerceptionRange(BaseRange, 2.0f), BaseRange);
-    TestEqual(TEXT("Scale 0.0 yields 0 range"),
-              UMythicWitnessPerceptionProcessor::ComputeStealthPerceptionRange(BaseRange, 0.0f), 0.0f);
-
-    return true;
-}
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

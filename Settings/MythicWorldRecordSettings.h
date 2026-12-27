@@ -21,10 +21,6 @@ struct FMythicRecordRule {
     UPROPERTY(EditAnywhere, Category = "Events", meta = (ClampMin = "0", ClampMax = "1"))
     float Significance = 0.0f;
 
-    /** Visual identification range in centimetres, zero or greater. Raise for more distant witnesses or lower to restrict reports to bystanders. */
-    UPROPERTY(EditAnywhere, Category = "Events", meta = (ClampMin = "0", Units = "cm"))
-    float WitnessRadius = 0.0f;
-
     /** Keep no history, recent events only, or recent events and saved totals. Longer retention preserves more evidence for Chronicle readers. */
     UPROPERTY(EditAnywhere, Category = "Events")
     EMythicRecordRetention Retention = EMythicRecordRetention::Summary;
@@ -37,7 +33,6 @@ struct FMythicRecordRule {
 struct FMythicResolvedRecordRule {
     FMythicMoralAction Vector;
     float Significance;
-    float WitnessRadius;
     EMythicRecordRetention Retention;
     bool bRequiresRuling;
 };
@@ -59,11 +54,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Deeds", meta = (ForceInlineRow))
     TMap<FGameplayTag, FGameplayTag> ActionDeedCounters;
 
-    /** Sight range for unlisted incidents in centimetres, zero or greater. Raise to let more bystanders report incidents or lower to limit recognition. */
-    UPROPERTY(Config, EditAnywhere, Category = "Witnesses", meta = (ClampMin = "0", Units = "cm"))
-    float DefaultWitnessRadius;
-
-    /** One row per tag. Add a row to tune the response, visibility range and retention for a specific kind of event. */
+    /** One row per tag. Add a row to tune the response and retention for a specific kind of event. */
     UPROPERTY(Config, EditAnywhere, Category = "Record", meta = (TitleProperty = "Tag"))
     TArray<FMythicRecordRule> RecordRules;
 

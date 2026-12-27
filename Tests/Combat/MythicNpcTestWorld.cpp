@@ -143,6 +143,10 @@ void FMythicNpcTestWorld::AdvanceTo(double Time) {
     Living->MassCombat().Advance(*Manager, *World->GetSubsystem<UMythicCognitiveBrainSubsystem>(), Time);
 }
 
+void FMythicNpcTestWorld::FinishSightLines(UWorld &World) {
+    for (int32 Frame = 0; Frame < 2; ++Frame) World.Tick(LEVELTICK_All, 0.f);
+}
+
 void FMythicNpcTestWorld::Step(double Seconds) {
     auto *Clock = World->GetSubsystem<UMythicClockSubsystem>();
     const auto *Cadence = GetDefault<UMythicClockSettings>()->SimulationCadence();

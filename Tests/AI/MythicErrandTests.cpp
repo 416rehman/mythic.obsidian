@@ -2,6 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
+#include "AI/Cognition/MythicErrands.h"
 #include "AI/Cognition/MythicWorthRules.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDeathRecord.h"
@@ -24,6 +25,7 @@
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
 #include "MassEntityManager.h"
+#include "MassEntitySubsystem.h"
 #include "MassExecutor.h"
 #include "MassNavigationFragments.h"
 #include "MassProcessingContext.h"
@@ -40,6 +42,7 @@
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicGraves.h"
 #include "World/Farming/MythicFarmPlotComponent.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -48,6 +51,8 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Relations/MythicReputation.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
@@ -60,6 +65,10 @@
 
 struct FMythicErrandTestAccess {
     static void Think(UMythicCognitiveBrainSubsystem& Brain) { Brain.RunDue(0.f); }
+    static void Choose(UMythicCognitiveBrainSubsystem& Brain) {
+        auto& World = *Brain.GetWorld();
+        Brain.Errands->LookAround(World.GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager(), UMythicClockSubsystem::Now(World), 0.);
+    }
     static float FindScore(const UMythicCognitiveBrainSubsystem& Brain, FMassEntityHandle Entity, EMythicDesireType Desire) {
         return Brain.LastScore(Entity, Desire);
     }
@@ -208,7 +217,10 @@ struct FErrandStudy {
         for (double Passed = 0.; Passed < Seconds; ++Passed) {
             Fixture.Step(1.);
             Fixture.AdvanceTo(UMythicClockSubsystem::Now(*Fixture.World));
+            // They choose once they know what the walls hide.
             FMythicErrandTestAccess::Think(Brain);
+            Fixture.FinishSightLines(*Fixture.World);
+            FMythicErrandTestAccess::Choose(Brain);
             for (const auto& Npc : Everyone) {
                 auto Goal = Actions.FindClaimedPlace(Npc.Id);
                 // A place that is only remembered cannot be claimed.
@@ -407,11 +419,86 @@ bool ExerciseTheft(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Witness->CallInitialize(Fixture.World, Fixture.Manager->AsShared());
     UE::Mass::FProcessingContext Context(*Fixture.Manager, 0.f);
     UE::Mass::Executor::Run(*Witness, Context);
+    Fixture.FinishSightLines(*Fixture.World);
+    UE::Mass::Executor::Run(*Witness, Context);
     const auto* Known = Reputation->Find(Thief->Id, Owner);
     if (!Test.TestTrue(TEXT("The guard who saw it knows the thief"), Theft && Known && Known->Bounty == Theft->Price && Known->IsSuspect())) return false;
     TArray<FMythicWorldActionOffer> Duties;
     Fixture.Living->GetWorldActions()->Gather(Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId(), Thief->Id, Duties);
     return Test.TestTrue(TEXT("and has something to say to them"), Duties.ContainsByPredicate([](const auto& Offer) { return Offer.Effect.bUpholds; }));
+}
+
+/** Nobody at home hears of a death that nobody saw, until somebody comes by the body. */
+bool ExerciseFindingBody(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    const auto Walker = Study.Spawn();
+    const auto Friend = Study.Spawn();
+    if (!Test.TestTrue(TEXT("Two people"), Walker && Friend)) return false;
+    Study.Everyone.Pop();
+    const auto& Corpses = *Fixture.Living->GetCorpses();
+    const auto& Minds = *Fixture.Living->GetMinds();
+    const FVector Road = Study.FindFeet(*Friend);
+    Study.Read<FTransformFragment>(*Walker).GetMutableTransform().SetLocation(Road + FVector(9000., 0., 0.));
+    const auto Body = Fixture.LayBody(Friend->Entity);
+    if (!Test.TestTrue(TEXT("Nobody saw them die"), Body.IsValid() && Corpses.IsUnfound(Body))) return false;
+    const auto FindNews = [&]() -> const FMythicBelief* {
+        const auto* Mind = Minds.Find(Walker->Id);
+        return Mind ? Mind->Beliefs.FindByPredicate([&Body](const auto& Belief) { return Belief.Subject == Body; }) : nullptr;
+    };
+
+    FMythicWorldEvent Death;
+    Death.EventTag = TAG_WORLD_EVENT_DEATH_PERMANENT;
+    Death.CategoryFlags = EMythicEventCategory::Death;
+    Death.VictimEntityId = Body;
+    Death.PrimaryFaction = Study.Faction;
+    Death.Cell = Fixture.Living->GetTerritoryGrid()->WorldToCell(Road);
+    Death.WorldTime = UMythicClockSubsystem::Now(*Fixture.World);
+    auto Blow = Death;
+    Blow.EventTag = TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK;
+    Blow.CategoryFlags = EMythicEventCategory::Combat;
+    Fixture.Living->SubmitWorldEvent(Blow);
+    Fixture.Living->SubmitWorldEvent(Death);
+    const auto Stays = [](const FThinker&) { return false; };
+    Study.Live(10., Stays);
+    Test.TestTrue(TEXT("Nobody knows of it"), !FindNews() && Corpses.IsUnfound(Body));
+
+    Study.Read<FTransformFragment>(*Walker).GetMutableTransform().SetLocation(Road + FVector(300., 0., 0.));
+    Study.Read<FTransformFragment>(*Walker).GetMutableTransform().SetRotation(FVector(-1., 0., 0.).ToOrientationQuat());
+    for (int32 Second = 0; Second < 20 && Corpses.IsUnfound(Body); ++Second) Study.Live(1., Stays);
+    const auto* News = FindNews();
+    Test.TestTrue(TEXT("Whoever comes by finds the body"), !Corpses.IsUnfound(Body) && News && News->EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND);
+    Test.TestTrue(TEXT("without knowing who did it"), News && !News->Culprit.IsValid());
+    // The simulation writes it down in its next step.
+    Study.Live(3., Stays);
+    TArray<FMythicWorldEvent> Records;
+    Fixture.Living->GetCausalFabric()->QueryEventsByTag(TAG_LIVINGWORLD_EVENT_BODY_FOUND, 0., MAX_dbl, 8, Records);
+    return Test.TestTrue(TEXT("and it goes on record once"), Records.Num() == 1 && Records[0].VictimEntityId == Body);
+}
+
+/** The guard has work to do, hears something and goes to see for themselves. */
+bool ExerciseLookingInto(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
+    FErrandStudy Study(Fixture);
+    const auto Guard = Study.Spawn(MythicTestIdentity::GuardRole());
+    if (!Test.TestTrue(TEXT("A guard"), Guard.IsSet())) return false;
+    auto& Signs = *Fixture.Living->GetSigns();
+    const FVector Spot = *Study.Middle + FVector(900., 0., 0.);
+    Signs.Notice(*Fixture.Manager, Guard->Entity, Guard->Id, MythicTestIdentity::MakePerson(5), TAG_Sign_Noise_Fight, Spot);
+    const auto CountSigns = [&] {
+        int32 Count = 0;
+        Signs.VisitFor(Guard->Id, [&Count](const FMythicEntityId&, const FMythicSign&) { ++Count; });
+        return Count;
+    };
+    if (!Test.TestTrue(TEXT("They stop and look"), CountSigns() == 1
+        && Study.Read<FMythicNpcAgentFragment>(*Guard).IsWatching(UMythicClockSubsystem::Now(*Fixture.World)))) return false;
+    double Nearest = MAX_dbl;
+    for (int32 Second = 0; Second < 20 && CountSigns(); ++Second) {
+        Study.Live(1.);
+        Nearest = FMath::Min(Nearest, FVector::Dist2D(Study.FindFeet(*Guard), Spot));
+    }
+    Test.TestTrue(TEXT("They walk there"), Nearest < 600.);
+    Test.TestEqual(TEXT("and wonder no more"), CountSigns(), 0);
+    Signs.Notice(*Fixture.Manager, Guard->Entity, Guard->Id, MythicTestIdentity::MakePerson(5), TAG_Sign_Noise_Fight, Spot);
+    return Test.TestEqual(TEXT("The same noisemaker does not fool them again right away"), CountSigns(), 0);
 }
 
 /** Nobody tells the guard to stay. The demand itself keeps them there until it is answered. */
@@ -857,6 +944,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandBurialTest, "Mythic.Decision.Erran
 
 bool FMythicErrandBurialTest::RunTest(const FString&) {
     return RunNpcTest(*this, ExerciseBody);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandFindTest, "Mythic.Decision.Errand.FindsBodies",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandFindTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseFindingBody);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandLookTest, "Mythic.Decision.Errand.LooksInto",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicErrandLookTest::RunTest(const FString&) {
+    return RunNpcTest(*this, ExerciseLookingInto);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicErrandLootTest, "Mythic.Decision.Errand.Searches",

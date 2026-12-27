@@ -99,6 +99,7 @@
 #include "UI/WarMap/MythicWarMapSubsystem.h"
 #include "UI/WarMap/MythicWarMapTypes.h"
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 
 
 namespace {
@@ -2059,12 +2060,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
         Detail += FString::Printf(TEXT("{white}Current type: {yellow}%s{white}  guaranteed goal: %s\n"),
                                   CurWeather && CurWeather->Tag.IsValid() ? *CurWeather->Tag.ToString() : TEXT("(none)"),
                                   GoalWeather && GoalWeather->Tag.IsValid() ? *FString::Printf(TEXT("{yellow}%s{white}"), *GoalWeather->Tag.ToString()) : TEXT("{grey}(stable - no pending goal){white}"));
-        FString PercStr = TEXT("{grey}n/a (client){white}");
-        if (const UMythicActionEventSubsystem *AE = World->GetSubsystem<UMythicActionEventSubsystem>()) {
-            PercStr = FString::Printf(TEXT("{yellow}x%.2f{white}"), AE->GetPerceptionMultiplier());
-        }
-        Detail += FString::Printf(TEXT("{white}Weather types registered: {yellow}%d{white}  perception mult: %s\n"),
-                                  Catalog.GetAssets().Num(), *PercStr);
+        const auto Air = FMythicAir::Read(*World);
+        Detail += FString::Printf(TEXT("{white}Weather types registered: {yellow}%d{white}  daylight: {yellow}%.2f{white}  haze: {yellow}%.2f{white}  noises carry: {yellow}x%.2f{white}\n"),
+                                  Catalog.GetAssets().Num(), Air.Light, Air.Haze, Air.Quiet);
         if (Sky) {
             bool bActive = false;
             FGameplayTag TgtTag;
@@ -2110,8 +2108,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
     case HistoryPane: {
         Detail += TEXT("{cyan}World history (crime / witness){white}\n");
         if (UMythicActionEventSubsystem *AE = World->GetSubsystem<UMythicActionEventSubsystem>()) {
-            Detail += FString::Printf(TEXT("{white}Acts waiting for witnesses {yellow}%d{white}, how well witnesses see {yellow}x%.2f{white}\n"),
-                                      AE->GetPendingEvents().Num(), AE->GetPerceptionMultiplier());
+            Detail += FString::Printf(TEXT("{white}Acts waiting for witnesses {yellow}%d{white}\n"), AE->GetPendingEvents().Num());
             if (const auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>()) {
                 const auto Reviews = Justice->GetReviews();
                 for (int32 Index = Reviews.Num() - 1; Index >= 0; --Index) {

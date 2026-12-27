@@ -326,7 +326,7 @@ void UMythicSettlementRegistry::TransferSettlement(
         Event.SecondaryFaction = OldFaction;
         Event.Cell = Data->RasterizedCells[0];
         Event.CategoryFlags = EMythicEventCategory::Territory | EMythicEventCategory::Combat;
-        CausalFabric->Submit(Event, nullptr, nullptr, Data->bIsCapital ? CapitalWeight.Get(1.f) : 1.f);
+        CausalFabric->Submit(Event, nullptr, Data->bIsCapital ? CapitalWeight.Get(1.f) : 1.f);
     }
 
     UE_LOG(LogMythSettlement, Verbose, TEXT("Settlement %d transferred from faction %d to %d (%d cells)"),

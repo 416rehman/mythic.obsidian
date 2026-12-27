@@ -60,8 +60,6 @@ struct MYTHIC_API FMythicActionEvent {
     bool bRepeat = false;
 
     uint8 VisibilityGroup = 0;
-
-    float StealthPerceptionScale = 1.0f;
 };
 
 
@@ -79,8 +77,6 @@ struct FMythicWitnessResult {
     double EventWorldTime = 0.0;
 
     FMythicCellCoord EventCell;
-
-    FMythicFactionId PerpFaction;
 };
 
 
@@ -98,8 +94,10 @@ struct FMythicPendingActionEvent {
     bool bFullyProcessed = false;
     bool bAwaitingPawn = false;
     bool bRepeat = false;
-    float WitnessRadius = 0.0f;
-    float StealthPerceptionScale = 1.0f;
+    /** Share of the usual distance at which whoever did it was seen at the time. */
+    float Share = 1.f;
+    /** Finds the act again while its witnesses are being asked. Zero until then, and never saved. */
+    uint32 Review = 0;
 
     bool IsViolent() const { return (WorldEvent.CategoryFlags & EMythicEventCategory::Combat) != 0; }
 };

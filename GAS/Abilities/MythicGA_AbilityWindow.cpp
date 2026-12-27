@@ -41,6 +41,8 @@
 #include "MassAbilityTargeting.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "Stats/MythicTags_Stats.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
 
 namespace {
 UMythicCombatComponent* AbilityASC(AActor* Actor) { return UMythicCombatComponent::Find(Actor); }
@@ -422,6 +424,7 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
     Skills->RecordSkillUse(Definition);
     PublishLifecycleEvent(GAS_EVENT_SKILL_BEGIN);
     if (bCleaned || bEnding) return;
+    UMythicSigns::MakeNoiseAt(*WindowAvatar, TAG_Sign_Noise_Cast);
     if (bListenForLootCredits) if (auto* Loot=UWorld::GetSubsystem<UMythicLootManagerSubsystem>(GetWorld()))
         LootListener=Loot->OnAbilityLootCredit.AddUObject(this,&ThisClass::HandleLootCredit);
     if (CastCue.IsValid()) PlayAbilityCue(CastCue,Origin,false,nullptr);

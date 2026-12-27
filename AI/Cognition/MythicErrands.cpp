@@ -12,6 +12,7 @@
 #include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Itemization/Inventory/MythicItemBenefit.h"
 #include "Itemization/Inventory/MythicResidentPack.h"
+#include "Mass/MythicCombatContactProxySubsystem.h"
 #include "Mass/MythicNpcAgent.h"
 #include "Mass/Tags/MythicMassTags.h"
 #include "MassCommonFragments.h"
@@ -30,6 +31,8 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
+#include "World/LivingWorld/Senses/MythicEyes.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
@@ -109,15 +112,16 @@ struct FMythicErrands::FSeeker {
     FSeeker(UMythicLivingWorldSubsystem& InLiving, const FMassEntityView& InView, const FMythicParticipant& InUser,
         const FMythicWorthRules& InRules, double InNow)
         : Living(InLiving), View(InView), User(InUser), Rules(InRules), Fight(InView.GetFragmentData<FMythicNpcFightFragment>()),
-          Now(InNow), Center(InUser.GetLocation()), Held(FMythicResidentPack::Hold(InLiving, InUser.GetId())) {
+          Now(InNow), Center(InUser.GetLocation()), Air(FMythicAir::Read(InUser.GetWorld())), Held(FMythicResidentPack::Hold(InLiving, InUser.GetId())) {
         if (Held) Carried = *Held;
         const auto& Tuning = UMythicDecisionSettings::Get().Errands;
         const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
         const bool bAwayFromWork = Schedule.Phase == EMythicSchedulePhase::Work
             && View.GetFragmentData<FMythicIdentityFragment>().Cell != Schedule.WorkCell;
         Phase = bAwayFromWork ? EMythicSchedulePhase::Travel : Schedule.Phase;
-        Eyes = View.GetFragmentData<FMythicCombatCapsuleFragment>().EyesAt(
-            View.GetFragmentData<FTransformFragment>().GetTransform().GetLocation());
+        Look = FMythicEyes::Of(Living, View, User.GetId(), Now, Air);
+        // They look around, so nothing is behind them.
+        if (Look) Look->Cosine = -1.;
         Speed = View.GetFragmentData<FMythicNpcAgentFragment>().Pace(Rules.IsThreatened());
         // Nobody goes far in the middle of a fight, and somebody who cannot walk goes nowhere.
         Reach = Speed <= 0. ? 0. : Rules.IsThreatened() ? Fight.Awareness : FMath::Max(Tuning.FamiliarRange, Fight.Awareness);
@@ -133,6 +137,11 @@ struct FMythicErrands::FSeeker {
     }
 
     bool IsNear(const FVector& Anchor) const { return FVector::DistSquaredXY(Center, Anchor) <= FMath::Square(Fight.Awareness); }
+
+    /** True when they can make out what is at Place. Walls are left to the sight lines. */
+    bool MakesOut(const FVector& Place, const FMythicPresence& Other) const {
+        return Look && FMythicSightCheck::Make(*Look, Place, Other, Air).Judge() == EMythicSight::Seen;
+    }
 
     /** People know what stands around their home and what their own side owns. Everything else has to be seen. */
     bool Knows(const FSubject& Subject, const FMythicActionEffect& Effect) const {
@@ -162,7 +171,9 @@ struct FMythicErrands::FSeeker {
     const FMythicNpcFightFragment& Fight;
     double Now;
     FVector Center;
-    FVector Eyes;
+    FMythicAir Air;
+    /** Unset for somebody who sees nothing. */
+    TOptional<FMythicViewpoint> Look;
     EMythicSchedulePhase Phase;
     double Speed;
     /** How far the NPC goes for something. */
@@ -176,6 +187,10 @@ struct FMythicErrands::FSeeker {
     TArray<FMythicKnownPlace> Seen;
     /** What the NPC remembered and is no longer there. */
     TArray<FMythicEntityId> Gone;
+    /** What lies around in plain view, such as a body. */
+    TArray<FMythicEntityId> Noticed;
+    /** Signs that need no answer any more, because whoever made them stands in view. */
+    TArray<FMythicEntityId> Answered;
 };
 
 void FMythicErrands::Reset(FMassEntityManager& Manager) {
@@ -183,6 +198,8 @@ void FMythicErrands::Reset(FMassEntityManager& Manager) {
     Errands.Reset();
     Avoided.Reset();
     Searches.Reset();
+    Begun.Reset();
+    Glances.Reset();
 }
 
 TConstArrayView<FMythicWant> FMythicErrands::FindWants(const FMythicEntityId& Id) const {
@@ -210,7 +227,7 @@ TArray<FString> FMythicErrands::Explain(const FMassEntityManager& Manager, FMass
     TArray<FString> Lines;
     Lines.Add(FString::Printf(TEXT("%s, needs more than %.2f, %s%s"), *StaticEnum<EMythicSchedulePhase>()->GetNameStringByValue(
             static_cast<int64>(View.GetFragmentData<FMythicScheduleFragment>().Phase)), Bar, *Rules->Describe(),
-        IsOnPost(View) ? TEXT(", stays on duty at a post") : *FString::Printf(TEXT(", looks again in %.0f s"), FMath::Max(0., Mind.NextSearch - Now))));
+        IsOnPost(View) ? TEXT(", stays at a post unless something happens") : *FString::Printf(TEXT(", looks again in %.0f s"), FMath::Max(0., Mind.NextSearch - Now))));
     const auto Doing = Describe(Id);
     if (!Doing.IsEmpty()) Lines.Add(TEXT("Doing ") + Doing);
     for (const auto& Stack : FMythicResidentPack::Read(Living, Id)) {
@@ -218,8 +235,10 @@ TArray<FString> FMythicErrands::Explain(const FMassEntityManager& Manager, FMass
     }
 
     FSeeker Self(Living, View, *User, *Rules, Now);
-    TArray<FMythicOpportunity> Found;
-    for (const auto& Subject : FindSubjects(Manager, Self)) LookAt(Manager, Subject, Self, Found);
+    FSearch Search{Entity, Id};
+    BeginSearch(Manager, Self, Search, true);
+    for (const auto& Subject : Search.Subjects) LookAt(Manager, Subject, Self, Search);
+    auto& Found = Search.Found;
     AddLocked(Self, Found);
     const FMythicErrandPlan Plan(Found, FMythicResidentPack::Read(Living, Id), Bar, Settings.Errands);
     TArray<int32> Order;
@@ -376,25 +395,38 @@ void FMythicErrands::LookAround(FMassEntityManager& Manager, double Now, double 
     bWaited = Left <= 0. && !bWaited;
     if (bWaited) return;
     const double StopAt = FPlatformTime::Seconds() + Left;
-    while (!Searches.IsEmpty()) {
-        auto Search = Searches.PopFrontValue();
+    for (int32 I = Glances.Num() - 1; I >= 0; --I) {
+        if (Glances[I].At > Now) continue;
+        Searches.AddFront({Glances[I].Entity, Glances[I].Id, true});
+        Glances.RemoveAtSwap(I);
+    }
+    while (true) {
+        // The answers to sight lines come one update after the questions.
+        const bool bReady = !Begun.IsEmpty() && Begun.First().Lines.AreReady();
+        if (!bReady && Searches.IsEmpty()) return;
+        auto Search = (bReady ? Begun : Searches).PopFrontValue();
         const auto View = FMassEntityView::TryMakeView(Manager, Search.Entity);
         if (!View.IsSet() || !CanSetOut(View) || Errands.Contains(Search.Id)) continue;
         const auto Rules = FMythicWorthRules::Read(Living, Search.Id);
         const auto User = Rules ? FMythicParticipant::Find(*Living.GetWorld(), Search.Id) : nullptr;
         if (!User) continue;
         FSeeker Self(Living, View, *User, *Rules, Now);
-        if (!Search.bBegun) {
+        if (!bReady) {
             TRACE_COUNTER_INCREMENT(MythicErrandSearches);
-            Search.Subjects = FindSubjects(Manager, Self);
-            Search.bBegun = true;
-        }
-        if (!FinishSearch(Manager, Search, Self, StopAt)) {
-            Searches.AddFront(MoveTemp(Search));
+            BeginSearch(Manager, Self, Search);
+            Begun.Add(MoveTemp(Search));
+        } else if (!FinishSearch(Manager, Search, Self, StopAt)) {
+            Begun.AddFront(MoveTemp(Search));
             return;
         }
         if (FPlatformTime::Seconds() >= StopAt) return;
     }
+}
+
+void FMythicErrands::LookInto(FMassEntityHandle Entity, const FMythicEntityId& Id, double At) {
+    auto* Known = Glances.FindByPredicate([&Id](const FGlance& Row) { return Row.Id == Id; });
+    if (Known) Known->At = FMath::Min(Known->At, At);
+    else Glances.Add({Entity, Id, At});
 }
 
 void FMythicErrands::TryDoor(FMassEntityManager& Manager, const FMythicEntityId& Id, const FVector& Door, double Now) {
@@ -488,7 +520,7 @@ void FMythicErrands::HandIn(const FMassEntityView& View, const FMythicEntityId& 
     }
 }
 
-TArray<FMythicErrands::FSubject> FMythicErrands::FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self) const {
+TArray<FMythicErrands::FSubject> FMythicErrands::FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self, bool bGlance) const {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicErrands_FindSubjects);
     TArray<FSubject> Subjects;
     if (Self.Reach <= 0.) return Subjects;
@@ -501,6 +533,14 @@ TArray<FMythicErrands::FSubject> FMythicErrands::FindSubjects(const FMassEntityM
             Subjects.Add({Subject, Anchor, Person, bStands});
         }
     };
+    Living.GetSigns()->VisitFor(Id, [&](const FMythicEntityId& Sign, const FMythicSign& Row) { Add(Sign, Row.Spot, {}, true); });
+    if (bGlance) {
+        Living.GetSites()->VisitNear(Self.Center, Self.Fight.Awareness, [&](const FMythicEntityId& Subject, const FMythicWorldSite& Site) {
+            if (Site.Body) Add(Subject, Site.Anchor, {}, false);
+            return true;
+        });
+        return Subjects;
+    }
     Living.GetSites()->VisitNear(Self.Center, Self.Reach, [&](const FMythicEntityId& Subject, const FMythicWorldSite& Site) {
         // A body is news to whoever has not seen it, and people know where the dead they miss lie.
         const bool bMissed = Site.Provider == Living.GetGraves() && Graph.FindEdge(Id, Subject);
@@ -551,21 +591,70 @@ void FMythicErrands::Recall(const FSubject& Subject, FSeeker& Self, TArray<FMyth
     Row.bRemembered = true;
 }
 
-void FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
+TOptional<FVector> FMythicErrands::FindAnchor(const FMassEntityManager& Manager, const FSubject& Subject) {
+    if (!Subject.Person.IsSet()) return Subject.Anchor;
     const auto Person = FMassEntityView::TryMakeView(Manager, Subject.Person);
     const auto* Shape = Person.IsSet() ? Person.GetFragmentDataPtr<FMythicCombatCapsuleFragment>() : nullptr;
-    if (Subject.Person.IsSet() && !Shape) return;
-    const FVector Anchor = Shape ? Shape->CenterAt(Person.GetFragmentData<FTransformFragment>().GetTransform().GetLocation()) : Subject.Anchor;
+    return Shape ? Shape->CenterAt(Person.GetFragmentData<FTransformFragment>().GetTransform().GetLocation()) : TOptional<FVector>();
+}
+
+TOptional<FVector> FMythicErrands::FindAim(const FMassEntityManager& Manager, const FSeeker& Self, const FSubject& Subject) const {
+    const auto& World = Self.User.GetWorld();
+    if (const auto* Sign = Living.GetSigns()->Find(Subject.Id)) {
+        const auto Face = Sign->bFromFriends ? TOptional<FVector>() : FMythicEyes::FindFace(World, Sign->Maker);
+        return Face && Self.IsNear(*Face) ? Face : TOptional<FVector>();
+    }
+    const auto Anchor = FindAnchor(Manager, Subject);
+    if (!Anchor || !Self.Look || !Self.IsNear(*Anchor)) return {};
+    return FMythicEyes::FindSurface(Living, Subject.Id, Self.Look->Eye, *Anchor);
+}
+
+void FMythicErrands::BeginSearch(const FMassEntityManager& Manager, const FSeeker& Self, FSearch& Search, bool bAtOnce) const {
+    auto& World = Self.User.GetWorld();
+    Search.Subjects = FindSubjects(Manager, Self, Search.bGlance);
+    if (!Self.Look) return;
+    FCollisionQueryParams Query(SCENE_QUERY_STAT(MythicErrandSight));
+    Query.AddIgnoredActor(UMythicCombatContactProxySubsystem::FindProxyActor(World));
+    for (auto& Subject : Search.Subjects) {
+        const auto Aim = FindAim(Manager, Self, Subject);
+        if (!Aim) continue;
+        const bool bPlayer = Subject.Id.GetDomain() == EMythicEntityDomain::PlayerCharacter;
+        auto Mine = Query;
+        if (bPlayer) Mine.AddIgnoredActor(MythicCurrency::ResolveActorForEntity(&World, Subject.Id));
+        Subject.Line = bAtOnce ? Search.Lines.AddNow(World, Self.Look->Eye, *Aim, Mine) : Search.Lines.Add(World, Self.Look->Eye, *Aim, Mine);
+    }
+}
+
+void FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& Subject, FSeeker& Self, FSearch& Search) const {
+    auto& Found = Search.Found;
+    const auto& World = Self.User.GetWorld();
+    const bool bClear = Subject.Line != INDEX_NONE && Search.Lines.IsClear(Subject.Line);
+    if (const auto* Sign = Living.GetSigns()->Find(Subject.Id)) {
+        const auto Face = bClear ? FMythicEyes::FindFace(World, Sign->Maker) : TOptional<FVector>();
+        if (Face && Self.MakesOut(*Face, FMythicEyes::FindPresence(World, Sign->Maker, Self.Air))) {
+            Self.Answered.Add(Subject.Id);
+            return;
+        }
+    }
+    const auto Place = FindAnchor(Manager, Subject);
+    if (!Place) return;
+    const auto& Anchor = *Place;
+    const auto Person = FMassEntityView::TryMakeView(Manager, Subject.Person);
     const double Distance = FVector::Dist2D(Self.Center, Anchor);
     const bool bNear = Self.IsNear(Anchor);
     TOptional<bool> bSeen;
     const auto Sees = [&] {
-        if (!bSeen) {
-            bSeen = bNear && !UMythicMovingPartSubsystem::BlocksSight(Self.User.GetWorld(), Self.Eyes, Anchor, ECC_Visibility,
-                FCollisionQueryParams(SCENE_QUERY_STAT(MythicErrandSight)));
-        }
+        if (bSeen) return *bSeen;
+        bSeen = false;
+        if (!bNear || !bClear) return false;
+        FMythicPresence Other;
+        const bool bMoves = Subject.Person.IsSet() || Subject.Id.GetDomain() == EMythicEntityDomain::PlayerCharacter;
+        if (bMoves) Other = FMythicEyes::FindPresence(World, Subject.Id, Self.Air);
+        else Other.ReadLight(Self.Air, Anchor, false);
+        bSeen = Self.MakesOut(Anchor, Other);
         return *bSeen;
     };
+    if (!Subject.bStands && !Subject.Person.IsSet() && Sees()) Self.Noticed.Add(Subject.Id);
     if (Subject.bRemembered && !Sees()) Recall(Subject, Self, Found);
     // The NPC may have come under attack since the search began.
     if (Distance > Self.Reach || (!Subject.bStands && !bNear)) return;
@@ -602,7 +691,7 @@ void FMythicErrands::LookAt(const FMassEntityManager& Manager, const FSubject& S
     }
     if (Useful) Self.Seen.Add(MoveTemp(*Useful));
     else if (Subject.bRemembered && !bYields && Sees()) Self.Gone.Add(Subject.Id);
-    if (Shape && !Rules.IsThreatened()) AddPrey(Person, {Subject.Id, Anchor}, Self, Found);
+    if (Subject.Person.IsSet() && !Rules.IsThreatened()) AddPrey(Person, {Subject.Id, Anchor}, Self, Found);
 }
 
 void FMythicErrands::AddPrey(const FMassEntityView& Person, const FSubject& Subject, FSeeker& Self, TArray<FMythicOpportunity>& Found) const {
@@ -740,20 +829,26 @@ bool FMythicErrands::FinishSearch(FMassEntityManager& Manager, FSearch& Search, 
     auto& Minds = *Living.GetMinds();
     while (Search.Next < Search.Subjects.Num()) {
         TRACE_COUNTER_INCREMENT(MythicErrandLooks);
-        LookAt(Manager, Search.Subjects[Search.Next++], Self, Search.Found);
+        LookAt(Manager, Search.Subjects[Search.Next++], Self, Search);
         for (const auto& Place : Self.Seen) Minds.RememberPlace(Search.Id, Place);
         for (const auto& Subject : Self.Gone) Minds.ForgetPlace(Search.Id, Subject);
+        for (const auto& Subject : Self.Noticed) Living.GetWorldActions()->NoteSeen(Self.User, Subject);
+        for (const auto& Sign : Self.Answered) Living.GetSigns()->Settle(Search.Id, Sign, 0.);
         Self.Seen.Reset();
         Self.Gone.Reset();
+        Self.Noticed.Reset();
+        Self.Answered.Reset();
         if (FPlatformTime::Seconds() >= StopAt && Search.Next < Search.Subjects.Num()) return false;
     }
-    AddLocked(Self, Search.Found);
+    if (!Search.bGlance) AddLocked(Self, Search.Found);
     const auto& Settings = UMythicDecisionSettings::Get().Errands;
     TArray<FMythicWant> Kept;
     if (SetOut(Self, Search.Found, FMath::Max(FindIntention(Living, Self.View, Self.Now), Settings.MinUtility), Kept)) return true;
+    // On a post a glance is all there is. Everybody else still gets their full look around.
+    if (Search.bGlance && !IsOnPost(Self.View)) return true;
     Self.View.GetFragmentData<FMythicSocialFragment>().NextSearch = Self.Now + Settings.SearchSeconds;
     const auto& Agent = Self.View.GetFragmentData<FMythicNpcAgentFragment>();
-    if (!Agent.bEngaged && !Agent.bEscaping) HandIn(Self.View, Self.User.GetId(), Self.Rules, Kept);
+    if (!Search.bGlance && !Agent.bEngaged && !Agent.bEscaping) HandIn(Self.View, Self.User.GetId(), Self.Rules, Kept);
     return true;
 }
 
@@ -770,11 +865,12 @@ void FMythicErrands::Consider(FMassEntityManager& Manager, FMassEntityHandle Ent
         End(Manager, Id, Dropped);
         return;
     }
-    const bool bSearches = View.GetFragmentData<FMythicSocialFragment>().NextSearch <= Now && !IsOnPost(View);
+    const bool bSearches = View.GetFragmentData<FMythicSocialFragment>().NextSearch <= Now;
     // Most people are fed and well, and look into their pack only to set out for something.
     if (FMythicWorthRules::FindNeed(Living, View, Id, Now) > Settings.Errands.MinUtility && !FMythicResidentPack::Read(Living, Id).IsEmpty()) {
         const auto Rules = FMythicWorthRules::Read(Living, Id);
         if (!Rules || UseCarried(Manager, Entity, Id, *Rules)) return;
     }
-    if (bSearches && !Algo::AnyOf(Searches, [&Id](const FSearch& Other) { return Other.Id == Id; })) Searches.Add({Entity, Id});
+    const auto IsMine = [&Id](const FSearch& Other) { return Other.Id == Id; };
+    if (bSearches && !Algo::AnyOf(Searches, IsMine) && !Algo::AnyOf(Begun, IsMine)) Searches.Add({Entity, Id, IsOnPost(View)});
 }

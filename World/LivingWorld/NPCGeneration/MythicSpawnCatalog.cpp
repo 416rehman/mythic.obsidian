@@ -95,6 +95,8 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
     });
     const auto& Body = Kind.Body;
     Catalog.GuardSearchRadius = Body.Sight;
+    Catalog.FarthestSight = Body.Sight;
+    Catalog.BestHearing = Body.Senses.Hearing;
     auto& Tags = UGameplayTagsManager::Get();
     FGameplayTagContainer Missing;
     for (const auto Key : Tags.RequestGameplayTagChildren(TAG_NPC_ASSIGNMENT)) {
@@ -109,6 +111,13 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
             Row.SightRadius = Body.Sight;
             Row.LoseSightRadius = Body.LoseSight;
         }
+        Row.Senses.FillFrom(Body.Senses);
+        Row.Senses.Hearing *= Body.Senses.Hearing;
+        if (!Row.Senses.IsValid()) {
+            Catalog.Errors.Add(FString::Printf(TEXT("The senses of %s need curves between 0 and 1 and a Hearing of zero or more."), *Row.Assignment.ToString()));
+        }
+        Catalog.FarthestSight = FMath::Max(Catalog.FarthestSight, Row.SightRadius);
+        Catalog.BestHearing = FMath::Max(Catalog.BestHearing, Row.Senses.Hearing);
         const auto* Role = Catalog.Find(Row.Role);
         if (!Missing.RemoveTag(Row.Assignment) || !Role || Row.Name.IsEmpty()
             || (Row.bPracticeTarget && (Role->CanFight() || Row.Faction.IsValid()))
@@ -224,7 +233,7 @@ void LoadDialogue(FRoleCatalog& Catalog, EAudit Audit, const TSet<FGameplayTag>&
         }
         Catalog.Dialogue.Add(Line);
         bHasGreeting |= !Line.bIsCompanionCommentary && !Line.RequiredRole.IsValid() && !Line.RequiredFaction.IsValid()
-            && Line.SituationTags.IsEmpty() && Line.MinSeverity == 0 && Line.MaxSeverity == MAX_uint8;
+            && Line.Remembers.IsEmpty() && !Line.bAboutListener && Line.MinSeverity == 0 && Line.MaxSeverity == MAX_uint8;
     }
     if (!bHasGreeting) Catalog.Errors.Add(TEXT("No greeting is available to NPCs without a role or faction."));
     for (const auto Tag : Missing) Catalog.Errors.Add(FString::Printf(TEXT("No dialogue defines %s."), *Tag.ToString()));

@@ -35,6 +35,6 @@ void UMythicWeatherViewSubsystem::ApplyWeather(const FMythicWeatherProjection &S
     }
     Projection = State;
     const auto &Front = Catalog.GetEntry(State.Current);
-    Weather = {Front.Tag, Front.bImpairsPerception};
+    Weather = {Front.Tag, Front.Haze, Front.Drowns};
     OnWeatherChanged.Broadcast();
 }

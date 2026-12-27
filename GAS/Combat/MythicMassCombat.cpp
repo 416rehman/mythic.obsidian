@@ -73,6 +73,8 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/Survival/SurvivalCore.h"
 #include "Stats/MythicTags_Stats.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
 
 namespace MythicMassCombat {
 using namespace MythicEffectTranslation;
@@ -536,6 +538,8 @@ struct FProfile {
         Out.MaxStamina = Values[StaminaCap].Current;
         Out.Stamina = {bInitialize ? Out.MaxStamina : FMath::Min(Out.Stamina.Value, Out.MaxStamina), FMath::Max(0.f, Values[StaminaRate].Current)};
         Out.MovementMultiplier = FMath::Max(0.f, Values[Movement].Current);
+        Out.Concealment = Row.Read(STAT_CONCEALMENT);
+        Out.Noise = Row.Read(STAT_NOISE);
         Out.EffectivePressure = static_cast<float>(FMythicCombatPresentationProjectionRules::NaturalPressure(
             World, Row.bTrained, [&](const FMythicStat &Key, float Fallback) {
                 return Row.Read(Key, Fallback);
@@ -924,6 +928,7 @@ bool FCombat::Start(FMassEntityManager &Manager, FMassEntityHandle Entity, const
     Strike.Action = Action;
     if (!Actions.Start(Source, Participant(Victim.Entity), Action, ++Sequence, Rate, Strike.Handle)) return false;
     Strikes.Add(Source, Strike);
+    Living.GetSigns()->MakeNoise(Identity.GetEntityId(), TAG_Sign_Noise_Fight, Bounds.Center);
     MythicMassRowEvents::RecordForEntity(World, Entity, EMythicMassRowEventKind::Swing, static_cast<uint8>(Variant), Duration);
     return true;
 }

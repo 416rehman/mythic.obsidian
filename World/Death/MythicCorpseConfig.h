@@ -82,6 +82,38 @@ struct FMythicCorpseBones {
     FName RightFoot;
 };
 
+/** What a body spreads as it rots. */
+USTRUCT()
+struct FMythicCorpseInfluence {
+    GENERATED_BODY()
+
+    /** Mythic World Simulation says under Influences what this does: Disease sickens, Filth spoils a town's Food and Carrion draws scavengers. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (Categories = "Influence"))
+    FGameplayTag Tag;
+
+    /** How far it reaches in centimeters, above zero. Raise it so that one body matters to more people, or to more of a town. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0", Units = "cm"))
+    float Radius = 0.f;
+
+    /** Strength while the body is fresh, zero or higher. Zero spreads nothing until it rots. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0"))
+    float Fresh = 0.f;
+
+    /** Strength while the body is bloated, zero or higher. Raise it to make the first signs of rot count for more. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0"))
+    float Bloated = 0.f;
+
+    /** Strength while the body is decayed, zero or higher. Raise it to make a body that nobody buried a bigger problem. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0"))
+    float Decayed = 0.f;
+
+    /** Strength once only bones are left, zero or higher. Lower it to let old battlefields come clean by themselves. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0"))
+    float Skeletal = 0.f;
+
+    float ReadStrength(EMythicDecompStage Stage) const;
+};
+
 /** How the bodies of dead NPCs fall, lie, are searched and go away. */
 USTRUCT()
 struct FMythicCorpseConfig {
@@ -137,6 +169,10 @@ struct FMythicCorpseConfig {
      * and spread more disease. Lower them for faster rot. */
     UPROPERTY(EditAnywhere, Category = "Bodies")
     TArray<float> StageAges;
+
+    /** What an unburied body does to the place around it at each stage. Burying it or waiting until it is gone ends all of it. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TArray<FMythicCorpseInfluence> Influences;
 
     /** Seconds between checks on a body that is due to go while somebody searches or watches it, above 0. Lower it so
      * bodies go sooner after players turn away. */

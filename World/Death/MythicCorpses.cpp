@@ -1,5 +1,6 @@
 #include "World/Death/MythicCorpses.h"
 
+#include "AI/Cognition/CognitiveTypes.h"
 #include "Engine/World.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/WorldSettings.h"
@@ -25,15 +26,21 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Death/MythicCorpseConfig.h"
 #include "World/Death/MythicCorpseContainer.h"
-#include "World/Death/MythicCorpseHazardSubsystem.h"
 #include "World/Death/MythicCorpseIdentity.h"
 #include "World/Death/MythicGraves.h"
 #include "World/Hunting/MythicTags_Hunting.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Senses/MythicTags_Senses.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Sites/MythicWorldSites.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicCorpses)
@@ -54,6 +61,13 @@ void VisitKill(FArchive& Ar, FMythicKillContext& Kill) {
     Kill.CauseTags.GetGameplayTagArray(Causes);
     MythicArchive::VisitRows(Ar, Causes, sizeof(int32), [&Ar](FGameplayTag& Cause) { MythicArchive::VisitTag(Ar, Cause); });
     if (Ar.IsLoading()) Kill.CauseTags = FGameplayTagContainer::CreateFromArray(Causes);
+}
+
+void VisitFlag(FArchive& Ar, bool& bFlag) {
+    uint8 Value = bFlag;
+    Ar << Value;
+    if (Value > 1) Ar.SetError();
+    bFlag = Value != 0;
 }
 
 void VisitHarvest(FArchive& Ar, FMythicSkinningProgress& Harvest, bool& bSkinned) {
@@ -121,6 +135,10 @@ void UMythicCorpses::Initialize(UMythicLivingWorldSubsystem& InLiving) {
 void UMythicCorpses::Stop() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
     Records.Reset();
+    if (auto* World = UMythicInfluenceSubsystem::Find(GetWorld())) {
+        for (auto& [Id, Current] : Spreads) World->Remove(Current.Areas);
+    }
+    Spreads.Reset();
 }
 
 bool UMythicCorpses::Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandle Dying, const FTransform& Pose,
@@ -186,8 +204,8 @@ bool UMythicCorpses::Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandl
         Records.Remove(Id);
         return false;
     }
+    Spread(Id);
     ScheduleDecay();
-    World.GetSubsystem<UMythicCorpseHazardSubsystem>()->Watch();
     if (Manager.RequiresDeferredCommands()) {
         Manager.Defer().PushCommand<FMassDeferredCreateCommand>([Sites = MakeWeakObjectPtr(Living->GetSites()), Id](FMassEntityManager& Rows) {
             if (Sites.IsValid()) Sites->Show(Rows, Id);
@@ -221,6 +239,7 @@ void UMythicCorpses::Remove(const FMythicEntityId& Id) {
     auto* Registry = Living->GetPersistentNPCRegistry();
     if (Registry && Registry->HasPendingPossessions(Id, Record->Incident)) Registry->CompletePossessions(Id);
     Records.Remove(Id);
+    Spread(Id);
     Living->GetStorage()->Close(Id);
     Living->GetStorage()->Forget(Id);
     Living->GetSites()->Remove(Id);
@@ -356,14 +375,78 @@ bool UMythicCorpses::Perform(FMythicParticipant& User, const FMythicEntityId& Su
     return false;
 }
 
+void UMythicCorpses::MarkKnown(const FMythicEntityId& Id) {
+    if (auto* Record = Records.Find(Id)) Record->bKnown = true;
+}
+
+bool UMythicCorpses::IsUnfound(const FMythicEntityId& Id) const {
+    const auto* Record = Records.Find(Id);
+    return Record && !Record->bKnown && Living->GetRoleCatalog().Find(Record->Role);
+}
+
+void UMythicCorpses::NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) {
+    auto& Record = Records.FindChecked(Subject);
+    // Nobody spreads the word about a dead wolf.
+    const auto* Role = Living->GetRoleCatalog().Find(Record.Role);
+    if (!Role || By.GetId().GetDomain() != EMythicEntityDomain::LivingWorld) return;
+    const auto* Dead = Living->GetPersistentNPCRegistry()->FindIdentityRecord(Subject);
+    FMythicWorldEvent Find;
+    Find.EventTag = TAG_LIVINGWORLD_EVENT_BODY_FOUND;
+    Find.CategoryFlags = EMythicEventCategory::Death;
+    Find.VictimEntityId = Subject;
+    Find.VictimNameSeed = Dead ? Dead->NameSeed : 0;
+    if (Dead) Find.PrimaryFaction = Dead->Origin.Faction;
+    Find.Cell = Living->GetTerritoryGrid()->WorldToCell(Record.GetLocation());
+    Find.IncidentId = Record.Incident;
+    Find.WorldTime = Record.DiedAt;
+    auto& Minds = *Living->GetMinds();
+    const auto News = FMythicBelief::About(Find, 1.f);
+    if (Minds.Knows(By.GetId(), News)) return;
+    Minds.Learn(By.GetId(), News, UMythicClockSubsystem::Now(*GetWorld()));
+    if (Record.bKnown) return;
+    Record.bKnown = true;
+    Living->SubmitWorldEvent(Find);
+    Living->GetSigns()->MakeNoise(By.GetId(), TAG_Sign_Body, Record.GetLocation());
+}
+
 double UMythicCorpses::GetDecayTime(const FRecord& Record) const {
     return Record.DiedAt + FMythicCorpseRules::DecayLifetimeForTier(Record.Tier, FMythicCorpseConfig::Get().LifetimeSeconds, FMythicCorpseConfig::Get().LifetimePerTierSeconds);
 }
 
+double UMythicCorpses::GetNextChange(const FRecord& Record, double Now) const {
+    double Next = GetDecayTime(Record);
+    for (const float Age : FMythicCorpseConfig::Get().StageAges) {
+        if (Record.DiedAt + Age > Now) Next = FMath::Min(Next, Record.DiedAt + Age);
+    }
+    return Next;
+}
+
+void UMythicCorpses::Spread(const FMythicEntityId& Id) {
+    auto* World = UMythicInfluenceSubsystem::Find(GetWorld());
+    if (!World) return;
+    const auto* Record = Records.Find(Id);
+    auto* Current = Spreads.Find(Id);
+    if (Record && Current && Current->Stage == GetStage(*Record)) return;
+    if (Current) World->Remove(Current->Areas);
+    if (!Record) {
+        Spreads.Remove(Id);
+        return;
+    }
+    auto& Next = Spreads.FindOrAdd(Id);
+    Next.Stage = GetStage(*Record);
+    for (const auto& Influence : FMythicCorpseConfig::Get().Influences) {
+        const auto Area = World->Add({Influence.Tag, Influence.Radius, Influence.ReadStrength(Next.Stage)}, Record->GetLocation());
+        if (Area) Next.Areas.Add(Area);
+    }
+}
+
 void UMythicCorpses::ScheduleDecay(double Earliest) {
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
     double Next = TNumericLimits<double>::Max();
-    for (const auto& [Id, Record] : Records) Next = FMath::Min(Next, GetDecayTime(Record));
-    Next = FMath::Max(Next, Earliest);
+    for (const auto& [Id, Record] : Records) {
+        const double Change = GetNextChange(Record, Now);
+        Next = FMath::Min(Next, Change <= Now ? FMath::Max(Change, Earliest) : Change);
+    }
     if (DecayHandle && Next == DecayAt) return;
     UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
     auto* Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
@@ -379,7 +462,10 @@ void UMythicCorpses::Decay() {
     bool bWaiting = false;
     for (const auto& [Id, Record] : Records) {
         const double Overdue = Now - GetDecayTime(Record);
-        if (Overdue < 0.) continue;
+        if (Overdue < 0.) {
+            Spread(Id);
+            continue;
+        }
         const bool bWatched = Overdue < FMythicCorpseConfig::Get().WatchedSeconds
             && MythicPlacement::IsObserved(GetWorld(), Record.GetLocation(), Record.Look->ContactRadius, Record.Look->AnchorHeight);
         if (bWatched || Living->GetStorage()->IsOpen(Id)) bWaiting = true;
@@ -416,6 +502,7 @@ void UMythicCorpses::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
         MythicArchive::VisitTag(Ar, Record.Faction);
         VisitKill(Ar, Record.KillContext);
         VisitHarvest(Ar, Record.Harvest, Record.bSkinned);
+        VisitFlag(Ar, Record.bKnown);
         auto Look = Record.Look ? *Record.Look : FMythicNpcFrame();
         if (!Ar.IsError()) VisitLook(Ar, Look);
         if (Ar.IsLoading()) Record.Look = MakeShared<FMythicNpcFrame>(MoveTemp(Look));
@@ -455,6 +542,6 @@ void UMythicCorpses::InstallCheckpoint(FCheckpoint&& Pending) {
         UE_LOG(MythSaveLoad, Error, TEXT("Body %s cannot be shown: %s"), *It.Key().ToDebugString(), *Record.Kind.ToString());
         It.RemoveCurrent();
     }
+    for (const auto& [Id, Record] : Records) Spread(Id);
     ScheduleDecay();
-    if (!Records.IsEmpty()) GetWorld()->GetSubsystem<UMythicCorpseHazardSubsystem>()->Watch();
 }

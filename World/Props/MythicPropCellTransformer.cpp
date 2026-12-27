@@ -5,12 +5,15 @@
 #if WITH_EDITOR
 #include "Components/DecalComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
+#include "Components/LocalLightComponent.h"
 #include "Engine/DecalActor.h"
 #include "Engine/Level.h"
 #include "Engine/StaticMeshActor.h"
 #include "ISMPartition/ISMComponentBatcher.h"
 #include "PhysicsEngine/BodySetup.h"
 #include "World/Areas/MythicAreaComponent.h"
+#include "World/Influence/MythicInfluenceSourceComponent.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "World/Props/MythicPropCell.h"
 #include "World/Props/MythicPropLayout.h"
@@ -43,6 +46,7 @@ bool IsPlace(const UActorComponent& Part) {
 
 bool CanShare(const UActorComponent& Part) {
     if (Part.IsEditorOnly() || FMythicPropLayout::Burns(Part) || Part.IsA<UMythicPropScheduleComponent>() || Part.IsA<UMythicSiteComponent>()
+        || Part.IsA<UMythicInfluenceSourceComponent>()
         || IsPlace(Part) || Part.GetClass() == USceneComponent::StaticClass()) return true;
     // A decal that fades out over time also destroys the actor that holds it.
     if (const auto* Decal = Cast<UDecalComponent>(&Part)) return Decal->GetFadeStartDelay() + Decal->GetFadeDuration() <= 0.f;
@@ -98,7 +102,7 @@ FText UMythicPropCellTransformer::FindObstacle(const AActor& Prop) const {
     FText Obstacle;
     ForEachPart(Prop, [&Obstacle](const UActorComponent* Part) {
         if (CanShare(*Part)) return true;
-        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, a Mythic Moving Part, lights, effects, decals that stay, a Mythic Prop Schedule, a site such as Mythic Storage, an area such as Mythic Secret and a Mythic Spawn Point."),
+        Obstacle = FText::Format(LOCTEXT("Part", "{0} cannot be shared. A prop holds visible static meshes without physics, a Mythic Moving Part, lights, effects, decals that stay, a Mythic Influence Source, a Mythic Prop Schedule, a site such as Mythic Storage, an area such as Mythic Secret and a Mythic Spawn Point."),
             ReadName(*Part));
         return false;
     });
@@ -186,6 +190,8 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
         const auto* Switch = Cast<UMythicSwitchComponent>(Site);
         const auto SwitchKey = Switch ? Switch->FindKey(*Prop) : FGuid();
         if (Site) TakePlace(*Site, Site->MakeSpot(*Prop));
+        const FMythicSiteSpot Here{FActorInstanceGuid::GetActorInstanceGuid(*Prop), Prop->GetActorTransform()};
+        if (auto* Influence = Prop->FindComponentByClass<UMythicInfluenceSourceComponent>()) TakePlace(*Influence, Here);
         // A part keeps its place when its parent moves to the cell.
         for (auto* Part : Parts) Part->DetachFromComponent(FDetachmentTransformRules::KeepWorldTransform);
         for (auto* Part : Parts) {
@@ -206,6 +212,13 @@ void UMythicPropCellTransformer::Transform(ULevel* Level) {
                 const bool bTimed = Schedule && FMythicPropLayout::Burns(*Part);
                 auto Spot = bTimed ? Schedule->MakeSpot(Prop->GetActorLocation()) : FMythicPropSpot();
                 Spot.Pose = Part->GetComponentTransform();
+                if (const auto* Light = Cast<ULocalLightComponent>(Part)) {
+                    // A server never loads the light itself, but it has to know who stands in it.
+                    auto& Lit = *NewObject<UMythicInfluenceSourceComponent>();
+                    Lit.Influences = {UMythicInfluenceSubsystem::MakeLight(*Light)};
+                    if (Schedule) Lit.DayTimes = Schedule->DayTimes;
+                    if (Lit.Influences[0].IsValid()) TakePlace(Lit, {Here.Id, Spot.Pose});
+                }
                 Cell->Take(*Part, Spot);
             } else if (IsPlace(*Part)) {
                 const FMythicSiteSpot Place{FActorInstanceGuid::GetActorInstanceGuid(*Prop), Part->GetComponentTransform()};

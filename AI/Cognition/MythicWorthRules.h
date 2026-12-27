@@ -104,6 +104,7 @@ private:
     float MaxHealth = 0.f;
     float Greed = 0.f;
     float Kindness = 0.f;
+    float Courage = 0.f;
     /** The risk of the fight that the NPC is in or runs from. Zero in peace, and one when it cannot tell what it runs from. */
     float Danger = 0.f;
     bool bThreatened = false;

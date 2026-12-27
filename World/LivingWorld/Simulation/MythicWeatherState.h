@@ -34,7 +34,10 @@ struct MYTHIC_API FMythicWeatherProjection {
 
 struct FMythicWeatherState {
     FGameplayTag Tag;
-    bool bImpairsPerception = false;
+    /** From 0 in clear air to 1. */
+    float Haze = 0.f;
+    /** Share of every noise that is lost. */
+    float Drowns = 0.f;
 
     static bool MatchesWeather(FGameplayTag Current, FGameplayTag Required) {
         return Current.IsValid() && Required.IsValid() && Current.MatchesTag(Required);

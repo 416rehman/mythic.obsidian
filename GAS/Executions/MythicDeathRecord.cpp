@@ -52,7 +52,7 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Crime/MythicEyes.h"
+#include "World/LivingWorld/Senses/MythicEyes.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -86,7 +86,7 @@ bool FMythicDeathRecord::Publish(UMythicLivingWorldSubsystem &Living, const FMyt
     Event.IncidentId = IncidentId;
     Event.CategoryFlags = EMythicEventCategory::Death;
     const FMythicDeathImpact Impact{VictimRole, bAffectsFaction, Registry && Registry->FindResident(VictimId)};
-    if (!Living.SubmitWorldEvent(Event, nullptr, bPlayer ? nullptr : &Impact, Claim)) return false;
+    if (!Living.SubmitWorldEvent(Event, bPlayer ? nullptr : &Impact, Claim)) return false;
     WorldTime = Event.WorldTime;
     if (bPlayer) return true;
     if (!Registry->RegisterDeath(VictimId, VictimFaction, VictimRole, Cell, WorldTime, Cause, bUnseen)) return false;

@@ -16,7 +16,7 @@
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
-#include "World/LivingWorld/Crime/MythicEyes.h"
+#include "World/LivingWorld/Senses/MythicEyes.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -316,7 +316,7 @@ void FIncidents::Settle(FGuid Id) {
     Event.ActionCategory = Row.ActionCategory;
     Event.Strikes = Row.Hits;
     Event.HealthLost = Row.Damage;
-    Living->SubmitWorldEvent(Event, nullptr, nullptr, &Claim);
+    Living->SubmitWorldEvent(Event, nullptr, &Claim);
 }
 
 void FIncidents::Unlink(const FEngagement &Row) {

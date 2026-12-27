@@ -9,6 +9,7 @@
 #include "Engine/StaticMesh.h"
 #include "FXSystemComponent.h"
 #include "PhysicsEngine/BodySetup.h"
+#include "World/Influence/MythicInfluenceSourceComponent.h"
 #include "World/Props/MythicPropScheduleComponent.h"
 #include "World/Sites/MythicSiteComponent.h"
 
@@ -85,6 +86,8 @@ FMythicPropLayout::FMythicPropLayout(UClass& Prop) {
             Site = PartSite;
         } else if (const auto* PartSchedule = Cast<UMythicPropScheduleComponent>(Part)) {
             Schedule = PartSchedule;
+        } else if (const auto* PartInfluence = Cast<UMythicInfluenceSourceComponent>(Part)) {
+            Influence = PartInfluence;
         }
     };
     // A child Blueprint attaches its parts to those of its parent, so parents come first.

@@ -798,6 +798,8 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         // A fixed post keeps nobody from running.
         Escape.RoamRadius = 0.f;
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::ForwardVector * Escape.TopSpeed();
+        // Nothing sees what stands right behind it.
+        Manager.GetFragmentDataChecked<FTransformFragment>(Prey).GetMutableTransform().SetRotation(FVector::RightVector.ToOrientationQuat());
 
         Choose();
         Manager.AddTagToEntity(Prey, FMythicDeadTag::StaticStruct());
@@ -832,8 +834,10 @@ static bool StartPredation(FAutomationTestBase& Test, const TSharedPtr<FResident
         const FVector Committed = Pursuit.CombatGoal;
         Test.TestTrue(TEXT("The hunter carries its stride into the windup"), !Pursuit.bHold && Committed.X > Center.X);
         Manager.GetFragmentDataChecked<FMassVelocityFragment>(Prey).Value = FVector::RightVector * Escape.TopSpeed();
+        Manager.GetFragmentDataChecked<FTransformFragment>(Prey).GetMutableTransform().SetRotation(FQuat::Identity);
         Clock->Restore(Clock->GetWorldTime() + HunterFight.NaturalWindup * .5);
         Decide();
+        Test.TestTrue(TEXT("Prey on the run knows what is behind it"), Reaction.Reaction == EMythicEncounterMode::Flee);
         Test.TestTrue(TEXT("A sidestep cannot redirect a committed strike"), Combat.IsStriking(Wolf, Hunter, Target)
             && !Pursuit.bHold && Pursuit.CombatGoal == Committed);
     } else {

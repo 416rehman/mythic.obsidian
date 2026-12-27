@@ -7,7 +7,6 @@
 #include "World/LivingWorld/Pressure/MythicTags_Pressure.h"
 #include "World/Farming/MythicFarms.h"
 #include "World/Farming/MythicTags_Farming.h"
-#include "World/Camping/MythicInfluenceSourceComponent.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -19,6 +18,8 @@
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mythic.h"
+#include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 
 
 void UMythicRegionalPressureSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
@@ -202,7 +203,7 @@ void UMythicRegionalPressureSubsystem::EvaluateFarmCell(const FMythicCellCoord &
         return;
     }
 
-    const float RawDeterrence = UMythicInfluenceSourceComponent::GetTotalInfluenceAt(GetWorld(), Center, TAG_Influence_Deterrence);
+    const float RawDeterrence = UMythicInfluenceSubsystem::Read(*GetWorld())->TotalOnMap(TAG_Influence_Deterrence, Center);
     FMythicPressureCellState &Habituation = HabituationByCell.FindOrAdd(Cell);
     const float Deposits = FMythicFarmingRules::HabituationAtTime(Habituation.Value, Habituation.LastUpdateTime, CurrentTime,
                                                                   FarmingConfig.HabituationDecayPerSecond);

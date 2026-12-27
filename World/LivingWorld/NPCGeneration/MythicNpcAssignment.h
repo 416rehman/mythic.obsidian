@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
+#include "World/LivingWorld/Senses/MythicSenses.h"
 #include "World/LivingWorld/Social/MythicTieRules.h"
 #include "MythicNpcAssignment.generated.h"
 
@@ -15,6 +16,7 @@ struct MYTHIC_API FMythicNpcAssignment {
     GENERATED_BODY()
 
     static bool IsAdditionalTrait(FGameplayTag Trait);
+    double GetViewCosine() const { return FMath::Cos(FMath::DegreesToRadians(PeripheralVisionAngleDegrees)); }
 
     /** Select one unique leaf. Requests for its parent can draw any eligible assignment below it. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Assignment", meta = (Categories = "Npc.Trait.Assignment"))
@@ -63,6 +65,10 @@ struct MYTHIC_API FMythicNpcAssignment {
     /** Half of the horizontal sight cone, from 0 to 180 degrees. A wider cone lets the NPC notice movement behind its shoulders. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", ClampMax = "180", Units = "deg"))
     float PeripheralVisionAngleDegrees = 90.f;
+
+    /** How this job sees in the dark and in bad weather, and how well it hears. Curves left empty come from the kind. Hearing multiplies that of the kind. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception")
+    FMythicSenses Senses;
 
     /** Signed points added to diplomacy for each faction. Positive values favour trust and negative values favour hostility. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Relations", meta = (Categories = "Faction"))

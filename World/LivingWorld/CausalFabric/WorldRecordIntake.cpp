@@ -26,7 +26,6 @@ struct FMythicWorldRecordIntake {
     };
 
     TSharedPtr<const UMythicWorldRecordSettings::FRuleTable> Rules;
-    float DefaultWitnessRadius = 0.0f;
     UWorld *World = nullptr;
     FFrame Frame;
     TSpscQueue<FFrame> Ready;
@@ -71,9 +70,7 @@ void UMythicCausalFabric::ResetIntake() {
     UWorld *World = Intake ? Intake->World : nullptr;
     Intake = MakePimpl<FMythicWorldRecordIntake>();
     Intake->World = World;
-    const auto *Settings = GetDefault<UMythicWorldRecordSettings>();
-    Intake->Rules = Settings->GetRules();
-    Intake->DefaultWitnessRadius = Settings->DefaultWitnessRadius;
+    Intake->Rules = UMythicWorldRecordSettings::Get().GetRules();
 }
 
 void UMythicCausalFabric::BindWorld(UWorld *World) {
@@ -90,13 +87,10 @@ void UMythicCausalFabric::BindWorld(UWorld *World) {
     }
 }
 
-void UMythicCausalFabric::PrepareEvent(FMythicWorldEvent &Event, float *OutWitnessRadius, float SignificanceScale) const {
+void UMythicCausalFabric::PrepareEvent(FMythicWorldEvent &Event, float SignificanceScale) const {
     const bool bFrame = IsInGameThread() && Intake->World;
     Event.WorldTime = bFrame ? UMythicClockSubsystem::Now(*Intake->World) : Intake->SimulationTime;
     const auto *Rule = Intake->Rules->Find(Event.EventTag);
-    if (OutWitnessRadius) {
-        *OutWitnessRadius = Rule ? Rule->WitnessRadius : Intake->DefaultWitnessRadius;
-    }
     if (Rule) {
         if (!Rule->bRequiresRuling) {
             Event.MoralVector = Rule->Vector;
@@ -128,10 +122,10 @@ FMythicWitnessClaim UMythicCausalFabric::OpenWitnessClaim() {
     return Claim;
 }
 
-uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, float *OutWitnessRadius, const FMythicDeathImpact *Death,
+uint32 UMythicCausalFabric::Submit(FMythicWorldEvent &Event, const FMythicDeathImpact *Death,
                                     float SignificanceScale, const FMythicWitnessClaim *Claim) {
     const bool bFrame = IsInGameThread() && Intake->World;
-    PrepareEvent(Event, OutWitnessRadius, SignificanceScale);
+    PrepareEvent(Event, SignificanceScale);
     if (Death && bFrame) {
         auto &Command = Intake->Frame.Commands.Add_GetRef({Event.VictimEntityId, Event.WorldTime,
             Death->bAffectsFaction || Death->bResident ? Event.PrimaryFaction : FMythicFactionId(),

@@ -310,6 +310,8 @@ bool ExerciseLadder(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
         Clock.Restore(Clock.GetWorldTime() + Seconds, true);
         Fixture.IndexTargets();
         Justice.Step();
+        Fixture.FinishSightLines(World);
+        Justice.Step();
     };
 
     Test.TestFalse(TEXT("the law has nothing to say to a stranger"), Officer.Offers(PlayerId, Warn));

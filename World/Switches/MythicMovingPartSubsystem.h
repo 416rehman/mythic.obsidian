@@ -41,6 +41,12 @@ public:
      */
     static bool BlocksSight(const UWorld& World, const FVector& Eye, const FVector& Aim, ECollisionChannel Channel, FCollisionQueryParams Query);
 
+    /**
+     * Where a line of sight to Aim has to end. That is Aim itself, or the front of the part of this switch that is around it, so a closed
+     * door can be used from both sides.
+     */
+    FVector FindSurface(const FGuid& Switch, const FVector& Eye, const FVector& Aim) const;
+
     /** True when nobody stands where the parts of this switch would go next. */
     bool IsClear(const FGuid& Switch) const;
 

@@ -48,9 +48,6 @@ public:
     bool HasPendingWork() const { return PendingEvents.Num() > 0 || PendingWitnessResults.Num() > 0; }
 
 
-    float GetPerceptionMultiplier() const { return PerceptionMultiplier; }
-    void SetPerceptionMultiplier(float NewMultiplier) { PerceptionMultiplier = FMath::Clamp(NewMultiplier, 0.01f, 2.0f); }
-
 private:
     TSharedPtr<FMythicCombatOutcomes> CombatOutcomes;
     MythicCombat::FIncidents Incidents;
@@ -75,8 +72,6 @@ private:
     TArray<FMythicPendingActionEvent> PendingEvents;
 
     TArray<FMythicWitnessResult> PendingWitnessResults;
-
-    float PerceptionMultiplier = 1.0f;
 
 
     FMythicFactionId ResolveActorFaction(const AActor *Actor) const;

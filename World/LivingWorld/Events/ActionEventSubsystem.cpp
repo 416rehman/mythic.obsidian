@@ -27,7 +27,8 @@
 #include "GameFramework/Actor.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityView.h"
-#include "Player/MythicCharacter.h"
+#include "World/LivingWorld/Senses/MythicEyes.h"
+#include "World/LivingWorld/Senses/MythicSigns.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogMythActionEvent, Log, All);
 
@@ -152,10 +153,7 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Submi
     WorldEvent.VictimEntityId = Action.SubjectEntityId;
     WorldEvent.IncidentId = Action.IncidentId;
 
-    PendingEvent.StealthPerceptionScale = Action.StealthPerceptionScale;
-    if (const AMythicCharacter *Doer = Cast<AMythicCharacter>(Action.Perpetrator.Get())) {
-        PendingEvent.StealthPerceptionScale = FMath::Min(Action.StealthPerceptionScale, Doer->GetStealthPerceptionScale());
-    }
+    PendingEvent.Share = FMythicEyes::FindPresence(*World, Action.PerpetratorId, FMythicAir()).Share;
     PendingEvent.Perpetrator = Action.Perpetrator;
     PendingEvent.Victim = Action.Victim;
     PendingEvent.bRepeat = Action.bRepeat;
@@ -177,12 +175,15 @@ void UMythicActionEventSubsystem::DispatchAction(const FMythicActionEvent &Submi
         // Witnesses can react immediately. Combat publishes the totals only when the incident closes.
         const auto *Grid = LW->GetTerritoryGrid();
         if (!Record || !Grid || !Grid->IsValidCoord(WorldEvent.Cell)) return;
-        Record->PrepareEvent(WorldEvent, &PendingEvent.WitnessRadius);
-    } else if (!LW->SubmitWorldEvent(WorldEvent, &PendingEvent.WitnessRadius, nullptr, &PendingEvent.Claim)) {
+        Record->PrepareEvent(WorldEvent);
+    } else if (!LW->SubmitWorldEvent(WorldEvent, nullptr, &PendingEvent.Claim)) {
         return;
     }
     if (!Action.bRepeat && Action.ActionTag != TAG_LIVINGWORLD_ACTION_PUBLIC_DEFENSE) {
         RecordDeed(Action.Perpetrator.Get(), Action.ActionTag);
+    }
+    if (!Action.bRepeat && Action.IncidentLocation) {
+        LW->GetSigns()->MakeNoise(Action.PerpetratorId, Action.ActionTag, *Action.IncidentLocation);
     }
     for (auto &Verdict : PendingEvent.Verdicts) Verdict.Time = WorldEvent.WorldTime;
     PendingEvents.Add(MoveTemp(PendingEvent));

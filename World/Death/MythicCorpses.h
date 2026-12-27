@@ -20,7 +20,7 @@ class MYTHIC_API UMythicCorpses final : public UObject, public IMythicWorldActio
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 3;
+    static constexpr int32 SaveVersion = 4;
 
     struct FRecord {
         /** Tells this death from any other. Its goods carry the same one. */
@@ -37,6 +37,8 @@ public:
         /** The first hunter's skill decides the grade of every later hide. */
         FMythicSkinningProgress Harvest;
         bool bSkinned = false;
+        /** True once somebody knows of this death who can tell others. */
+        bool bKnown = false;
         /** What viewers see, at rest. */
         TSharedPtr<const FMythicNpcFrame> Look;
 
@@ -55,6 +57,10 @@ public:
     /** Leaves a body where the NPC died. Pose is where it stood. False when it has no look to show. */
     bool Lay(const FMythicCorpseIdentity& Identity, FMassEntityHandle Dying, const FTransform& Pose,
         const FVector& Velocity, const FMythicLethalBodyImpact& Impact);
+    /** Somebody saw how they died, so nobody has to report the body. */
+    void MarkKnown(const FMythicEntityId& Id);
+    /** True while a dead person lies there whom nobody has found. */
+    bool IsUnfound(const FMythicEntityId& Id) const;
     /** Takes the body away with everything that is still on it. */
     void Remove(const FMythicEntityId& Id);
 
@@ -78,10 +84,17 @@ public:
     void InstallCheckpoint(FCheckpoint&& Pending);
 
 private:
+    struct FSpread {
+        EMythicDecompStage Stage = EMythicDecompStage::Fresh;
+        TArray<uint64> Areas;
+    };
+
     virtual void GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
         TArray<FMythicWorldActionOffer>& Offers) const override;
     virtual bool Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
         FGameplayTag& Failure) override;
+    /** Whoever comes across a dead person learns of the death. The first one reports it and calls out. */
+    virtual void NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) override;
 
     bool AddSite(const FMythicEntityId& Id);
     void HandlePutAway(const FMythicEntityId& Id);
@@ -91,7 +104,11 @@ private:
     /** The hides that came off, or nothing when they cannot be made. */
     TArray<MythicStores::FTaken> FillHides(FRecord& Record, UMythicContainerInventory& Goods);
     double GetDecayTime(const FRecord& Record) const;
-    /** Wakes when the next body is due to go. */
+    /** World time at which the body reaches its next stage or is due to go. */
+    double GetNextChange(const FRecord& Record, double Now) const;
+    /** Makes the influences of a body fit its stage. A body that is gone spreads nothing. */
+    void Spread(const FMythicEntityId& Id);
+    /** Wakes when the next body changes. Bodies that are overdue wait until Earliest. */
     void ScheduleDecay(double Earliest = 0.);
     void Decay();
 
@@ -102,6 +119,8 @@ private:
     TObjectPtr<UMythicCorpseSettings> Settings;
 
     TMap<FMythicEntityId, FRecord> Records;
+    /** What each body spreads at its stage. */
+    TMap<FMythicEntityId, FSpread> Spreads;
     uint64 DecayHandle = 0;
     double DecayAt = 0.;
 };
