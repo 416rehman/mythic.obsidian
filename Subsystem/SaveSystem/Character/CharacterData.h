@@ -10,7 +10,6 @@
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillProgressTypes.h"
 #include "Knowledge/MythicCodexTypes.h"
-#include "World/Trading/MythicTradeContractTypes.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceTypes.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "World/Entity/MythicEntityViewerKnowledgeTypes.h"
@@ -26,7 +25,7 @@ class AMythicPlayerState;
  * Bump on any change to the character save format. Nothing is migrated: a save of an older version is replaced by a new
  * character, and a newer version is refused and left on disk for the build that wrote it.
  */
-constexpr int32 CurrentCharacterSaveVersion = 28;
+constexpr int32 CurrentCharacterSaveVersion = 29;
 
 USTRUCT(BlueprintType)
 struct FSerializedCharacterData {
@@ -128,9 +127,6 @@ struct FSerializedCharacterData {
 
     UPROPERTY()
     TArray<FMythicEntityLearnedDossier> EntityKnowledgeDossiers;
-
-    UPROPERTY(BlueprintReadWrite)
-    TArray<FMythicTradeContract> TradeContracts;
 
     // Per-player QUEST JOURNAL â€” every tracked quest (definition soft path + its rolled-up terminal/live state). Persists
     // the otherwise session-only UMythicQuestJournalComponent::Quests so a reload preserves the journal UI, keeps

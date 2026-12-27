@@ -18,10 +18,6 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Trade")
     FMythicAskingPrices Prices;
 
-    /** How the reserves of the faction that holds the land move what goods are worth here. An Elasticity of zero turns this off. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
-    FMythicEconomyPricingParams EconomyParams;
-
     /** Everything on the shelf has a price, so nothing is simply there to take. */
     virtual FMythicActionEffect DescribeUse(TConstArrayView<FMythicOfferedGoods>) const override { return FMythicActionEffect::ChangesNothing(); }
     virtual void GatherChoices(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id, const FMythicParticipant &User,

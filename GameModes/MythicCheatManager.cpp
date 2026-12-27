@@ -90,6 +90,10 @@
 #include "MassCommandBuffer.h"
 #include "GameFramework/Pawn.h"
 #include "GAS/MythicTagComponent.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
+#include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
+#include "World/LivingWorld/MythicWorldStateSubsystem.h"
 
 namespace {
 UMythicClockSubsystem *AuthorityClock(APlayerController *Player) {
@@ -1117,7 +1121,7 @@ void UMythicCheatManager::MythLivingWorldFactions() {
     UE_LOG(Myth, Warning, TEXT(""));
     UE_LOG(Myth, Warning, TEXT("=== FACTIONS (%d active / %d max) ==="), FDB->GetActiveFactionCount(), FDB->GetMaxFactions());
 
-    FDB->ForEachAliveFaction([](FMythicFactionId Id, const FMythicFactionData &Data) {
+    FDB->ForEachAliveFaction([LW, FDB](FMythicFactionId Id, const FMythicFactionData &Data) {
         FString Flags;
         if (Data.bControlsTerritory) {
             Flags += TEXT("T");
@@ -1147,7 +1151,26 @@ void UMythicCheatManager::MythLivingWorldFactions() {
         UE_LOG(Myth, Warning, TEXT("       Reserves: F=%.1f M=%.1f A=%.1f W=%.1f | Prices: F=%.2f M=%.2f A=%.2f W=%.2f"),
                Data.Reserves.Food, Data.Reserves.Materials, Data.Reserves.Arms, Data.Reserves.Wealth,
                Data.Prices.Food, Data.Prices.Materials, Data.Prices.Arms, Data.Prices.Wealth);
+        UE_LOG(Myth, Warning, TEXT("       Per day: makes F=%.1f M=%.1f A=%.1f W=%.1f | uses F=%.1f M=%.1f A=%.1f W=%.1f"),
+               Data.Supply.Food, Data.Supply.Materials, Data.Supply.Arms, Data.Supply.Wealth,
+               Data.Demand.Food, Data.Demand.Materials, Data.Demand.Arms, Data.Demand.Wealth);
+        const auto Stores = LW->GetStores(Id);
+        UE_LOG(Myth, Warning, TEXT("       With what is on its way: F=%.1f M=%.1f A=%.1f W=%.1f, %d coins"),
+               Stores.Food, Stores.Materials, Stores.Arms, Stores.Wealth, MythicStores::CountCoins(*LW, Id));
+        for (uint8 Other = 0; Other < Id.Index; ++Other) {
+            UE_LOG(Myth, Warning, TEXT("       %s with [%d], %+.2f favour left"),
+                *StaticEnum<EMythicFactionRelation>()->GetNameStringByValue(static_cast<int64>(FDB->GetRelationship(Id, {Other}))), Other, FDB->GetFavor(Id, {Other}));
+        }
     });
+    UE_LOG(Myth, Warning, TEXT("  Latest changes to the world, the newest last:"));
+    for (const auto &Note : LW->GetRecentChanges()) UE_LOG(Myth, Warning, TEXT("       %s"), *Note.Describe(*LW));
+    if (const auto *Quests = PC->GetWorld()->GetSubsystem<UMythicEmergentQuestSubsystem>()) {
+        UE_LOG(Myth, Warning, TEXT("  Open requests:"));
+        for (const auto &Line : Quests->Describe()) UE_LOG(Myth, Warning, TEXT("       %s"), *Line);
+    }
+    if (const auto *Flags = PC->GetWorld()->GetSubsystem<UMythicWorldStateSubsystem>()) {
+        UE_LOG(Myth, Warning, TEXT("  Flags of the world: %s"), *Flags->GetWorldFlags().ToStringSimple());
+    }
 
     UE_LOG(Myth, Warning, TEXT(""));
 }
@@ -1276,7 +1299,10 @@ void UMythicCheatManager::MythLivingWorldAddReserve(int32 FactionIndex, const FS
         UE_LOG(Myth, Warning, TEXT("Use MythLivingWorldAddReserve <FactionIndex> <Food|Materials|Arms|Wealth> <Amount> on the server, with a faction that has an economy."));
         return;
     }
-    LW->EnqueueResourceDelta(Faction, static_cast<EMythicResourceType>(Kind), Amount);
+    FMythicStoresChange Stores;
+    Stores.Resource = static_cast<EMythicResourceType>(Kind);
+    Stores.Amount = Amount;
+    LW->Change(Stores, {MythicCurrency::ResolveEntityId(PC), FGameplayTag(), Faction, PC->GetFocalLocation()});
     UE_LOG(Myth, Display, TEXT("%s of faction %d changes by %.1f over the next simulation steps."), *Resource, FactionIndex, Amount);
 }
 
@@ -1671,10 +1697,10 @@ void UMythicCheatManager::MythLivingWorldSchemes() {
         const FString &TypeName = SchemeTypeNames[FMath::Clamp(static_cast<int32>(S.Type), 0, SchemeTypeCount - 1)];
         const FString &StateName = SchemeStateNames[FMath::Clamp(static_cast<int32>(S.State), 0, 4)];
 
-        UE_LOG(Myth, Warning, TEXT("  [%d] %s (%s): F%d→F%d | Progress: %.0f%% | Risk: %.2f"),
+        UE_LOG(Myth, Warning, TEXT("  [%d] %s (%s): F%d→F%d | Progress: %.0f%%"),
                S.SchemeId, *TypeName, *StateName,
                S.OriginFaction.Index, S.TargetFaction.Index,
-               S.Progress * 100.0f, S.DetectionRisk);
+               S.Progress * 100.0f);
     }
 
     if (Schemes.Num() == 0) {

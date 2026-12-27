@@ -11,7 +11,6 @@
 #include "World/GameDirector/MythicPacingDirectorSubsystem.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
-#include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
@@ -266,7 +265,6 @@ UObjectiveDefinition *UMythicBountySubsystem::BuildBountyObjective(int32 Tier, i
     Obj->CompletedText = NSLOCTEXT("Mythic", "BountyCleared", "The hunters lie dead — for now, no one collects.");
     Obj->QuestName = NSLOCTEXT("Mythic", "BountyGroup", "Bounty");
 
-    Obj->Rewards.LootReward = NewObject<ULootReward>(Obj);
     Obj->bRepeatable = false;
     return Obj;
 }

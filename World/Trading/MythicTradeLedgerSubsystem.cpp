@@ -11,10 +11,7 @@
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/Props/MythicPlacedProps.h"
 #include "World/Sites/MythicWorldSites.h"
-#include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicPlayerState.h"
-#include "Player/MythicReputationComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -25,11 +22,6 @@
 #include "Engine/World.h"
 #include "Mythic.h"
 
-bool UMythicTradeLedgerSubsystem::ShouldCreateAuthoritySubsystem(const UWorld &World) const {
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-    return Sim && Sim->bEnableTrading;
-}
-
 void UMythicTradeLedgerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
     Super::OnWorldBeginPlay(InWorld);
     if (!IsAuthority()) {
@@ -39,7 +31,6 @@ void UMythicTradeLedgerSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
         LivingWorld = LWS;
         CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicTradeLedgerSubsystem::HandleWorldSimCommitted);
     }
-    UE_LOG(Myth, Log, TEXT("TradeLedger: subsystem live (trading enabled)"));
 }
 
 void UMythicTradeLedgerSubsystem::Deinitialize() {
@@ -51,8 +42,6 @@ void UMythicTradeLedgerSubsystem::Deinitialize() {
     CommitHandle.Reset();
     LivingWorld = nullptr;
     LiveLedger.Reset();
-    RumorSnapshot.Reset();
-    OpenOffers.Reset();
     Super::Deinitialize();
 }
 
@@ -73,15 +62,9 @@ void UMythicTradeLedgerSubsystem::HandleWorldSimCommitted() {
     }
     const double NowSeconds = UMythicClockSubsystem::Now(*World);
 
-    SampleLedger(NowSeconds);
+    SampleLedger();
     EmitRumorBeat(NowSeconds);
     ShopAtStalls(NowSeconds);
-
-    for (int32 i = OpenOffers.Num() - 1; i >= 0; --i) {
-        if (NowSeconds >= OpenOffers[i].ExpireTimeSeconds) {
-            OpenOffers.RemoveAt(i);
-        }
-    }
 }
 
 void UMythicTradeLedgerSubsystem::ShopAtStalls(double NowSeconds) {
@@ -96,7 +79,7 @@ void UMythicTradeLedgerSubsystem::ShopAtStalls(double NowSeconds) {
     }
 }
 
-void UMythicTradeLedgerSubsystem::SampleLedger(double NowSeconds) {
+void UMythicTradeLedgerSubsystem::SampleLedger() {
     UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
     UMythicFactionDatabase *FactionDB = LWS ? LWS->GetFactionDatabase() : nullptr;
     if (!FactionDB) {
@@ -121,15 +104,7 @@ void UMythicTradeLedgerSubsystem::SampleLedger(double NowSeconds) {
         Entry.GoverningFactionIndex = Data.GoverningFaction.Index;
         Entry.Prices = Faction.Prices;
         Entry.Reserves = Faction.Reserves;
-        Entry.SampledAtSeconds = NowSeconds;
         LiveLedger.Add(Id, Entry);
-    }
-
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-    const float RefreshSeconds = Sim ? FMath::Max(Sim->Trading.RumorSnapshotRefreshSeconds, 1.0f) : 300.0f;
-    if (NowSeconds - LastRumorSnapshotSeconds >= RefreshSeconds) {
-        RumorSnapshot = LiveLedger;
-        LastRumorSnapshotSeconds = NowSeconds;
     }
 }
 
@@ -166,108 +141,6 @@ void UMythicTradeLedgerSubsystem::EmitRumorBeat(double NowSeconds) {
     }
 }
 
-
-bool UMythicTradeLedgerSubsystem::GetLedgerViewForPlayer(int32 SettlementId, AMythicPlayerController *Reader,
-                                                         FMythicTradeLedgerView &OutView) const {
-    const FMythicTradeLedgerEntry *Live = LiveLedger.Find(SettlementId);
-    if (!Live) {
-        return false;
-    }
-    FMythicFactionId Faction;
-    Faction.Index = Live->GoverningFactionIndex;
-
-    bool bPOIUnlocked = false;
-    FVector Anchor;
-    if (ResolveSettlementAnchor(SettlementId, Anchor)) {
-        if (const auto *POI = GetWorld()->GetSubsystem<UMythicPOIDiscoverySubsystem>()) {
-            bPOIUnlocked = POI->ResolveCurrentPOI(Anchor) != INDEX_NONE;
-        }
-    }
-
-    bool bStandingOk = false;
-    if (Reader && Faction.IsValid()) {
-        const AMythicPlayerState *PS = Reader->GetPlayerState<AMythicPlayerState>();
-        bStandingOk = PS && PS->GetReputation()->GetWord(Faction).Stance != EMythicStance::Hostile;
-    }
-
-    OutView = FMythicTradeLedgerView();
-    OutView.SettlementId = SettlementId;
-    OutView.GoverningFaction = Faction;
-
-    if (MythicTradeLedger::IsLedgerLiveForReader(bPOIUnlocked, bStandingOk)) {
-        OutView.bLive = true;
-        OutView.Staleness = 0.0f;
-        OutView.Prices = Live->Prices;
-        OutView.Reserves = Live->Reserves;
-        return true;
-    }
-
-    const FMythicTradeLedgerEntry *Rumor = RumorSnapshot.Find(SettlementId);
-    if (!Rumor) {
-        return false;
-    }
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-    const float HalfLife = Sim ? Sim->Trading.LedgerStalenessHalfLifeSeconds : 600.0f;
-    const double Now = GetWorld() ? UMythicClockSubsystem::Now(*GetWorld()) : Rumor->SampledAtSeconds;
-    const float Staleness = MythicTradeLedger::ComputeStaleness(Now - Rumor->SampledAtSeconds, HalfLife);
-    OutView.bLive = false;
-    OutView.Staleness = Staleness;
-    for (int32 AxisOrd = 0; AxisOrd < ResourceTypeCount; ++AxisOrd) {
-        const EMythicResourceType Axis = MythicResources::All[AxisOrd];
-        OutView.Prices.GetResourceMutable(Axis) =
-            MythicTradeLedger::QuantizeStalePrice(Rumor->Prices.GetResource(Axis), Staleness);
-    }
-    return true;
-}
-
-TArray<int32> UMythicTradeLedgerSubsystem::GetLedgerSettlementIds() const {
-    TArray<int32> Ids;
-    LiveLedger.GenerateKeyArray(Ids);
-    return Ids;
-}
-
-
-int32 UMythicTradeLedgerSubsystem::RegisterContractOffer(FMythicTradeContractOffer Offer) {
-    if (!IsAuthority() || !Offer.FactionId.IsValid() || Offer.Units <= 0 || !Offer.DeliveryItemTag.IsValid()) {
-        return INDEX_NONE;
-    }
-    for (const FMythicTradeContractOffer &Open : OpenOffers) {
-        if (Open.QuestKind == Offer.QuestKind && Open.FactionId == Offer.FactionId) {
-            return INDEX_NONE;
-        }
-    }
-    const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-    const float Lifetime = Sim ? Sim->Trading.ContractOfferLifetimeSeconds : 900.0f;
-    const UWorld *World = GetWorld();
-    Offer.OfferId = NextOfferId++;
-    Offer.ExpireTimeSeconds = (World ? UMythicClockSubsystem::Now(*World) : 0.0) + Lifetime;
-    const int32 OfferId = Offer.OfferId;
-    const int32 SettlementId = Offer.SettlementId;
-    const FMythicFactionId Faction = Offer.FactionId;
-    OpenOffers.Add(MoveTemp(Offer));
-
-    FVector Anchor = FVector::ZeroVector;
-    ResolveSettlementAnchor(SettlementId, Anchor);
-    SubmitTradeBeat(TAG_TRADING_EVENT_CONTRACT_POSTED, Faction, Anchor);
-    UE_LOG(Myth, Log, TEXT("TradeLedger: contract offer %d posted (faction %d, settlement %d)"), OfferId,
-           static_cast<int32>(Faction.Index), SettlementId);
-    return OfferId;
-}
-
-const FMythicTradeContractOffer *UMythicTradeLedgerSubsystem::FindOffer(int32 OfferId) const {
-    for (const FMythicTradeContractOffer &Open : OpenOffers) {
-        if (Open.OfferId == OfferId) {
-            return &Open;
-        }
-    }
-    return nullptr;
-}
-
-void UMythicTradeLedgerSubsystem::GetOpenOfferKinds(TArray<FGameplayTag> &OutKinds) const {
-    for (const FMythicTradeContractOffer &Open : OpenOffers) {
-        OutKinds.Add(Open.QuestKind);
-    }
-}
 
 void UMythicTradeLedgerSubsystem::SubmitTradeBeat(const FGameplayTag &EventTag, FMythicFactionId PrimaryFaction,
                                                   const FVector &Location, const FMythicEntityId &Trader) {

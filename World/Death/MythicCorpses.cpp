@@ -268,10 +268,10 @@ void UMythicCorpses::Fill(const FMythicEntityId& Id, UMythicContainerInventory& 
     if (Goods.IsEmpty() && Record->bSkinned && FindYield(*Living, *Record)) FillHides(*Record, Goods);
 }
 
-bool UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods) {
+TArray<MythicStores::FTaken> UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods) {
     auto* Factory = GetWorld()->GetGameInstance()->GetSubsystem<UMythicItemFactorySubsystem>();
     auto* Owner = GetWorld()->GetGameState();
-    if (!Factory || !Owner) return false;
+    if (!Factory || !Owner) return {};
     auto Left = Record;
     const int32 Free = Goods.CountEmptyPickupSlots(Goods.GetNumSlots());
     TArray<UMythicItemInstance*> Hides;
@@ -291,13 +291,15 @@ bool UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods
         if (Made.IsSuccess()) Hides.Add(Made.Item);
         bMade = Made.IsSuccess() && Made.Item->GetStacks() == Request.Quantity;
     }
+    TArray<MythicStores::FTaken> Taken;
+    for (const auto* Hide : Hides) Taken.Emplace(Hide->GetItemDefinition(), Hide->GetStacks());
     if (!bMade || Hides.IsEmpty() || !Goods.TryInsertItemsIntoEmptyCarriedSlots(Hides)) {
         for (auto* Hide : Hides) Hide->Destroy();
         UE_LOG(Myth, Error, TEXT("The hides of %s cannot be made. Check its Harvest Yields and the Slots in the Bodies settings"), *Record.Kind.ToString());
-        return false;
+        return {};
     }
     Record.Harvest = Left.Harvest;
-    return true;
+    return Taken;
 }
 
 bool UMythicCorpses::Skin(const FMythicEntityId& Id, FMythicParticipant& User) {
@@ -309,8 +311,10 @@ bool UMythicCorpses::Skin(const FMythicEntityId& Id, FMythicParticipant& User) {
     const FRandomStream Luck(static_cast<int32>(GetTypeHash(Record.Incident)));
     Record.Harvest.Quality = FMythicSkinningRules::ResolveQuality(Record.KillContext, GetStage(Record), Record.Harvest.HuntingLevel,
         Loot.YieldQuality, Loot.PeltQuality, Luck.FRand());
-    Record.bSkinned = FillHides(Record, *Goods);
-    const bool bSkinned = Record.bSkinned;
+    const auto Hides = FillHides(Record, *Goods);
+    const bool bSkinned = !Hides.IsEmpty();
+    Record.bSkinned = bSkinned;
+    MythicStores::TakeFromLand(*Living, User.GetId(), User.GetLocation(), Hides);
     // Hides that nobody takes stay in the body.
     if (bSkinned) User.Visit(*Goods);
     Goods->PutAwayIfUnused();

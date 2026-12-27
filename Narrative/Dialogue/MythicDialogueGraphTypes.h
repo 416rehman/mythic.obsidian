@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "Narrative/MythicStoryCondition.h"
 #include "Rewards/RewardBase.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 #include "MythicDialogueGraphTypes.generated.h"
 
 USTRUCT(BlueprintType)
@@ -28,6 +29,10 @@ struct FMythicDialogueChoice {
     // Rewards granted when this choice is picked (given through the owning PlayerController).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")
     FRewardsToGive Rewards;
+
+    /** What this reply changes about the world for everybody, once for each player. Giver is the faction of the person they talk to, and Ruler holds the land where they stand. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue", meta = (ExcludeBaseStruct))
+    TArray<TInstancedStruct<FMythicWorldChange>> WorldChanges;
 
     // Authored quest id (import subsystem GetQuestById) started when this choice is picked. Empty = none.
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Dialogue")

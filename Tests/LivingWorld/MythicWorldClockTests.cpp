@@ -43,6 +43,7 @@
 #include "World/Farming/MythicCropDefinition.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -891,7 +892,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockFamine, "Mythic.Clock.SettlementFam
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicClockFamine::RunTest(const FString &) {
-    TGuardValue<bool> NoTrading(GetMutableDefault<UMythicWorldSimulationSettings>()->bEnableTrading, false);
     FMythicWorldClockFixture Server;
     if (!Server.Open(*this)) return false;
 
@@ -904,13 +904,16 @@ bool FMythicClockFamine::RunTest(const FString &) {
     const float Threshold = GetDefault<UMythicWorldSimulationSettings>()->FamineFoodThreshold;
     const float Maximum = GetDefault<UMythicWorldSimulationSettings>()->Economy.MaxReserve;
     if (!TestTrue(TEXT("the configured shortage can occur and inform witnesses"),
-        Cell != FMythicCellCoord() && Threshold > -Maximum && Threshold <= 0.f && Policy && Policy->Significance > 0.f)) return false;
+        Cell != FMythicCellCoord() && Threshold < Maximum && Threshold > 0.f && Policy && Policy->Significance > 0.f)) return false;
     auto &Worker = Server.Worker();
     const double First = Worker.GetNextTickTime();
     const auto Step = [&](float Supply, int32 Expected) {
         Worker.FinishDispatchedWork();
         Server.Factions->ForEachAliveFactionMutable([&](FMythicFactionId, FMythicFactionData &Faction) {
-            if (Faction.bHasEconomy) Faction.Reserves.Food = Supply;
+            if (!Faction.bHasEconomy) return;
+            Faction.Reserves.Food = Supply;
+            // A handful of people eat next to nothing, so only deliveries move the stores.
+            Faction.Unsettled = Faction.Population = 100;
         });
         Server.Factions->CommitWrites();
         const double Last = Worker.GetNextTickTime();
@@ -928,16 +931,33 @@ bool FMythicClockFamine::RunTest(const FString &) {
                         || Event.CategoryFlags != EMythicEventCategory::Diplomacy;
                 }));
     };
-    return Step(-Maximum, 1) && Step(-Maximum, 1) && Step(Maximum, 1) && Step(-Maximum, 2);
+    if (!Step(0.f, 1) || !Step(0.f, 1) || !Step(Maximum, 1) || !Step(0.f, 2)) return false;
+
+    // What somebody brings ends it, once it is enough and only when people can eat it.
+    const auto IsFed = [&](const TCHAR *Path) {
+        const auto *Goods = LoadObject<UItemDefinition>(nullptr, Path);
+        if (!TestNotNull(TEXT("the goods"), Goods)) return false;
+        const int32 Pieces = FMath::CeilToInt32(Maximum / 2.f * UMythicWorldSimulationSettings::Get().Trading.GoodsPerUnit);
+        MythicStores::MoveGoods(*Server.Living, Governor, *Goods, Pieces, {{}, TAG_LIVINGWORLD_ACTION_PROPERTY_GIVE, Governor});
+        const double From = Worker.GetNextTickTime();
+        for (int32 Wait = 0; Wait < 20; ++Wait) {
+            Server.Clock->Restore(Worker.GetNextTickTime());
+            Server.AdvanceFrame();
+        }
+        TArray<FMythicWorldEvent> Events;
+        Server.Fabric->QueryEventsByTag(TAG_LIVINGWORLD_EVENT_FACTION_FED, From, UE_DOUBLE_BIG_NUMBER, MAX_int32, Events);
+        return Events.ContainsByPredicate([Governor](const auto &Event) { return Event.PrimaryFaction == Governor; });
+    };
+    TestFalse(TEXT("nobody can eat wood"), IsFed(TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Wood.Wood")));
+    TestTrue(TEXT("food ends the famine"), IsFed(TEXT("/Game/Mythic/Itemization/ItemDefinitions/Consumables/Apple.Apple")));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicClockTradeDeficits, "Mythic.Clock.TradeDeficits",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicClockTradeDeficits::RunTest(const FString &) {
-    // Trading is optional. Exercise its enabled path with the same authored limits used by a real world.
-    auto *WorldSim = GetMutableDefault<UMythicWorldSimulationSettings>();
-    TGuardValue<bool> TradingEnabled(WorldSim->bEnableTrading, true);
+    const auto *WorldSim = GetDefault<UMythicWorldSimulationSettings>();
     FMythicWorldClockFixture Server;
     if (!Server.Open(*this)) return false;
     if (!TestNotNull(TEXT("the authority ledger exists"), Server.World->GetSubsystem<UMythicTradeLedgerSubsystem>())) return false;
@@ -953,10 +973,10 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
     const int32 Steps = Row->BudgetFor(Server.World->GetNetMode());
     const auto &Trade = WorldSim->Trading;
     const float Share = Trade.MaxReserveInjectionPerAxisPerTick;
-    const float Shortage = Trade.DeficitReserveThreshold - Share - Share;
+    const float Shortage = 0.f;
     const float Delivery = Steps * Share;
     if (!TestTrue(TEXT("one full grant can repay and rearm the shortage"),
-            Shortage >= -WorldSim->Economy.MaxReserve && Shortage + Delivery > Trade.DeficitRearmThreshold)) return false;
+            Share < Trade.DeficitReserveThreshold && Shortage + Delivery > Trade.DeficitRearmThreshold)) return false;
 
     const auto &Rules = GetDefault<UMythicWorldRecordSettings>()->GetRules();
     const auto Check = [&](FGameplayTag Tag, double First, double Last) {
@@ -973,21 +993,27 @@ bool FMythicClockTradeDeficits::RunTest(const FString &) {
         Worker.FinishDispatchedWork();
         // Establish opening stocks at the writer barrier. Each capped delivery only applies during TickEconomy.
         Server.Factions->ForEachAliveFactionMutable([&](FMythicFactionId, FMythicFactionData &Faction) {
-            if (Faction.bHasEconomy) Faction.Reserves.Materials = Faction.Reserves.Arms = Shortage;
+            if (!Faction.bHasEconomy) return;
+            Faction.Reserves.Food = Faction.Reserves.Materials = Faction.Reserves.Arms = Shortage;
+            Faction.Unsettled = Faction.Population = 100;
         });
         Server.Factions->CommitWrites();
-        Server.Living->EnqueueResourceDelta(Governor, EMythicResourceType::Materials, Delivery);
-        Server.Living->EnqueueResourceDelta(Governor, EMythicResourceType::Arms, Delivery);
+        for (const auto Resource : {EMythicResourceType::Food, EMythicResourceType::Materials, EMythicResourceType::Arms}) {
+            FMythicStoresChange Goods;
+            Goods.Resource = Resource;
+            Goods.Amount = Delivery;
+            Server.Living->Change(Goods, {{}, {}, Governor});
+        }
         const double First = Worker.GetNextTickTime();
         const double Last = First + (Steps - 1) * Row->IntervalSeconds;
         Server.Clock->Restore(Last);
         Server.AdvanceFrame();
         FMythicFactionData Final;
-        if (!TestTrue(TEXT("the last snapshot alone misses both deficits"), Server.Factions->GetFaction(Governor, Final)
-                && Final.Reserves.Materials > Trade.DeficitRearmThreshold && Final.Reserves.Arms > Trade.DeficitRearmThreshold)) {
+        if (!TestTrue(TEXT("the last snapshot alone misses the deficits"), Server.Factions->GetFaction(Governor, Final)
+                && Final.Reserves.Food > Trade.DeficitRearmThreshold && Final.Reserves.Materials > Trade.DeficitRearmThreshold && Final.Reserves.Arms > Trade.DeficitRearmThreshold)) {
             return false;
         }
-        return Check(TAG_TRADING_EVENT_DEFICIT_MATERIALS, First, Last) && Check(TAG_TRADING_EVENT_DEFICIT_ARMS, First, Last);
+        return Check(TAG_TRADING_EVENT_DEFICIT_FOOD, First, Last) && Check(TAG_TRADING_EVENT_DEFICIT_MATERIALS, First, Last) && Check(TAG_TRADING_EVENT_DEFICIT_ARMS, First, Last);
     };
     return RunShortage() && RunShortage();
 }

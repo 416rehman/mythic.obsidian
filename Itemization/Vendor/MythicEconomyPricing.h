@@ -11,41 +11,29 @@ USTRUCT(BlueprintType)
 struct FMythicEconomyPricingParams {
     GENERATED_BODY()
 
-    // How strongly economy scarcity moves the price. 0 => inert (multiplier == 1.0, byte-identical to static pricing).
-    // A small positive value (e.g. 0.1) gives gentle, realistic swings; larger values react harder to deficits.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0.0"))
+    /** How strongly scarcity moves prices, from zero. At 0.4, goods cost 40% more in a town whose stores are empty than in one with healthy stores. Zero gives every town the same prices. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Prices", meta = (ClampMin = "0.0"))
     float Elasticity = 0.0f;
 
-    // Lower clamp on the multiplier, the deepest discount a surplus can drive (0.75 => never below 75% of base price).
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0.0"))
+    /** The lowest share of the usual price that plenty can lead to, above zero. Lower it to make goods cheap where they are made, and trade between towns pay more. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Prices", meta = (ClampMin = "0.0"))
     float MinBand = 0.75f;
 
-    // Upper clamp on the multiplier, the highest surcharge a famine can drive (1.5 => never above 150% of base price).
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "0.0"))
+    /** The highest multiple of the usual price that scarcity can lead to, from one. Raise it to make a famine dearer for everybody and more profitable for whoever brings food. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Prices", meta = (ClampMin = "0.0"))
     float MaxBand = 1.5f;
 
-    // The healthy reserve level this axis is measured against. Reserves below it read as scarcity, above it as surplus;
-    // it also normalizes the per-tick demand term. Guarded to >= 1 inside the formula so it never divides by zero.
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, meta = (ClampMin = "1.0"))
+    /** Units in store that count as healthy, from one up to Max Reserve. Fewer make goods dearer, more make them cheaper. Raise it to make every town feel poorer. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Prices", meta = (ClampMin = "1.0"))
     float ReserveReference = 100.0f;
 };
 
 struct FMythicEconomyPricing {
-    static float ComputeScarcityMultiplier(float AxisReserves, float AxisDemand, float AxisPrice, EMythicResourceType ResourceType,
-                                           const FMythicEconomyPricingParams &Params) {
-        if (ResourceType == EMythicResourceType::COUNT || Params.Elasticity <= 0.0f) {
-            return 1.0f;
-        }
-        if (AxisDemand <= 0.0f && AxisPrice <= 0.0f) {
-            return 1.0f;
-        }
-        const float Ref = FMath::Max(Params.ReserveReference, 1.0f);
-        const float PriceSignal = AxisPrice - 1.0f;
-        const float ReserveSignal = (Ref - AxisReserves) / Ref;
-        const float DemandSignal = FMath::Max(AxisDemand, 0.0f) / Ref;
-        const float Scarcity = PriceSignal + ReserveSignal + DemandSignal;
-        const float Mult = 1.0f + Params.Elasticity * Scarcity;
-        return FMath::Clamp(Mult, Params.MinBand, Params.MaxBand);
+    /** Hunger, production and trade all end up in the stores, so the stores alone set the price. */
+    static float ComputeScarcityMultiplier(float InStore, const FMythicEconomyPricingParams &Params) {
+        if (Params.Elasticity <= 0.f) return 1.f;
+        const float Healthy = FMath::Max(Params.ReserveReference, 1.f);
+        return FMath::Clamp(1.f + Params.Elasticity * (Healthy - InStore) / Healthy, Params.MinBand, Params.MaxBand);
     }
 
     static float ApplyLocalSellPressure(float BaseMultiplier, float RecentPlayerSellUnits, float PressurePerUnit, float FloorMult) {

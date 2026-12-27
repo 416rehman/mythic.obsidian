@@ -67,7 +67,8 @@ namespace MythicContainerStock {
         RollStock(Entries, Table.DropChance, Table.MaxItems, DefaultChance, Stream, OutRolls);
     }
 
-    int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime) {
+    int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime,
+        TFunctionRef<int32(const UItemDefinition &)> CountLeft) {
         const AActor *Host = Container.GetOwner();
         auto *Loot = Host && Host->HasAuthority() ? Container.GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>() : nullptr;
         if (!Loot) return 0;
@@ -86,7 +87,8 @@ namespace MythicContainerStock {
                     UE_LOG(Myth, Warning, TEXT("%s cannot stock item type %s"), *GetNameSafe(Host), *Definition->ItemType.ToString());
                     continue;
                 }
-                const int32 Missing = Rules.bOnlyWhenEmpty ? Roll.Quantity : Roll.Quantity - Container.GetItemCount(Definition);
+                const int32 Wanted = Rules.bOnlyWhenEmpty ? Roll.Quantity : Roll.Quantity - Container.GetItemCount(Definition);
+                const int32 Missing = FMath::Min(Wanted, CountLeft(*Definition));
                 if (Missing <= 0) continue;
                 UMythicItemInstance *Item = Loot->Create(Definition, Missing, nullptr, FMath::Max(1, Rules.ItemLevel));
                 if (!Item) continue;

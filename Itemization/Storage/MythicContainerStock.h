@@ -58,6 +58,8 @@ namespace MythicContainerStock {
     /** The same for the rows of a loot table. */
     MYTHIC_API void RollTable(const UMythicLootTable &Table, float DefaultChance, FRandomStream &Stream, TArray<FStockRoll> &OutRolls);
 
-    /** SERVER: rolls the tables into the container and returns the stacks added. One place and moment always rolls the same goods. */
-    MYTHIC_API int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime);
+    /** SERVER: rolls the tables into the container and returns the stacks added. One place and moment always rolls the same goods.
+     * CountLeft says how many more pieces of an item its owner can put out. */
+    MYTHIC_API int32 Fill(UMythicInventoryComponent &Container, const FMythicStockRules &Rules, uint32 Place, double WorldTime,
+        TFunctionRef<int32(const UItemDefinition &)> CountLeft);
 }

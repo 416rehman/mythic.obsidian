@@ -13,6 +13,7 @@
 #include "World/LivingWorld/Simulation/WorldSimThread.h"
 #include "World/LivingWorld/Simulation/MythicWeatherState.h"
 #include "World/EnvironmentController/MythicWeatherViewSubsystem.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/MythicPlayerEconomyDelta.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -197,7 +198,25 @@ public:
     bool IsLeaderOrShopOwner(const FMythicEntityId &EntityId) const;
 
     bool SettleExpiredStake(const FMythicEntityId &Recipient, uint64 Revision, const FVector &Site, int32 Coins);
-    void EnqueueResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta);
+
+    /**
+     * SERVER: makes one change to the world and remembers who caused it. Trade, theft, quests and conversations all come through
+     * here. True when something changed.
+     */
+    bool Change(const FMythicWorldChangeRow &Row, const FMythicWorldCause &Cause);
+    // Names the type, because TInstancedStruct::Make copies only the base of a row that is not const.
+    template <typename T> requires std::is_base_of_v<FMythicWorldChange, T>
+    bool Change(const T &Row, const FMythicWorldCause &Cause) { return Change(FMythicWorldChangeRow::Make<T>(Row), Cause); }
+    void ChangeAll(TConstArrayView<FMythicWorldChangeRow> Rows, const FMythicWorldCause &Cause);
+    /** The latest changes, the oldest first. They are kept for the console and the debugger, and not saved. */
+    TConstArrayView<FMythicWorldChangeNote> GetRecentChanges() const { return RecentChanges; }
+
+    /** What a faction has, with everything that is still on its way into the simulation. Empty for one without an economy. */
+    FMythicResourceStock GetStores(FMythicFactionId Side) const;
+
+    /** Goods or coins that reached a faction from outside, or left it when below zero. */
+    DECLARE_MULTICAST_DELEGATE_FourParams(FOnGoodsMoved, FMythicFactionId, const UItemDefinition &, int32, const FMythicEntityId &);
+    FOnGoodsMoved OnGoodsMoved;
 
     /** Gives a new resident belongings and settles them. Whoever has no Parent here comes from the people outside the towns. */
     bool RegisterResident(const FMythicEntityId &EntityId, FMythicResidentRecord Resident, const FMythicEntityId &Parent = {});
@@ -264,6 +283,15 @@ public:
     bool PreflightLoadLivingWorld(const TArray<uint8> &Blob, FName &OutDiagnostic) const;
 
 private:
+    // Each kind of change reaches the simulation in its own way.
+    friend struct FMythicStoresChange;
+    friend struct FMythicInfluenceChange;
+    friend struct FMythicRelationsChange;
+    bool MoveStores(FMythicFactionId Side, EMythicResourceType Resource, float Units);
+    bool PushInfluence(FMythicFactionId Side, const FMythicCellCoord &Cell, float Influence, int32 Reach);
+    void PushFavor(FMythicFactionId Side, FMythicFactionId Other, float Points);
+    TArray<FMythicWorldChangeNote> RecentChanges;
+
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicWorldClockFixture;
     friend class FMythicPatrolAuthorizationClockTest;

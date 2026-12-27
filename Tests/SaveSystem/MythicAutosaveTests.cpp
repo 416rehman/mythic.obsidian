@@ -79,10 +79,9 @@ bool CheckWorldOwners(FAutomationTestBase &Test, UWorld &World, bool bExpected) 
     Check(World.GetSubsystem<UMythicHarvestRewardOutboxSubsystem>(), TEXT("harvest reward outbox"));
 
     const auto &Director = UMythicDirectorSettings::Get();
-    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
     Check(World.GetSubsystem<UMythicAvengerSubsystem>(), TEXT("avengers"), Director.bEnableAvengers);
     Check(World.GetSubsystem<UMythicBountySubsystem>(), TEXT("bounty hunters"), Director.bEnableBountyHunters);
-    Check(World.GetSubsystem<UMythicTradeLedgerSubsystem>(), TEXT("trade ledger"), WorldSim.bEnableTrading);
+    Check(World.GetSubsystem<UMythicTradeLedgerSubsystem>(), TEXT("trade ledger"));
 
     if (!bExpected) {
         TArray<UClass *> AuthorityClasses;

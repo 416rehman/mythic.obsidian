@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Components/SphereComponent.h"
+#include "GameplayTagContainer.h"
 #include "World/Entity/MythicEntityId.h"
 #include "MythicAreaComponent.generated.h"
 

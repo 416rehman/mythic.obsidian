@@ -129,6 +129,22 @@ void UMythicTerritoryGrid::SetCellInfluence(const FMythicCellCoord &Coord, FMyth
     SetControl(CoordToIndex(Coord), Faction, FMath::Clamp(Influence, 0.0f, 1.0f));
 }
 
+void UMythicTerritoryGrid::PushInfluence(const FMythicCellCoord &Middle, int32 Reach, FMythicFactionId Faction, float Influence) {
+    for (int32 Y = Middle.Y - Reach; Y <= Middle.Y + Reach; ++Y) {
+        for (int32 X = Middle.X - Reach; X <= Middle.X + Reach; ++X) {
+            const FMythicCellCoord Coord(X, Y);
+            if (!IsValidCoord(Coord)) continue;
+            const auto Cell = WriteBuffer[CoordToIndex(Coord)];
+            const bool bHolds = Cell.DominantFaction == Faction;
+            // Nobody can lose land that belongs to somebody else.
+            if (!bHolds && Influence < 0.f) continue;
+            const float Hold = (bHolds || !Cell.DominantFaction.IsValid() ? Cell.Influence : -Cell.Influence) + Influence;
+            const auto Holder = Hold > 0.f ? Faction : bHolds ? FMythicFactionId() : Cell.DominantFaction;
+            SetCellInfluence(Coord, Holder, FMath::Abs(bHolds ? FMath::Max(Hold, 0.f) : Hold));
+        }
+    }
+}
+
 void UMythicTerritoryGrid::SetCellPlayerOwned(const FMythicCellCoord &Coord, bool bOwned, uint8 PlayerIndex) {
     if (!IsValidCoord(Coord)) {
         return;

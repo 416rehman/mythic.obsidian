@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Narrative/MythicNarrativeJson.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 
 struct FMythicDialogueChoiceSpec {
     FString Text;
@@ -13,11 +14,12 @@ struct FMythicDialogueChoiceSpec {
     FString StorylineOfferId;
     FString GotoNodeId;
     bool bEndsDialogue = false;
+    TArray<FMythicWorldChangeRow> WorldChanges;
 
     bool operator==(const FMythicDialogueChoiceSpec &O) const {
         return Text == O.Text && Condition == O.Condition && GrantTags == O.GrantTags && Rewards == O.Rewards &&
                QuestOfferId == O.QuestOfferId && StorylineOfferId == O.StorylineOfferId && GotoNodeId == O.GotoNodeId &&
-               bEndsDialogue == O.bEndsDialogue;
+               bEndsDialogue == O.bEndsDialogue && WorldChanges == O.WorldChanges;
     }
     bool operator!=(const FMythicDialogueChoiceSpec &O) const { return !(*this == O); }
 };

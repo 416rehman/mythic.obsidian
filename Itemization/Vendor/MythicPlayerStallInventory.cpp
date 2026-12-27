@@ -13,6 +13,7 @@
 #include "UI/HUD/MythicHudNotice.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Trading/MythicStallSales.h"
 #include "World/Trading/MythicTags_Trading.h"
@@ -46,16 +47,18 @@ void UMythicPlayerStallInventory::Admit(AMythicPlayerController &Visitor) {
 }
 
 void UMythicPlayerStallInventory::CatchUp() {
-    const auto &Simulation = *GetDefault<UMythicWorldSimulationSettings>();
-    const auto &Trading = Simulation.Trading;
+    const auto &Trading = UMythicWorldSimulationSettings::Get().Trading;
     const int64 Round = GetShoppingRound(UMythicClockSubsystem::Now(*GetWorld()));
     const int64 Since = LastRound < 0 ? Round : FMath::Max(LastRound, Round - Trading.StallMaxAccruedDrains);
     LastRound = Round;
     // Nobody comes to shop on land that no faction holds.
-    if (!Simulation.bEnableTrading || !GetFaction().IsValid()) return;
+    if (!GetFaction().IsValid()) return;
 
     const float Chance = MythicStallSales::ComputeSaleChance(GetAskingPrice(), Trading.StallBaseSaleChancePerDrain, Trading.StallPriceCeilingRatio);
-    FMythicResourceStock Bought;
+    auto &Living = *GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    // Residents pay with what their faction has.
+    const int32 Purse = MythicStores::FindPurse(Living, GetFaction(), GetKeeper());
+    TMap<const UItemDefinition *, int32> Bought;
     int32 Coins = 0;
     for (int64 Due = Since + 1; Due <= Round; ++Due) {
         // The same goods sell whether somebody looks now or later.
@@ -64,19 +67,17 @@ void UMythicPlayerStallInventory::CatchUp() {
             const float Roll = Rolls.FRand();
             auto *Item = GetItem(Slot);
             const int32 Price = GetBuyPriceForItem(Item, 1, {});
-            if (Price <= 0 || Roll >= Chance) continue;
-            const auto Resource = GetDefault<UMythicWorldSimulationSettings>()->FindReserve(*Item->GetItemDefinition());
-            if (Resource) Bought.GetResourceMutable(*Resource) += Trading.StallUnitsToReservePerUnit;
+            if (Price <= 0 || Roll >= Chance || Price > Purse - Coins) continue;
+            ++Bought.FindOrAdd(Item->GetItemDefinition());
             ServerRemoveItem(Item, 1);
             Coins += Price;
         }
     }
     if (Coins <= 0) return;
 
-    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    for (const auto Resource : MythicResources::All) {
-        if (Bought.GetResource(Resource) > 0.f) Living->EnqueueResourceDelta(GetFaction(), Resource, Bought.GetResource(Resource));
-    }
+    const FMythicWorldCause Cause{GetKeeper(), TAG_TRADING_EVENT_STALL_SALE, GetFaction(), GetLocation()};
+    for (const auto &[Goods, Count] : Bought) MythicStores::MoveGoods(Living, GetFaction(), *Goods, Count, Cause);
+    MythicStores::MoveCoins(Living, GetFaction(), -Coins, Cause);
     Earn(Coins);
 }
 

@@ -21,7 +21,11 @@
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Progression/MythicTags_MetaProgression.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 UMythicQuestJournalComponent::UMythicQuestJournalComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -342,6 +346,12 @@ void UMythicQuestJournalComponent::ApplyQuestCompleted(UMythicQuestDefinition *Q
             Outcome.Rewards.Give(PC);
         }
         FMythicNarrativeGrant::RouteGrants(this, Ledger, Outcome.GrantStoryTags);
+        auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
+        if (PC && Factions) {
+            Living->ChangeAll(Outcome.WorldChanges, {MythicCurrency::ResolveEntityId(PC), TAG_LIVINGWORLD_ACTION_SERVICE_QUEST,
+                Factions->FindFactionId(Quest->FactionAuthorization.IssuerFaction), PC->GetFocalLocation()});
+        }
         UE_LOG(Myth, Log, TEXT("QuestJournal: quest '%s' completed → outcome[%d] '%s'"), *GetNameSafe(Quest),
                OutcomeIdx, *Outcome.OutcomeTag.ToString());
     }

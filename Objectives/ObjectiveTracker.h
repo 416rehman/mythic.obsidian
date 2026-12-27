@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "Subsystem/SaveSystem/Character/SavedObjective.h"
 #include "ObjectiveDefinition.h"
+#include "UObject/ObjectKey.h"
 #include "ObjectiveTracker.generated.h"
 
 class UObjectiveDefinition;
@@ -268,6 +269,14 @@ public:
 
     void RestoreObjectives(const TArray<FSerializedObjectiveData> &InData);
 
+    /**
+     * SERVER: shows a task that this player shares with others, or how far everybody has come with it. Its owner counts the
+     * progress, pays the reward and saves it. A player who abandoned the task does not get it back.
+     */
+    void ShowSharedObjective(UObjectiveDefinition &Definition, int32 Done);
+    /** SERVER: takes a shared task that nobody can finish any more off the list. */
+    void DropSharedObjective(const UObjectiveDefinition &Definition);
+
     // server-authoritative: abandon an active, non-completed objective
     /** Reliably asks authority to abandon an active, incomplete objective. */
     UFUNCTION(BlueprintCallable, Category = "Objectives")
@@ -328,6 +337,9 @@ private:
 
     UPROPERTY(Transient)
     TMap<uint32, TObjectPtr<UObjectiveDefinition>> RuntimeClientDefinitions;
+
+    /** Shared tasks that the player abandoned. */
+    TSet<TObjectKey<UObjectiveDefinition>> Declined;
 
     uint32 NextTrackingId = 0;
 

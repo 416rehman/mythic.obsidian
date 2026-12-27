@@ -3011,6 +3011,47 @@ bool FLivingWorldSimEconomyTest::RunTest(const FString &Parameters) {
 
     TestTrue(TEXT("Faction 0 supply.Food should be > 0 after tick"), PostData0.Supply.Food > 0.0f);
 
+    // The shipped factions with as much land as their people fill.
+    const auto &WorldSim = UMythicWorldSimulationSettings::Get();
+    const auto &Economy = WorldSim.Economy;
+    auto *Shipped = NewObject<UMythicFactionDatabase>();
+    Shipped->Initialize(WorldSim.FactionSettings.LoadSynchronous());
+    FMythicWorldSimThread Sim;
+    Sim.Setup(Fabric, Shipped, Grid, nullptr, 2.);
+    const auto ForEachEconomy = [&](TFunctionRef<void(FMythicFactionData &)> Visit) {
+        Shipped->ForEachAliveFactionMutable([&](FMythicFactionId, FMythicFactionData &Row) {
+            if (Row.bHasEconomy) Visit(Row);
+        });
+    };
+    ForEachEconomy([&](FMythicFactionData &Row) { Row.ControlledCellCount = Row.Population / WorldSim.Demographics.PopulationPerCell; });
+    const auto Live = [&](double Days) {
+        for (double Day = 0.; Day < Days; Day += Sim.CountDays()) Sim.TickEconomy();
+    };
+    Live(20.);
+    int32 Economies = 0;
+    ForEachEconomy([&](FMythicFactionData &Row) {
+        ++Economies;
+        for (int32 Kind = 0; Kind < ResourceTypeCount; ++Kind) {
+            const float Stored = Row.Reserves.GetResource(static_cast<EMythicResourceType>(Kind));
+            TestTrue(FString::Printf(TEXT("%s settles between a shortage and a full store: %.1f of kind %d"), *Row.DisplayName.ToString(), Stored, Kind),
+                Stored > WorldSim.Trading.DeficitReserveThreshold && Stored < Economy.MaxReserve * .9f);
+        }
+        TestTrue(TEXT("everybody is fed"), WorldSim.Demographics.FoodSecurity(Row.Reserves.Food, Row.Demand.Food) >= 1.f);
+    });
+    TestTrue(TEXT("the shipped world has an economy"), Economies > 0);
+
+    TArray<float> Usual;
+    ForEachEconomy([&](FMythicFactionData &Row) {
+        Usual.Add(Row.Reserves.Food);
+        Row.Reserves.Food = 0.f;
+    });
+    Live(1.);
+    int32 Next = 0;
+    ForEachEconomy([&](FMythicFactionData &Row) {
+        TestTrue(TEXT("a town that was bought out is still hungry the next day"),
+            Row.Reserves.Food < Usual[Next++] * .5f);
+    });
+
     return true;
 }
 
@@ -3518,8 +3559,8 @@ namespace SchemeTestHelpers {
 
     FMythicWorldSimSchemeConfig CreateSchemeTestConfig() {
         FMythicWorldSimSchemeConfig Schemes;
-        Schemes.SchemeGenerationTickInterval = 1;
-        Schemes.SchemeBaseProbability = 1.0f;
+        Schemes.PlotsPerDay = 1e6f;
+        for (int32 Kind = 0; Kind < SchemeTypeCount; ++Kind) Schemes.Plots.Add(static_cast<EMythicSchemeType>(Kind)).Days = 10.f;
         Schemes.MaxSchemesPerFaction = 5;
         Schemes.MaxTotalSchemes = 50;
         return Schemes;
@@ -3575,7 +3616,7 @@ bool FLivingWorldSchemeEngineGenerateTest::RunTest(const FString &Parameters) {
 
     Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
-    Engine->TickSchemes(0.0f, 0);
+    Engine->TickSchemes(0.01f);
 
     TestTrue(TEXT("Should have generated at least 1 scheme"), Engine->GetActiveSchemeCount() > 0);
 
@@ -3637,14 +3678,14 @@ bool FLivingWorldSchemeEngineProgressTest::RunTest(const FString &Parameters) {
 
     Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
-    Engine->TickSchemes(1.0f, 0);
+    Engine->TickSchemes(1.0f);
     TArray<FMythicScheme> Before = Engine->GetActiveSchemes();
     TestTrue(TEXT("Should have generated schemes"), Before.Num() > 0);
 
     float InitialProgress = Before.Num() > 0 ? Before[0].Progress : 0.0f;
     uint32 TrackId = Before.Num() > 0 ? Before[0].SchemeId : 0;
 
-    Engine->TickSchemes(10.0f, 1);
+    Engine->TickSchemes(1.0f);
     TArray<FMythicScheme> After = Engine->GetActiveSchemes();
 
     for (const FMythicScheme &S : After) {
@@ -3654,6 +3695,62 @@ bool FLivingWorldSchemeEngineProgressTest::RunTest(const FString &Parameters) {
         }
     }
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLivingWorldSchemeWaitsTest, "Mythic.LivingWorld.SchemeEngine.WaitsForFlag",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FLivingWorldSchemeWaitsTest::RunTest(const FString &) {
+    auto *Fabric = NewObject<UMythicCausalFabric>();
+    Fabric->Initialize(64);
+    auto *Settings = SchemeTestHelpers::CreateSchemeTestFactionSettings();
+    Settings->InitialFactions[0].MilitaryStrength = 0.8f;
+    auto *Factions = NewObject<UMythicFactionDatabase>();
+    Factions->Initialize(Settings);
+    Factions->SetRelationship(LivingWorldTestHelpers::MakeFactionId(0), LivingWorldTestHelpers::MakeFactionId(1), EMythicFactionRelation::Hostile);
+    auto *Grid = NewObject<UMythicTerritoryGrid>();
+    Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
+
+    auto Config = SchemeTestHelpers::CreateSchemeTestConfig();
+    for (auto &Plot : Config.Plots) Plot.Value.WaitsFor = FGameplayTagQuery::MakeQuery_MatchTag(TAG_WORLD_FLAG_LEADERLESS);
+    auto *Engine = NewObject<UMythicSchemeEngine>();
+    Engine->Initialize(Factions, Fabric, Grid, Config);
+    Engine->TickSchemes(.01f);
+    TestEqual(TEXT("nobody plots while the moment is wrong"), Engine->GetActiveSchemes().Num(), 0);
+    Engine->TickSchemes(.01f, FGameplayTagContainer(TAG_WORLD_FLAG_LEADERLESS));
+    TestTrue(TEXT("the flag they wait for starts the plots"), Engine->GetActiveSchemes().Num() > 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FLivingWorldSchemePaceTest, "Mythic.LivingWorld.SchemeEngine.PlotsTakeDays",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FLivingWorldSchemePaceTest::RunTest(const FString &) {
+    auto *Fabric = NewObject<UMythicCausalFabric>();
+    Fabric->Initialize(4096);
+    const auto &Rules = UMythicWorldSimulationSettings::Get();
+    auto *Factions = NewObject<UMythicFactionDatabase>();
+    Factions->Initialize(Rules.FactionSettings.LoadSynchronous());
+    const auto Azrian = LivingWorldTestHelpers::MakeFactionId(0);
+    const auto Blackrose = LivingWorldTestHelpers::MakeFactionId(1);
+    Factions->SetRelationship(Azrian, Blackrose, EMythicFactionRelation::Hostile);
+    auto *Grid = NewObject<UMythicTerritoryGrid>();
+    Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
+    auto *Engine = NewObject<UMythicSchemeEngine>();
+    Engine->Initialize(Factions, Fabric, Grid, Rules.Schemes);
+
+    constexpr int32 Days = 100;
+    constexpr int32 StepsPerDay = 100;
+    uint32 Plots = 0;
+    for (int32 Step = 0; Step < Days * StepsPerDay; ++Step) {
+        Engine->TickSchemes(1.f / StepsPerDay);
+        for (const auto &Plot : Engine->GetActiveSchemes()) Plots = FMath::Max(Plots, Plot.SchemeId);
+    }
+    const float Expected = Rules.Schemes.PlotsPerDay * Days * (2.f + Factions->GetFactionMutable(Azrian)->MilitaryStrength
+        + Factions->GetFactionMutable(Blackrose)->MilitaryStrength);
+    TestTrue(FString::Printf(TEXT("factions plot as often as the settings say: %u of about %.0f in %d days"), Plots, Expected, Days),
+        Plots > Expected * .5f && Plots < Expected * 1.6f);
     return true;
 }
 
@@ -3680,15 +3777,17 @@ bool FLivingWorldSchemeEngineCompletionTest::RunTest(const FString &Parameters) 
 
     Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
-    Engine->TickSchemes(1.0f, 0);
+    Engine->TickSchemes(1.0f);
 
     for (int32 i = 1; i < 200; ++i) {
-        Engine->TickSchemes(10.0f, static_cast<uint32>(i));
+        Engine->TickSchemes(10.0f);
     }
 
     Fabric->CommitWrites();
     Fabric->CommitWrites();
     TestTrue(TEXT("Fabric should have scheme events"), Fabric->GetTotalEventCount() > 0);
+    TestTrue(TEXT("plots that come to light cost goodwill"),
+        FactionDB->GetWriteFavor(LivingWorldTestHelpers::MakeFactionId(0), LivingWorldTestHelpers::MakeFactionId(1)) < 0.f);
 
     return true;
 }
@@ -3715,7 +3814,7 @@ bool FLivingWorldSchemeEngineByFactionTest::RunTest(const FString &Parameters) {
     Grid->Initialize(LivingWorldTestHelpers::CreateGridSettings());
 
     Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
-    Engine->TickSchemes(1.0f, 0);
+    Engine->TickSchemes(1.0f);
 
     TArray<FMythicScheme> Faction0 = Engine->GetSchemesByFaction(LivingWorldTestHelpers::MakeFactionId(0));
     for (const FMythicScheme &S : Faction0) {
@@ -3754,7 +3853,7 @@ bool FLivingWorldSchemeEngineMaxPerFactionTest::RunTest(const FString &Parameter
     Engine->Initialize(FactionDB, Fabric, Grid, Schemes);
 
     for (uint32 i = 0; i < 50; ++i) {
-        Engine->TickSchemes(0.001f, i);
+        Engine->TickSchemes(0.001f);
     }
 
     TArray<FMythicScheme> Faction0 = Engine->GetSchemesByFaction(LivingWorldTestHelpers::MakeFactionId(0));
@@ -3792,7 +3891,7 @@ bool FLivingWorldSchemeEngineSkipsDeadTargetTest::RunTest(const FString &Paramet
 
     Engine->Initialize(FactionDB, Fabric, Grid, SchemeTestHelpers::CreateSchemeTestConfig());
 
-    Engine->TickSchemes(1.0f, 0);
+    Engine->TickSchemes(1.0f);
 
     const TArray<FMythicScheme> Schemes = Engine->GetActiveSchemes();
     int32 SchemesAgainstDead = 0;

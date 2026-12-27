@@ -39,6 +39,7 @@ bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters)
     Other.Index = 1;
     FMythicPlayerResourceDeltas Pending;
     FMythicResourceStock Stock;
+    Stock.Wealth = Limit + Limit + Limit;
     Pending.Enqueue(First, EMythicResourceType::Food, Limit);
     Pending.Enqueue(First, EMythicResourceType::Food, Limit);
     Pending.Enqueue(First, EMythicResourceType::Wealth, -Limit - Limit);
@@ -47,44 +48,46 @@ bool FMythicTradingReserveInjectionClampTest::RunTest(const FString &Parameters)
     Pending.Enqueue(First, EMythicResourceType::Materials, std::numeric_limits<float>::infinity());
     Pending.Enqueue(First, EMythicResourceType::COUNT, Limit);
     Pending.Enqueue({}, EMythicResourceType::Food, Limit);
-    const float Sale = WorldSim.Trading.StallUnitsToReservePerUnit;
+    const float Sale = 1.f / WorldSim.Trading.GoodsPerUnit;
     Pending.Enqueue(Other, EMythicResourceType::Food, -Limit - Sale);
 
     Pending.Apply(First, Stock, 0, MaxReserve);
     TestEqual(TEXT("a closed cap defers deliveries"), Stock.Food, 0.0f);
     Pending.Apply(First, Stock, Limit, MaxReserve);
     TestEqual(TEXT("one cap covers all deliveries"), Stock.Food, Limit);
-    TestEqual(TEXT("a separate axis can lose one cap"), Stock.Wealth, -Limit);
+    TestEqual(TEXT("a separate axis can lose one cap"), Stock.Wealth, Limit + Limit);
     TestEqual(TEXT("opposite signed deliveries cancel before clamping"), Stock.Arms, 0.0f);
     TestEqual(TEXT("nonfinite input cannot poison reserves"), Stock.Materials, 0.0f);
     Pending.Enqueue(First, EMythicResourceType::Wealth, Limit);
     Pending.Apply(First, Stock, Limit, MaxReserve);
     TestEqual(TEXT("the second tick consumes the remaining food"), Stock.Food, Limit + Limit);
-    TestEqual(TEXT("new input nets against the carry"), Stock.Wealth, -Limit);
+    TestEqual(TEXT("new input nets against the carry"), Stock.Wealth, Limit + Limit);
     Pending.Apply(First, Stock, Limit, MaxReserve);
     TestEqual(TEXT("empty ticks do not repeat a delivery"), Stock.Food, Limit + Limit);
     FMythicResourceStock OtherStock;
+    OtherStock.Food = Limit + Limit;
     Pending.Apply(Other, OtherStock, Limit, MaxReserve);
-    TestEqual(TEXT("other factions drain independently"), OtherStock.Food, -Limit);
+    TestEqual(TEXT("other factions drain independently"), OtherStock.Food, Limit);
     Pending.Apply(Other, OtherStock, Limit, MaxReserve);
-    TestEqual(TEXT("a partial negative carry lands intact"), OtherStock.Food, -Limit - FMath::Min(Sale, Limit));
+    TestEqual(TEXT("a partial negative carry lands intact"), OtherStock.Food, Limit - FMath::Min(Sale, Limit));
 
     FMythicResourceStock Full;
     Full.Food = MaxReserve - Limit;
-    Full.Wealth = -MaxReserve + Limit;
+    Full.Wealth = Limit;
     Pending.Enqueue(First, EMythicResourceType::Food, Limit + Limit);
     Pending.Enqueue(First, EMythicResourceType::Wealth, -Limit - Limit);
     Pending.Apply(First, Full, Limit + Limit, MaxReserve);
     Pending.Apply(First, Full, Limit + Limit, MaxReserve);
     TestEqual(TEXT("a delivery stops at the reserve ceiling"), Full.Food, MaxReserve);
-    TestEqual(TEXT("a debt stops at the reserve floor"), Full.Wealth, -MaxReserve);
+    TestEqual(TEXT("nobody can lose more than they have"), Full.Wealth, 0.f);
     FMythicPlayerResourceDeltas::FCheckpoint Carry;
     Pending.Capture(Carry);
     Pending.Install(Carry);
     FMythicResourceStock Space;
+    Space.Wealth = Limit;
     Pending.Apply(First, Space, Limit, MaxReserve);
     TestEqual(TEXT("the excess delivery remains after a reload"), Space.Food, Limit);
-    TestEqual(TEXT("the excess debt remains after a reload"), Space.Wealth, -Limit);
+    TestEqual(TEXT("what was not there is not owed later"), Space.Wealth, Limit);
 
     const int32 Deliveries = UMythicWorldRecordSettings::Get().FabricCapacity;
     const auto Drain = [&] {
@@ -144,19 +147,19 @@ bool FMythicReserveInjectionProbe::Run(UWorld &World, FAutomationTestBase *Test)
     const float Limit = WorldSim.Trading.MaxReserveInjectionPerAxisPerTick;
     const float Headroom = WorldSim.Economy.MaxReserve - Limit - Limit;
     Factions->ForEachAliveFaction([&](FMythicFactionId Id, const FMythicFactionData &Data) {
-        if (!Faction.IsValid() && Data.bHasEconomy && Data.Reserves.Food <= Headroom && Data.Reserves.Wealth >= -Headroom) {
+        if (!Faction.IsValid() && Data.bHasEconomy && Data.Reserves.Food <= Headroom && Data.Reserves.Wealth > Limit + Limit) {
             Faction = Id;
         }
     });
     if (!Check(TEXT("a live economy has room for both deliveries"), Faction.IsValid())) return false;
-    Living->EnqueueResourceDelta(Faction, EMythicResourceType::Food, Limit + Limit);
-    Living->EnqueueResourceDelta(Faction, EMythicResourceType::Wealth, -Limit - Limit);
+    Living->MoveStores(Faction, EMythicResourceType::Food, Limit + Limit);
+    Living->MoveStores(Faction, EMythicResourceType::Wealth, -Limit - Limit);
     const auto Reload = [&]() {
         TArray<uint8> Bytes;
         FMemoryWriter Writer(Bytes, true);
         Living->SaveLivingWorld(Writer);
         if (Writer.IsError()) return false;
-        Living->EnqueueResourceDelta(Faction, EMythicResourceType::Arms, Limit);
+        Living->MoveStores(Faction, EMythicResourceType::Arms, Limit);
         FMemoryReader Reader(Bytes, true);
         Living->LoadLivingWorld(Reader);
         return !Reader.IsError() && Reader.AtEnd() && Living->IsSystemActive() && Living->PlayerResourceDeltas.IsValid();

@@ -107,14 +107,14 @@ public:
 
     // Escrow presents each character's expired receipts in revision order. A retry of an accepted receipt
     // must wait for the world checkpoint that includes its balance, even if the cell changes hands.
-    bool Settle(const FMythicEntityId &Recipient, uint64 Revision, int32 Coins, FMythicFactionId Holder,
+    bool Settle(const FMythicEntityId &Recipient, uint64 Revision, int32 Coins, float CoinsPerUnit, FMythicFactionId Holder,
                 uint64 LastIssuedSnapshot, uint64 DurableSnapshot) {
         if (!Recipient.IsValid() || Recipient.GetDomain() != EMythicEntityDomain::PlayerCharacter || !Revision || Coins <= 0) return false;
         if (const auto *Last = Settlements.Find(Recipient); Last && Last->Revision >= Revision) {
             return DurableSnapshot && Last->Snapshot <= DurableSnapshot;
         }
         if (!Holder.IsValid() || LastIssuedSnapshot == MAX_uint64) return false;
-        Enqueue(Holder, EMythicResourceType::Wealth, static_cast<double>(Coins));
+        Enqueue(Holder, EMythicResourceType::Wealth, static_cast<double>(Coins) / CoinsPerUnit);
         Settlements.Add(Recipient, FSettlement{Revision, LastIssuedSnapshot + 1});
         return false;
     }
@@ -123,6 +123,10 @@ public:
         if (Faction.IsValid() && Axis < EMythicResourceType::COUNT && FMath::IsFinite(Delta) && Delta != 0.0f) {
             Totals[Faction.Index][static_cast<int32>(Axis)].fetch_add(Delta, std::memory_order_relaxed);
         }
+    }
+
+    double GetPending(FMythicFactionId Faction, EMythicResourceType Axis) const {
+        return Faction.IsValid() && Axis < EMythicResourceType::COUNT ? Totals[Faction.Index][static_cast<int32>(Axis)].load(std::memory_order_relaxed) : 0.;
     }
 
     /** The simulation takes one capped share per axis before production and trade. */
@@ -135,14 +139,13 @@ public:
             double Pending = Total.load(std::memory_order_relaxed);
             while (Pending != 0.0) {
                 float &Reserve = Reserves.GetResourceMutable(static_cast<EMythicResourceType>(Index));
-                // A full reserve cannot acknowledge a delivery. A concurrent trade may reverse its direction.
-                const double Room = double(MaxReserve) + (Pending < 0. ? Reserve : -Reserve);
-                if (Room <= 0.) break;
-                const double Share = FMath::Min(Room, Limit);
-                const double Applied = FMath::Clamp(Pending, -Share, Share);
-                const float Next = static_cast<float>(Reserve + Applied);
-                if (Next == Reserve || Pending - Applied == Pending) break;
-                if (Total.compare_exchange_weak(Pending, Pending - Applied, std::memory_order_relaxed)) {
+                // Deliveries wait in front of a full store. Nobody can take more than there is, so the rest of that is forgotten.
+                const double Applied = FMath::Clamp(Pending, -FMath::Min<double>(Reserve, Limit), FMath::Min<double>(MaxReserve - Reserve, Limit));
+                const bool bEmptied = Pending < 0. && Reserve + Applied <= 0.;
+                const float Next = bEmptied ? 0.f : static_cast<float>(Reserve + Applied);
+                const double Left = bEmptied ? 0. : Pending - Applied;
+                if (Left == Pending || (Next == Reserve && !bEmptied)) break;
+                if (Total.compare_exchange_weak(Pending, Left, std::memory_order_relaxed)) {
                     Reserve = Next;
                     break;
                 }

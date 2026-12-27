@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "MassEntitySubsystem.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
@@ -77,8 +78,7 @@ struct FMythicDeathFixture {
     bool WhileWriterBusy(TFunctionRef<void()> Submit) const {
         auto *Sim = Living->SimThread.Get();
         Sim->FinishDispatchedWork();
-        Living->EnqueueResourceDelta(Faction, EMythicResourceType::Arms,
-            GetDefault<UMythicWorldSimulationSettings>()->Trading.MaxReserveInjectionPerAxisPerTick);
+        Living->MoveStores(Faction, EMythicResourceType::Arms, Simulation->Trading.MaxReserveInjectionPerAxisPerTick);
         FEventRef Busy, Done;
         const auto Timeout = FTimespan::FromSeconds(10);
         bool bSubmitted = false;
@@ -100,6 +100,20 @@ struct FMythicDeathFixture {
     void Step() const {
         Fabric->PublishFrame(World, LEVELTICK_All, 0.f);
         Living->SimThread->FinishDispatchedWork();
+    }
+
+    /** Somebody who would lead the faction. */
+    void Nominate(const FMythicEntityId &Id) const { Fabric->NominateLeader(Faction, Id, 100.f); }
+
+    /** Lets one step of the simulation pass, with everything that has been asked of it. */
+    void Simulate() const {
+        Step();
+        Clock->Restore(Clock->GetWorldTime() + GetDefault<UMythicClockSettings>()->SimulationInterval());
+        World->Tick(LEVELTICK_All, 0.f);
+        Living->SimThread->FinishDispatchedWork();
+        Clock->SetPaused(true);
+        // Whatever answers a finished step waits in a task for the game thread.
+        FTaskGraphInterface::Get().ProcessThreadUntilIdle(ENamedThreads::GameThread);
     }
 
     void Conquer(int32 SettlementId, FMythicFactionId Governor) const {

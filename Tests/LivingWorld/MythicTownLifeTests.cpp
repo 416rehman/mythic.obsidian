@@ -3,11 +3,11 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveTypes.h"
-#include "Components/SplineComponent.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
+#include "Tests/LivingWorld/MythicTestTown.h"
 #include "World/Death/MythicGraves.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -67,27 +67,7 @@ struct FTownFixture : FMythicDeathFixture {
     }
 
     int32 AddTown(const TCHAR* Tag, int32 Column, FMythicFactionId Governor, TArray<FMythicShopSlot> Shops = {}) const {
-        const auto& Grid = *Living->GetTerritoryGrid();
-        const double Size = Grid.GetCellSize();
-        const FVector Corner = Grid.CellToWorld({Column, 20}) - FVector(Size / 2., Size / 2., 0.);
-        const FVector Side(8 * Size, 0., 0.);
-        const FVector Front(0., 5 * Size, 0.);
-        auto* Town = World->SpawnActorDeferred<AMythicSettlement>(AMythicSettlement::StaticClass(), FTransform::Identity);
-        if (!Town) return INDEX_NONE;
-        Town->GetBoundarySpline()->SetSplinePoints({Corner, Corner + Side, Corner + Side + Front, Corner + Front}, ESplineCoordinateSpace::World);
-        for (int32 Point = 0; Point < 4; ++Point) Town->GetBoundarySpline()->SetSplinePointType(Point, ESplinePointType::Linear);
-        Town->SettlementTag = FGameplayTag::RequestGameplayTag(Tag);
-        FMythicFactionData Row;
-        Factions->GetFaction(Governor, Row);
-        Town->InitialFactionTag = Row.FactionTag;
-        Town->AuthoredShops = MoveTemp(Shops);
-        Town->ResidentsPerHectare = static_cast<float>(1e8 / FMath::Square(Size));
-        Town->FinishSpawning(FTransform::Identity);
-        if (!Town->HasActorBegunPlay()) Town->DispatchBeginPlay();
-        TArray<int32> Ids;
-        Living->GetSettlementRegistry()->GetAllSettlementIds(Ids);
-        const auto* Id = Ids.FindByPredicate([&](int32 Candidate) { return Living->GetSettlementActorSafe(Candidate) == Town; });
-        return Id ? *Id : INDEX_NONE;
+        return MythicTestTown::Add(*Living, Tag, Column, Governor, MoveTemp(Shops));
     }
 
     /** Lets time pass in the towns and hands what changed to the simulation. */

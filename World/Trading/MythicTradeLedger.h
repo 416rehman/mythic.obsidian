@@ -9,41 +9,11 @@ struct FMythicTradeLedgerEntry {
     uint8 GoverningFactionIndex = 0xFF;
     FMythicResourceStock Prices;
     FMythicResourceStock Reserves;
-    double SampledAtSeconds = 0.0;
 };
 
 namespace MythicTradeLedger {
     inline float PriceDifferential(float FromPrice, float ToPrice) {
         return ToPrice - FromPrice;
-    }
-
-    inline float ExpectedProfit(int32 Units, float UnitBuyCost, float UnitSellPayout) {
-        if (Units <= 0) {
-            return 0.0f;
-        }
-        return static_cast<float>(Units) * (UnitSellPayout - UnitBuyCost);
-    }
-
-    inline float ComputeStaleness(double AgeSeconds, float HalfLifeSeconds) {
-        if (AgeSeconds <= 0.0) {
-            return 0.0f;
-        }
-        const float HalfLife = FMath::Max(HalfLifeSeconds, 1.0f);
-        return 1.0f - FMath::Pow(0.5f, static_cast<float>(AgeSeconds) / HalfLife);
-    }
-
-    inline float ConfidenceFromStaleness(float Staleness) {
-        return FMath::Clamp(1.0f - Staleness, 0.0f, 1.0f);
-    }
-
-    inline float QuantizeStalePrice(float Price, float Staleness, float MaxBandWidth = 0.5f) {
-        const float S = FMath::Clamp(Staleness, 0.0f, 1.0f);
-        const float Band = FMath::Max(MaxBandWidth, 0.0f) * S;
-        if (Band <= KINDA_SMALL_NUMBER) {
-            return Price;
-        }
-        const float Snapped = (FMath::FloorToFloat(Price / Band) + 0.5f) * Band;
-        return FMath::Max(Snapped, 0.0f);
     }
 
     inline bool FindBestArbitrage(TConstArrayView<FMythicTradeLedgerEntry> Entries, EMythicResourceType Axis,
@@ -77,9 +47,5 @@ namespace MythicTradeLedger {
         OutToIdx = DearestIdx;
         OutDifferential = Diff;
         return true;
-    }
-
-    inline bool IsLedgerLiveForReader(bool bPOIUnlocked, bool bStandingAtLeastNeutral) {
-        return bPOIUnlocked || bStandingAtLeastNeutral;
     }
 }

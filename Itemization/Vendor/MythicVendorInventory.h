@@ -39,6 +39,9 @@ public:
 
     const FMythicEntityId &GetKeeper() const { return Keeper; }
     const FMythicFactionId &GetFaction() const { return Faction; }
+    virtual FMythicFactionId FindSupplier() const override { return Faction; }
+    virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     const FMythicVendorTerms &GetTerms() const { return Terms; }
 
     /** How this vendor sees a player, on the server and on their own client. */
@@ -71,9 +74,6 @@ public:
     /** SERVER: the same trades for a player who has the stall open, with the slot that they picked in its window. */
     FMythicTradePlan Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity);
     FMythicTradePlan Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
-    FMythicTradePlan Server_ExecuteDelivery(AMythicPlayerController *Deliverer, UMythicInventoryComponent *PlayerInventory,
-                                            int32 PlayerSlotIndex, int32 Quantity, const FGameplayTag &ContractItemTag,
-                                            EMythicResourceType ReserveAxis);
     FMythicTradePlan Server_ExecuteRepair(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);
     FMythicTradePlan Server_ExecuteRepairAll(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory);
     FMythicTradePlan Server_ExecuteBuyback(AMythicPlayerController *Buyer, UMythicItemInstance *Item);
@@ -93,6 +93,9 @@ public:
 protected:
     /** Called once coins have changed hands. */
     virtual void RecordTrade(FMythicParticipant &Trader, int32 Coins);
+    /** Moves what changed hands between a customer from outside and the stores of the vendor's faction. Pieces and Coins are below zero
+     * for what the vendor gave. */
+    virtual void Book(const FMythicEntityId &Customer, const FGameplayTag &Act, const UItemDefinition *Goods, int32 Pieces, int32 Coins);
     void SetBuyPriceMultiplier(float Multiplier);
 
 private:
@@ -102,7 +105,9 @@ private:
         int32 PricePaid = 0;
     };
 
-    FMythicVendorPricing GetPricing() const { return FMythicVendorPricing(*GetWorld(), Terms, Faction); }
+    FMythicVendorPricing GetPricing() const { return FMythicVendorPricing(*GetWorld(), Terms, Faction, Scarcity); }
+    /** SERVER: follows what the supplier has in store. */
+    void PostPrices();
     /** True for somebody other than the keeper who has the stall open. */
     bool IsTrading(const AMythicPlayerController *Player) const;
     /** The player as a customer, or null for somebody who cannot trade now. */
@@ -120,6 +125,10 @@ private:
 
     UPROPERTY(Replicated)
     FMythicFactionId Faction;
+
+    /** What the supplier's stores do to the price of each kind of goods. Only the server knows the stores. */
+    UPROPERTY(ReplicatedUsing = OnRep_Prices)
+    FMythicResourceStock Scarcity{1.f, 1.f, 1.f, 1.f};
 
     UPROPERTY(ReplicatedUsing = OnRep_Prices)
     TArray<FMythicSoldGoods> Sold;

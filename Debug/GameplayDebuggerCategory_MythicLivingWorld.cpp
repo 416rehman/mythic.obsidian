@@ -98,6 +98,7 @@
 #include "World/LivingWorld/Spawn/DesignerSpawnerTypes.h"
 #include "UI/WarMap/MythicWarMapSubsystem.h"
 #include "UI/WarMap/MythicWarMapTypes.h"
+#include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
 
 
 namespace {
@@ -1715,7 +1716,7 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             if (D.bCanNegotiate) {
                 Flags += TEXT("D");
             }
-            const bool bDeficit = (D.Reserves.Food < 0.0f || D.Reserves.Materials < 0.0f || D.Reserves.Arms < 0.0f || D.Reserves.Wealth < 0.0f);
+            const bool bDeficit = (D.Reserves.Food <= 0.0f || D.Reserves.Materials <= 0.0f || D.Reserves.Arms <= 0.0f || D.Reserves.Wealth <= 0.0f);
             Detail += FString::Printf(TEXT("{white}[%d] {green}%s {grey}(%s) {white}[%s]\n"),
                                       Id.Index, *D.DisplayName.ToString(), *D.FactionTag.ToString(), *Flags);
             Detail += FString::Printf(TEXT("  {white}Pop {yellow}%d{white} (%d residents, %.0f outside the towns) Cells {yellow}%d{white} Mil {yellow}%.2f{white} Leader {grey}%s (sig %.2f)\n"),
@@ -1792,9 +1793,9 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
                                       : (S.State == EMythicSchemeState::Failed)    ? TEXT("{grey}")
                                                                                    : TEXT("{green}");
             FString CellStr = (S.TargetCell.X != 0 || S.TargetCell.Y != 0) ? FString::Printf(TEXT(" cell (%d,%d)"), S.TargetCell.X, S.TargetCell.Y) : TEXT("");
-            Detail += FString::Printf(TEXT("{white}[#%u] {yellow}%s{white} (%s%s{white}): %s{grey} -> {white}%s  prog {yellow}%.0f%%{white} risk {red}%.2f{white}%s\n"),
+            Detail += FString::Printf(TEXT("{white}[#%u] {yellow}%s{white} (%s%s{white}): %s{grey} -> {white}%s  prog {yellow}%.0f%%{white}%s\n"),
                                       S.SchemeId, TypeName[Ti], StateColor, StateName[Si],
-                                      *FacName(S.OriginFaction), *FacName(S.TargetFaction), S.Progress * 100.0f, S.DetectionRisk, *CellStr);
+                                      *FacName(S.OriginFaction), *FacName(S.TargetFaction), S.Progress * 100.0f, *CellStr);
         }
         if (Schemes.Num() == 0) {
             Detail += TEXT("{grey}(no active schemes)\n");
@@ -2416,6 +2417,13 @@ void FGameplayDebuggerCategory_MythicLivingWorld::CollectData(APlayerController 
             } else {
                 Detail += TEXT("{grey}(no active groups)\n");
             }
+        }
+
+        Detail += TEXT("\n{cyan}Latest changes to the world{white}\n");
+        for (const auto &Note : LW->GetRecentChanges()) Detail += FString::Printf(TEXT("  %s\n"), *Note.Describe(*LW));
+        if (const auto *Quests = LW->GetWorld()->GetSubsystem<UMythicEmergentQuestSubsystem>()) {
+            Detail += TEXT("\n{cyan}Open requests{white}\n");
+            for (const auto &Line : Quests->Describe()) Detail += FString::Printf(TEXT("  %s\n"), *Line);
         }
 
         {

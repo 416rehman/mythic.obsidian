@@ -6,6 +6,7 @@
 #include "Serialization/JsonWriter.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Narrative/MythicWorldChangeJson.h"
 
 namespace {
 void ReadStringArray(const TSharedPtr<FJsonObject> &Obj, const TCHAR *Field, TArray<FString> &Out) {
@@ -95,6 +96,7 @@ void ReadOutcome(const TSharedPtr<FJsonObject> &Obj, FMythicOutcomeSpec &Out) {
     ReadCondition(Obj, TEXT("when"), Out.When);
     ReadRewards(Obj, TEXT("rewards"), Out.Rewards);
     ReadStringArray(Obj, TEXT("grantStoryTags"), Out.GrantStoryTags);
+    Out.WorldChanges = MythicWorldChangeJson::Read(*Obj);
 }
 
 bool ReadQuestAuthorization(const TSharedPtr<FJsonObject> &Obj, FMythicQuestFactionAuthorizationSpec &Out) {
@@ -231,6 +233,7 @@ TSharedRef<FJsonObject> WriteOutcome(const FMythicOutcomeSpec &Oc) {
     O->SetObjectField(TEXT("when"), WriteCondition(Oc.When));
     O->SetObjectField(TEXT("rewards"), WriteRewards(Oc.Rewards));
     O->SetArrayField(TEXT("grantStoryTags"), MakeStringArray(Oc.GrantStoryTags));
+    MythicWorldChangeJson::Write(*O, Oc.WorldChanges);
     return O;
 }
 

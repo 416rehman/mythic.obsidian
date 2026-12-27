@@ -33,6 +33,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Net/UnrealNetwork.h"
 #include "PrimaryGameLayout.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 
@@ -144,7 +145,7 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(int32 ReplyIndex,
 
     FMythicNarrativeGrant::RouteGrants(this, MythicPS->GetNarrativeState(), Plan.GrantTags);
 
-    if (Plan.bHasRewards) {
+    if (Plan.bHasRewards || !Choice.WorldChanges.IsEmpty()) {
         const FString ConsumedKey = FMythicDialogueCore::MakeChoiceConsumedKey(
             ActiveGraph->GraphId, ActiveNodeId, ChoiceIndex);
         if (ConsumedRewardChoiceKeys.Contains(ConsumedKey)) {
@@ -153,6 +154,10 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(int32 ReplyIndex,
         }
         else if (APlayerController *PC = MythicPS->GetPlayerController()) {
             Choice.Rewards.Give(PC);
+            if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+                Living->ChangeAll(Choice.WorldChanges, {MythicPS->GetPersistentEntityId(), TAG_LIVINGWORLD_ACTION_SERVICE_QUEST,
+                    MythicCurrency::ResolveNpcFaction(*GetWorld(), ActiveNpcId), PC->GetFocalLocation()});
+            }
             ConsumedRewardChoiceKeys.Add(ConsumedKey);
         }
     }

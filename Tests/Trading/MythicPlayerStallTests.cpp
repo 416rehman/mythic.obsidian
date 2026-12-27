@@ -116,7 +116,6 @@ void CheckOwner(FStorageStudy &Study) {
 }
 
 void CheckResidents(FStorageStudy &Study) {
-    TGuardValue<bool> Trading(GetMutableDefault<UMythicWorldSimulationSettings>()->bEnableTrading, true);
     auto &Test = Study.Test;
     const FGuid Character = FGuid::NewGuid();
     if (!PutDownStall(Study, Character)) return;
@@ -145,6 +144,8 @@ void CheckResidents(FStorageStudy &Study) {
     constexpr int32 Rounds = 24;
     const double Round = GetDefault<UMythicWorldSimulationSettings>()->Trading.StallDrainIntervalSeconds;
     auto &Storage = *Study.Living->GetStorage();
+    const auto &Trading = UMythicWorldSimulationSettings::Get().Trading;
+    const auto Before = Study.Living->GetStores(Faction);
     const auto Look = [&] {
         auto *Seen = Cast<UMythicPlayerStallInventory>(Storage.Open(Study.Id));
         const TPair<int32, int32> Found(Seen->GetItemCount(Kind), Seen->GetTill());
@@ -159,6 +160,11 @@ void CheckResidents(FStorageStudy &Study) {
     const int32 Sold = Units - Watched.Key;
     Test.TestTrue(TEXT("residents buy some of it while nobody looks"), Sold > 0 && Sold < Rounds);
     Test.TestEqual(TEXT("the till has the price of every unit"), Watched.Value, Sold * Price);
+
+    const auto Now = Study.Living->GetStores(Faction);
+    Test.TestTrue(TEXT("what they bought is theirs, and so was the money"),
+        FMath::IsNearlyEqual(Now.Materials - Before.Materials, Sold / Trading.GoodsPerUnit, .01f)
+        && FMath::IsNearlyEqual(Before.Wealth - Now.Wealth, Sold * Price / Trading.CoinsPerUnit, .01f));
 
     // A save waits until the world has heard of everything before it.
     TArray<uint8> After;
@@ -196,7 +202,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPlayerStallResidentsTest, "Mythic.Tradin
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicPlayerStallResidentsTest::RunTest(const FString &) {
-    TGuardValue<bool> Trading(GetMutableDefault<UMythicWorldSimulationSettings>()->bEnableTrading, true);
     auto Study = MakeShared<FStorageStudy>(*this);
     if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckResidents));
     return true;

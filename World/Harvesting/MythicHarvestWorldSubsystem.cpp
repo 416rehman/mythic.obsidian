@@ -33,6 +33,8 @@
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicHarvestWorldSubsystem)
@@ -1939,6 +1941,8 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
                TEXT("A prevalidated harvest work receipt failed admission after node commit for %s generation %u."),
                *Node->NodeId.GetGuid().ToString(), Node->Generation);
     }
+    auto Gathered = PreparedCompletion.Grants;
+    Gathered.Append(PreparedCompletion.OnTheSpot);
     const auto OnTheSpot = MoveTemp(PreparedCompletion.OnTheSpot);
     if (bWillComplete) {
         const EMythicHarvestCompletionAdmission Admission =
@@ -1969,6 +1973,7 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     if (bWillComplete) {
         CommitCompletionChannels(*Node);
         HandOver(OnTheSpot, FeedbackNodeSnapshot.OriginalWorldLocation);
+        CountGathered(Gathered, FeedbackNodeSnapshot.OriginalWorldLocation);
     }
     if (RewardOutbox->HasPendingWork()) {
         RewardOutbox->RetryPendingDeliveries();
@@ -2012,6 +2017,20 @@ void UMythicHarvestWorldSubsystem::HandOver(TConstArrayView<FMythicHarvestPlanne
         // What nobody can carry stays where the work was done.
         if (Ground) Ground->Drop(*Item, Place, nullptr);
         Item->Destroy();
+    }
+}
+
+void UMythicHarvestWorldSubsystem::CountGathered(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const {
+    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Players = GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    if (!Living) return;
+    TMap<FString, TArray<MythicStores::FTaken>> Shares;
+    for (const auto &Grant : Grants) Shares.FindOrAdd(Grant.ContributorKey).Emplace(Grant.ItemDefinition, Grant.Quantity);
+    for (const auto &[Key, Goods] : Shares) {
+        auto Worker = FMythicHarvestParticipantSnapshot::ReadWorldKey(Key);
+        const auto *Player = !Worker.IsValid() && Players ? Players->GetPlayerStateForKey(Key) : nullptr;
+        if (Player) Worker = Player->GetPersistentEntityId();
+        MythicStores::TakeFromLand(*Living, Worker, Place, Goods);
     }
 }
 
@@ -2135,6 +2154,10 @@ void UMythicHarvestWorldSubsystem::GatherActions(const FMythicParticipant &User,
     const int32 Strokes = FMath::Max(1, FMath::CeilToInt32(Node->RemainingWork.ToWorkUnits() / Work));
     // The generation stays the same from the first stroke to the last.
     auto &Offer = Offers.Emplace_GetRef(*Action, FMythicActionEffect::Gives(Goods).Lasting(UMythicLootSettings::Get().StrokeSeconds, Strokes), Node->Generation);
+    // What stands on the land of a faction is theirs, whether or not their law forbids to take it.
+    if (const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
+        Offer.Effect.Against(MythicStores::FindLandOwner(*Living, Node->OriginalWorldLocation, User.GetId()));
+    }
     if (Node->State != EMythicHarvestNodeState::Available || !bWorldReady) Offer.Refuse(CONTEXT_ACTION_REASON_UNAVAILABLE);
     else if (IsClaimedByOther(*Node, User.GetId())) Offer.Refuse(CONTEXT_ACTION_REASON_IN_USE);
     else Offer.RequireTool(User, Fits, CONTEXT_ACTION_REASON_NO_ITEM);
@@ -2177,6 +2200,8 @@ bool UMythicHarvestWorldSubsystem::Perform(FMythicParticipant &User, const FMyth
     }
 
     CommitStroke(*Node, User.GetId(), Applied, MoveTemp(Contributors));
+    auto Gathered = Completion.Grants;
+    Gathered.Append(Completion.OnTheSpot);
     const auto OnTheSpot = MoveTemp(Completion.OnTheSpot);
     if (bLast) {
         verify(Outbox->CommitPreparedCompletion(MoveTemp(Completion)) == EMythicHarvestCompletionAdmission::Committed);
@@ -2190,6 +2215,7 @@ bool UMythicHarvestWorldSubsystem::Perform(FMythicParticipant &User, const FMyth
     const float Lesson = Definition.ProficiencyXPPerAppliedWork * Applied.ToWorkUnits() + (bLast ? Definition.CompletionProficiencyXP : 0.f);
     if (Lesson > 0.f && Definition.ProficiencyDefinition) User.Learn(Definition.ProficiencyDefinition, Lesson, Work);
     HandOver(OnTheSpot, Place);
+    CountGathered(Gathered, Place);
     if (Outbox->HasPendingWork()) Outbox->RetryPendingDeliveries();
     return true;
 }

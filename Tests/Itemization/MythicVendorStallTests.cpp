@@ -10,10 +10,12 @@
 #include "MassEntitySubsystem.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "World/Trading/MythicTags_Trading.h"
@@ -266,6 +268,76 @@ void CheckSales(FStorageStudy &Study) {
         && bReturned && !FindGoods(Last.Item) && Player->GetCarriedCurrency() == Purse - Last.Price);
 }
 
+/** What a stranger trades comes from the faction's stores and goes into them. */
+void CheckStores(FStorageStudy &Study) {
+    auto &Test = Study.Test;
+    auto &Living = *Study.Living;
+    if (!PlaceStall(Study)) return;
+    const auto &Rules = UMythicWorldSimulationSettings::Get();
+    const auto Side = Living.GetVendors()->FindDuty(Study.Id)->Faction;
+    const auto Fill = [&](float Goods, float Wealth) {
+        for (const auto Resource : MythicResources::All) {
+            FMythicStoresChange Change;
+            Change.Resource = Resource;
+            Change.Amount = (Resource == EMythicResourceType::Wealth ? Wealth : Goods) - Living.GetStores(Side).GetResource(Resource);
+            Living.Change(Change, {{}, {}, Side});
+        }
+    };
+    const auto CountStocked = [&](const UMythicInventoryComponent &Shelf) {
+        int32 Pieces = 0;
+        for (const auto &Row : Shelf.GetAllSlots()) {
+            if (Row.SlottedItemInstance && Rules.FindReserve(*Row.SlottedItemInstance->GetItemDefinition())) Pieces += Row.SlottedItemInstance->GetStacks();
+        }
+        return Pieces;
+    };
+    Fill(500.f, 500.f);
+    auto *Player = Study.Join(8);
+    auto *Goods = Cast<UMythicVendorInventory>(Study.Open(*Player));
+    constexpr const TCHAR *GoodsPath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Wood.Wood");
+    constexpr int32 Given = 20, Bought = 4;
+    const auto *Wood = Study.Give(*Player, GoodsPath, Given);
+    if (!Test.TestTrue(TEXT("an open stall with goods, and wood to sell"), Goods && CountStocked(*Goods) > 0 && Wood)) return;
+    const auto Resource = *Rules.FindReserve(*Wood->GetItemDefinition());
+    auto Before = Living.GetStores(Side);
+    const auto Moved = [&](float Pieces, float Coins) {
+        const auto Now = Living.GetStores(Side);
+        return FMath::IsNearlyEqual(Now.GetResource(Resource) - Before.GetResource(Resource), Pieces / Rules.Trading.GoodsPerUnit, .01f)
+            && FMath::IsNearlyEqual(Now.Wealth - Before.Wealth, Coins / Rules.Trading.CoinsPerUnit, .01f);
+    };
+    const auto FindWood = [&] {
+        return Goods->GetAllSlots().IndexOfByPredicate([](const auto &Row) {
+            return Row.SlottedItemInstance && Row.SlottedItemInstance->GetItemDefinition()->GetPathName() == GoodsPath;
+        });
+    };
+    auto *Bag = Player->GetInventoryView()[0];
+    const auto Sale = Goods->Server_ExecuteSell(Player, Bag, Wood->GetSlot(), Given);
+    Test.TestTrue(TEXT("what a stranger sells goes into the stores, and its price out of them"),
+        Sale.Result == EMythicTradeResult::Success && Sale.TotalPrice > 0 && Moved(Given, -Sale.TotalPrice));
+    Player->GrantCurrencyOfDefinition(Goods->GetTerms().CurrencyItemDefinition, 5000);
+    Before = Living.GetStores(Side);
+    const int32 Usual = Goods->GetBuyPriceForSlot(FindWood(), Bought, {});
+    const auto Purchase = Goods->Server_ExecuteBuy(Player, FindWood(), Bought);
+    Test.TestTrue(TEXT("what a stranger buys leaves the stores, and its price goes in"),
+        Purchase.Result == EMythicTradeResult::Success && Moved(-Bought, Purchase.TotalPrice));
+
+    Fill(500.f, 0.f);
+    Before = Living.GetStores(Side);
+    const auto *Metal = Study.Give(*Player, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Materials/Metal.Metal"), Given);
+    Test.TestTrue(TEXT("a faction without coins buys nothing"), Metal
+        && Goods->Server_ExecuteSell(Player, Bag, Metal->GetSlot(), Given).Result == EMythicTradeResult::VendorCannotPay && Moved(0.f, 0.f));
+
+    Fill(0.f, 0.f);
+    Player->CloseContainer();
+    auto &Clock = *Study.World->GetSubsystem<UMythicClockSubsystem>();
+    Clock.Restore(Clock.GetWorldTime() + 2. * Goods->GetTerms().SellPressureHalfLifeSeconds + 1200.);
+    SetWorking(Study, true);
+    Goods = Cast<UMythicVendorInventory>(Study.Open(*Player));
+    if (Test.TestNotNull(TEXT("the stall opens again"), Goods)) Test.TestEqual(TEXT("an empty town has empty shelves"), CountStocked(*Goods), 0);
+    const auto *Scarce = Goods ? Study.Give(*Player, GoodsPath, Bought) : nullptr;
+    const int32 Dear = Scarce ? Goods->GetBuyPriceForItem(Scarce, Bought, {}) : 0;
+    Test.TestTrue(FString::Printf(TEXT("goods cost more where the stores are empty (%d, then %d)"), Usual, Dear), Usual > 0 && Dear > Usual);
+}
+
 /** Goods change hands between people who already have some of the same. */
 void CheckStacks(FStorageStudy &Study) {
     auto &Test = Study.Test;
@@ -317,6 +389,15 @@ void CheckStacks(FStorageStudy &Study) {
     Test.TestTrue(TEXT("handing over everything keeps every piece"),
         !Bag->GetItemCount(Metal) && Pocket->GetItemCount(Metal) == Offered + Given + 1);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorStoresTest, "Mythic.Itemization.Vendor.Stores",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicVendorStoresTest::RunTest(const FString &) {
+    auto Study = MakeShared<FStorageStudy>(*this);
+    if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckStores));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorStallTest, "Mythic.Itemization.Vendor.Stall",

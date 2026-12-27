@@ -120,6 +120,7 @@
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UObject/ObjectKey.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
 
 namespace {
@@ -1771,12 +1772,17 @@ EMythicInventoryActionResult AMythicPlayerController::TransferItem(
         return Container ? Container->FindOwner() : FMythicOwner();
     };
     const auto Before = Item->GetStolenFrom();
-    if (const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) {
-        Item->SetStolenFrom(MythicProperty::FindStolenMark(*Living, FindOwner(Source.Inventory), FindOwner(Target),
-            MythicCurrency::ResolveEntityId(this), Before));
-    }
+    const auto From = FindOwner(Source.Inventory), To = FindOwner(Target);
+    const auto Me = MythicCurrency::ResolveEntityId(this);
+    const auto &Goods = *Item->GetItemDefinition();
+    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (Living) Item->SetStolenFrom(MythicProperty::FindStolenMark(*Living, From, To, Me, Before));
     const auto Result = Source.Inventory->TryTransferPlayerItemToAnySlot(Source, Target, OutMoved);
     if (auto *Left = Source.Inventory->GetItem(Source.SlotIndex); Left == Item) Item->SetStolenFrom(Before);
+    if (Living && OutMoved > 0) {
+        MythicStores::MoveProperty(*Living, From, Me, GetFocalLocation(), Goods, -OutMoved);
+        MythicStores::MoveProperty(*Living, To, Me, GetFocalLocation(), Goods, OutMoved);
+    }
     return Result;
 }
 

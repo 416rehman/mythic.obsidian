@@ -57,7 +57,7 @@ public:
         return IssuedSteps - GetTickCount();
     }
 
-    bool Wake(int32 Steps = 1, TArray<FSanitation> Pressure = {});
+    bool Wake(int32 Steps = 1, TArray<FSanitation> Towns = {}, const FGameplayTagContainer &Flags = FGameplayTagContainer());
 
     /** Only the game thread schedules work. Once drained it owns the writer state until its next dispatch. */
     void FinishDispatchedWork() const;
@@ -122,10 +122,15 @@ private:
     void CommitAllSnapshots();
     int32 ApplyPopulationCommands();
     void CommitPopulationChanges();
+    void LoseLeader(FMythicFactionId Id, FMythicFactionData &Faction);
+    void ReportLeader(const FGameplayTag &What, FMythicFactionId Id, const FMythicEntityId &Leader);
+    /** True once when a reserve runs short. It can be true again after the reserve has recovered. */
+    bool ReportsShortage(float Reserve, bool &bLatched) const;
     bool bTransferred = false;
 
 
-    void ApplySanitation();
+    /** Takes what the game thread saw for this step: rotting bodies in towns and the world flags. */
+    void ReadSample();
     void TickEconomy();
     void RecordSettlementShortages();
     void TickPopulation();
@@ -152,18 +157,23 @@ private:
 
     double TickIntervalSeconds = 0.;
     double DayLength = 0.;
+    /** Game days that one step covers. */
+    double CountDays() const { return DayLength > 0. ? TickIntervalSeconds / DayLength : 0.; }
 
     std::atomic<uint64> TickCount{0};
     uint64 IssuedSteps = 0;
 
     // No queue entry is needed for the common case with no nearby corpses. Step ranges allow batches to
     // merge in Work while keeping the sample paired with exactly the ticks it covered.
-    struct FPressureBatch {
+    struct FSample {
         uint64 First;
         uint64 End;
         TArray<FSanitation> Towns;
+        FGameplayTagContainer WorldFlags;
     };
-    TSpscQueue<FPressureBatch> PendingPressure;
+    TSpscQueue<FSample> Samples;
+    /** The world flags of this step. */
+    FGameplayTagContainer WorldFlags;
 
 
     UMythicCausalFabric *Fabric = nullptr;
@@ -180,6 +190,7 @@ private:
     float MaxReserveInjectionPerAxisPerTick = 0.0f;
 
     struct FTradeLatch {
+        bool bFood = false;
         bool bMaterials = false;
         bool bArms = false;
     };

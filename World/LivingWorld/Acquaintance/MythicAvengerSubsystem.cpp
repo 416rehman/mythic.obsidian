@@ -11,7 +11,6 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
-#include "Rewards/LootReward.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicDirectorSettings.h"
@@ -212,7 +211,6 @@ UObjectiveDefinition *UMythicAvengerSubsystem::BuildAvengerObjective(const FText
     Obj->CompletedText = NSLOCTEXT("Mythic", "AvengerAnswered", "The vengeance is answered; the blood-debt is settled.");
     Obj->QuestName = NSLOCTEXT("Mythic", "AvengerGroup", "Vengeance");
 
-    Obj->Rewards.LootReward = NewObject<ULootReward>(Obj);
     Obj->bRepeatable = false;
     return Obj;
 }

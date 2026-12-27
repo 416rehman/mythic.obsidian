@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "SavedWorldFlags.h"
+#include "World/LivingWorld/MythicWorldFlagTypes.h"
 #include "GameplayTagContainer.h"
 #include "GameModes/GameState/MythicSessionRuleValues.h"
 #include "World/Harvesting/MythicHarvestRewardOutboxSubsystem.h"
@@ -26,7 +27,7 @@ struct FSerializedWorldData {
 
     /** Authoritative living-world flags captured for the save slot. */
     UPROPERTY(SaveGame)
-    FGameplayTagContainer WorldFlags;
+    TArray<FMythicRaisedWorldFlag> WorldFlags;
 
     /** Host-set session rules whose definition persists with the world. Empty on an old slot means the authored seeds. */
     UPROPERTY(SaveGame)

@@ -305,27 +305,29 @@ struct MYTHIC_API FMythicFactionData {
 
     /**
      * Designer-set production profile. Defines this faction's economic identity.
-     * Each resource is produced per tick scaled by (ControlledCells / ReferenceCells).
-     * Ex: Farming kingdom: Food=1.0, Mat=0.3, Arms=0.0, Wealth=0.1
-     * Ex: Mining hold:     Food=0.2, Mat=1.0, Arms=0.0, Wealth=0.2
+     * Units per game day from Reference Cell Count cells where every home is lived in. Fewer cells or people produce less.
+     * Two thousand people fill twenty cells and eat five units of food a day.
+     * Ex: Farming kingdom: Food=8, Mat=2, Arms=0, Wealth=1
+     * Ex: Mining hold:     Food=5, Mat=8, Arms=2, Wealth=3
      * Ex: Bandits:         All 0.0 (they steal, not produce)
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
     FMythicResourceStock BaseProduction;
 
-    /** Computed supply per tick. Territory production + income sources (tax/raid/contract). Sim-written. */
+    /** Computed supply per game day. Territory production + income sources (tax/raid/contract). Sim-written. */
     UPROPERTY(BlueprintReadOnly, Category = "Economy")
     FMythicResourceStock Supply;
 
-    /** Computed demand per tick. Population food + military upkeep. Sim-written. */
+    /** Computed demand per game day. Population food + military upkeep. Sim-written. */
     UPROPERTY(BlueprintReadOnly, Category = "Economy")
     FMythicResourceStock Demand;
 
     /**
-     * Resource stockpile. Accumulated Supply - Demand each tick. Can go negative (deficit).
-     * Negative reserves = faction is struggling. Affects food sufficiency, military strength, trade.
+     * What the faction owns when a new world begins, from zero to Max Reserve. From then on harvests, meals, trade, theft and
+     * raids change it. It fills the shelves and chests of its towns, pays for goods and rewards, feeds its people and arms its
+     * soldiers. At zero the shelves stay empty and nobody buys from players, and Food below the famine threshold starves its people.
      */
-    UPROPERTY(BlueprintReadOnly, Category = "Economy")
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
     FMythicResourceStock Reserves;
 
     /** Market prices = Demand / max(Supply, 0.01). High demand + low supply = expensive. Sim-written. */
@@ -428,6 +430,8 @@ struct FMythicFactionPopulation {
 struct FMythicFactionSnapshot {
     TArray<FMythicFactionData> Factions;
     TArray<EMythicFactionRelation> Relationships;
+    /** What favours and insults are left between each pair, in points. It wears off with time. */
+    TArray<float> Favor;
     int32 Capacity = 0;
 
     int32 RelationIndex(FMythicFactionId A, FMythicFactionId B) const;
@@ -475,13 +479,21 @@ class MYTHIC_API UMythicFactionDatabase : public UObject {
 
 public:
     /** Bump with LivingWorldSaveVersion on any change to the serialized layout. */
-    static constexpr int32 SaveVersion = 7;
+    static constexpr int32 SaveVersion = 8;
 
     void Initialize(const UMythicFactionDatabaseSettings *Settings);
 
     FMythicFactionData *GetFactionMutable(FMythicFactionId Id);
 
     void SetRelationship(FMythicFactionId A, FMythicFactionId B, EMythicFactionRelation Relation);
+
+    /** One faction did the other a favour, or insulted it when Points is below zero. */
+    void AddFavor(FMythicFactionId A, FMythicFactionId B, float Points);
+
+    /** Lets Share of every favour and insult remain. */
+    void FadeFavor(float Share);
+
+    float GetWriteFavor(FMythicFactionId A, FMythicFactionId B) const { return Simulation.Favor[Simulation.RelationIndex(A, B)]; }
 
     FMythicFactionId RegisterFaction(const FMythicFactionData &Data);
 
@@ -548,6 +560,9 @@ public:
     FMythicFactionId FindFactionId(const FGameplayTag &Tag) const;
 
     EMythicFactionRelation GetRelationship(FMythicFactionId A, FMythicFactionId B) const;
+
+    /** Points of favour that are left between two factions, below zero for insults. */
+    float GetFavor(FMythicFactionId A, FMythicFactionId B) const;
 
     /** Unset for a faction that does not exist. */
     FGameplayTag FindTag(FMythicFactionId Id) const;

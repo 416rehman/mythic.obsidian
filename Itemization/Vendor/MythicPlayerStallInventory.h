@@ -29,6 +29,9 @@ class MYTHIC_API UMythicPlayerStallInventory final : public UMythicVendorInvento
     GENERATED_BODY()
 
 public:
+    /** The keeper brings their own goods. */
+    virtual FMythicFactionId FindSupplier() const override { return {}; }
+
     /** Sets what the owner can ask. Call before the component registers. */
     void SetPriceRange(const FMythicAskingPrices &InPrices);
 
@@ -54,6 +57,8 @@ public:
 
 protected:
     virtual void RecordTrade(FMythicParticipant &, int32 Coins) override { Earn(Coins); }
+    /** The goods and the coins are the owner's. */
+    virtual void Book(const FMythicEntityId &, const FGameplayTag &, const UItemDefinition *, int32, int32) override {}
 
 private:
     /** Puts the coins of a sale in the till and tells the owner. */

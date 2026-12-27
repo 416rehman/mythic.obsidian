@@ -27,7 +27,6 @@
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Chronicle/MythicDossierComponent.h"
-#include "World/Trading/MythicTradeContractComponent.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
@@ -88,8 +87,6 @@ AMythicPlayerState::AMythicPlayerState() {
     Acquaintance = CreateDefaultSubobject<UMythicAcquaintanceComponent>(TEXT("Acquaintance"));
 
     Dossier = CreateDefaultSubobject<UMythicDossierComponent>(TEXT("Dossier"));
-
-    TradeContracts = CreateDefaultSubobject<UMythicTradeContractComponent>(TEXT("TradeContracts"));
 
     HarvestReceiptLedger =
         CreateDefaultSubobject<UMythicHarvestReceiptLedgerComponent>(

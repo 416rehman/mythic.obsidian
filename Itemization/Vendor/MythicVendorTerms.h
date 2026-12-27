@@ -32,10 +32,6 @@ struct FMythicVendorTerms {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Prices", meta = (ClampMin = "0.0"))
     float HagglingSellBonusPerLevel = 0.0f;
 
-    /** How the reserves of the keeper's faction move prices. Goods Reserves in the World Simulation settings says which goods follow which reserve. An Elasticity of zero turns this off. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
-    FMythicEconomyPricingParams EconomyParams;
-
     /** How fast the vendor pays less for an item type as players sell more of it, per unit, from zero. At 0.02, selling 35 units roughly halves the price. Zero turns this off. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
     float SellPressurePerUnit = 0.0f;
@@ -67,10 +63,6 @@ struct FMythicVendorTerms {
     /** How many sold items players can buy back, from one. The oldest goes first. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Services", meta = (ClampMin = "1"))
     int32 BuybackCapacity = 12;
-
-    /** Lets players hand over goods for trade contracts here. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Services")
-    bool bAcceptsDeliveries = false;
 
     /** The proficiency that trading here trains. Leave it empty to give no experience. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Experience")

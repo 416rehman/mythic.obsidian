@@ -12,6 +12,7 @@
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityManager.h"
 #include "Resources/MythicResourceISM.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
 #include "Tests/Interaction/MythicActionStudy.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
@@ -21,6 +22,8 @@
 #include "World/Harvesting/MythicHarvestSaveTypes.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
 namespace {
 /** Puts one tree at the middle of the world. */
@@ -60,6 +63,17 @@ bool ExerciseFelling(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     auto* Gather = UMythicLootSettings::Get().GatherAction.LoadSynchronous();
     if (!Test.TestTrue(TEXT("Somebody without a tool in front of a tree"), bEmpty && Tree.IsValid() && Gather)) return false;
 
+    // The tree stands on the land of another faction.
+    auto& Grid = *Living.GetTerritoryGrid();
+    const auto Own = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Npc).GetFaction();
+    FMythicFactionId Owner;
+    Living.GetFactionDatabase()->ForEachAliveFaction([&](FMythicFactionId Side, const FMythicFactionData& Data) {
+        if (Side != Own && Data.bHasEconomy) Owner = Side;
+    });
+    Grid.SetCellInfluence(Grid.WorldToCell(FVector::ZeroVector), Owner, 1.f);
+    Grid.CommitWrites();
+    const float Stock = Living.GetStores(Owner).Materials;
+
     FMythicActionStudy Worker(Living, Id);
     const auto Wish = Worker.Find(Tree, Gather->ActionTag);
     if (!Test.TestTrue(TEXT("The tree says what is missing"), Wish && Wish->Refusal == CONTEXT_ACTION_REASON_NO_ITEM && Wish->Missing.Num() == 1)) return false;
@@ -87,6 +101,9 @@ bool ExerciseFelling(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
         if (Stack.Definition->GetName() == TEXT("Wood")) Logs += Stack.Quantity;
     }
     Test.TestTrue(TEXT("The one who felled it has the logs"), Logs > 0);
+    Test.TestTrue(TEXT("It says whose tree it is"), Owner.IsValid() && Wish->Effect.Wrongs.Faction == Owner);
+    Test.TestNearlyEqual(TEXT("The logs come out of the owner's stores"), Stock - Living.GetStores(Owner).Materials,
+        Logs / UMythicWorldSimulationSettings::Get().Trading.GoodsPerUnit, .01f);
     const auto Stump = Worker.Find(Tree, Gather->ActionTag);
     return Test.TestTrue(TEXT("Nothing is left to cut"), Stump && Stump->Refusal == CONTEXT_ACTION_REASON_UNAVAILABLE && !Worker.Do(Tree, Gather->ActionTag));
 }

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 
 struct FMythicStoryConditionSpec {
     TArray<FString> RequireAll;
@@ -69,9 +70,10 @@ struct FMythicOutcomeSpec {
     FMythicStoryConditionSpec When;
     FMythicRewardsSpec Rewards;
     TArray<FString> GrantStoryTags;
+    TArray<FMythicWorldChangeRow> WorldChanges;
 
     bool operator==(const FMythicOutcomeSpec &O) const {
-        return Outcome == O.Outcome && When == O.When && Rewards == O.Rewards && GrantStoryTags == O.GrantStoryTags;
+        return Outcome == O.Outcome && When == O.When && Rewards == O.Rewards && GrantStoryTags == O.GrantStoryTags && WorldChanges == O.WorldChanges;
     }
     bool operator!=(const FMythicOutcomeSpec &O) const { return !(*this == O); }
 };

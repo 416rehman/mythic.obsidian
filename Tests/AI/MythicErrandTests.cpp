@@ -460,7 +460,7 @@ bool ExerciseFamine(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     Study.Live(5.);
     Test.TestTrue(TEXT("They eat at home"), Study.FindHunger(*Npc) < 1.f && Fixture.Living->GetWorldItems()->Find(Meat));
 
-    Study.SetFood(-Study.Tuning.ReserveTarget, true);
+    Study.SetFood(0.f, true);
     Study.SetHunger(*Npc, 1.f);
     bool bCarried = false;
     for (int32 Second = 0; Second < 10; ++Second) {
@@ -476,7 +476,7 @@ bool ExerciseFamine(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
 bool ExerciseHunt(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     FErrandStudy Study(Fixture);
     const auto Npc = Study.Spawn();
-    if (!Test.TestTrue(TEXT("Somebody in a famine"), Npc && Study.SetFood(-Study.Tuning.ReserveTarget, true))) return false;
+    if (!Test.TestTrue(TEXT("Somebody in a famine"), Npc && Study.SetFood(0.f, true))) return false;
     Study.SetGreed(*Npc, 0.f);
     Study.Tuning.WearWeight = 0.f;
     Study.SetHunger(*Npc, 1.f);

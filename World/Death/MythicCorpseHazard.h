@@ -28,7 +28,8 @@ struct FMythicCorpseHazardConfig {
     UPROPERTY(EditAnywhere, Category = "Sanitation", meta = (ClampMin = "0", Units = "cm"))
     float SanitationRadius = 0;
 
-    /** Morale points lost per fresh body at the settlement centre. Raise to make burial more important or lower to reduce the penalty. Zero removes it. */
+    /** Units of Food that one unburied body in the middle of a town spoils per game day, zero or higher. Raise it so that burying the dead
+     * matters more or lower it to reduce the loss. Zero removes it. */
     UPROPERTY(EditAnywhere, Category = "Sanitation", meta = (ClampMin = "0"))
     float SanitationPerFreshCorpse = 0;
 

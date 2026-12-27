@@ -117,32 +117,43 @@ bool FMythicVendorTradePlanTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const FMythicTradePlan P = PlanSell(3, 5, 10, 0.5f, true, true, false);
+        const FMythicTradePlan P = PlanSell(3, 5, 10, 0.5f, true, true, false, 1000);
         TestEqual(TEXT("sell full: Success"), P.Result, EMythicTradeResult::Success);
         TestEqual(TEXT("sell full: qty 3"), P.Quantity, 3);
         TestEqual(TEXT("sell full: proceeds 15"), P.TotalPrice, 15);
     }
     {
-        const FMythicTradePlan P = PlanSell(10, 2, 10, 0.5f, true, true, false);
+        const FMythicTradePlan P = PlanSell(10, 2, 10, 0.5f, true, true, false, 1000);
         TestEqual(TEXT("sell partial: PartialStock"), P.Result, EMythicTradeResult::PartialStock);
         TestEqual(TEXT("sell partial: qty 2"), P.Quantity, 2);
     }
     {
-        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, false, true, false);
+        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, false, true, false, 1000);
         TestEqual(TEXT("sell no currency def: VendorCannotPay"), P.Result, EMythicTradeResult::VendorCannotPay);
     }
     {
-        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, true, false, false);
+        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, true, false, false, 1000);
         TestEqual(TEXT("sell bound/equipped: NotSellable"), P.Result, EMythicTradeResult::NotSellable);
     }
     {
-        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, true, true, true);
+        const FMythicTradePlan P = PlanSell(1, 5, 10, 0.5f, true, true, true, 1000);
         TestEqual(TEXT("sell currency item: NotSellable"), P.Result, EMythicTradeResult::NotSellable);
     }
     {
-        const FMythicTradePlan P = PlanSell(1, 5, 0, 0.5f, true, true, false);
+        const FMythicTradePlan P = PlanSell(1, 5, 0, 0.5f, true, true, false, 1000);
         TestEqual(TEXT("sell worthless (value 0): NotSellable"), P.Result, EMythicTradeResult::NotSellable);
         TestEqual(TEXT("sell worthless: qty 0"), P.Quantity, 0);
+    }
+
+    {
+        const FMythicTradePlan P = PlanSell(3, 5, 10, 0.5f, true, true, false, 12);
+        TestEqual(TEXT("a vendor with few coins buys what they can pay"), P.Quantity, 2);
+        TestEqual(TEXT("a vendor with few coins pays for that much"), P.TotalPrice, 10);
+    }
+    {
+        const FMythicTradePlan P = PlanSell(3, 5, 10, 0.5f, true, true, false, 4);
+        TestEqual(TEXT("a vendor without enough for one piece buys nothing"), P.Result, EMythicTradeResult::VendorCannotPay);
+        TestEqual(TEXT("a vendor who cannot pay takes nothing"), P.Quantity, 0);
     }
 
     TestTrue(TEXT("InsufficientFunds is a shown failure"), IsFailureWorthShowing(EMythicTradeResult::InsufficientFunds));

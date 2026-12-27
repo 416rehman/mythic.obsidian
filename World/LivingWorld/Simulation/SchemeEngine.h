@@ -24,7 +24,8 @@ public:
         const FMythicWorldSimSchemeConfig &InSchemes);
 
 
-    void TickSchemes(float SimDeltaTime, uint32 SimTickIndex);
+    /** Days is how much of a game day has passed since the last call. */
+    void TickSchemes(float Days, const FGameplayTagContainer &WorldFlags = FGameplayTagContainer());
 
 
     /** Game thread only. The view lasts until the next scheme query adopts a newer commit. */
@@ -35,11 +36,12 @@ public:
     int32 GetActiveSchemeCount() const;
 
 
-    static constexpr int32 SaveVersion = 1;
+    static constexpr int32 SaveVersion = 2;
     virtual void Serialize(FArchive &Ar) override;
 
     struct FCheckpoint {
         uint32 Next = 0;
+        int32 Seed = 0;
         int32 Limit = 0;
         TArray<FMythicScheme> Schemes;
     };
@@ -60,16 +62,11 @@ private:
 
     void PublishSchemes();
 
-    void GenerateSchemes();
+    void GenerateSchemes(float Days, const FGameplayTagContainer &WorldFlags);
 
-    static void GetEligibleSchemeTypes(const FMythicFactionData &Data, FEligibleTypes &OutEligibleTypes);
+    void GetEligibleSchemeTypes(const FMythicFactionData &Data, const FGameplayTagContainer &WorldFlags, FEligibleTypes &OutEligibleTypes) const;
 
-    float CalculateProgressRate(const FMythicScheme &Scheme, int32 FactionIndex) const;
-
-    float CalculateDetectionRisk(const FMythicScheme &Scheme, int32 TargetFactionIndex) const;
-
-
-    void ProgressScheme(FMythicScheme &Scheme, float SimDeltaTime);
+    void ProgressScheme(FMythicScheme &Scheme, float Days);
 
     void ExecuteScheme(FMythicScheme &Scheme);
 
@@ -97,9 +94,8 @@ private:
     TArray<FMythicCellCoord> TargetCells;
 
     uint32 NextSchemeId = 1;
+    FRandomStream Random;
 
-    int32 GenerationTickInterval = 0;
     int32 MaxSchemesPerFaction = 0;
     int32 MaxTotalSchemes = 0;
-    float SchemeBaseProbability = 0.0f;
 };

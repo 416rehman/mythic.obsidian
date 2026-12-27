@@ -20,7 +20,9 @@ void UMythicVendorComponent::GatherChoices(const UMythicLivingWorldSubsystem &Li
     const FMythicParticipant &User, const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const {
     const auto &Vendors = *Living.GetVendors();
     const auto Duty = Vendors.GetKeeper(Id) == User.GetId() ? TOptional<FMythicPostDuty>() : Vendors.FindDuty(Id);
-    if (Duty) FMythicVendorPricing(*Living.GetWorld(), Terms, Duty->Faction).Offer(User, *OpenAction, Shelf.Goods, Offers);
+    if (!Duty) return;
+    const auto &World = *Living.GetWorld();
+    FMythicVendorPricing(World, Terms, Duty->Faction, FMythicVendorPricing::FindScarcity(World, Duty->Faction)).Offer(User, *OpenAction, Shelf.Goods, Offers);
 }
 
 UMythicLootTable *UMythicVendorComponent::FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {

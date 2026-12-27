@@ -41,6 +41,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Mass/Processors/MythicHabitatProcessor.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Settlements/MythicSettlement.h"
@@ -550,6 +551,12 @@ bool FCheckOfficerGrudge::Update() {
     Test->TestTrue(TEXT("the prompt reads the same"), MythicRegard::Between(*World, GuardId, PlayerId).Stance == EMythicStance::Neutral);
     Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).Order(PlayerId, Clock.GetWorldTime());
     Test->TestTrue(TEXT("a hunt sends them after the player"), Fights(.25));
+    const auto& Rules = UMythicDecisionSettings::Get();
+    Test->TestTrue(TEXT("an armed guard within reach still closes in, or the blows fall short"),
+        Rules.PursueAcceptanceRadius < 150.f && Rules.MeleeAttackRange > 150.f
+        && !Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard).bHold);
+    Manager.GetFragmentDataChecked<FTransformFragment>(Guard).GetMutableTransform().AddToTranslation(FVector(-50., 0., 0.));
+    Test->TestTrue(TEXT("and stands still at arm's length"), Fights(.25) && Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Guard).bHold);
     return true;
 }
 

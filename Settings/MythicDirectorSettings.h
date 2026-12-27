@@ -7,6 +7,8 @@
 #include "World/LivingWorld/Acquaintance/MythicMourningRules.h"
 #include "World/LivingWorld/Bounty/MythicBountyRules.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
+#include "World/LivingWorld/EmergentQuests/MythicEmergentQuestRules.h"
+#include "World/LivingWorld/MythicWorldFlagTypes.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureRules.h"
 #include "World/Hunting/MythicSpoorRules.h"
 #include "Settings/MythicClockSettings.h"
@@ -98,4 +100,19 @@ public:
     /** Optional quest objective offered when a player clears an encounter. Clear to disable post-encounter objective prompts. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Encounters")
     TSoftObjectPtr<UObjectiveDefinition> EncounterClearObjective;
+
+    /** What factions ask the players near them for when something happens to them, and what they pay. Add a row for a new kind of request. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Quests")
+    FMythicEmergentQuestTuning EmergentQuests;
+
+    /** Which events raise a flag of the world and which end it. Encounters, plots, quests and conversations can wait for a flag. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Flags", meta = (TitleProperty = "Flag"))
+    TArray<FMythicWorldFlagRule> WorldFlags;
+
+    /** What a designer has to correct before these settings work. */
+    TArray<FText> FindMistakes() const;
+
+#if WITH_EDITOR
+    virtual EDataValidationResult IsDataValid(FDataValidationContext &Context) const override;
+#endif
 };

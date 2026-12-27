@@ -22,7 +22,6 @@
 #include "Mythic/World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "Mythic/World/LivingWorld/Chronicle/MythicDossierComponent.h"
 #include "Mythic/World/Entity/MythicEntityViewerKnowledgeComponent.h"
-#include "Mythic/World/Trading/MythicTradeContractComponent.h"
 #include "Mythic/World/LivingWorld/LivingWorldTypes.h"
 #include "Mythic/Objectives/ObjectiveTracker.h"
 #include "Mythic/World/Harvesting/MythicHarvestReceiptLedgerComponent.h"
@@ -237,14 +236,6 @@ bool FSerializedCharacterData::Serialize(AActor *SourceActor, FSerializedCharact
         if (OutData.NpcRelations.Num() > 0 || OutData.NpcDossiers.Num() > 0) {
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d NPC relations, %d dossiers"),
                    OutData.NpcRelations.Num(), OutData.NpcDossiers.Num());
-        }
-
-        if (const UMythicTradeContractComponent *Trade = MythPS->GetTradeContractComponent()) {
-            OutData.TradeContracts = Trade->GetContracts();
-            if (OutData.TradeContracts.Num() > 0) {
-                UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Serialize: Serialized %d trade contracts"),
-                       OutData.TradeContracts.Num());
-            }
         }
 
         if (const UMythicQuestJournalComponent *Journal = MythPS->GetQuestJournal()) {
@@ -470,14 +461,6 @@ bool FSerializedCharacterData::Deserialize(AActor *TargetActor, const FSerialize
         if (InData.NpcRelations.Num() > 0 || InData.NpcDossiers.Num() > 0) {
             UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d NPC relations, %d dossiers"),
                    InData.NpcRelations.Num(), InData.NpcDossiers.Num());
-        }
-
-        if (UMythicTradeContractComponent *Trade = MythPS->GetTradeContractComponent()) {
-            Trade->RestoreContracts(InData.TradeContracts);
-            if (InData.TradeContracts.Num() > 0) {
-                UE_LOG(MythSaveLoad, Log, TEXT("SerializedCharacterData::Deserialize: Restored %d trade contracts"),
-                       InData.TradeContracts.Num());
-            }
         }
 
         if (UMythicQuestJournalComponent *Journal = MythPS->GetQuestJournal()) {

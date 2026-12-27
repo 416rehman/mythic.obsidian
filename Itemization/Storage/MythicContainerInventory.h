@@ -89,6 +89,8 @@ public:
 
     /** SERVER: who owns the goods now. */
     FMythicOwner FindOwner() const;
+    /** SERVER: the faction whose stores new goods come from. Unset for goods that come from nowhere else. */
+    virtual FMythicFactionId FindSupplier() const { return FindOwner().Faction; }
     /** Submits the crime when these goods belong to somebody else. */
     void ReportTheft(const FMythicEntityId &Thief, const FGuid &Incident = FGuid()) const;
 

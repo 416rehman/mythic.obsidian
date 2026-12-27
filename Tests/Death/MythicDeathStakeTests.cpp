@@ -337,13 +337,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStakeSettlementTest, "Mythic.Death.Stake
 bool FMythicStakeSettlementTest::RunTest(const FString &) {
     const auto *Settings = GetDefault<UMythicLootSettings>();
     const int32 Amount = Settings->DeathStake.MinStake;
+    constexpr float CoinsPerUnit = 2.f;
     const auto Recipient = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid());
     FMythicFactionId Holder;
     Holder.Index = 0;
     FMythicPlayerResourceDeltas Live;
-    TestFalse(TEXT("a cell without a holder retains its receipt"), Live.Settle(Recipient, 1, Amount, {}, 0, 0));
-    TestFalse(TEXT("wealth waits for the next world save"), Live.Settle(Recipient, 1, Amount, Holder, 0, 0));
-    TestFalse(TEXT("a retry before publication is still pending"), Live.Settle(Recipient, 1, Amount, Holder, 1, 0));
+    TestFalse(TEXT("a cell without a holder retains its receipt"), Live.Settle(Recipient, 1, Amount, CoinsPerUnit, {}, 0, 0));
+    TestFalse(TEXT("wealth waits for the next world save"), Live.Settle(Recipient, 1, Amount, CoinsPerUnit, Holder, 0, 0));
+    TestFalse(TEXT("a retry before publication is still pending"), Live.Settle(Recipient, 1, Amount, CoinsPerUnit, Holder, 1, 0));
 
     FMythicPlayerResourceDeltas::FCheckpoint Snapshot;
     Live.Capture(Snapshot);
@@ -357,12 +358,12 @@ bool FMythicStakeSettlementTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the complete transfer and receipt restore"), !Reader.IsError() && Reader.AtEnd())) return false;
     FMythicPlayerResourceDeltas Reloaded;
     Reloaded.Install(Restored);
-    TestFalse(TEXT("a named save cannot retire a receipt"), Reloaded.Settle(Recipient, 1, Amount, Holder, 1, 0));
-    TestTrue(TEXT("reload confirms a published transfer after a change of governor"), Reloaded.Settle(Recipient, 1, Amount, {}, 1, 1));
+    TestFalse(TEXT("a named save cannot retire a receipt"), Reloaded.Settle(Recipient, 1, Amount, CoinsPerUnit, Holder, 1, 0));
+    TestTrue(TEXT("reload confirms a published transfer after a change of governor"), Reloaded.Settle(Recipient, 1, Amount, CoinsPerUnit, {}, 1, 1));
     FMythicResourceStock Wealth;
     Reloaded.Apply(Holder, Wealth, Amount, Amount + Amount);
     Reloaded.Apply(Holder, Wealth, Amount, Amount + Amount);
-    TestEqual(TEXT("the holder receives the amount exactly once"), Wealth.Wealth, static_cast<float>(Amount));
+    TestEqual(TEXT("the holder receives what the coins are worth exactly once"), Wealth.Wealth, Amount / CoinsPerUnit);
     return true;
 }
 

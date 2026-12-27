@@ -9,7 +9,6 @@
 #include "MassSignalSubsystem.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
-#include "Rewards/LootReward.h"
 #include "Rewards/ItemReward.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Replication/MythicMassViewers.h"
@@ -207,7 +206,6 @@ UObjectiveDefinition *UMythicApexHuntSubsystem::BuildApexObjective(const FMythic
     Obj->bShowOnMap = true;
     Obj->WorldMarkerLocation = HuntSite;
 
-    Obj->Rewards.LootReward = NewObject<ULootReward>(Obj);
     if (!HuntTarget.TrophyItem.IsNull()) {
         if (UItemDefinition *TrophyDef = HuntTarget.TrophyItem.LoadSynchronous()) {
             UItemReward *Trophy = NewObject<UItemReward>(Obj);

@@ -25,8 +25,11 @@ struct FMythicPatron {
 /** What a vendor charges and pays, whether or not anybody is trading at the stall. The terms have to outlive it. */
 class MYTHIC_API FMythicVendorPricing {
 public:
-    FMythicVendorPricing(const UWorld &InWorld, const FMythicVendorTerms &InTerms, FMythicFactionId InFaction)
-        : World(InWorld), Terms(InTerms), Faction(InFaction) {}
+    FMythicVendorPricing(const UWorld &InWorld, const FMythicVendorTerms &InTerms, FMythicFactionId InFaction, const FMythicResourceStock &InScarcity)
+        : World(InWorld), Terms(InTerms), Faction(InFaction), Scarcity(InScarcity) {}
+
+    /** SERVER: how far empty or full stores of the supplier move the price of each kind of goods. One for all without a supplier. */
+    static FMythicResourceStock FindScarcity(const UWorld &World, FMythicFactionId Supplier);
 
     /** SERVER: how this vendor sees a player or an NPC. */
     FMythicPatron FindPatron(const FMythicParticipant &User) const;
@@ -34,11 +37,10 @@ public:
     UItemDefinition *FindCoin() const;
     static int32 CountCoins(const FMythicParticipant &User, const UItemDefinition &Coin);
 
-    /** Multiples of an item's Value. A client sees no scarcity. */
+    /** Multiples of an item's Value. */
     float FindBuyMultiplier(const FMythicPatron &Patron, const UItemDefinition *Goods) const;
     /** RecentlySold is how many units of this type the vendor still has to get rid of. */
     float FindSellRate(const FMythicPatron &Patron, const UItemDefinition *Goods, float RecentlySold) const;
-    float FindScarcity(const UItemDefinition *Goods) const;
     bool IsContraband(const UItemDefinition &Goods) const;
     /** SERVER: true for goods taken from the vendor's own side. A black market asks no questions. */
     bool KnowsAsStolen(const FMythicCarriedStack &Goods) const;
@@ -48,7 +50,10 @@ public:
         TArray<FMythicWorldActionOffer> &Offers) const;
 
 private:
+    float GetScarcity(const UItemDefinition *Goods) const;
+
     const UWorld &World;
     const FMythicVendorTerms &Terms;
     FMythicFactionId Faction;
+    FMythicResourceStock Scarcity;
 };

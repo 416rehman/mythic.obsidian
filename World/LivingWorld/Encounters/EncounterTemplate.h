@@ -62,12 +62,10 @@ struct MYTHIC_API FMythicEncounterTemplate {
     /**
      * World state prerequisites (tag query).
      * Encounter only spawns when the query matches the current world state. The world state is composed of the live
-     * Environment.Weather.* , Environment.Time.* , and Environment.Season.* tags (built in
-     * EncounterDirector::EvaluateTemplate). An EMPTY query (the default) imposes no constraint.
-     * Example: matches Environment.Time.Night AND NOT Environment.Weather.Snow
-     *          (a night-only ambush that holds off during snow).
-     * NOTE: only the env tags above are currently produced — do NOT author terms that REQUIRE faction/other tags
-     * (e.g. an ALL-match on a Faction.* tag) here, as nothing adds them to the container and the query would never match.
+     * Environment.Weather.* , Environment.Time.* , and Environment.Season.* tags and of the World.Flag.* tags that the World
+     * Flags of the Mythic Director settings raise (built in EncounterDirector::EvaluateTemplate). An EMPTY query (the
+     * default) imposes no constraint.
+     * Example: matches Environment.Time.Night AND World.Flag.Famine (raiders who only come at night while people starve).
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
     FGameplayTagQuery RequiredWorldState;

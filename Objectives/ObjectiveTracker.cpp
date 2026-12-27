@@ -527,7 +527,8 @@ bool UObjectiveTracker::FindObjectiveProgress(const UObjectiveDefinition *Def, F
 void UObjectiveTracker::SaveObjectives(TArray<FSerializedObjectiveData> &OutData) const {
     OutData.Reset();
     for (const FObjectiveProgress &Prog : ActiveObjectives) {
-        if (!Prog.Definition) {
+        // A task that was made while playing belongs to whoever made it, who shows it again after loading.
+        if (!Prog.Definition || (Prog.Definition->NarrativeTaskId.IsEmpty() && !Prog.Definition->IsFullNameStableForNetworking())) {
             continue;
         }
         FSerializedObjectiveData Data;
@@ -753,6 +754,7 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
            *ObjectiveName.ToString(), *GetNameSafe(GetOwner()));
 
     if (bPlayerAbandoned) {
+        Declined.Add(Def);
         APlayerController *PC = Cast<APlayerController>(GetOwner());
         const AMythicPlayerState *Player = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
         if (UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr) {
@@ -761,6 +763,33 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
         OnObjectivesChanged.Broadcast();
     }
     ClientNotifyObjectiveAbandoned(ObjectiveName);
+}
+
+void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, int32 Done) {
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Declined.Contains(&Definition)) return;
+    auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
+    if (Row && Row->CurrentCount == Done) return;
+    if (!Row) {
+        Row = &ActiveObjectives.AddDefaulted_GetRef();
+        Row->Definition = &Definition;
+        SetObjectiveReplicationFields(*Row);
+    }
+    Row->CurrentCount = FMath::Min(Done, Definition.RequiredCount);
+    Row->bCompleted = Done >= Definition.RequiredCount;
+    if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
+    if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
+        Player->ClientNotifyObjective(Definition.DisplayText, Row->CurrentCount, Definition.RequiredCount,
+            Row->bCompleted, 0, QuestTitleForTask(Player, &Definition));
+    }
+    OnObjectivesChanged.Broadcast();
+}
+
+void UObjectiveTracker::DropSharedObjective(const UObjectiveDefinition &Definition) {
+    Declined.Remove(&Definition);
+    const auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
+    if (!Row) return;
+    AbandonTrackedObjective(Row->TrackingId, false);
+    OnObjectivesChanged.Broadcast();
 }
 
 TArray<FObjectiveSummary> UObjectiveTracker::GetActiveObjectiveSummaries() const {

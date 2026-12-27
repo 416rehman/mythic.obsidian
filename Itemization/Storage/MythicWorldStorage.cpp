@@ -14,10 +14,12 @@
 #include "Rewards/LootReward.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
+#include "Settings/MythicWorldSimulationSettings.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -108,7 +110,27 @@ void UMythicWorldStorage::Restock(const FKey &Key, const UMythicContainerCompone
         const bool bDue = Record->RestockTime > 0. && Record->RestockTime <= Now;
         if (!bDue || (Stock.bOnlyWhenEmpty && !Container.IsEmpty())) return;
     }
-    MythicContainerStock::Fill(Container, Stock, GetTypeHash(Key.Site), Now);
+    const auto Side = Container.FindSupplier();
+    // What lies here already is part of the stores.
+    const auto CountLeft = [&](const UItemDefinition &Goods) {
+        const auto Stored = MythicStores::CountGoods(*Living, Side, Goods);
+        if (!Stored) return MAX_int32;
+        const auto &Simulation = UMythicWorldSimulationSettings::Get();
+        const auto Reserve = Simulation.FindReserve(Goods);
+        int32 Shown = 0;
+        for (const auto &Slot : Container.GetAllSlots()) {
+            const auto *Item = Slot.SlottedItemInstance.Get();
+            if (Item && Simulation.FindReserve(*Item->GetItemDefinition()) == Reserve) Shown += Item->GetStacks();
+        }
+        return *Stored - Shown;
+    };
+    for (int32 Slot = Container.GetNumSlots() - 1; Slot >= 0; --Slot) {
+        auto *Item = Container.GetAllSlots()[Slot].SlottedItemInstance.Get();
+        const int32 Left = Item ? CountLeft(*Item->GetItemDefinition()) : 0;
+        // The town used up what nobody bought.
+        if (Left < 0) Container.ServerRemoveItem(Item, FMath::Min(-Left, Item->GetStacks()));
+    }
+    MythicContainerStock::Fill(Container, Stock, GetTypeHash(Key.Site), Now, CountLeft);
     Records.FindOrAdd(Key).RestockTime = Stock.GetNextDelivery(Now, 0., Container.IsEmpty());
 }
 

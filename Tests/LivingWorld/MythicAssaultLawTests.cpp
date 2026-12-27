@@ -54,6 +54,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
+#include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 
 namespace {

@@ -8,6 +8,14 @@
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 
+namespace {
+int32 CountDeaths(const UMythicCausalFabric &Fabric) {
+    TArray<FMythicWorldEvent> Deaths;
+    Fabric.QueryEventsByTag(TAG_WORLD_EVENT_DEATH_PERMANENT, 0., UE_DOUBLE_BIG_NUMBER, MAX_int32, Deaths);
+    return Deaths.Num();
+}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicWorldSimDispatchTest, "Mythic.LivingWorld.Phase2.WorldSimThread.Dispatch",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
@@ -98,7 +106,7 @@ bool FMythicPermanentDeathHandoff::RunTest(const FString &Parameters) {
     TestEqual(TEXT("only two gameplay deaths reduce population"), After.Population, FMath::Max(0, Before.Population - 2));
     TestEqual(TEXT("only the armed gameplay death consumes arms"), After.Reserves.Arms, Before.Reserves.Arms - Demographics.KillMilitaryArmsLoss);
     TestEqual(TEXT("no paused economy tick writes military strength"), After.MilitaryStrength, Before.MilitaryStrength);
-    TestEqual(TEXT("one permanent record per accepted identity"), Server.Fabric->GetTotalEventCount(), Existing + 3);
+    TestEqual(TEXT("one permanent record per accepted identity"), CountDeaths(*Server.Fabric), 3);
     auto Event = Server.Fabric->GetEvent(Existing + 1);
     TestTrue(TEXT("the canonical death retains the leader as victim and subject"), Event
         && Event->EventTag == TAG_WORLD_EVENT_DEATH_PERMANENT && Event->Subject() == Leader && Event->VictimEntityId == Leader);
@@ -158,7 +166,7 @@ bool FMythicPermanentDeathCheckpoint::RunTest(const FString &Parameters) {
     FMythicFactionData After;
     TestTrue(TEXT("the dead leader stays cleared"), Loaded.Factions->GetFaction(Faction, After) && !After.LeaderEntityId.IsValid());
     TestEqual(TEXT("the loss survived the checkpoint once"), After.Population, Before.Population - 1);
-    TestEqual(TEXT("no new record was created during restore"), Loaded.Fabric->GetTotalEventCount(), RecordId);
+    TestEqual(TEXT("no new record was created during restore"), CountDeaths(*Loaded.Fabric), 1);
     const auto Death = Loaded.Fabric->GetEvent(RecordId);
     TestTrue(TEXT("the restored death names the same canonical subject"), Death && Death->Subject() == Victim);
     return true;

@@ -135,6 +135,8 @@ public:
 
 
     void SetCellInfluence(const FMythicCellCoord &Coord, FMythicFactionId Faction, float Influence);
+    /** Strengthens a faction's hold on the land around a cell, or weakens it when below zero. Land that nobody holds any more is wild. */
+    void PushInfluence(const FMythicCellCoord &Middle, int32 Reach, FMythicFactionId Faction, float Influence);
 
     void SetCellPlayerOwned(const FMythicCellCoord &Coord, bool bOwned, uint8 PlayerIndex = 0);
 

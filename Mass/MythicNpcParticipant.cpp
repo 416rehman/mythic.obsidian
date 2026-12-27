@@ -22,6 +22,7 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -240,6 +241,7 @@ bool FMythicNpcParticipant::Visit(UMythicContainerInventory& Container) {
         Item->SetStolenFrom(Before);
         if (Taken <= 0) continue;
         Item->ConsumeItem(Taken);
+        MythicStores::MoveProperty(Living, Owner, GetId(), Container.GetLocation(), Goods, -Taken);
         bTook = true;
         bHasMeal |= bToUse;
     }

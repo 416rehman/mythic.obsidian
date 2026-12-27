@@ -13,6 +13,7 @@
 #include "World/Fishing/MythicFishStockRules.h"
 #include "World/Gathering/MythicHarvestPressureRules.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureRules.h"
+#include "World/LivingWorld/Simulation/SchemeTypes.h"
 #include "World/Trading/MythicTradingConfig.h"
 #include "MythicWorldSimulationSettings.generated.h"
 
@@ -81,7 +82,8 @@ struct MYTHIC_API FMythicEconomyTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
     float MilitaryWealthWeight = 0.f;
 
-    /** Per-tick retention multiplier applied to pairwise TradeVolume history, from zero to one. Lower to forget past trade sooner or raise for longer trade inertia. Read by FMythicWorldSimThread::TickEconomy. */
+    /** Share of the goods two factions traded that still counts one game day later, 0 to 1. Raise it so that old trade keeps factions
+     * friendly and feeds raiders for longer, or lower it so that only recent trade does. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float TradeVolumeDecay = 0.f;
 
@@ -93,7 +95,9 @@ struct MYTHIC_API FMythicEconomyTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
     float FriendlyTradePriceModifier = 0.f;
 
-    /** Fraction of the min(surplus, deficit) gap cleared per bilateral trade step, from zero to one. Raise to equilibrate faction reserves faster each sim tick. Read by FMythicWorldSimThread::TickEconomy. */
+    /** Share of a shortage that a neighbor with plenty delivers per game day, 0 to 1. Raise it so that factions help each other out
+     * sooner, or lower it so that a shortage lasts and players can fill it. The buyer pays from its Wealth and gets no more than it
+     * can pay. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float TradeTransferFraction = 0.f;
 
@@ -101,41 +105,54 @@ struct MYTHIC_API FMythicEconomyTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "1"))
     int32 ReferenceCellCount = 20;
 
-    /** Food consumed per faction member per simulation tick, zero or higher. Raise to increase agricultural demand on populous settlements or lower to ease starvation pressure. */
+    /** Units of Food one person of a faction eats per game day, zero or higher. Raise it so that stores empty sooner and hunger is a
+     * bigger danger, or lower it for an easier life. Compare it with the Food in Base Production of the faction. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float FoodPerCapita = 0.001f;
+    float FoodPerCapita = 0.0025f;
 
-    /** Arms reserves consumed per unit of MilitaryStrength per simulation tick, zero or higher. Raise to make standing armies harder to sustain or lower for cheaper militarization. */
+    /** Units of Arms a faction at full Military Strength wears out per game day, zero or higher. Raise it so that a large army is
+     * harder to keep or lower it for cheaper armies. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float ArmsUpkeepRate = 0.01f;
+    float ArmsUpkeepRate = 4.f;
 
-    /** Wealth reserves consumed per unit of MilitaryStrength per simulation tick as troop wages, zero or higher. Raise to demand stronger tax bases behind large militaries. */
+    /** Units of Wealth a faction at full Military Strength pays its soldiers per game day, zero or higher. Raise it so that a large
+     * army needs more taxes or lower it for cheaper armies. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float WealthUpkeepRate = 0.005f;
+    float WealthUpkeepRate = 8.f;
 
-    /** Materials reserve units spent to forge one unit of Arms in faction production, zero or higher. Raise so armaments rely more heavily on material-producing cells. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    /** Units of Materials that go into one unit of Arms, above zero. Raise it so that arming depends more on land with wood and ore. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.01"))
     float MaterialsPerArm = 2.0f;
 
-    /** Maximum Arms produced per simulation tick when Materials suffice, zero or higher. Raise to accelerate rearmament after losses or lower to slow recovery. */
+    /** Most units of Arms the smiths of a faction make per game day, zero or higher. They stop when Materials fall to the Trade
+     * Deficit Threshold. Raise it to rearm faster after a war or lower it so that losses count for longer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float ArmsProductionRate = 0.05f;
+    float ArmsProductionRate = 5.f;
 
-    /** Wealth taxed per faction member per simulation tick for jurisdictions above TaxAuthorityThreshold, zero or higher. Raise to strengthen civilized state treasuries. */
+    /** Units of Wealth a faction above the Tax Authority Threshold takes from each person per game day, zero or higher. Raise it for
+     * richer shops, bigger rewards and larger armies. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float TaxRate = 0.0005f;
+    float TaxRate = 0.0008f;
 
-    /** Hard stockpile clamp applied each tick in range [-MaxReserve, +MaxReserve] per axis, at least 1. Also normalizes MilitaryStrength; raise carefully with famine and deficit thresholds. */
+    /** Share of everything in store that spoils, rusts or is used up per game day, 0 to 1. Stores settle where this loss equals what is
+     * left over each day. Raise it for leaner stores that react sooner or lower it so that factions can hoard. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float UsedUpShare = 0.1f;
+
+    /** Most units a faction can store of each kind, at least 1. The least is zero: nobody can use what is not there. It also sets what
+     * counts as full Military Strength. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "1.0"))
     float MaxReserve = 100.0f;
 
-    /** Reserve surplus threshold above which a faction offers exports in bilateral trade, zero or higher. Raise to hoard larger buffers or lower to trade surpluses immediately. */
+    /** Units in store that a faction keeps for itself before it sells to others, zero or higher. Raise it so that factions share less
+     * or lower it so that they sell sooner. Keep it above the Trade Deficit Threshold. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
-    float TradeSurplusThreshold = 5.0f;
+    float TradeSurplusThreshold = 30.0f;
 
-    /** Reserve threshold at or below which a faction seeks imports from friendly neighbors. Lower for earlier emergency imports or raise tolerance for minor shortages. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy")
-    float TradeDeficitThreshold = -2.0f;
+    /** Units in store below which a faction buys from others who are not its enemies, zero or higher. Its smiths leave this much of its
+     * Materials untouched. Raise it so that factions trade more or lower it so that they only buy when they have nothing left. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0"))
+    float TradeDeficitThreshold = 10.0f;
 
     /** Minimum Theft ideology required for a faction to skim passing trade volume via raids, 0 to 1. Raise so only overt criminal factions raid trade routes. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Economy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -187,10 +204,10 @@ struct MYTHIC_API FMythicWorldSimDemographicsConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Population", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float BaseDeathRate = 0.005f;
 
-    /** Simulation steps of food demand a faction needs in store to count as fully fed, above zero. Raise it so that shortages are
-     * felt earlier or lower it so that a small reserve is enough. */
+    /** Game days of food a faction needs in store to count as fully fed, above zero. Raise it so that shortages are felt earlier or lower
+     * it so that a small reserve is enough. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Food", meta = (ClampMin = "0.1"))
-    float FedReserveSteps = 10.0f;
+    float FedReserveDays = 2.0f;
 
     /** Highest food security a large store can give, 1 or more, where 1 is fully fed. Raise it to let overfull stores speed up births
      * and newcomers further. */
@@ -236,8 +253,8 @@ struct MYTHIC_API FMythicWorldSimDemographicsConfig {
 #endif
 
     /** From zero with empty stores to MaxFoodSecurity. One is fully fed. */
-    float FoodSecurity(float Stored, float EatenPerStep) const {
-        return EatenPerStep > UE_KINDA_SMALL_NUMBER ? FMath::Clamp(Stored / (EatenPerStep * FedReserveSteps), 0.f, MaxFoodSecurity) : 1.f;
+    float FoodSecurity(float Stored, float EatenPerDay) const {
+        return EatenPerDay > UE_KINDA_SMALL_NUMBER ? FMath::Clamp(Stored / (EatenPerDay * FedReserveDays), 0.f, MaxFoodSecurity) : 1.f;
     }
 
     /** Share of the people per day who die of hunger at this food security. */
@@ -426,10 +443,48 @@ struct MYTHIC_API FMythicTownLifeConfig {
     int32 ListedChanges = 24;
 };
 
-/** Faction scheme generation caps and resolution impacts run inside world simulation. */
+/** What one kind of plot between factions takes. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicPlotRule {
+    GENERATED_BODY()
+
+    /** Game days a faction without an army needs to prepare it, above zero. An army of full strength needs half of that. Raise it so that
+     * plots come to an end less often and their victims have longer to find out. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plot", meta = (ClampMin = "0.01", Units = "days"))
+    float Days = 2.f;
+
+    /** Chance that the victim finds out before it is carried out, 0 to 1. Raise it to make this plot fail more often, which costs the
+     * plotters the Discovered Insult. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plot", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float FoundOut = 0.5f;
+
+    /** Military strength that the plotters need, 0 to 1. Raise it to leave this plot to stronger factions. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plot", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float MinArmy = 0.f;
+
+    /** People that the plotters need, zero or more. Raise it to leave this plot to larger factions. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plot", meta = (ClampMin = "0"))
+    int32 MinPeople = 0;
+
+    /** Flags of the world that it waits for. Leave it empty and it can start at any time. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Plot", meta = (Categories = "World.Flag"))
+    FGameplayTagQuery WaitsFor;
+};
+
+/** Plots between factions that are at odds, and what they do to the victim. World simulation reads it once per step. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicWorldSimSchemeConfig {
     GENERATED_BODY()
+
+    /** Points of goodwill two factions lose when a plot between them comes to light, zero or higher. It wears off like any insult. Raise
+     * it so that a single failed plot can start a war. Favor Weight in Mythic Relations and Law turns it into a relation. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0"))
+    float DiscoveredInsult = 0.5f;
+
+    /** Points of goodwill two factions lose when one of them puts the other under diplomatic pressure, zero or higher. Raise it so that
+     * pressure leads to war sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0"))
+    float PressureInsult = 0.3f;
 
     /** Share of a target faction's positive Wealth and Materials reserves drained by a TradeDisruption scheme, 0 to 1. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
@@ -448,13 +503,14 @@ struct MYTHIC_API FMythicWorldSimSchemeConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0"))
     int32 SchemeTerritoryReclaimCells = 1;
 
-    /** Simulation ticks between faction scheme generation passes, 1 to 50. Higher reduces scheme CPU evaluations and slows plot frequency. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "1", ClampMax = "50"))
-    int32 SchemeGenerationTickInterval = 10;
+    /** Plots that a faction with an enemy begins per game day on average, zero or higher. An army of full strength doubles it. Raise it for a
+     * world full of intrigue, where wars start more often and last longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0"))
+    float PlotsPerDay = 0.2f;
 
-    /** Base probability per eligible faction per generation pass to start a new scheme, 0 to 1. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float SchemeBaseProbability = 0.05f;
+    /** What each kind of plot takes. Nobody begins a kind that has no row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes")
+    TMap<EMythicSchemeType, FMythicPlotRule> Plots;
 
     /** Maximum concurrent active schemes permitted per initiating faction, 1 to 10. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Schemes", meta = (ClampMin = "1", ClampMax = "10"))
@@ -488,8 +544,9 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Territory")
     bool bRegionDangerTrackerEnabled = true;
 
-    /** Food reserves in supply units below which a faction enters famine, zero or less. Raise to warn sooner or lower to tolerate a deeper shortage before World Record informs local NPCs. */
-    UPROPERTY(Config, EditAnywhere, Category = "Economy", meta = (ClampMax = "0"))
+    /** Units of Food in store below which a faction starves, above zero. The famine ends once the stores reach the Deficit Rearm Threshold
+     * in Trading. Raise it so that the world hears of it sooner or lower it so that a famine means empty stores. */
+    UPROPERTY(Config, EditAnywhere, Category = "Economy", meta = (ClampMin = "0"))
     float FamineFoodThreshold;
 
     /** Faction production, military rating, raiding, and inter-faction trade parameters read by world simulation. */
@@ -556,13 +613,14 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Fishing")
     FMythicFishStockConfig FishStocks;
 
-    /** Enable the dynamic regional trade ledger, famine delivery contracts, and away stall sales. Disable to keep stalls as storage containers without contract emissions. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading")
-    bool bEnableTrading = false;
-
-    /** Trading ledger staleness, rumor thresholds, contract lifetime, stall sales, cargo heat, and reserve injection clamp shared across vendors, stalls, and World Simulation. */
+    /** How goods and coins that change hands count for a faction, when shortages make news, how stalls sell and what tempts raiders. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Trading")
     FMythicTradingConfig Trading;
+
+    /** How many of the latest changes to the world the console and the debugger can list with their cause, from zero. Raise it to look
+     * further back. It costs a little memory and nothing else. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Inspector", meta = (ClampMin = "0"))
+    int32 ChangesKept = 64;
 
     /** Maximum nominations, settlement transfers, births, moves and permanent deaths applied per simulation step, at least one. Raise it for faster succession or lower it to spread large battles across more steps. */
     UPROPERTY(Config, EditAnywhere, Category = "Population", meta = (ClampMin = "1"))

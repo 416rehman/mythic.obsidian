@@ -37,7 +37,6 @@ class UMythicCodexComponent;
 class UMythicDialogueComponent;
 class UMythicAcquaintanceComponent;
 class UMythicDossierComponent;
-class UMythicTradeContractComponent;
 class UMythicAffixApplicationComponent;
 class UMythicHarvestReceiptLedgerComponent;
 class UMythicHarvestRewardEscrowComponent;
@@ -176,9 +175,6 @@ protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Acquaintance")
     TObjectPtr<UMythicDossierComponent> Dossier;
 
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Trading")
-    TObjectPtr<UMythicTradeContractComponent> TradeContracts;
-
     /** Native authority-only receipt ledger persisted with this exact character; it is never replicated or BP-owned. */
     UPROPERTY()
     TObjectPtr<UMythicHarvestReceiptLedgerComponent> HarvestReceiptLedger;
@@ -303,11 +299,6 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Acquaintance")
     UMythicDossierComponent *GetDossierComponent() const { return Dossier; }
-
-    // Per-player trade contracts (WAVE O; server-authoritative; replicated to owner). Accepted delivery contracts +
-    // the Accept/Abandon/Deliver RPCs; persists via the character save (TradeContracts).
-    UFUNCTION(BlueprintPure, Category = "Trading")
-    UMythicTradeContractComponent *GetTradeContractComponent() const { return TradeContracts; }
 
     UMythicHarvestReceiptLedgerComponent *GetHarvestReceiptLedger() const {
         return HarvestReceiptLedger;

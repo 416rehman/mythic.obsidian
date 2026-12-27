@@ -1470,7 +1470,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
     }
     if (const UWorld *FlagWorld = GetWorld()) {
         if (const UMythicWorldStateSubsystem *WorldState = FlagWorld->GetSubsystem<UMythicWorldStateSubsystem>()) {
-            WorldData.WorldFlags = WorldState->GetWorldFlags();
+            WorldData.WorldFlags = WorldState->GetRaised();
         }
         if (const AMythicGameState *GS = FlagWorld->GetGameState<AMythicGameState>()) {
             WorldData.SessionRules = GS->GetPersistentSessionRules();
@@ -1696,12 +1696,8 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
                 Digging->LoadConsumedSiteIds(Data.ConsumedDigSiteIds);
             }
         }
-        if (!Data.WorldFlags.IsEmpty()) {
-            if (UMythicWorldStateSubsystem *WorldState = World->GetSubsystem<UMythicWorldStateSubsystem>()) {
-                for (const FGameplayTag &Flag : Data.WorldFlags) {
-                    WorldState->ServerSetFlag(Flag);
-                }
-            }
+        if (UMythicWorldStateSubsystem *WorldState = World->GetSubsystem<UMythicWorldStateSubsystem>()) {
+            WorldState->Restore(Data.WorldFlags);
         }
         if (!Data.SessionRules.IsEmpty()) {
             if (AMythicGameState *GS = World->GetGameState<AMythicGameState>()) {

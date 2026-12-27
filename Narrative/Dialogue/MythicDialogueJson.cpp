@@ -6,6 +6,7 @@
 #include "Serialization/JsonWriter.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
+#include "Narrative/MythicWorldChangeJson.h"
 
 namespace MythicDialogueJsonPrivate {
 void ReadStringArray(const TSharedPtr<FJsonObject> &Obj, const TCHAR *Field, TArray<FString> &Out) {
@@ -58,6 +59,7 @@ void ReadChoice(const TSharedPtr<FJsonObject> &Obj, FMythicDialogueChoiceSpec &O
     Obj->TryGetStringField(TEXT("storylineOfferId"), Out.StorylineOfferId);
     Obj->TryGetStringField(TEXT("gotoNodeId"), Out.GotoNodeId);
     Obj->TryGetBoolField(TEXT("endsDialogue"), Out.bEndsDialogue);
+    Out.WorldChanges = MythicWorldChangeJson::Read(*Obj);
 }
 
 bool ReadNode(const TSharedPtr<FJsonObject> &Obj, FMythicDialogueNodeSpec &Out) {
@@ -120,6 +122,7 @@ TSharedRef<FJsonObject> WriteChoice(const FMythicDialogueChoiceSpec &C) {
     O->SetStringField(TEXT("storylineOfferId"), C.StorylineOfferId);
     O->SetStringField(TEXT("gotoNodeId"), C.GotoNodeId);
     O->SetBoolField(TEXT("endsDialogue"), C.bEndsDialogue);
+    MythicWorldChangeJson::Write(*O, C.WorldChanges);
     return O;
 }
 

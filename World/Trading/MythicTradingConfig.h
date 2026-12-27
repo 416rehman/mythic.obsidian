@@ -1,39 +1,31 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Itemization/Vendor/MythicEconomyPricing.h"
 #include "MythicTradingConfig.generated.h"
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicTradingConfig {
     GENERATED_BODY()
 
+    /** Pieces that make up one unit of a faction's reserve, above zero. Lower it so that a few sacks of food or a few swords matter to a
+     * faction, or raise it so that only bulk trade does. Works for food, materials and arms, whether bought, brought, taken or gathered. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stores", meta = (ClampMin = "0.01"))
+    float GoodsPerUnit = 2.0f;
 
-    /** Max ABSOLUTE Reserve delta applied per (faction, axis) per SIM TICK from the player queue (deliveries, stall
-     *  sales). The over-clamp remainder carries to later ticks — a burst of deliveries trickles in at this ceiling.
-     *  Sized against the sim's MaxReserve=100 band: 5.0 ⇒ a famine (Food < −50) needs sustained deliveries over many
-     *  ticks to clear, never one truck. Non-positive ⇒ nothing injects (deltas pool until raised). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "P9 Injection", meta = (ClampMin = "0.0"))
-    float MaxReserveInjectionPerAxisPerTick = 5.0f;
+    /** Coins that make up one unit of a faction's Wealth, above zero. Raise it to make factions richer in coins, so that vendors run out
+     * of money later and prices move less with each sale. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stores", meta = (ClampMin = "0.01"))
+    float CoinsPerUnit = 100.0f;
 
-    /** Reserve units injected per delivered GOODS unit (vendor deliveries). 1 unit of grain = 1.0 Reserves.Food
-     *  before the per-tick clamp meters it in. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "P9 Injection", meta = (ClampMin = "0.0"))
-    float DeliveryUnitsToReservePerUnit = 1.0f;
+    /** How a faction's stores move prices at its shops and at every stall on its land. Goods Reserves says which goods follow which store. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stores")
+    FMythicEconomyPricingParams ScarcityPrices;
 
-    /** How much the reserve of the faction that holds the land grows for each unit residents buy at a player's stall, from zero. Raise it to let one stall feed a town, or set zero to keep sales out of the economy. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "P9 Injection", meta = (ClampMin = "0.0"))
-    float StallUnitsToReservePerUnit = 1.0f;
-
-
-    /** Half-life (seconds) of a stale (fog-of-war) ledger entry's confidence: staleness = 1 − 0.5^(age/halflife).
-     *  Stale prices are additionally quantized into coarser bands as they age (rumors get vague, never wrong-signed). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ledger", meta = (ClampMin = "1.0"))
-    float LedgerStalenessHalfLifeSeconds = 600.0f;
-
-    /** How often (seconds) the world-shared RUMOR snapshot of each settlement's prices refreshes. Fog-of-war readers
-     *  see this lagged snapshot; live readers (POI-unlocked or non-hostile standing) see the current commit. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Ledger", meta = (ClampMin = "1.0"))
-    float RumorSnapshotRefreshSeconds = 300.0f;
+    /** Most units of one kind that reach or leave a faction's stores per simulation step, above zero. Larger deliveries and purchases
+     * are carried in or out over several steps, while shops count them at once. Raise it so that big trades arrive sooner. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stores", meta = (ClampMin = "0.0"))
+    float MaxReserveInjectionPerAxisPerTick = 2.0f;
 
     /** Minimum cross-settlement price DIFFERENTIAL (per axis, absolute sim-price units) before a trade-rumor
      *  chronicle beat is worth surfacing. Sim prices hover ~1.0 (Demand/Supply), so 0.4 = a real spread. */
@@ -45,20 +37,13 @@ struct MYTHIC_API FMythicTradingConfig {
     float RumorCooldownSeconds = 600.0f;
 
 
-    /** A faction axis Reserve at/below this emits an edge-triggered Trade.Deficit.<Axis> world event (the delivery
-     *  contract trigger for Materials/Arms; Food keeps the sim's own famine beat at −50). Latched per (faction, axis). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contracts")
-    float DeficitReserveThreshold = -25.0f;
+    /** Units in store at or below which a faction counts as short of food, materials or arms, and asks for a delivery. A famine begins at Famine Food Threshold, so keep this above it. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shortages")
+    float DeficitReserveThreshold = 5.0f;
 
-    /** The deficit latch re-arms once the axis Reserve recovers ABOVE this (hysteresis so a reserve oscillating at
-     *  the threshold doesn't strobe beats). */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contracts")
-    float DeficitRearmThreshold = 0.0f;
-
-    /** How long (seconds) a posted delivery-contract offer stays open on the board before it is retired. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contracts", meta = (ClampMin = "1.0"))
-    float ContractOfferLifetimeSeconds = 900.0f;
-
+    /** Units in store above which a shortage or a famine is over, so that the next one is reported again. Keep it above Deficit Reserve Threshold, or a store that hovers there reports one shortage after another. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Shortages")
+    float DeficitRearmThreshold = 10.0f;
 
     /** World seconds between the times residents shop at players' stalls. Shorter gaps sell goods sooner. Works with Stall Base Sale Chance Per Drain. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Stall", meta = (ClampMin = "5.0"))

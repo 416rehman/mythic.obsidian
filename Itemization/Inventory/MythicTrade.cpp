@@ -45,7 +45,7 @@ namespace MythicTrade {
     }
 
     FMythicTradePlan PlanSell(int32 RequestedQty, int32 AvailableStacks, int32 UnitValue, float SellRate, bool bHasCurrencyDef,
-                              bool bCanTake, bool bIsCurrencyItem) {
+                              bool bCanTake, bool bIsCurrencyItem, int32 Purse) {
         FMythicTradePlan Plan;
         if (RequestedQty <= 0) {
             Plan.Result = EMythicTradeResult::InvalidRequest;
@@ -64,11 +64,21 @@ namespace MythicTrade {
             return Plan;
         }
 
-        const int32 Qty = FMath::Min(RequestedQty, AvailableStacks);
-        const int32 Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, Qty, SellRate);
+        int32 Qty = FMath::Min(RequestedQty, AvailableStacks);
+        int32 Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, Qty, SellRate);
         if (Proceeds <= 0) {
             Plan.Result = EMythicTradeResult::NotSellable;
             return Plan;
+        }
+        if (Proceeds > Purse) {
+            // Prices are rounded for the whole sale, so the share that fits can still be a coin too dear.
+            Qty = static_cast<int32>(static_cast<int64>(Qty) * FMath::Max(Purse, 0) / Proceeds);
+            Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, Qty, SellRate);
+            if (Proceeds > Purse) Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, --Qty, SellRate);
+            if (Qty <= 0 || Proceeds <= 0) {
+                Plan.Result = EMythicTradeResult::VendorCannotPay;
+                return Plan;
+            }
         }
 
         Plan.Quantity = Qty;

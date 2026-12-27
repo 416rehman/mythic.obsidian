@@ -60,10 +60,6 @@ struct FMythicScheme {
 
     float Progress = 0.0f;
 
-    float ProgressRate = 0.01f;
-
-    float DetectionRisk = 0.05f;
-
     double StartGameTime = 0.0;
 
     FMythicCellCoord TargetCell;

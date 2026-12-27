@@ -94,6 +94,7 @@ void UMythicFactionDatabase::Initialize(const UMythicFactionDatabaseSettings *Se
     Simulation.Factions.Append(Settings->InitialFactions.GetData(), Count);
     for (auto &Faction : Simulation.Factions) Faction.Unsettled = Faction.Population;
     Simulation.Relationships.Init(EMythicFactionRelation::Neutral, Simulation.Capacity * Simulation.Capacity);
+    Simulation.Favor.Init(0.f, Simulation.Relationships.Num());
     CommitWrites();
 
     UE_LOG(LogMythFaction, Log, TEXT("Faction Database initialized: %d factions loaded, max capacity %d"),
@@ -148,6 +149,15 @@ void UMythicFactionDatabase::SetRelationship(FMythicFactionId A, FMythicFactionI
     }
 
     Simulation.Relationships[Simulation.RelationIndex(A, B)] = Relation;
+}
+
+void UMythicFactionDatabase::AddFavor(FMythicFactionId A, FMythicFactionId B, float Points) {
+    if (A == B || !Simulation.Factions.IsValidIndex(A.Index) || !Simulation.Factions.IsValidIndex(B.Index)) return;
+    Simulation.Favor[Simulation.RelationIndex(A, B)] += Points;
+}
+
+void UMythicFactionDatabase::FadeFavor(float Share) {
+    for (float &Points : Simulation.Favor) Points = FMath::Abs(Points) > UE_KINDA_SMALL_NUMBER ? Points * Share : 0.f;
 }
 
 FMythicFactionId UMythicFactionDatabase::RegisterFaction(const FMythicFactionData &Data) {
@@ -274,6 +284,8 @@ void UMythicFactionDatabase::CommitWrites() {
     Snapshot.Factions.Append(Simulation.Factions);
     Snapshot.Relationships.Reset(Simulation.Relationships.Num());
     Snapshot.Relationships.Append(Simulation.Relationships.GetData(), Simulation.Factions.Num() * Simulation.Capacity);
+    Snapshot.Favor.Reset(Simulation.Favor.Num());
+    Snapshot.Favor.Append(Simulation.Favor.GetData(), Snapshot.Relationships.Num());
     Published.SwapWriteBuffers();
 }
 
@@ -335,6 +347,11 @@ FMythicRegard UMythicFactionDatabase::RegardBetween(FMythicFactionId Observer, F
 
 EMythicFactionRelation UMythicFactionDatabase::GetRelationship(FMythicFactionId A, FMythicFactionId B) const {
     return AdoptPublished().GetRelationship(A, B);
+}
+
+float UMythicFactionDatabase::GetFavor(FMythicFactionId A, FMythicFactionId B) const {
+    const auto &State = AdoptPublished();
+    return State.Factions.IsValidIndex(A.Index) && State.Factions.IsValidIndex(B.Index) ? State.Favor[State.RelationIndex(A, B)] : 0.f;
 }
 
 int32 UMythicFactionDatabase::GetActiveFactionCount() const {
@@ -450,6 +467,7 @@ void UMythicFactionDatabase::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pend
         State.Factions.Reserve(State.Capacity);
         State.Factions.SetNum(Count);
         State.Relationships.SetNum(State.Capacity * State.Capacity);
+        State.Favor.SetNum(State.Relationships.Num());
     }
 
     for (FMythicFactionData &F : State.Factions) {
@@ -535,6 +553,14 @@ void UMythicFactionDatabase::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pend
                 return;
             }
             Relation = static_cast<EMythicFactionRelation>(RelVal);
+        }
+    }
+
+    for (float &Points : State.Favor) {
+        Ar << Points;
+        if (!FMath::IsFinite(Points)) {
+            Ar.SetError();
+            return;
         }
     }
 }

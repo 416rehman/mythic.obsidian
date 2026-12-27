@@ -107,6 +107,16 @@ struct MYTHIC_API FMythicDiplomacyConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PeacefulEventWeight = 0.5f;
 
+    /** How far one point of favour from a quest, a conversation or another world change moves two factions on the scale of the
+     * thresholds above, zero or higher. An insult moves them as far the other way. Raise it so that a single deed can start or end a feud. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "0.0"))
+    float FavorWeight = 1.5f;
+
+    /** World seconds until half of a favour or an insult is forgotten, above zero. A day lasts 2,880. Raise it so that factions hold
+     * grudges and keep friendships for longer. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diplomacy", meta = (ClampMin = "1.0", Units = "s"))
+    float FavorHalfLifeSeconds = 8640.0f;
+
     /** News significance when two factions become allies or enemies, 0 to 1. Raise it to reach more news readers and quests. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "News", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float AllianceOrWarNews = 0.9f;

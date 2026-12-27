@@ -5,6 +5,7 @@
 #include "World/Death/MythicCorpseTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Hunting/MythicSkinningRules.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "MythicCorpses.generated.h"
 
 class UMythicContainerInventory;
@@ -87,7 +88,8 @@ private:
     bool Skin(const FMythicEntityId& Id, FMythicParticipant& User);
     /** What somebody can expect to find on a body they have not searched. */
     TArray<FMythicOfferedGoods> FindGoods(const FMythicEntityId& Id) const;
-    bool FillHides(FRecord& Record, UMythicContainerInventory& Goods);
+    /** The hides that came off, or nothing when they cannot be made. */
+    TArray<MythicStores::FTaken> FillHides(FRecord& Record, UMythicContainerInventory& Goods);
     double GetDecayTime(const FRecord& Record) const;
     /** Wakes when the next body is due to go. */
     void ScheduleDecay(double Earliest = 0.);

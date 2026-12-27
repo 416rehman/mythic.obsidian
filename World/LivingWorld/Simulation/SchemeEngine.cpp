@@ -19,29 +19,26 @@ void UMythicSchemeEngine::Initialize(
     TerritoryGrid = InTerritoryGrid;
     Schemes = InSchemes;
 
-    GenerationTickInterval = FMath::Max(1, Schemes.SchemeGenerationTickInterval);
     MaxSchemesPerFaction = FMath::Max(0, Schemes.MaxSchemesPerFaction);
     MaxTotalSchemes = FMath::Max(0, Schemes.MaxTotalSchemes);
-    SchemeBaseProbability = Schemes.SchemeBaseProbability;
 
     ActiveSchemes.Reset(MaxTotalSchemes);
+    Random.Initialize(TerritoryGrid ? static_cast<int32>(TerritoryGrid->GetBiomeWorldSeed()) : 0);
     PublishSchemes();
 
-    UE_LOG(LogMythScheme, Log, TEXT("SchemeEngine initialized: MaxTotal=%d, MaxPerFaction=%d, GenInterval=%d"),
-           MaxTotalSchemes, MaxSchemesPerFaction, GenerationTickInterval);
+    UE_LOG(LogMythScheme, Log, TEXT("SchemeEngine initialized: MaxTotal=%d, MaxPerFaction=%d, %.2f plots per day"),
+           MaxTotalSchemes, MaxSchemesPerFaction, Schemes.PlotsPerDay);
 }
 
 
-void UMythicSchemeEngine::TickSchemes(float SimDeltaTime, uint32 SimTickIndex) {
+void UMythicSchemeEngine::TickSchemes(float Days, const FGameplayTagContainer &WorldFlags) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSchemeEngine_Tick);
 
     if (!FactionDB || !Fabric) {
         return;
     }
 
-    if (SimTickIndex % GenerationTickInterval == 0) {
-        GenerateSchemes();
-    }
+    GenerateSchemes(Days, WorldFlags);
     if (ActiveSchemes.IsEmpty()) {
         return;
     }
@@ -51,12 +48,12 @@ void UMythicSchemeEngine::TickSchemes(float SimDeltaTime, uint32 SimTickIndex) {
             ActiveSchemes.RemoveAtSwap(i, EAllowShrinking::No);
             continue;
         }
-        ProgressScheme(Scheme, SimDeltaTime);
+        ProgressScheme(Scheme, Days);
     }
     PublishSchemes();
 }
 
-void UMythicSchemeEngine::GenerateSchemes() {
+void UMythicSchemeEngine::GenerateSchemes(float Days, const FGameplayTagContainer &WorldFlags) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicSchemeEngine_Generate);
 
     if (ActiveSchemes.Num() >= MaxTotalSchemes) {
@@ -91,19 +88,17 @@ void UMythicSchemeEngine::GenerateSchemes() {
             continue;
         }
 
-        GetEligibleSchemeTypes(FactionData, EligibleTypes);
+        const float Expected = Schemes.PlotsPerDay * (1.f + FactionData.MilitaryStrength) * Days;
+        if (!MythicCombat::RollSucceeds(1.f - FMath::Exp(-Expected), Random.GetFraction())) {
+            continue;
+        }
 
+        GetEligibleSchemeTypes(FactionData, WorldFlags, EligibleTypes);
         if (EligibleTypes.Num() == 0) {
             continue;
         }
 
-        const float MilitaryBoost = FactionData.MilitaryStrength * SchemeBaseProbability;
-
-        if (!MythicCombat::RollSucceeds(SchemeBaseProbability + MilitaryBoost, FMath::FRand())) {
-            continue;
-        }
-
-        const int32 TypeIndex = FMath::RandRange(0, EligibleTypes.Num() - 1);
+        const int32 TypeIndex = Random.RandHelper(EligibleTypes.Num());
         const EMythicSchemeType SchemeType = EligibleTypes[TypeIndex];
 
         FMythicFactionId TargetFaction;
@@ -139,8 +134,6 @@ void UMythicSchemeEngine::GenerateSchemes() {
         NewScheme.Type = SchemeType;
         NewScheme.State = EMythicSchemeState::InProgress;
         NewScheme.Progress = 0.0f;
-        NewScheme.ProgressRate = CalculateProgressRate(NewScheme, FIdx);
-        NewScheme.DetectionRisk = CalculateDetectionRisk(NewScheme, TargetFaction.Index);
         NewScheme.StartGameTime = Fabric ? Fabric->GetSimulationTime() : 0.0;
 
         if (SchemeType == EMythicSchemeType::TerritoryReclaim && TerritoryGrid) {
@@ -153,12 +146,10 @@ void UMythicSchemeEngine::GenerateSchemes() {
         ActiveSchemes.Add(NewScheme);
 
         UE_LOG(LogMythScheme, Log,
-               TEXT("Scheme %d generated: Faction %d → %d, Type=%d, Rate=%.3f, Risk=%.3f"),
+               TEXT("Scheme %d generated: Faction %d → %d, Type=%d"),
                NewScheme.SchemeId,
                FIdx, TargetFaction.Index,
-               static_cast<int32>(SchemeType),
-               NewScheme.ProgressRate,
-               NewScheme.DetectionRisk);
+               static_cast<int32>(SchemeType));
 
         if (ActiveSchemes.Num() >= MaxTotalSchemes) {
             break;
@@ -166,131 +157,40 @@ void UMythicSchemeEngine::GenerateSchemes() {
     }
 }
 
-void UMythicSchemeEngine::GetEligibleSchemeTypes(const FMythicFactionData &Data, FEligibleTypes &OutEligibleTypes) {
+void UMythicSchemeEngine::GetEligibleSchemeTypes(const FMythicFactionData &Data, const FGameplayTagContainer &WorldFlags,
+                                                 FEligibleTypes &OutEligibleTypes) const {
     OutEligibleTypes.Reset();
-
-    if (Data.MilitaryStrength > 0.2f) {
-        OutEligibleTypes.Add(EMythicSchemeType::Assassination);
-    }
-
-    if (Data.bHasEconomy) {
-        OutEligibleTypes.Add(EMythicSchemeType::TradeDisruption);
-    }
-
-    if (Data.bControlsTerritory && Data.MilitaryStrength > 0.4f) {
-        OutEligibleTypes.Add(EMythicSchemeType::TerritoryReclaim);
-    }
-
-    if (Data.Population > 20) {
-        OutEligibleTypes.Add(EMythicSchemeType::SpyInfiltration);
-    }
-
-    if (Data.MilitaryStrength > 0.6f) {
-        OutEligibleTypes.Add(EMythicSchemeType::MilitaryRaid);
-    }
-
-    if (Data.Population > 50) {
-        OutEligibleTypes.Add(EMythicSchemeType::DiplomaticPressure);
-    }
-
-    if (Data.MilitaryStrength > 0.3f && Data.Population > 100 && Data.bCanNegotiate) {
-        OutEligibleTypes.Add(EMythicSchemeType::CompanionRecruitment);
+    for (const auto &[Type, Rule] : Schemes.Plots) {
+        if (Data.MilitaryStrength < Rule.MinArmy || Data.Population < Rule.MinPeople
+            || (Type == EMythicSchemeType::TradeDisruption && !Data.bHasEconomy)
+            || (Type == EMythicSchemeType::TerritoryReclaim && !Data.bControlsTerritory)
+            || (Type == EMythicSchemeType::CompanionRecruitment && !Data.bCanNegotiate)
+            || (!Rule.WaitsFor.IsEmpty() && !Rule.WaitsFor.Matches(WorldFlags))) {
+            continue;
+        }
+        OutEligibleTypes.Add(Type);
     }
 }
 
-float UMythicSchemeEngine::CalculateProgressRate(const FMythicScheme &Scheme, int32 FactionIndex) const {
-    FMythicFactionData *DataPtr = FactionDB->GetFactionMutableByIndex(FactionIndex);
-    if (!DataPtr) {
-        return 0.01f;
-    }
-    const FMythicFactionData &Data = *DataPtr;
-
-    float BaseRate = 0.02f;
-
-    switch (Scheme.Type) {
-    case EMythicSchemeType::Assassination:
-        BaseRate = 0.015f;
-        break;
-    case EMythicSchemeType::TradeDisruption:
-        BaseRate = 0.03f;
-        break;
-    case EMythicSchemeType::TerritoryReclaim:
-        BaseRate = 0.01f;
-        break;
-    case EMythicSchemeType::SpyInfiltration:
-        BaseRate = 0.02f;
-        break;
-    case EMythicSchemeType::MilitaryRaid:
-        BaseRate = 0.025f;
-        break;
-    case EMythicSchemeType::DiplomaticPressure:
-        BaseRate = 0.04f;
-        break;
-    default:
-        break;
+void UMythicSchemeEngine::ProgressScheme(FMythicScheme &Scheme, float Days) {
+    const auto *Rule = Schemes.Plots.Find(Scheme.Type);
+    const auto *Plotters = FactionDB->GetFactionMutableByIndex(Scheme.OriginFaction.Index);
+    const auto *Victims = FactionDB->GetFactionMutableByIndex(Scheme.TargetFaction.Index);
+    if (!Rule || Rule->Days <= 0.f || !Plotters || !Plotters->bAlive || !Victims || !Victims->bAlive) {
+        Scheme.State = EMythicSchemeState::Failed;
+        return;
     }
 
-    const float MilitaryMod = 0.5f + Data.MilitaryStrength * 0.5f;
-    const float PopulationMod = FMath::Min(static_cast<float>(Data.Population) / 200.0f, 1.0f);
-
-    return BaseRate * MilitaryMod * PopulationMod;
-}
-
-float UMythicSchemeEngine::CalculateDetectionRisk(const FMythicScheme &Scheme, int32 TargetFactionIndex) const {
-    FMythicFactionData *TargetDataPtr = FactionDB->GetFactionMutableByIndex(TargetFactionIndex);
-    if (!TargetDataPtr) {
-        return 0.05f;
-    }
-    const FMythicFactionData &TargetData = *TargetDataPtr;
-
-    float BaseRisk = 0.03f;
-
-    switch (Scheme.Type) {
-    case EMythicSchemeType::Assassination:
-        BaseRisk = 0.05f;
-        break;
-    case EMythicSchemeType::TradeDisruption:
-        BaseRisk = 0.02f;
-        break;
-    case EMythicSchemeType::TerritoryReclaim:
-        BaseRisk = 0.08f;
-        break;
-    case EMythicSchemeType::SpyInfiltration:
-        BaseRisk = 0.04f;
-        break;
-    case EMythicSchemeType::MilitaryRaid:
-        BaseRisk = 0.10f;
-        break;
-    case EMythicSchemeType::DiplomaticPressure:
-        BaseRisk = 0.01f;
-        break;
-    default:
-        break;
-    }
-
-    const float PopulationMod = FMath::Min(static_cast<float>(TargetData.Population) / 200.0f, 1.5f);
-
-    return FMath::Clamp(BaseRisk * PopulationMod, 0.005f, 0.2f);
-}
-
-
-void UMythicSchemeEngine::ProgressScheme(FMythicScheme &Scheme, float SimDeltaTime) {
-    Scheme.Progress += Scheme.ProgressRate * SimDeltaTime;
-
-    if (MythicCombat::RollSucceeds(Scheme.DetectionRisk * SimDeltaTime, FMath::FRand())) {
+    const float Step = FMath::Min(Days * (1.f + Plotters->MilitaryStrength) / Rule->Days, 1.f - Scheme.Progress);
+    Scheme.Progress += Step;
+    if (MythicCombat::RollSucceeds(1.f - FMath::Pow(1.f - Rule->FoundOut, Step), Random.GetFraction())) {
         OnSchemeDiscovered(Scheme);
         return;
     }
 
-    if (Scheme.Progress >= 1.0f) {
+    if (Scheme.Progress >= 1.f - UE_KINDA_SMALL_NUMBER) {
         ExecuteScheme(Scheme);
     }
-}
-
-static EMythicFactionRelation WorsenRelation(EMythicFactionRelation R) {
-    const uint8 Cur = static_cast<uint8>(R);
-    const uint8 Worst = static_cast<uint8>(EMythicFactionRelation::Hostile);
-    return static_cast<EMythicFactionRelation>(Cur < Worst ? Cur + 1 : Worst);
 }
 
 void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
@@ -310,8 +210,8 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
     switch (Scheme.Type) {
     case EMythicSchemeType::TradeDisruption: {
         const float F = Schemes.SchemeTradeDisruptionFraction;
-        Target->Reserves.Wealth -= FMath::Max(0.0f, Target->Reserves.Wealth) * F;
-        Target->Reserves.Materials -= FMath::Max(0.0f, Target->Reserves.Materials) * F;
+        Target->Reserves.Wealth -= Target->Reserves.Wealth * F;
+        Target->Reserves.Materials -= Target->Reserves.Materials * F;
         break;
     }
     case EMythicSchemeType::MilitaryRaid: {
@@ -323,8 +223,7 @@ void UMythicSchemeEngine::ApplySchemeEffects(const FMythicScheme &Scheme) {
         break;
     }
     case EMythicSchemeType::DiplomaticPressure: {
-        FactionDB->SetRelationship(Scheme.OriginFaction, Scheme.TargetFaction,
-                                   WorsenRelation(FactionDB->GetWriteRelationship(Scheme.OriginFaction, Scheme.TargetFaction)));
+        FactionDB->AddFavor(Scheme.OriginFaction, Scheme.TargetFaction, -Schemes.PressureInsult);
         break;
     }
     case EMythicSchemeType::Assassination: {
@@ -408,8 +307,7 @@ void UMythicSchemeEngine::OnSchemeDiscovered(FMythicScheme &Scheme) {
     Scheme.State = EMythicSchemeState::Discovered;
 
     if (FactionDB && Scheme.OriginFaction.IsValid() && Scheme.TargetFaction.IsValid()) {
-        FactionDB->SetRelationship(Scheme.OriginFaction, Scheme.TargetFaction,
-                                   WorsenRelation(FactionDB->GetWriteRelationship(Scheme.OriginFaction, Scheme.TargetFaction)));
+        FactionDB->AddFavor(Scheme.OriginFaction, Scheme.TargetFaction, -Schemes.DiscoveredInsult);
     }
 
     if (Fabric) {
@@ -472,6 +370,7 @@ void UMythicSchemeEngine::Serialize(FArchive &Ar) {
 
 bool UMythicSchemeEngine::CaptureCheckpoint(FCheckpoint &Pending) {
     Pending.Next = NextSchemeId;
+    Pending.Seed = Random.GetCurrentSeed();
     Pending.Schemes = ActiveSchemes;
     return true;
 }
@@ -484,7 +383,7 @@ void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
         return;
     }
 
-    Ar << Pending.Next;
+    Ar << Pending.Next << Pending.Seed;
 
     int32 SchemeCount = Pending.Schemes.Num();
     Ar << SchemeCount;
@@ -516,15 +415,12 @@ void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
         }
 
         Ar << S.Progress;
-        Ar << S.ProgressRate;
-        Ar << S.DetectionRisk;
         Ar << S.StartGameTime;
         Ar << S.TargetCell.X;
         Ar << S.TargetCell.Y;
         if (Ar.IsLoading() && (TypeVal >= static_cast<uint8>(EMythicSchemeType::COUNT)
             || StateVal > static_cast<uint8>(EMythicSchemeState::Discovered)
-            || !FMath::IsFinite(S.Progress) || !FMath::IsFinite(S.ProgressRate)
-            || !FMath::IsFinite(S.DetectionRisk) || !FMath::IsFinite(S.StartGameTime))) {
+            || !FMath::IsFinite(S.Progress) || !FMath::IsFinite(S.StartGameTime))) {
             Ar.SetError();
             return;
         }
@@ -533,6 +429,7 @@ void UMythicSchemeEngine::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending
 
 void UMythicSchemeEngine::InstallCheckpoint(FCheckpoint &&Pending) {
     NextSchemeId = Pending.Next;
+    Random.Initialize(Pending.Seed);
     ActiveSchemes = MoveTemp(Pending.Schemes);
     PublishSchemes();
 }

@@ -95,6 +95,7 @@ namespace EMythicEventCategory {
 enum class EMythicRecordReader : uint8 {
     Chronicle,
     EmergentQuests,
+    WorldFlags,
     Count
 };
 
@@ -140,7 +141,7 @@ private:
 
 /** Transient work carried by the same frame as the event, independent of history retention. */
 struct FMythicPopulationCommand {
-    enum class EKind : uint8 { Death, Nomination, Transfer, Residents, Departure, ShopClaim };
+    enum class EKind : uint8 { Death, Nomination, Transfer, Residents, Departure, ShopClaim, Influence, Favor };
     FMythicEntityId EntityId;
     double Time;
     FMythicFactionId Faction;
@@ -154,6 +155,11 @@ struct FMythicPopulationCommand {
     bool bFromCountry = false;
     /** The dead had a home in a town. */
     bool bResident = false;
+    /** The middle of the land where the hold changes. Score says by how much. */
+    FMythicCellCoord Cell;
+    int32 Reach = 0;
+    /** The faction on the other side of a favour or an insult. Score says how much it weighs. */
+    FMythicFactionId Other;
 };
 
 UCLASS()
@@ -257,6 +263,8 @@ private:
 #endif
     void CompactPublishedEvents();
     void QueueTransfer(int32 SettlementId, FMythicFactionId Governor);
+    void QueueInfluence(FMythicFactionId Faction, const FMythicCellCoord &Cell, float Influence, int32 Reach);
+    void QueueFavor(FMythicFactionId Faction, FMythicFactionId Other, float Points);
     /** Counts residents who joined a faction, or left it when Count is negative. Whoever changes sides stops leading the old one. */
     void QueueResidents(FMythicFactionId Faction, int32 Count, bool bFromCountry, const FMythicEntityId &Id);
     /** Somebody moves away and gives up the shop. */

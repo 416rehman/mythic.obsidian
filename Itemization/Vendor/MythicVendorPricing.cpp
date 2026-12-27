@@ -10,6 +10,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Trading/MythicTags_Trading.h"
@@ -31,27 +32,33 @@ int32 FMythicVendorPricing::CountCoins(const FMythicParticipant &User, const UIt
     return Coins;
 }
 
-float FMythicVendorPricing::FindScarcity(const UItemDefinition *Goods) const {
-    if (!Goods || Terms.EconomyParams.Elasticity <= 0.f || !Faction.IsValid()) return 1.f;
-    const auto Resource = GetDefault<UMythicWorldSimulationSettings>()->FindReserve(*Goods);
-    const auto *Living = Resource ? World.GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+FMythicResourceStock FMythicVendorPricing::FindScarcity(const UWorld &World, FMythicFactionId Supplier) {
+    FMythicResourceStock Scarcity{1.f, 1.f, 1.f, 1.f};
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
-    if (!Factions) return 1.f;
-    const UMythicFactionDatabase::FReadScope Sides(*Factions);
-    const auto *Side = Sides.Find(Faction);
-    if (!Side || !Side->bHasEconomy) return 1.f;
-    return FMythicEconomyPricing::ComputeScarcityMultiplier(Side->Reserves.GetResource(*Resource), Side->Demand.GetResource(*Resource),
-        Side->Prices.GetResource(*Resource), *Resource, Terms.EconomyParams);
+    if (!Factions || !Factions->HasEconomy(Supplier)) return Scarcity;
+    const auto Stores = Living->GetStores(Supplier);
+    for (const auto Resource : MythicResources::All) {
+        // Whole percents, so that a crumb eaten does not send new prices to everybody at the stall.
+        Scarcity.GetResourceMutable(Resource) = FMath::GridSnap(FMythicEconomyPricing::ComputeScarcityMultiplier(
+            Stores.GetResource(Resource), UMythicWorldSimulationSettings::Get().Trading.ScarcityPrices), .01f);
+    }
+    return Scarcity;
+}
+
+float FMythicVendorPricing::GetScarcity(const UItemDefinition *Goods) const {
+    const auto Resource = Goods ? UMythicWorldSimulationSettings::Get().FindReserve(*Goods) : TOptional<EMythicResourceType>();
+    return Resource ? Scarcity.GetResource(*Resource) : 1.f;
 }
 
 float FMythicVendorPricing::FindBuyMultiplier(const FMythicPatron &Patron, const UItemDefinition *Goods) const {
-    const float Multiplier = Terms.BuyPriceMultiplier * Patron.BuyMultiplier * FindScarcity(Goods)
+    const float Multiplier = Terms.BuyPriceMultiplier * Patron.BuyMultiplier * GetScarcity(Goods)
         * UMythicVendorInventory::ComputeHagglingBuyMultiplier(Patron.TradingLevel, Terms.HagglingBuyDiscountPerLevel);
     return UMythicVendorInventory::EnforceBuyAboveSellRate(Multiplier, FindSellRate(Patron, Goods, 0.f));
 }
 
 float FMythicVendorPricing::FindSellRate(const FMythicPatron &Patron, const UItemDefinition *Goods, float RecentlySold) const {
-    const float Rate = Terms.SellRate * Patron.SellMultiplier * FindScarcity(Goods)
+    const float Rate = Terms.SellRate * Patron.SellMultiplier * GetScarcity(Goods)
         * UMythicVendorInventory::ComputeHagglingSellMultiplier(Patron.TradingLevel, Terms.HagglingSellBonusPerLevel);
     return FMythicEconomyPricing::ApplyLocalSellPressure(Rate, RecentlySold, Terms.SellPressurePerUnit, Terms.SellPressureFloorMult);
 }
@@ -99,8 +106,10 @@ void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextA
         Charge(Repair, Cost);
         return true;
     });
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const int32 Purse = Living ? MythicStores::FindPurse(*Living, Faction, User.GetId()) : MAX_int32;
     for (const auto &[Goods, Count] : Spare) {
-        const int32 Price = MythicCurrency::ComputeSalePrice(Goods->Value, Count, FindSellRate(Patron, Goods, 0.f));
+        const int32 Price = FMath::Min(Purse, MythicCurrency::ComputeSalePrice(Goods->Value, Count, FindSellRate(Patron, Goods, 0.f)));
         if (Price <= 0) continue;
         auto &Sell = Offers.Emplace_GetRef(Action, FMythicActionEffect::Gives(Coin, Price));
         Sell.Effect.bStored = true;

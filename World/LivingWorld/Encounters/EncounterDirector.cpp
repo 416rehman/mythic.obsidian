@@ -13,6 +13,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
@@ -165,23 +166,23 @@ void UMythicEncounterDirector::EvaluationTick() {
     }
 }
 
+bool UMythicEncounterDirector::IsWorldReady(const FMythicEncounterTemplate &Template) const {
+    if (Template.RequiredWorldState.IsEmpty()) return true;
+    FGameplayTagContainer WorldState;
+    if (const UWorld *World = GetWorld()) {
+        if (const auto *Env = World->GetSubsystem<UMythicEnvironmentSubsystem>()) Env->AppendWorldTags(WorldState);
+        if (const auto *Flags = World->GetSubsystem<UMythicWorldStateSubsystem>()) WorldState.AppendTags(Flags->GetWorldFlags());
+    }
+    return Template.RequiredWorldState.Matches(WorldState);
+}
+
 bool UMythicEncounterDirector::EvaluateTemplate(
     const FMythicEncounterTemplate &Template,
     FMythicCellCoord &OutCell,
     FMythicFactionId &OutFaction,
     float &OutSpawnProbability) const {
     OutSpawnProbability = Template.BaseProbability;
-    if (!Template.RequiredWorldState.IsEmpty()) {
-        FGameplayTagContainer WorldState;
-        if (const UWorld *World = GetWorld()) {
-            if (const UMythicEnvironmentSubsystem *Env = UWorld::GetSubsystem<UMythicEnvironmentSubsystem>(World)) {
-                Env->AppendWorldTags(WorldState);
-            }
-        }
-        if (!Template.RequiredWorldState.Matches(WorldState)) {
-            return false;
-        }
-    }
+    if (!IsWorldReady(Template)) return false;
 
     struct FCandidateFaction {
         FMythicFactionId Id;

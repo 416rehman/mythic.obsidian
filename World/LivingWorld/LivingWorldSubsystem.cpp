@@ -2,7 +2,9 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
+#include "World/LivingWorld/MythicWorldStateSubsystem.h"
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Mass/MythicNpcAgent.h"
@@ -888,15 +890,51 @@ bool UMythicLivingWorldSubsystem::SettleExpiredStake(const FMythicEntityId &Reci
     if (!Outbox || !Saves || !TerritoryGrid || !FactionDB || !PlayerResourceDeltas) return false;
     FMythicFactionId Holder = TerritoryGrid->GetDominantFaction(TerritoryGrid->WorldToCell(Site));
     if (!Holder.IsValid() || !FactionDB->HasEconomy(Holder)) Holder = {};
-    return PlayerResourceDeltas->Settle(Recipient, Revision, Coins, Holder,
+    return PlayerResourceDeltas->Settle(Recipient, Revision, Coins, UMythicWorldSimulationSettings::Get().Trading.CoinsPerUnit, Holder,
         Outbox->GetLastIssuedWorldSnapshotSequence(), Saves->GetCoveredDeliverySequence(*World));
 }
 
-void UMythicLivingWorldSubsystem::EnqueueResourceDelta(FMythicFactionId FactionId, EMythicResourceType Axis, float Delta) {
+bool UMythicLivingWorldSubsystem::Change(const FMythicWorldChangeRow &Row, const FMythicWorldCause &Cause) {
     check(IsInGameThread());
-    if (SimulationWorld.IsValid() && PlayerResourceDeltas && FactionDB && FactionDB->HasEconomy(FactionId)) {
-        PlayerResourceDeltas->Enqueue(FactionId, Axis, Delta);
+    const auto *World = SimulationWorld.Get();
+    if (!World || !IsSystemActive() || !Row.IsValid() || !Row.Get().Apply(*this, Cause)) return false;
+    const int32 Kept = UMythicWorldSimulationSettings::Get().ChangesKept;
+    if (Kept <= 0) return true;
+    if (RecentChanges.Num() >= Kept) RecentChanges.RemoveAt(0, RecentChanges.Num() - Kept + 1);
+    RecentChanges.Add({UMythicClockSubsystem::Now(*World), Cause, Row});
+    return true;
+}
+
+void UMythicLivingWorldSubsystem::ChangeAll(TConstArrayView<FMythicWorldChangeRow> Rows, const FMythicWorldCause &Cause) {
+    for (const auto &Row : Rows) Change(Row, Cause);
+}
+
+bool UMythicLivingWorldSubsystem::MoveStores(FMythicFactionId Side, EMythicResourceType Resource, float Units) {
+    if (Units == 0.f || !FMath::IsFinite(Units) || !PlayerResourceDeltas || !FactionDB->HasEconomy(Side)) return false;
+    PlayerResourceDeltas->Enqueue(Side, Resource, Units);
+    return true;
+}
+
+FMythicResourceStock UMythicLivingWorldSubsystem::GetStores(FMythicFactionId Side) const {
+    FMythicResourceStock Stores;
+    if (!PlayerResourceDeltas || !FactionDB) return Stores;
+    const UMythicFactionDatabase::FReadScope Factions(*FactionDB);
+    const auto *Row = Factions.Find(Side);
+    if (!Row || !Row->bHasEconomy) return Stores;
+    for (const auto Resource : MythicResources::All) {
+        Stores.GetResourceMutable(Resource) = Row->Reserves.GetResource(Resource) + static_cast<float>(PlayerResourceDeltas->GetPending(Side, Resource));
     }
+    return Stores;
+}
+
+bool UMythicLivingWorldSubsystem::PushInfluence(FMythicFactionId Side, const FMythicCellCoord &Cell, float Influence, int32 Reach) {
+    if (!Side.IsValid() || Influence == 0.f || !TerritoryGrid->IsValidCoord(Cell)) return false;
+    CausalFabric->QueueInfluence(Side, Cell, Influence, Reach);
+    return true;
+}
+
+void UMythicLivingWorldSubsystem::PushFavor(FMythicFactionId Side, FMythicFactionId Other, float Points) {
+    CausalFabric->QueueFavor(Side, Other, Points);
 }
 
 EMythicEntityRetirementResult
@@ -1284,7 +1322,8 @@ int32 UMythicLivingWorldSubsystem::WakeSimulation(int32 Requested) {
     const uint64 Outstanding = SimThread->OutstandingSteps();
     if (Outstanding >= static_cast<uint64>(Limit)) return 0;
     const int32 Steps = FMath::Min(Requested, Limit - static_cast<int32>(Outstanding));
-    return SimThread->Wake(Steps, SampleSettlementSanitation()) ? Steps : 0;
+    const auto *Flags = SimulationWorld->GetSubsystem<UMythicWorldStateSubsystem>();
+    return SimThread->Wake(Steps, SampleSettlementSanitation(), Flags ? Flags->GetWorldFlags() : FGameplayTagContainer()) ? Steps : 0;
 }
 
 void UMythicLivingWorldSubsystem::OnSimCommitted(bool bSimulated, uint64 Run) {
@@ -1522,7 +1561,8 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
             && Visit(EId::Ties, Living.SocialGraph.Get(), Ties)
             && Visit(EId::Minds, Living.Minds.Get(), Minds)
             && Visit(EId::Towns, Living.TownLife.Get(), Towns)
-            && Visit(EId::Reputation, Living.Reputation.Get(), Standings);
+            && Visit(EId::Reputation, Living.Reputation.Get(), Standings)
+            && Visit(EId::Quests, World->GetSubsystem<UMythicEmergentQuestSubsystem>(), Quests);
     }
 
     template <typename T, typename Storage>
@@ -1743,6 +1783,7 @@ struct UMythicLivingWorldSubsystem::FSaveFrame {
     UMythicNpcMinds::FCheckpoint Minds;
     UMythicTownLife::FCheckpoint Towns;
     UMythicReputation::FCheckpoint Standings;
+    UMythicEmergentQuestSubsystem::FCheckpoint Quests;
     const UMythicLivingWorldSubsystem &Living;
     const uint64 PreparedRun = Living.SimulationRun;
     FSimulationEpoch Epoch;

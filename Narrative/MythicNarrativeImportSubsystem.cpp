@@ -238,6 +238,7 @@ void UMythicNarrativeImportSubsystem::BuildFromSpecs(const TArray<FMythicStoryli
                 Outcome.When = ToCondition(Oc.When);
                 Outcome.Rewards = BuildRewards(Oc.Rewards, Quest);
                 Outcome.GrantStoryTags = ToTagContainer(Oc.GrantStoryTags);
+                Outcome.WorldChanges = Oc.WorldChanges;
                 Quest->Outcomes.Add(MoveTemp(Outcome));
             }
             if (QuestsById.Contains(Q.Id)) {
@@ -383,6 +384,7 @@ UMythicDialogueGraph *UMythicNarrativeImportSubsystem::BuildDialogueGraph(const 
             Choice.StorylineOfferId = C.StorylineOfferId;
             Choice.GotoNodeId = C.GotoNodeId;
             Choice.bEndsDialogue = C.bEndsDialogue;
+            Choice.WorldChanges = C.WorldChanges;
             Node.Choices.Add(MoveTemp(Choice));
         }
         Graph->Nodes.Add(MoveTemp(Node));

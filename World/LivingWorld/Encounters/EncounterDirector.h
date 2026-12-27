@@ -50,6 +50,9 @@ public:
 
     bool ForceCompleteEncounter(uint32 EncounterId);
 
+    /** Whether the weather, the hour and the world flags are what the encounter waits for. */
+    bool IsWorldReady(const FMythicEncounterTemplate &Template) const;
+
     /** Clears runtime encounter handles and cooldowns after the LivingWorld restore barrier destroys old Mass state. */
     void ResetForLivingWorldRestore();
 

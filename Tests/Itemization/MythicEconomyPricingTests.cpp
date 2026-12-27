@@ -11,44 +11,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicEconomyScarcityMultiplierTest::RunTest(const FString &Parameters) {
     using P = FMythicEconomyPricing;
-    using Axis = EMythicResourceType;
 
     FMythicEconomyPricingParams Params;
-    Params.Elasticity = 0.1f;
-    Params.MinBand = 0.75f;
-    Params.MaxBand = 1.5f;
-    Params.ReserveReference = 100.0f;
+    Params.Elasticity = .4f;
+    Params.MinBand = .6f;
+    Params.MaxBand = 2.f;
+    Params.ReserveReference = 50.f;
+    const auto Price = [&](float InStore) { return P::ComputeScarcityMultiplier(InStore, Params); };
+    TestEqual(TEXT("healthy stores keep the usual price"), Price(50.f), 1.f);
+    TestEqual(TEXT("empty stores add the elasticity"), Price(0.f), 1.4f);
+    TestTrue(TEXT("a famine is dearer still"), Price(-50.f) > Price(0.f));
+    TestTrue(TEXT("plenty is cheaper"), Price(80.f) < 1.f);
+    TestEqual(TEXT("there is a highest price"), Price(-1000.f), Params.MaxBand);
+    TestEqual(TEXT("there is a lowest price"), Price(1000.f), Params.MinBand);
 
-    const float Famine = P::ComputeScarcityMultiplier( -50.0f, 80.0f, 3.0f, Axis::Food, Params);
-    TestEqual(TEXT("famine multiplier"), Famine, 1.43f, 0.0001f);
-    TestTrue(TEXT("famine raises price above base"), Famine > 1.0f);
-
-    const float MoreDemand = P::ComputeScarcityMultiplier(-50.0f, 120.0f, 3.0f, Axis::Food, Params);
-    TestTrue(TEXT("higher demand -> higher multiplier"), MoreDemand > Famine);
-    const float HigherPrice = P::ComputeScarcityMultiplier(-50.0f, 80.0f, 4.0f, Axis::Food, Params);
-    TestTrue(TEXT("higher price -> higher multiplier"), HigherPrice > Famine);
-    const float LowerReserves = P::ComputeScarcityMultiplier(-120.0f, 80.0f, 3.0f, Axis::Food, Params);
-    TestTrue(TEXT("lower reserves -> higher multiplier"), LowerReserves > Famine);
-
-    const float Surplus = P::ComputeScarcityMultiplier( 200.0f, 10.0f, 0.5f, Axis::Materials, Params);
-    TestEqual(TEXT("surplus multiplier"), Surplus, 0.86f, 0.0001f);
-    TestTrue(TEXT("surplus drops price below base"), Surplus < 1.0f);
-
-    FMythicEconomyPricingParams Inert = Params;
-    Inert.Elasticity = 0.0f;
-    TestEqual(TEXT("Elasticity 0 -> exactly 1.0"), P::ComputeScarcityMultiplier(-500.0f, 999.0f, 50.0f, Axis::Food, Inert), 1.0f);
-
-    TestEqual(TEXT("Axis COUNT -> 1.0"), P::ComputeScarcityMultiplier(-500.0f, 999.0f, 50.0f, Axis::COUNT, Params), 1.0f);
-
-    TestEqual(TEXT("no market signal -> 1.0"), P::ComputeScarcityMultiplier(300.0f, 0.0f, 0.0f, Axis::Food, Params), 1.0f);
-
-    FMythicEconomyPricingParams Hard = Params;
-    Hard.Elasticity = 1.0f;
-    const float Clamped = P::ComputeScarcityMultiplier(-1000.0f, 1000.0f, 50.0f, Axis::Food, Hard);
-    TestEqual(TEXT("extreme famine clamps to MaxBand"), Clamped, Hard.MaxBand, 0.0001f);
-    const float ClampedLow = P::ComputeScarcityMultiplier(100000.0f, 1.0f, 0.01f, Axis::Materials, Hard);
-    TestEqual(TEXT("extreme surplus clamps to MinBand"), ClampedLow, Hard.MinBand, 0.0001f);
-
+    Params.Elasticity = 0.f;
+    TestEqual(TEXT("without elasticity every town asks the same"), Price(-50.f), 1.f);
     return true;
 }
 

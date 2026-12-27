@@ -1,5 +1,6 @@
 #include "Itemization/Vendor/MythicVendorInventory.h"
 
+#include "Algo/AllOf.h"
 #include "Engine/World.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Interaction/WorldActions/MythicWorldActionProvider.h"
@@ -17,12 +18,12 @@
 #include "Net/UnrealNetwork.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Morality/MoralSignature.h"
 #include "World/Trading/MythicTags_Trading.h"
-#include "World/Trading/MythicTradeContractTypes.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
 #include "GAS/MythicEventComponent.h"
@@ -52,6 +53,26 @@ void UMythicVendorInventory::Staff(const FMythicVendorTerms &InTerms, const FMyt
     Faction = InFaction;
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicVendorInventory, Terms, this);
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicVendorInventory, Faction, this);
+    PostPrices();
+}
+
+void UMythicVendorInventory::BeginPlay() {
+    Super::BeginPlay();
+    auto *Living = GetOwner()->HasAuthority() ? GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
+    if (Living) Living->OnWorldSimCommitted.AddUObject(this, &ThisClass::PostPrices);
+}
+
+void UMythicVendorInventory::EndPlay(const EEndPlayReason::Type EndPlayReason) {
+    if (auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()) Living->OnWorldSimCommitted.RemoveAll(this);
+    Super::EndPlay(EndPlayReason);
+}
+
+void UMythicVendorInventory::PostPrices() {
+    const auto Now = FMythicVendorPricing::FindScarcity(*GetWorld(), FindSupplier());
+    if (Algo::AllOf(MythicResources::All, [&](EMythicResourceType Resource) { return Now.GetResource(Resource) == Scarcity.GetResource(Resource); })) return;
+    Scarcity = Now;
+    MARK_PROPERTY_DIRTY_FROM_NAME(UMythicVendorInventory, Scarcity, this);
+    OnRep_Prices();
 }
 
 void UMythicVendorInventory::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -60,6 +81,7 @@ void UMythicVendorInventory::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
     Params.bIsPushBased = true;
     DOREPLIFETIME_WITH_PARAMS_FAST(UMythicVendorInventory, Terms, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(UMythicVendorInventory, Faction, Params);
+    DOREPLIFETIME_WITH_PARAMS_FAST(UMythicVendorInventory, Scarcity, Params);
     DOREPLIFETIME_WITH_PARAMS_FAST(UMythicVendorInventory, Sold, Params);
 }
 
@@ -95,6 +117,15 @@ void UMythicVendorInventory::RecordTrade(FMythicParticipant &Trader, int32 Coins
     const float Experience = ComputeTradingXpReward(Terms.TradingXpPerCoin, Coins, Trader.GetLevel(Terms.TradingProficiency),
         Terms.TradingXpNoGainAtOrAboveLevel);
     if (Experience > 0.f) Trader.Learn(Terms.TradingProficiency, Experience);
+}
+
+void UMythicVendorInventory::Book(const FMythicEntityId &Customer, const FGameplayTag &Act, const UItemDefinition *Goods, int32 Pieces, int32 Coins) {
+    auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    if (!Living || !MythicStores::IsOutsider(*Living, Faction, Customer)) return;
+    const FMythicWorldCause Cause{Customer, Act, Faction, GetLocation()};
+    if (Goods) MythicStores::MoveGoods(*Living, Faction, *Goods, Pieces, Cause);
+    MythicStores::MoveCoins(*Living, Faction, Coins, Cause);
+    PostPrices();
 }
 
 float UMythicVendorInventory::ComputeHagglingBuyMultiplier(int32 TraderLevel, float DiscountPerLevel, float MinMultiplier) {
@@ -236,6 +267,7 @@ FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 St
     if (!bWhole) ServerRemoveItem(StockItem, Plan.Quantity);
     Buyer.Accept(*Goods);
     RecordTrade(Buyer, Plan.TotalPrice);
+    Book(Buyer.GetId(), TAG_TRADING_CHOICE_BUY, &Def, -Plan.Quantity, Plan.TotalPrice);
     return Plan;
 }
 
@@ -253,9 +285,11 @@ FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const 
         return Reject;
     }
     auto *Coin = Pricing.FindCoin();
+    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    const int32 Purse = Living ? MythicStores::FindPurse(*Living, Faction, Seller.GetId()) : MAX_int32;
     auto Plan = MythicTrade::PlanSell(Quantity, Stack.Quantity, Def.Value,
         Pricing.FindSellRate(Pricing.FindPatron(Seller), &Def, CountSold(Def.ItemType)), Coin != nullptr, true,
-        Def.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY));
+        Def.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY), bContraband ? FMath::FloorToInt(Purse / FMath::Max(Terms.ContrabandPremium, 1.f)) : Purse);
     if (Plan.Quantity <= 0) return Plan;
     if (bContraband) Plan.TotalPrice = ApplyContrabandPremium(Plan.TotalPrice, Terms.ContrabandPremium);
 
@@ -270,6 +304,7 @@ FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const 
     }
     Seller.Earn(*Coin, Plan.TotalPrice);
     RecordTrade(Seller, Plan.TotalPrice);
+    Book(Seller.GetId(), TAG_TRADING_CHOICE_SELL, &Def, Plan.Quantity, -Plan.TotalPrice);
     RecordSold(Def.ItemType, Plan.Quantity);
     if (bContraband) RecordContrabandSale(Seller, Plan.Quantity);
     return Plan;
@@ -290,6 +325,7 @@ FMythicTradePlan UMythicVendorInventory::Repair(FMythicParticipant &Payer, const
         return Reject;
     }
     Payer.Mend(Gear, Plan.Quantity);
+    Book(Payer.GetId(), TAG_TRADING_CHOICE_REPAIR, nullptr, 0, Plan.TotalPrice);
     return Plan;
 }
 
@@ -307,74 +343,6 @@ FMythicTradePlan UMythicVendorInventory::Server_ExecuteSell(AMythicPlayerControl
     if (Stack && PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex)) return Sell(*User, *Stack, Quantity);
     Reject.Result = Stack ? EMythicTradeResult::NotSellable : EMythicTradeResult::OutOfStock;
     return Reject;
-}
-
-FMythicTradePlan UMythicVendorInventory::Server_ExecuteDelivery(AMythicPlayerController *Deliverer, UMythicInventoryComponent *PlayerInventory,
-                                                       int32 PlayerSlotIndex, int32 Quantity, const FGameplayTag &ContractItemTag,
-                                                       EMythicResourceType ReserveAxis) {
-    FMythicTradePlan Reject;
-    const auto User = Serve(Deliverer);
-    if (!Terms.bAcceptsDeliveries || !User || !PlayerInventory || Quantity <= 0 || !ContractItemTag.IsValid()) {
-        return Reject;
-    }
-
-    UMythicItemInstance *Item = PlayerInventory->GetItem(PlayerSlotIndex);
-    if (!Item) {
-        Reject.Result = EMythicTradeResult::OutOfStock;
-        return Reject;
-    }
-    UItemDefinition *Def = Item->GetItemDefinition();
-    if (!Def) {
-        return Reject;
-    }
-    if (!Def->ItemType.MatchesTag(ContractItemTag) || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY) ||
-        !PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex)) {
-        Reject.Result = EMythicTradeResult::NotSellable;
-        return Reject;
-    }
-    UItemDefinition *CurrencyDef = ResolveCurrencyItemDefinition();
-    if (!CurrencyDef) {
-        Reject.Result = EMythicTradeResult::VendorCannotPay;
-        return Reject;
-    }
-    const int32 Units = FMath::Min(Quantity, Item->GetStacks());
-    if (Units <= 0) {
-        Reject.Result = EMythicTradeResult::OutOfStock;
-        return Reject;
-    }
-
-    const auto Pricing = GetPricing();
-    const float Scarcity = Pricing.FindScarcity(Def);
-    const int32 RawPayout = MythicTradeContracts::ComputeDeliveryPayout(Def->Value, Units, Scarcity);
-
-    const int32 EffectiveBuyCost = MythicCurrency::ComputeBuyPrice(Def->Value, Units, Pricing.FindBuyMultiplier(Pricing.FindPatron(*User), Def));
-    const int32 Payout = FMath::Min(RawPayout, EffectiveBuyCost);
-
-    PlayerInventory->ServerRemoveItem(Item, Units);
-    Deliverer->GrantCurrencyOfDefinition(CurrencyDef, Payout);
-    RecordTrade(*User, Payout);
-
-    if (UMythicLivingWorldSubsystem *LWS = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(GetWorld())) {
-        const UMythicWorldSimulationSettings *Sim = GetDefault<UMythicWorldSimulationSettings>();
-        const float PerUnit = Sim ? Sim->Trading.DeliveryUnitsToReservePerUnit : 1.0f;
-        LWS->EnqueueResourceDelta(Faction, ReserveAxis, PerUnit * static_cast<float>(Units));
-    }
-
-    if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(Deliverer)) {
-        FGameplayEventData Payload;
-        Payload.EventTag = GAS_EVENT_DELIVER;
-        Payload.Instigator = Deliverer->GetPawn();
-        Payload.Target = ASC->GetAvatarActor();
-        Payload.TargetTags.AddTag(Def->ItemType);
-        Payload.EventMagnitude = static_cast<float>(Units);
-        UMythicEventComponent::Send(*ASC, Payload);
-    }
-
-    FMythicTradePlan Plan;
-    Plan.Result = EMythicTradeResult::Success;
-    Plan.Quantity = Units;
-    Plan.TotalPrice = Payout;
-    return Plan;
 }
 
 int32 UMythicVendorInventory::GetRepairCostForItem(UMythicItemInstance *Item) const {
@@ -461,6 +429,7 @@ FMythicTradePlan UMythicVendorInventory::Server_ExecuteRepairAll(AMythicPlayerCo
     for (int32 i = 0; i < Plan.Quantity && i < Candidates.Num(); ++i) {
         const_cast<UDurabilityFragment *>(Candidates[i].Dura)->ServerRepair(Candidates[i].RestoreAmount);
     }
+    Book(MythicCurrency::ResolveEntityId(Payer), TAG_TRADING_CHOICE_REPAIR, nullptr, 0, Plan.TotalPrice);
     return Plan;
 }
 
@@ -511,6 +480,7 @@ FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuyback(AMythicPlayerCont
     Plan.Result = EMythicTradeResult::Success;
     Plan.Quantity = Item->GetStacks();
     Plan.TotalPrice = Price;
+    Book(MythicCurrency::ResolveEntityId(Buyer), TAG_TRADING_CHOICE_BUY, Item->GetItemDefinition(), -Plan.Quantity, Price);
     Target->AddItem(ReleaseFromSlot(Item->GetSlot()), Buyer);
     return Plan;
 }

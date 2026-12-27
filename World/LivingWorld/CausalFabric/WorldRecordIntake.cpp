@@ -164,6 +164,23 @@ void UMythicCausalFabric::QueueTransfer(int32 SettlementId, FMythicFactionId Gov
     Transfer.Time = Intake->Frame.Time;
 }
 
+void UMythicCausalFabric::QueueInfluence(FMythicFactionId Faction, const FMythicCellCoord &Cell, float Influence, int32 Reach) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    auto &Push = Intake->Frame.Commands.Add_GetRef({{}, Intake->Frame.Time, Faction, FMythicPopulationCommand::EKind::Influence});
+    Push.Score = Influence;
+    Push.Cell = Cell;
+    Push.Reach = Reach;
+}
+
+void UMythicCausalFabric::QueueFavor(FMythicFactionId Faction, FMythicFactionId Other, float Points) {
+    check(IsInGameThread() && Intake->World);
+    Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);
+    auto &Change = Intake->Frame.Commands.Add_GetRef({{}, Intake->Frame.Time, Faction, FMythicPopulationCommand::EKind::Favor});
+    Change.Score = Points;
+    Change.Other = Other;
+}
+
 void UMythicCausalFabric::QueueResidents(FMythicFactionId Faction, int32 Count, bool bFromCountry, const FMythicEntityId &Id) {
     check(IsInGameThread() && Intake->World);
     Intake->Frame.Time = UMythicClockSubsystem::Now(*Intake->World);

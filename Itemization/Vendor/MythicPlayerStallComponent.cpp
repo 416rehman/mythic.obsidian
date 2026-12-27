@@ -21,7 +21,6 @@ FMythicVendorTerms UMythicPlayerStallComponent::MakeTerms(float AskingPrice) con
     FMythicVendorTerms Terms;
     Terms.BuyPriceMultiplier = AskingPrice;
     Terms.SellRate = 0.f;
-    Terms.EconomyParams = EconomyParams;
     return Terms;
 }
 
@@ -29,8 +28,10 @@ void UMythicPlayerStallComponent::GatherChoices(const UMythicLivingWorldSubsyste
     const FMythicParticipant &User, const FMythicShelf &Shelf, TArray<FMythicWorldActionOffer> &Offers) const {
     if (Living.GetPlacedProps()->Find(Id)->Owner == User.GetId()) return;
     const auto Terms = MakeTerms(Shelf.AskingPrice);
-    FMythicVendorPricing(*Living.GetWorld(), Terms, MythicCurrency::ResolveLocationFaction(Living.GetWorld(), Living.GetSites()->Find(Id)->Anchor))
-        .Offer(User, *OpenAction, Shelf.Goods, Offers);
+    const auto &World = *Living.GetWorld();
+    // The keeper sets the price, whatever the town is short of.
+    FMythicVendorPricing(World, Terms, MythicCurrency::ResolveLocationFaction(&World, Living.GetSites()->Find(Id)->Anchor),
+        FMythicVendorPricing::FindScarcity(World, {})).Offer(User, *OpenAction, Shelf.Goods, Offers);
 }
 
 UMythicContainerInventory *UMythicPlayerStallComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,

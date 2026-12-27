@@ -19,6 +19,7 @@
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Crime/MythicEyes.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -596,13 +597,17 @@ FText UMythicJusticeSubsystem::FindDemand(const FMythicEntityId& Suspect, const 
 FText UMythicJusticeSubsystem::Surrender(FMythicParticipant& Suspect, FMythicReputationRow& Row) {
     const auto Side = Living->GetFactionDatabase()->FindTag(Row.Faction);
     const auto IsStolen = [Side](const FMythicCarriedStack& Stack) { return Stack.StolenFrom == Side; };
+    const bool bOutsider = MythicStores::IsOutsider(*Living, Row.Faction, Suspect.GetId());
+    const FMythicWorldCause Cause{Suspect.GetId(), TAG_LIVINGWORLD_ACTION_LAW_GIVE_UP, Row.Faction, Suspect.GetLocation()};
     // Goods of a faction without a tag carry no mark, and neither do honest ones.
     while (Side.IsValid()) {
         const auto Stack = Suspect.FindCarried(IsStolen);
         if (!Stack || !Suspect.Consume(*Stack, Stack->Quantity)) break;
+        if (bOutsider) MythicStores::MoveGoods(*Living, Row.Faction, *Stack->Definition, Stack->Quantity, Cause);
     }
     const int32 Coins = FMath::Min(Row.Bounty, CountCoins(Suspect));
     const bool bPaid = Coins > 0 && Suspect.Pay(GetCoin(), Coins);
+    if (bPaid && bOutsider) MythicStores::MoveCoins(*Living, Row.Faction, Coins, Cause);
     Clear(Suspect.GetId(), Row, bPaid ? Coins : 0);
     if (Row.Bounty == 0) return FText::Format(LOCTEXT("PaidTo", "{0} has nothing more to ask."), NameFaction(Row.Faction));
     StandDown(Suspect.GetId(), Row.Faction);
@@ -637,6 +642,9 @@ bool UMythicJusticeSubsystem::Settle(FMythicParticipant& User, const FMythicEnti
     const auto Name = NameFaction(Office);
     if (&Deed == Pay) {
         if (!User.Pay(Coin, Row.Bounty)) return false;
+        if (MythicStores::IsOutsider(*Living, Office, User.GetId())) {
+            MythicStores::MoveCoins(*Living, Office, Row.Bounty, {User.GetId(), TAG_LIVINGWORLD_ACTION_LAW_PAY, Office, User.GetLocation()});
+        }
         Clear(Debtor, Row, Row.Bounty);
         Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_PAY);
         User.Tell(LOCTEXT("Paid", "Bounty paid"), EMythicNews::Progress, FText::Format(LOCTEXT("PaidTo", "{0} has nothing more to ask."), Name));

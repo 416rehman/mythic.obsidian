@@ -25,8 +25,10 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Death/MythicGraves.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
@@ -476,13 +478,13 @@ void FMythicErrands::HandIn(const FMassEntityView& View, const FMythicEntityId& 
     const auto& Identity = View.GetFragmentData<FMythicIdentityFragment>();
     const auto& Schedule = View.GetFragmentData<FMythicScheduleFragment>();
     if (Identity.Cell != Schedule.HomeCell && Identity.Cell != Schedule.WorkCell) return;
-    const float PerUnit = GetDefault<UMythicWorldSimulationSettings>()->Trading.DeliveryUnitsToReservePerUnit;
     // Handing something in changes what is carried.
     const auto Carried = FMythicResidentPack::Hold(Living, Id);
     if (!Carried) return;
     for (const auto& Spare : Rules.FindSpare(*Carried, Kept)) {
         if (!FMythicResidentPack::Remove(Living, Id, (*Carried)[Spare.Stack], Spare.Count)) continue;
-        Living.EnqueueResourceDelta(Identity.GetAllegiance(), Spare.Reserve, PerUnit * Spare.Count);
+        MythicStores::MoveGoods(Living, Identity.GetAllegiance(), *(*Carried)[Spare.Stack].Definition, Spare.Count,
+            {Id, TAG_LIVINGWORLD_ACTION_PROPERTY_GIVE, Identity.GetAllegiance(), View.GetFragmentData<FTransformFragment>().GetTransform().GetLocation()});
     }
 }
 

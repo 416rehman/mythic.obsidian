@@ -1127,7 +1127,9 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
                     : Decisions.PursueAcceptanceRadius;
                 const bool bFollowThrough = Lead > UE_KINDA_SMALL_NUMBER
                     && Offset.SizeSquared2D() > FMath::Square(FMath::Max(0., Stop - Lead));
-                const bool bHold = Candidate.bStriking || (bInReach && !bFollowThrough);
+                // Weapons cover different distances, so an armed fighter keeps closing in while they swing.
+                const bool bClose = bNatural ? bInReach : Offset.SizeSquared2D() <= FMath::Square(Stop);
+                const bool bHold = Candidate.bStriking || (bClose && !bFollowThrough);
                 const double StandOff = FMath::Max(0., Stop - Shape.Radius) - Lead;
                 Agent.Pursue(Bounds.Center + Outward * StandOff, Shape.Radius, bHold);
                 if (Agent.bHold) Move.Forward = -Outward;

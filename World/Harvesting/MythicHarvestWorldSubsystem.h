@@ -248,6 +248,8 @@ private:
     void CommitStroke(FRuntimeNode &Node, const FMythicEntityId &User, FMythicHarvestWork Applied,
         TMap<FString, FMythicHarvestParticipantSnapshot> &&Contributors);
     void HandOver(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const;
+    /** Takes what everybody gathered from the stores of whoever holds the land. */
+    void CountGathered(TConstArrayView<FMythicHarvestPlannedRewardGrant> Grants, const FVector &Place) const;
 
     FIntPoint MakeSearchSquare(const FVector &Location) const;
     void AddToSearch(const FRuntimeNode &Node);

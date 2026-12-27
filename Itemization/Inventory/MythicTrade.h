@@ -32,8 +32,9 @@ namespace MythicTrade {
     MYTHIC_API FMythicTradePlan PlanBuy(int32 RequestedQty, int32 UnitValue, float PriceMultiplier, int32 AvailableStock,
                                         int32 BuyerCurrency, bool bHasDeliveryTarget);
 
+    /** Purse is what the vendor can pay in all. It buys as many as it has coins for. */
     MYTHIC_API FMythicTradePlan PlanSell(int32 RequestedQty, int32 AvailableStacks, int32 UnitValue, float SellRate,
-                                         bool bHasCurrencyDef, bool bCanTake, bool bIsCurrencyItem);
+                                         bool bHasCurrencyDef, bool bCanTake, bool bIsCurrencyItem, int32 Purse);
 
     MYTHIC_API FMythicTradePlan PlanRepair(int32 CurrentDurability, int32 MaxDurability, int32 ItemValue,
                                            float RepairCostFraction, int32 PayerCurrency);

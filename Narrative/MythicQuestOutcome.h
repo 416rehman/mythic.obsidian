@@ -5,6 +5,7 @@
 #include "GameplayTagContainer.h"
 #include "Rewards/RewardBase.h"
 #include "Narrative/MythicStoryCondition.h"
+#include "World/LivingWorld/Changes/MythicWorldChange.h"
 #include "MythicQuestOutcome.generated.h"
 
 USTRUCT(BlueprintType)
@@ -28,6 +29,10 @@ struct FMythicQuestOutcome {
     // Story tags stamped into the player's narrative ledger when this outcome resolves — the ending's lasting consequence.
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "Narrative|Quest")
     FGameplayTagContainer GrantStoryTags;
+
+    /** What this ending changes about the world for everybody: stores, relations, standing, influence, who rules a town, a flag or the news. Giver is the faction that issued the quest, and Ruler holds the land where the player finishes it. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Narrative|Quest", meta = (ExcludeBaseStruct))
+    TArray<TInstancedStruct<FMythicWorldChange>> WorldChanges;
 
     static int32 ResolveQuestOutcome(const TArray<FMythicQuestOutcome> &Outcomes, const FGameplayTagContainer &OwnedTags) {
         for (int32 i = 0; i < Outcomes.Num(); ++i) {

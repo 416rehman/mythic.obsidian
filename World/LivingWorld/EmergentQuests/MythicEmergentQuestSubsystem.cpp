@@ -1,528 +1,319 @@
-
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
-#include "World/Clock/MythicClockSubsystem.h"
 
-#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
-#include "World/LivingWorld/LivingWorldSubsystem.h"
-#include "World/LivingWorld/CausalFabric/CausalFabric.h"
-#include "World/LivingWorld/Factions/FactionDatabase.h"
-#include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "World/LivingWorld/Territory/MythicDanger.h"
-#include "World/LivingWorld/Settlements/MythicSettlement.h"
-#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "AI/Party/PartySubsystem.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/MythicLootSettings.h"
+#include "Mythic.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
-#include "Rewards/LootReward.h"
-#include "GAS/MythicTags_GAS.h"
-#include "World/Trading/MythicTradeLedgerSubsystem.h"
-#include "World/Trading/MythicTradeContractTypes.h"
-#include "World/Trading/MythicTags_Trading.h"
-#include "Itemization/MythicTags_Inventory.h"
-#include "Settings/MythicClockSettings.h"
-#include "Settings/MythicWorldSimulationSettings.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicReputationComponent.h"
-#include "GameFramework/Pawn.h"
-#include "Engine/World.h"
-#include "NativeGameplayTags.h"
-#include "Mythic.h"
+#include "Settings/MythicClockSettings.h"
+#include "Settings/MythicDirectorSettings.h"
+#include "Settings/MythicRelationsAndLawSettings.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "Utility/MythicArchive.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Entity/MythicCurrencyResolver.h"
+#include "World/LivingWorld/Changes/MythicStores.h"
+#include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
+#include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Settlements/SettlementRegistry.h"
+#include "World/LivingWorld/Territory/TerritoryGrid.h"
 
-#include <initializer_list>
+#include UE_INLINE_GENERATED_CPP_BY_NAME(MythicEmergentQuestSubsystem)
 
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_REPEL, "Quest.Emergent.Repel");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_RELIEF, "Quest.Emergent.Relief");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_BOUNTY_ASSASSIN, "Quest.Emergent.Bounty.Assassin");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_WAREFFORT, "Quest.Emergent.WarEffort");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_BOUNTY_CRIME, "Quest.Emergent.Bounty.Crime");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_DELIVERY_FOOD, "Quest.Emergent.Delivery.Food");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_DELIVERY_MATERIALS, "Quest.Emergent.Delivery.Materials");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_QUEST_EMERGENT_DELIVERY_ARMS, "Quest.Emergent.Delivery.Arms");
+namespace {
+    const FMythicEmergentQuestTuning &GetQuestTuning() { return UMythicDirectorSettings::Get().EmergentQuests; }
 
+    FText NameQuestSide(const UMythicLivingWorldSubsystem &Living, FMythicFactionId Side) {
+        const UMythicFactionDatabase::FReadScope Factions(*Living.GetFactionDatabase());
+        const auto *Row = Factions.Find(Side);
+        return Row ? Row->DisplayName : FText::GetEmpty();
+    }
+
+    FText NameQuestTarget(const UMythicLivingWorldSubsystem &Living, const FMythicQuestOffer &Offer) {
+        const auto &Registry = *Living.GetPersistentNPCRegistry();
+        const auto *Person = Registry.FindIdentityRecord(Offer.Target);
+        return Person ? FText::FromString(FMythicNPCGenerator::ResolveName(&Registry, Offer.Target, Person->NameSeed, Person->Origin.Faction))
+            : NameQuestSide(Living, Offer.TargetSide);
+    }
+}
 
 void UMythicEmergentQuestSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
-}
-
-void UMythicEmergentQuestSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
-    Super::OnWorldBeginPlay(InWorld);
-    if (!IsAuthority()) {
-        return;
-    }
-
-    BuildDefaultRulePool();
-
-    if (UMythicLivingWorldSubsystem *LWS = InWorld.GetSubsystem<UMythicLivingWorldSubsystem>()) {
-        LivingWorld = LWS;
-        CommitHandle = LWS->OnWorldSimCommitted.AddUObject(this, &UMythicEmergentQuestSubsystem::HandleWorldSimCommitted);
-    }
-
-    if (const UMythicClockSettings *ClockSettings = GetDefault<UMythicClockSettings>()) {
-        CleanupCadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(
-            &InWorld, ClockSettings->EmergentQuestCleanupCadenceId, TOptional<uint32>{},
-            FSimpleDelegate::CreateUObject(this, &UMythicEmergentQuestSubsystem::HandleCleanupTimer));
-    }
-
-    UE_LOG(Myth, Log, TEXT("EmergentQuest: subsystem live (%d code-default rules)"), RulePool.Num());
+    Living = Collection.InitializeDependency<UMythicLivingWorldSubsystem>();
+    if (!Living) return;
+    Living->OnWorldSimCommitted.AddUObject(this, &ThisClass::Step);
+    Living->OnGoodsMoved.AddUObject(this, &ThisClass::CountGoods);
+    const auto &Clock = *GetDefault<UMythicClockSettings>();
+    CadenceHandle = UMythicClockSubsystem::RegisterWorldCadence(GetWorld(), Clock.EmergentQuestCleanupCadenceId, TOptional<uint32>(),
+        FSimpleDelegate::CreateUObject(this, &ThisClass::Step));
 }
 
 void UMythicEmergentQuestSubsystem::Deinitialize() {
-    if (UMythicLivingWorldSubsystem *LWS = LivingWorld.Get()) {
-        if (CommitHandle.IsValid()) {
-            LWS->OnWorldSimCommitted.Remove(CommitHandle);
-        }
+    if (Living) {
+        Living->OnWorldSimCommitted.RemoveAll(this);
+        Living->OnGoodsMoved.RemoveAll(this);
     }
-    CommitHandle.Reset();
-    UMythicClockSubsystem::CancelHandle(GetWorld(), CleanupCadenceHandle);
-    LivingWorld = nullptr;
-    ActiveQuests.Reset();
-    ActiveObjectiveRoots.Reset();
+    UMythicClockSubsystem::CancelHandle(GetWorld(), CadenceHandle);
     Super::Deinitialize();
 }
 
-bool UMythicEmergentQuestSubsystem::IsAuthority() const {
-    const UWorld *World = GetWorld();
-    return World && World->IsGameWorld() && World->GetNetMode() != NM_Client;
+void UMythicEmergentQuestSubsystem::Step() {
+    if (!Living || !Living->IsSystemActive()) return;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    Living->GetCausalFabric()->ReadSince(EMythicRecordReader::EmergentQuests, Fresh, Missed);
+    for (const auto &Event : Fresh) {
+        if (Event.EventTag.MatchesTag(TAG_WORLD_EVENT_DEATH_PERMANENT)) CountDeath(Event);
+        // Nobody asks for help with something that only a few people know.
+        if (Event.VisibilityGroup) continue;
+        for (const auto *Rule : MythicEmergentQuests::FindRules(GetQuestTuning(), Event.EventTag, Event.Significance)) {
+            if (Event.WorldTime + Rule->Seconds > Now) Ask(*Rule, Event);
+        }
+    }
+    for (int32 Index = Offers.Num() - 1; Index >= 0; --Index) {
+        auto &Offer = Offers[Index];
+        const auto *Rule = GetQuestTuning().Find(Offer.Kind);
+        const bool bPaid = Rule && Offer.IsDone() && PayHelpers(Offer, *Rule);
+        const bool bLeft = Offer.Target.IsValid() && !Living->GetPersistentNPCRegistry()->ContainsEntityIdentity(Offer.Target);
+        if (!Rule || bPaid || bLeft || Now >= Offer.Until) Close(Index);
+    }
+    TellPlayers();
 }
 
-
-void UMythicEmergentQuestSubsystem::BuildDefaultRulePool() {
-    RulePool.Reset();
-    auto AnyOf = [](std::initializer_list<FGameplayTag> Tags) {
-        FGameplayTagContainer C;
-        for (const FGameplayTag &T : Tags) {
-            C.AddTag(T);
+void UMythicEmergentQuestSubsystem::Ask(const FMythicEmergentQuestRule &Rule, const FMythicWorldEvent &Event) {
+    const auto &Grid = *Living->GetTerritoryGrid();
+    FMythicQuestOffer Offer;
+    Offer.Giver = Event.PrimaryFaction;
+    Offer.Place = Grid.CellToWorld(Event.Cell);
+    if (Rule.Task == EMythicQuestTask::Hunt) {
+        // What a player did is between them and the law.
+        if (Event.PerpEntityId.GetDomain() != EMythicEntityDomain::LivingWorld
+            || Living->GetPersistentNPCRegistry()->IsPermaDead(Event.PerpEntityId)) return;
+        Offer.Target = Event.PerpEntityId;
+    } else if (Rule.Task == EMythicQuestTask::Defeat) {
+        if (Event.SecondaryFaction.IsValid()) {
+            AskForWar(Rule, Event.PrimaryFaction, Event.SecondaryFaction, Event.WorldTime);
+            AskForWar(Rule, Event.SecondaryFaction, Event.PrimaryFaction, Event.WorldTime);
+            return;
         }
-        return FGameplayTagQuery::MakeQuery_MatchAnyTags(C);
+        // Attackers name themselves. Whoever holds the land asks for help against them.
+        Offer.TargetSide = Event.PrimaryFaction;
+        Offer.Giver = Grid.GetDominantFaction(Event.Cell);
+        if (!Offer.TargetSide.IsValid() || Offer.TargetSide == Offer.Giver) return;
+    }
+    Post(Rule, MoveTemp(Offer), Event.WorldTime);
+}
+
+void UMythicEmergentQuestSubsystem::AskForWar(const FMythicEmergentQuestRule &Rule, FMythicFactionId Side, FMythicFactionId Enemy, double Since) {
+    if (Living->GetFactionDatabase()->GetRelationship(Side, Enemy) != EMythicFactionRelation::Hostile) return;
+    // A war has no place of its own, so each side asks from its first town.
+    TArray<int32> Towns;
+    Living->GetSettlementRegistry()->GetSettlementsForFaction(Side, Towns);
+    const auto *Town = Towns.IsEmpty() ? nullptr : Living->GetSettlementRegistry()->GetSettlementData(Towns[0]);
+    if (!Town) return;
+    FMythicQuestOffer Offer;
+    Offer.Giver = Side;
+    Offer.TargetSide = Enemy;
+    Offer.Place = Living->GetTerritoryGrid()->CellToWorld(Town->CenterCell);
+    Post(Rule, MoveTemp(Offer), Since);
+}
+
+void UMythicEmergentQuestSubsystem::Post(const FMythicEmergentQuestRule &Rule, FMythicQuestOffer &&Offer, double Since) {
+    if (!Offer.Giver.IsValid() || !Living->GetFactionDatabase()->HasEconomy(Offer.Giver)) return;
+    const auto bAsksAlready = [&](const FMythicQuestOffer &Known) {
+        return Known.Giver == Offer.Giver && (Known.Kind == Rule.Kind || (Offer.Target.IsValid() && Known.Target == Offer.Target));
     };
+    if (Offers.ContainsByPredicate(bAsksAlready)) return;
 
-    {
-        FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_ENCOUNTER_SPAWNED});
-        R.MinSignificance = 0.35f;
-        R.QuestKind = TAG_QUEST_EMERGENT_REPEL;
-        R.ObjectiveTriggerTag = GAS_EVENT_KILL;
-        R.BaseCount = 6;
-        R.RewardTierMultiplier = 1.0f;
-        R.FactionStandingReward = 0.0f;
-        R.Headline = FText::FromString(TEXT("Repel the raid ({Count} attackers)"));
-        RulePool.Add(MoveTemp(R));
+    Offer.Id = FGuid::NewGuid();
+    Offer.Kind = Rule.Kind;
+    Offer.Until = Since + Rule.Seconds;
+    if (Rule.Task != EMythicQuestTask::Hunt) {
+        const auto &Grid = *Living->GetTerritoryGrid();
+        const float Danger = static_cast<float>(Grid.GetCellDangerTier(Grid.WorldToCell(Offer.Place)));
+        Offer.Count = FMath::Max(1, FMath::RoundToInt32(Rule.Count * (1.f + Danger * GetQuestTuning().CountPerDanger)));
     }
+    Offer.Coins = MythicEmergentQuests::FindReward(Rule.Coins, MythicStores::CountCoins(*Living, Offer.Giver), GetQuestTuning().RewardShare);
+    MythicStores::MoveCoins(*Living, Offer.Giver, -Offer.Coins, MakeCause(Offer, FMythicEntityId()));
+    UE_LOG(Myth, Log, TEXT("%s asks for %s: %d for %d coins"), *NameQuestSide(*Living, Offer.Giver).ToString(), *Offer.Kind.ToString(),
+        Offer.Count, Offer.Coins);
+    Offers.Add(MoveTemp(Offer));
+}
 
-    {
-        FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_FACTION_FAMINE});
-        R.MinSignificance = 0.0f;
-        R.QuestKind = TAG_QUEST_EMERGENT_RELIEF;
-        R.ObjectiveTriggerTag = GAS_EVENT_ITEM_ACQUIRED;
-        R.bCountByMagnitude = true;
-        R.BaseCount = 10;
-        R.RewardTierMultiplier = 1.0f;
-        R.FactionStandingReward = 15.0f;
-        R.Headline = FText::FromString(TEXT("Gather {Count} supplies for {Faction}"));
-        RulePool.Add(MoveTemp(R));
-    }
-
-    {
-        FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_WORLD_EVENT_DEATH_PERMANENT});
-        R.MinSignificance = 0.5f;
-        R.bNeedsPerpetrator = true;
-        R.QuestKind = TAG_QUEST_EMERGENT_BOUNTY_ASSASSIN;
-        R.ObjectiveTriggerTag = GAS_EVENT_KILL;
-        R.BaseCount = 1;
-        R.RewardTierMultiplier = 1.5f;
-        R.FactionStandingReward = 20.0f;
-        R.Headline = FText::FromString(TEXT("Hunt the killer ({Faction})"));
-        RulePool.Add(MoveTemp(R));
-    }
-
-    {
-        FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_DIPLOMACY_SHIFT});
-        R.MinSignificance = 0.4f;
-        R.ReqPlayerRelationToPrimary = EMythicFactionRelation::Friendly;
-        R.QuestKind = TAG_QUEST_EMERGENT_WAREFFORT;
-        R.ObjectiveTriggerTag = GAS_EVENT_KILL;
-        R.BaseCount = 5;
-        R.RewardTierMultiplier = 1.25f;
-        R.FactionStandingReward = 12.0f;
-        R.Headline = FText::FromString(TEXT("War effort for {Faction}: slay {Count} enemies"));
-        RulePool.Add(MoveTemp(R));
-    }
-
-    {
-        FMythicEmergentQuestRule R;
-        R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED_MURDER});
-        R.MinSignificance = 0.2f;
-        R.ReqPlayerRelationToPrimary = EMythicFactionRelation::Neutral;
-        R.QuestKind = TAG_QUEST_EMERGENT_BOUNTY_CRIME;
-        R.ObjectiveTriggerTag = GAS_EVENT_KILL;
-        R.BaseCount = 2;
-        R.RewardTierMultiplier = 1.0f;
-        R.FactionStandingReward = 10.0f;
-        R.Headline = FText::FromString(TEXT("Bounty for {Faction}: bring {Count} to justice"));
-        RulePool.Add(MoveTemp(R));
-    }
-
-    if (GetDefault<UMythicWorldSimulationSettings>()->bEnableTrading) {
-        {
-            FMythicEmergentQuestRule R;
-            R.EventTagQuery = AnyOf({TAG_LIVINGWORLD_EVENT_FACTION_FAMINE});
-            R.MinSignificance = 0.0f;
-            R.QuestKind = TAG_QUEST_EMERGENT_DELIVERY_FOOD;
-            R.DeliveryItemTag = ITEMIZATION_TYPE_CONSUMABLE_FOOD;
-            R.DeliveryUnits = 15;
-            R.DeliveryReserveAxis = EMythicResourceType::Food;
-            R.RewardTierMultiplier = 1.0f;
-            R.FactionStandingReward = 15.0f;
-            R.Headline = FText::FromString(TEXT("Relief convoy: deliver {Count} food to {Faction}"));
-            RulePool.Add(MoveTemp(R));
-        }
-        {
-            FMythicEmergentQuestRule R;
-            R.EventTagQuery = AnyOf({TAG_TRADING_EVENT_DEFICIT_MATERIALS});
-            R.MinSignificance = 0.0f;
-            R.QuestKind = TAG_QUEST_EMERGENT_DELIVERY_MATERIALS;
-            R.DeliveryItemTag = ITEMIZATION_TYPE_MINING;
-            R.DeliveryUnits = 12;
-            R.DeliveryReserveAxis = EMythicResourceType::Materials;
-            R.RewardTierMultiplier = 1.0f;
-            R.FactionStandingReward = 12.0f;
-            R.Headline = FText::FromString(TEXT("Supply run: deliver {Count} materials to {Faction}"));
-            RulePool.Add(MoveTemp(R));
-        }
-        {
-            FMythicEmergentQuestRule R;
-            R.EventTagQuery = AnyOf({TAG_TRADING_EVENT_DEFICIT_ARMS, TAG_LIVINGWORLD_EVENT_FACTION_WEAKNESS});
-            R.MinSignificance = 0.0f;
-            R.ReqPlayerRelationToPrimary = EMythicFactionRelation::Friendly;
-            R.QuestKind = TAG_QUEST_EMERGENT_DELIVERY_ARMS;
-            R.DeliveryItemTag = ITEMIZATION_TYPE_EQUIPMENT_WEAPON;
-            R.DeliveryUnits = 5;
-            R.DeliveryReserveAxis = EMythicResourceType::Arms;
-            R.RewardTierMultiplier = 1.25f;
-            R.FactionStandingReward = 18.0f;
-            R.Headline = FText::FromString(TEXT("War demand: deliver {Count} arms to {Faction}"));
-            RulePool.Add(MoveTemp(R));
+void UMythicEmergentQuestSubsystem::CountDeath(const FMythicWorldEvent &Death) {
+    // Companions work for whoever they follow.
+    const auto *Party = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+    const auto Leader = Party ? Party->FindLeader(Death.PerpEntityId) : FMythicEntityId();
+    const auto &Slayer = Leader.IsValid() ? Leader : Death.PerpEntityId;
+    for (int32 Index = Offers.Num() - 1; Index >= 0; --Index) {
+        auto &Offer = Offers[Index];
+        const bool bHunted = Offer.Target.IsValid() && Offer.Target == Death.VictimEntityId;
+        if (!bHunted && !(Offer.TargetSide.IsValid() && Offer.TargetSide == Death.PrimaryFaction)) continue;
+        if (MayHelp(Offer, Slayer)) {
+            if (Offer.Credit(Slayer, 1)) ShowProgress(Offer);
+        } else if (bHunted) {
+            Close(Index);
         }
     }
 }
 
-
-void UMythicEmergentQuestSubsystem::HandleWorldSimCommitted() {
-    if (!IsAuthority()) {
-        return;
-    }
-    UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
-    if (!LWS || !LWS->IsSystemActive()) {
-        return;
-    }
-    UMythicCausalFabric *Fabric = LWS->GetCausalFabric();
-    UMythicFactionDatabase *FactionDB = LWS->GetFactionDatabase();
-    UMythicTerritoryGrid *Grid = LWS->GetTerritoryGrid();
-    if (!Fabric || !Grid) {
-        return;
-    }
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-
-    Fabric->ReadSince(EMythicRecordReader::EmergentQuests, Fresh, Missed);
-    const double NowSeconds = UMythicClockSubsystem::Now(*World);
-    // Live needs win. A gap can contribute only the last unexpired public signal of each group.
-    if (!Missed.IsEmpty()) {
-        Missed.RemoveAllSwap([&](const auto &Row) {
-            return Row.VisibilityGroup || Row.LastSignificance < MinConsideredSignificance
-                || Row.LastWorldTime + OfferLifetimeSeconds <= NowSeconds;
-        }, EAllowShrinking::No);
-        Missed.Sort([](const auto &A, const auto &B) { return A.LastEventId > B.LastEventId; });
-        for (const auto &Row : Missed) {
-            auto &Signal = Fresh.AddDefaulted_GetRef();
-            Signal.EventId = Row.LastEventId;
-            Signal.EventTag = Row.EventTag;
-            Signal.PrimaryFaction = Row.Faction;
-            Signal.Cell = Row.Cell;
-            Signal.Significance = Row.LastSignificance;
-            Signal.WorldTime = Row.LastWorldTime;
-        }
-    }
-    const auto CanOffer = [&](const FMythicWorldEvent &Event) {
-        return !Event.VisibilityGroup && Event.Significance >= MinConsideredSignificance
-            && Event.WorldTime + OfferLifetimeSeconds > NowSeconds;
-    };
-    if (Fresh.ContainsByPredicate(CanOffer)) {
-        ActiveKinds.Reset(ActiveQuests.Num() + RulePool.Num());
-        for (const FMythicActiveEmergentQuest &Q : ActiveQuests) {
-            ActiveKinds.Add(Q.QuestKind);
-        }
-        if (UMythicTradeLedgerSubsystem *Board = World->GetSubsystem<UMythicTradeLedgerSubsystem>()) {
-            Board->GetOpenOfferKinds(ActiveKinds);
-        }
-
-        TArray<AMythicPlayerController *, TInlineAllocator<4>> Recipients;
-        for (const FMythicWorldEvent &E : Fresh) {
-            if (!CanOffer(E)) {
-                continue;
-            }
-            const FMythicCellCoord Cell = E.Cell;
-            const FVector CellCenter = Grid->CellToWorld(Cell);
-            const int32 DangerTier = static_cast<int32>(Grid->GetCellDangerTier(Cell));
-
-            FMythicWorldEventSnapshot Snap;
-            Snap.EventTag = E.EventTag;
-            Snap.Significance = E.Significance;
-            Snap.PrimaryFactionId = E.PrimaryFaction.IsValid() ? static_cast<int32>(E.PrimaryFaction.Index) : -1;
-            Snap.PlayerRelation = EMythicFactionRelation::Allied;
-            Snap.Cell = FIntPoint(Cell.X, Cell.Y);
-            Snap.DangerTier = DangerTier;
-            Snap.bHasPerpetrator = E.PerpEntityId.IsValid();
-
-            const int32 RuleIdx = MythicEmergentQuestRules::SelectQuestRuleForEvent(Snap, RulePool, ActiveKinds, E.EventId);
-            if (RuleIdx == INDEX_NONE) {
-                continue;
-            }
-            const FMythicEmergentQuestRule &Rule = RulePool[RuleIdx];
-
-            if (Rule.IsDeliveryRow()) {
-                PostDeliveryContractOffer(Rule, E, DangerTier);
-                ActiveKinds.Add(Rule.QuestKind);
-                continue;
-            }
-
-            Recipients.Reset();
-            for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-                AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
-                if (!PC || !PC->HasAuthority()) {
-                    continue;
-                }
-                const APawn *Pawn = PC->GetPawn();
-                if (!Pawn) {
-                    continue;
-                }
-                const bool bInRange = FVector::DistSquared(Pawn->GetActorLocation(), CellCenter) <= FMath::Square(OfferRadius) ||
-                                      Grid->WorldToCell(Pawn->GetActorLocation()) == Cell;
-                if (!bInRange) {
-                    continue;
-                }
-                const EMythicFactionRelation Rel = ResolvePlayerRelationToFaction(PC, E.PrimaryFaction);
-                if (!MythicEmergentQuestRules::PassesRelationGate(Rel, Rule.ReqPlayerRelationToPrimary)) {
-                    continue;
-                }
-                Recipients.Add(PC);
-            }
-            if (Recipients.Num() == 0) {
-                continue;
-            }
-
-            float FactionStrength = 0.0f;
-            FText FactionName = FText::GetEmpty();
-            if (FactionDB && E.PrimaryFaction.IsValid()) {
-                FMythicFactionData Data;
-                if (FactionDB->GetFaction(E.PrimaryFaction, Data)) {
-                    FactionStrength = Data.MilitaryStrength;
-                    FactionName = Data.DisplayName;
-                }
-            }
-
-            const FMythicEmergentReward Reward = MythicEmergentQuestRules::ComputeEmergentReward(Rule, DangerTier, FactionStrength);
-            UObjectiveDefinition *Obj = BuildEmergentObjective(Rule, Reward, CellCenter, FactionName);
-            if (!Obj) {
-                continue;
-            }
-
-            FMythicActiveEmergentQuest Active;
-            Active.Objective = Obj;
-            Active.QuestKind = Rule.QuestKind;
-            Active.RewardFaction = E.PrimaryFaction;
-            Active.StandingReward = Rule.FactionStandingReward * static_cast<float>(FMath::Max(1, Reward.RewardTier));
-            Active.ExpireTimeSeconds = E.WorldTime + OfferLifetimeSeconds;
-            ActiveObjectiveRoots.Add(Obj);
-            ActiveQuests.Add(MoveTemp(Active));
-            ActiveKinds.Add(Rule.QuestKind);
-
-            for (AMythicPlayerController *PC : Recipients) {
-                if (UObjectiveTracker *Tracker = PC->GetObjectiveTracker()) {
-                    Tracker->ServerAddObjective(Obj);
-                }
-            }
-
-            UE_LOG(Myth, Log, TEXT("EmergentQuest: spawned '%s' (kind=%s, count=%d, tier=%d) for %d player(s) from event %u (%s)"),
-                   *Obj->DisplayText.ToString(), *Rule.QuestKind.ToString(), Reward.QuestCount, Reward.RewardTier,
-                   Recipients.Num(), E.EventId, *E.EventTag.ToString());
-        }
-    }
-
-    ReconcileCompletions();
-}
-
-
-UObjectiveDefinition *UMythicEmergentQuestSubsystem::BuildEmergentObjective(const FMythicEmergentQuestRule &Rule,
-                                                                            const FMythicEmergentReward &Reward,
-                                                                            const FVector &MarkerLocation,
-                                                                            const FText &FactionName) {
-    UObjectiveDefinition *Obj = NewObject<UObjectiveDefinition>(this, NAME_None, RF_Transient);
-    if (!Obj) {
-        return nullptr;
-    }
-
-    Obj->TriggerEventTag = Rule.ObjectiveTriggerTag.IsValid() ? Rule.ObjectiveTriggerTag : GAS_EVENT_KILL;
-    Obj->RequiredCount = FMath::Max(1, Reward.QuestCount);
-    Obj->bCountByEventMagnitude = Rule.bCountByMagnitude;
-    if (Rule.ObjectivePayloadTag.IsValid()) {
-        Obj->RequiredPayloadTag = Rule.ObjectivePayloadTag;
-    }
-
-    FFormatNamedArguments Args;
-    Args.Add(TEXT("Faction"), FactionName.IsEmpty() ? FText::FromString(TEXT("the realm")) : FactionName);
-    Args.Add(TEXT("Count"), FText::AsNumber(Obj->RequiredCount));
-    Obj->DisplayText = FText::Format(FTextFormat(Rule.Headline), Args);
-    Obj->CompletedText = FText::Format(NSLOCTEXT("Mythic", "EmergentQuestDone", "{0} — done!"), Obj->DisplayText);
-    Obj->QuestName = NSLOCTEXT("Mythic", "EmergentQuestGroup", "World Event");
-
-    Obj->bShowOnMap = true;
-    Obj->WorldMarkerLocation = MarkerLocation;
-
-    Obj->GrantStoryTagsOnComplete = Rule.GrantStoryTagsOnComplete;
-
-    Obj->Rewards.LootReward = NewObject<ULootReward>(Obj);
-
-    Obj->bRepeatable = false;
-    return Obj;
-}
-
-
-void UMythicEmergentQuestSubsystem::PostDeliveryContractOffer(const FMythicEmergentQuestRule &Rule,
-                                                              const FMythicWorldEvent &Event, int32 DangerTier) {
-    UWorld *World = GetWorld();
-    UMythicTradeLedgerSubsystem *Board = World ? World->GetSubsystem<UMythicTradeLedgerSubsystem>() : nullptr;
-    UMythicLivingWorldSubsystem *LWS = LivingWorld.Get();
-    if (!Board || !LWS || !Event.PrimaryFaction.IsValid()) {
-        return;
-    }
-
-    float FactionStrength = 0.0f;
-    FText FactionName = FText::GetEmpty();
-    if (UMythicFactionDatabase *DB = LWS->GetFactionDatabase()) {
-        FMythicFactionData Data;
-        if (DB->GetFaction(Event.PrimaryFaction, Data)) {
-            FactionStrength = Data.MilitaryStrength;
-            FactionName = Data.DisplayName;
-        }
-    }
-
-    int32 SettlementId = INDEX_NONE;
-    FMythicSettlementData AtCell;
-    if (LWS->CopySettlementAtCell(Event.Cell, AtCell) && AtCell.GoverningFaction == Event.PrimaryFaction) {
-        SettlementId = AtCell.SettlementId;
-    }
-    else {
-        TArray<int32> Ids;
-        LWS->CopyAllSettlementIds(Ids);
-        for (const int32 Id : Ids) {
-            FMythicSettlementData Data;
-            if (LWS->CopySettlementById(Id, Data) && Data.GoverningFaction == Event.PrimaryFaction) {
-                SettlementId = Id;
-                break;
-            }
-        }
-    }
-
-    const FMythicEmergentReward Reward = MythicEmergentQuestRules::ComputeEmergentReward(Rule, DangerTier, FactionStrength);
-
-    FMythicTradeContractOffer Offer;
-    Offer.QuestKind = Rule.QuestKind;
-    Offer.FactionId = Event.PrimaryFaction;
-    Offer.SettlementId = SettlementId;
-    Offer.DeliveryItemTag = Rule.DeliveryItemTag;
-    Offer.Units = FMath::Max(1, Rule.DeliveryUnits + DangerTier);
-    Offer.ReserveAxis = Rule.DeliveryReserveAxis;
-    Offer.StandingReward = Rule.FactionStandingReward * static_cast<float>(FMath::Max(1, Reward.RewardTier));
-    Offer.bRequiresFriendlyStanding =
-        static_cast<uint8>(Rule.ReqPlayerRelationToPrimary) <= static_cast<uint8>(EMythicFactionRelation::Friendly);
-
-    FFormatNamedArguments Args;
-    Args.Add(TEXT("Faction"), FactionName.IsEmpty() ? FText::FromString(TEXT("the realm")) : FactionName);
-    Args.Add(TEXT("Count"), FText::AsNumber(Offer.Units));
-    Offer.Headline = FText::Format(FTextFormat(Rule.Headline), Args);
-
-    const int32 OfferId = Board->RegisterContractOffer(MoveTemp(Offer));
-    if (OfferId != INDEX_NONE) {
-        UE_LOG(Myth, Log, TEXT("EmergentQuest: delivery contract %d posted (kind=%s) from event %u (%s)"), OfferId,
-               *Rule.QuestKind.ToString(), Event.EventId, *Event.EventTag.ToString());
+void UMythicEmergentQuestSubsystem::CountGoods(FMythicFactionId Side, const UItemDefinition &Goods, int32 Units, const FMythicEntityId &Who) {
+    const auto Fills = UMythicWorldSimulationSettings::Get().FindReserve(Goods);
+    for (auto &Offer : Offers) {
+        const auto *Rule = GetQuestTuning().Find(Offer.Kind);
+        if (Offer.Giver != Side || !Rule || Rule->Task != EMythicQuestTask::Bring || Fills != Rule->Goods || !MayHelp(Offer, Who)) continue;
+        if (Offer.Credit(Who, Units)) ShowProgress(Offer);
     }
 }
 
-
-EMythicFactionRelation UMythicEmergentQuestSubsystem::ResolvePlayerRelationToFaction(AMythicPlayerController *PC,
-                                                                                     FMythicFactionId Faction) const {
-    if (!PC || !Faction.IsValid()) {
-        return EMythicFactionRelation::Neutral;
-    }
-    const AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>();
-    if (!PS) {
-        return EMythicFactionRelation::Neutral;
-    }
-    const auto Stance = PS->GetReputation()->GetWord(Faction).Stance;
-    return Stance == EMythicStance::Hostile ? EMythicFactionRelation::Hostile
-        : Stance == EMythicStance::Friendly ? EMythicFactionRelation::Friendly : EMythicFactionRelation::Neutral;
+bool UMythicEmergentQuestSubsystem::MayHelp(const FMythicQuestOffer &Offer, const FMythicEntityId &Who) const {
+    if (!Who.IsValid() || Who == Offer.Target) return false;
+    // A faction does not pay its own people for their own cause.
+    return Who.GetDomain() == EMythicEntityDomain::PlayerCharacter || MythicCurrency::ResolveNpcFaction(*GetWorld(), Who) != Offer.Giver;
 }
 
+FMythicWorldCause UMythicEmergentQuestSubsystem::MakeCause(const FMythicQuestOffer &Offer, const FMythicEntityId &Who) const {
+    return {Who, TAG_LIVINGWORLD_ACTION_SERVICE_QUEST, Offer.Giver, Offer.Place};
+}
 
-void UMythicEmergentQuestSubsystem::ReconcileCompletions() {
-    if (!IsAuthority() || ActiveQuests.Num() == 0) {
-        return;
+void UMythicEmergentQuestSubsystem::TellPlayers() {
+    const auto *Party = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+    for (auto &Offer : Offers) {
+        const auto *Rule = GetQuestTuning().Find(Offer.Kind);
+        if (!Rule || Offer.IsDone()) continue;
+        for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It) {
+            const auto *Player = Cast<AMythicPlayerController>(It->Get());
+            const auto *State = Player ? Player->GetPlayerState<AMythicPlayerState>() : nullptr;
+            auto *Tracker = State ? Player->GetObjectiveTracker() : nullptr;
+            const auto Id = State ? State->GetPersistentEntityId() : FMythicEntityId();
+            if (!Tracker || !Id.IsValid()) continue;
+            if (!Offer.Told.Contains(Id)) {
+                const bool bNear = Player->GetPawn() && FVector::DistSquared2D(Player->GetPawn()->GetActorLocation(), Offer.Place) <= FMath::Square(Rule->Reach);
+                const bool bAsked = State->GetReputation()->GetWord(Offer.Giver).Stance >= Rule->Asks;
+                // Nobody is asked to hunt somebody they travel with.
+                if (!bNear || !bAsked || (Party && Offer.Target.IsValid() && Party->AreTogether(Id, Offer.Target))) continue;
+                Offer.Told.Add(Id);
+            }
+            Tracker->ShowSharedObjective(MakeObjective(Offer, *Rule), Offer.CountDone());
+        }
     }
-    UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
+}
 
-    for (FMythicActiveEmergentQuest &Q : ActiveQuests) {
-        if (!Q.Objective || Q.StandingReward == 0.0f || !Q.RewardFaction.IsValid()) {
+UObjectiveDefinition &UMythicEmergentQuestSubsystem::MakeObjective(const FMythicQuestOffer &Offer, const FMythicEmergentQuestRule &Rule) {
+    auto &Objective = Objectives.FindOrAdd(Offer.Id);
+    if (Objective) return *Objective;
+    Objective = NewObject<UObjectiveDefinition>(this, NAME_None, RF_Transient);
+    FFormatNamedArguments Words;
+    Words.Add(TEXT("Side"), NameQuestSide(*Living, Offer.Giver));
+    Words.Add(TEXT("Target"), NameQuestTarget(*Living, Offer));
+    Words.Add(TEXT("Count"), Offer.Count);
+    Words.Add(TEXT("Goods"), StaticEnum<EMythicResourceType>()->GetDisplayNameTextByValue(static_cast<int64>(Rule.Goods)));
+    Words.Add(TEXT("Coins"), Offer.Coins);
+    Objective->RequiredCount = Offer.Count;
+    Objective->DisplayText = FText::Format(Rule.Line, Words);
+    Objective->CompletedText = FText::Format(Rule.DoneLine, Words);
+    Objective->QuestName = NameQuestSide(*Living, Offer.Giver);
+    Objective->bShowOnMap = true;
+    Objective->WorldMarkerLocation = Offer.Place;
+    return *Objective;
+}
+
+void UMythicEmergentQuestSubsystem::ShowProgress(const FMythicQuestOffer &Offer) const {
+    const auto *Objective = Objectives.Find(Offer.Id);
+    if (!Objective) return;
+    const auto &Players = *GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    for (const auto &Id : Offer.Told) {
+        const auto *Player = Players.GetPlayerControllerForEntity(Id);
+        if (auto *Tracker = Player ? Player->GetObjectiveTracker() : nullptr) Tracker->ShowSharedObjective(**Objective, Offer.CountDone());
+    }
+}
+
+bool UMythicEmergentQuestSubsystem::PayHelpers(FMythicQuestOffer &Offer, const FMythicEmergentQuestRule &Rule) {
+    auto *Coin = GetDefault<UMythicLootSettings>()->GetCurrencyItemDefinition();
+    bool bAllPaid = true;
+    for (int32 Index = 0; Index < Offer.Helpers.Num(); ++Index) {
+        auto &Helper = Offer.Helpers[Index];
+        if (Helper.bPaid || Helper.Done <= 0) continue;
+        const auto Person = FMythicParticipant::Find(*GetWorld(), Helper.Who);
+        if (!Person) {
+            bAllPaid = false;
             continue;
         }
-        for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It) {
-            AMythicPlayerController *PC = Cast<AMythicPlayerController>(It->Get());
-            if (!PC || !PC->HasAuthority()) {
-                continue;
-            }
-            UObjectiveTracker *Tracker = PC->GetObjectiveTracker();
-            if (!Tracker || Q.RewardedTrackers.Contains(Tracker)) {
-                continue;
-            }
-            FObjectiveProgress Prog;
-            if (!Tracker->FindObjectiveProgress(Q.Objective, Prog) || !Prog.bCompleted) {
-                continue;
-            }
-            const auto *PS = PC->GetPlayerState<AMythicPlayerState>();
-            auto *Justice = World->GetSubsystem<UMythicJusticeSubsystem>();
-            if (!PS || !Justice) {
-                continue;
-            }
-            Justice->Credit(PS->GetPersistentEntityId(), Q.RewardFaction, TAG_LIVINGWORLD_ACTION_SERVICE_QUEST, Q.StandingReward);
-            Q.RewardedTrackers.Add(Tracker);
-            UE_LOG(Myth, Log, TEXT("EmergentQuest: '%s' completed by %s: %+.0f standing with faction %d"),
-                   *Q.Objective->DisplayText.ToString(), *GetNameSafe(PC), Q.StandingReward,
-                   static_cast<int32>(Q.RewardFaction.Index));
-        }
+        Helper.bPaid = true;
+        if (const int32 Share = Offer.FindShare(Index); Share > 0 && Coin) Person->Earn(*Coin, Share);
+        Living->ChangeAll(Rule.OnDone, MakeCause(Offer, Helper.Who));
+    }
+    return bAllPaid;
+}
+
+void UMythicEmergentQuestSubsystem::Close(int32 Index) {
+    const FMythicQuestOffer Offer = MoveTemp(Offers[Index]);
+    Offers.RemoveAt(Index);
+    int32 Left = Offer.Coins;
+    for (int32 Helper = 0; Helper < Offer.Helpers.Num(); ++Helper) {
+        if (Offer.Helpers[Helper].bPaid) Left -= Offer.FindShare(Helper);
+    }
+    MythicStores::MoveCoins(*Living, Offer.Giver, Left, MakeCause(Offer, FMythicEntityId()));
+    TObjectPtr<UObjectiveDefinition> Objective;
+    if (!Objectives.RemoveAndCopyValue(Offer.Id, Objective) || Offer.IsDone()) return;
+    const auto &Players = *GetWorld()->GetSubsystem<UMythicPlayerRegistrySubsystem>();
+    for (const auto &Id : Offer.Told) {
+        const auto *Player = Players.GetPlayerControllerForEntity(Id);
+        if (auto *Tracker = Player ? Player->GetObjectiveTracker() : nullptr) Tracker->DropSharedObjective(*Objective);
     }
 }
 
-void UMythicEmergentQuestSubsystem::HandleCleanupTimer() {
-    if (!IsAuthority()) {
+TArray<FString> UMythicEmergentQuestSubsystem::Describe() const {
+    TArray<FString> Lines;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    for (const auto &Offer : Offers) {
+        Lines.Add(FString::Printf(TEXT("%s for %s: %d of %d, %d coins set aside, %.0f s left, %s, %d helped, %d heard"), *Offer.Kind.ToString(),
+            *NameQuestSide(*Living, Offer.Giver).ToString(), Offer.CountDone(), Offer.Count, Offer.Coins, Offer.Until - Now,
+            *NameQuestTarget(*Living, Offer).ToString(), Offer.Helpers.Num(), Offer.Told.Num()));
+    }
+    return Lines;
+}
+
+void UMythicEmergentQuestSubsystem::SerializeCheckpoint(FArchive &Ar, FCheckpoint &Pending) {
+    int32 Version = SaveVersion;
+    Ar << Version;
+    if (Version != SaveVersion) {
+        Ar.SetError();
         return;
     }
-    UWorld *World = GetWorld();
-    const double NowSeconds = World ? UMythicClockSubsystem::Now(*World) : 0.0;
-
-    for (int32 i = ActiveQuests.Num() - 1; i >= 0; --i) {
-        if (NowSeconds >= ActiveQuests[i].ExpireTimeSeconds) {
-            ActiveObjectiveRoots.Remove(ActiveQuests[i].Objective);
-            ActiveQuests.RemoveAt(i);
+    MythicArchive::VisitRows(Ar, Pending, 2 * sizeof(FGuid), [&](FMythicQuestOffer &Offer) {
+        Ar << Offer.Id;
+        MythicArchive::VisitTag(Ar, Offer.Kind);
+        Ar << Offer.Giver.Index << Offer.TargetSide.Index;
+        Offer.Target.SerializeAuthority(Ar);
+        Ar << Offer.Place << Offer.Count << Offer.Coins << Offer.Until;
+        MythicArchive::VisitRows(Ar, Offer.Told, sizeof(FGuid), [&](FMythicEntityId &Id) { Id.SerializeAuthority(Ar); });
+        MythicArchive::VisitRows(Ar, Offer.Helpers, sizeof(FGuid) + sizeof(int32), [&](FMythicQuestOffer::FHelper &Helper) {
+            uint8 bPaid = Helper.bPaid;
+            Helper.Who.SerializeAuthority(Ar);
+            Ar << Helper.Done << bPaid;
+            Helper.bPaid = bPaid != 0;
+            if (!Helper.Who.IsValid()) Ar.SetError();
+        });
+        if (!Offer.Id.IsValid() || !Offer.Giver.IsValid() || Offer.Place.ContainsNaN() || Offer.Count < 1 || Offer.Coins < 0 || !FMath::IsFinite(Offer.Until)) {
+            Ar.SetError();
         }
-    }
+    });
+}
 
-    ReconcileCompletions();
+void UMythicEmergentQuestSubsystem::InstallCheckpoint(FCheckpoint &&Pending) {
+    for (int32 Index = Offers.Num() - 1; Index >= 0; --Index) {
+        // The stores come from the same save, so these coins are not given back.
+        Offers[Index].Coins = 0;
+        Close(Index);
+    }
+    Offers = MoveTemp(Pending);
 }
