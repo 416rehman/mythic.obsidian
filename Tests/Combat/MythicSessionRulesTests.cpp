@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -10,26 +11,21 @@
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagsManager.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/UnrealType.h"
 
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/Abilities/MythicDamageContainer.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Abilities/MythicDamageAction.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicCombatRelationship.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicTags_GAS.h"
@@ -117,20 +113,20 @@ FSessionRulesPlayer SpawnProductionPlayer(UWorld *World) {
     Out.ASC = Out.State->GetCombatComponent();
     Out.Id = Out.State->GetPersistentEntityId();
     if (Out.ASC) {
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), FullHealth);
-        UMythicAttributeSet_Life::SeedHealth(*Out.ASC, FullHealth);
-        UMythicAttributeSet_Defense::SeedShield(*Out.ASC, 0.0f);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.0f);
-        Out.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.0f);
+        Out.ASC->SetStatBase(STAT_MAX_HEALTH, FullHealth);
+        UMythicCombatComponent::SeedHealth(*Out.ASC, FullHealth);
+        UMythicCombatComponent::SeedShield(*Out.ASC, 0.0f);
+        Out.ASC->SetStatBase(STAT_DODGE_CHANCE, 0.0f);
+        Out.ASC->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.0f);
+        Out.ASC->SetStatBase(STAT_OUTGOING_DAMAGE_MULTIPLIER, 1.0f);
+        Out.ASC->SetStatBase(STAT_POWER, 1.0f);
+        Out.ASC->SetStatBase(STAT_DAMAGE_PER_HIT, 10.0f);
     }
     return Out;
 }
 
 float HealthOf(const UMythicCombatComponent *ASC) {
-    return ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    return ASC->GetHealth();
 }
 
 /** A lethal hit downs a player-controlled pawn while the co-op down state is on and kills anything else. */
@@ -148,16 +144,15 @@ void AdvanceClock(UWorld *World, float Seconds) {
 }
 
 void RefillHealth(UMythicCombatComponent *ASC) {
-    UMythicAttributeSet_Life::SeedHealth(*ASC, FullHealth);
+    UMythicCombatComponent::SeedHealth(*ASC, FullHealth);
 }
 
 /** One swing of the shared weapon damage that meets these actors in order. */
 void Swing(const UObject &Action, UMythicCombatComponent &Attacker, TConstArrayView<AActor *> Targets,
-           const FGameplayEffectContextHandle &Handle,
-           const FMythicDamageContainer &Damage = MythicWeaponDamage::MakeDamageContainer()) {
+           const FMythicEffectContextHandle &Handle) {
     TArray<FHitResult> Hits;
     for (auto *Target : Targets) Hits.Emplace_GetRef().HitObjectHandle = FActorInstanceHandle(Target);
-    FMythicDamageAction{Action, Attacker, FGameplayTagContainer::EmptyContainer}.Apply(Damage, Handle, Hits, {});
+    FMythicDamageAction{Action, Attacker, FGameplayTagContainer::EmptyContainer}.Apply(Handle, Hits, {});
 }
 
 bool HealthDropped(UMythicCombatComponent *Target, TFunctionRef<void()> Hit) {
@@ -179,8 +174,7 @@ bool JoinSameParty(UWorld *World, const FSessionRulesPlayer &First, const FSessi
 /** A roster entry pointing at the real combat attribute, so a granted kill reward lands somewhere readable. */
 UProficiencyDefinition *MakeCombatProficiencyDefinition() {
     UMythicStatDefinition *Stat = NewObject<UMythicStatDefinition>();
-    Stat->StatTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Stat.Attribute.CombatProficiency")));
-    Stat->Attribute = UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute();
+    Stat->StatTag = STAT_COMBAT_PROFICIENCY;
     UProficiencyDefinition *Definition = NewObject<UProficiencyDefinition>();
     Definition->TrackTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Proficiency.Combat")));
     Definition->ProgressStat.SetAsset(Stat);
@@ -401,12 +395,12 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("the authored chance band admits either result"), Chance > 0.0f && Chance < 1.0f)) {
         return false;
     }
-    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute(), Chance);
+    Source.ASC->SetStatBase(STAT_CRITICAL_HIT_CHANCE, Chance);
     const auto Handle = MythicMassHit::MakeWeaponContext(*Source.ASC);
     TArray<FHitRollKey> Receipts;
     auto &Callbacks = UMythicEventComponent::On(*Source.ASC, GAS_EVENT_DMG_DELIVERED);
-    const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+    const auto Listener = Callbacks.AddLambda([&](const FMythicEventData *Event) {
+        const auto *Hit = Event->ContextHandle.Get();
         if (Hit) {
             TestTrue(TEXT("the entire sweep shares one source roll"), Receipts.IsEmpty() || Receipts[0] == Hit->SourceRolls);
             TestTrue(TEXT("only one occurrence consumes a target reservation"), Hit->HitRolls.IsValid() && !Receipts.Contains(Hit->HitRolls));
@@ -415,7 +409,7 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     });
     Swing(*Source.Avatar, *Source.ASC, {First.Avatar, Second.Avatar, First.Avatar}, Handle);
     UMythicEventComponent::On(*Source.ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
-    const auto *Owner = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+    const auto *Owner = Handle.Get();
     if (!TestEqual(TEXT("all three contacts land"), Receipts.Num(), 3)
         || !TestTrue(TEXT("the swing rolls on the first admitted target"), Owner && Owner->SourceRolls == Receipts[0]
             && Owner->SourceRolls.IsValid() && !Owner->HitRolls.IsValid())) {
@@ -425,8 +419,8 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     const bool bCritical = RollSucceeds(Chance, SourceRolls.Roll(ERollLane::CriticalHit));
     TestEqual(TEXT("the swing uses the recorded critical lane"), Owner->IsCriticalHit(), bCritical);
 
-    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBurnOnHitChanceAttribute(), Chance);
-    Source.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetApplyBleedOnHitChanceAttribute(), Chance);
+    Source.ASC->SetStatBase(STAT_APPLY_BURN_ON_HIT_CHANCE, Chance);
+    Source.ASC->SetStatBase(STAT_APPLY_BLEED_ON_HIT_CHANCE, Chance);
     const auto Procs = UMythicStatusRegistry::OnHitFor(Source.ASC);
     const auto *Burn = Procs.FindByPredicate([](const auto &Row) {
         return Row.Meter == EMythicStatusMeter::Burn;
@@ -438,13 +432,13 @@ bool FMythicCombatRollReplayTest::RunTest(const FString &) {
     const auto Replay = [&](bool bForceBurn) {
         RefillHealth(Second.ASC);
         auto Context = MythicMassHit::MakeWeaponContext(*Source.ASC);
-        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        auto *Hit = Context.Get();
         Hit->SourceRolls = Owner->SourceRolls;
         Hit->HitRolls = Receipts[1];
         if (bForceBurn) {
             Hit->SetIntent(Burn->Type, true);
         }
-        UMythicDamageCalculation::ResolveLiveSource(*Source.ASC, *Hit, {});
+        FMythicDamageCalculation::ResolveLiveSource(*Source.ASC, *Hit, {});
         TestEqual(TEXT("replay restores the source critical"), Hit->IsCriticalHit(), bCritical);
         TestEqual(TEXT("burn follows its lane or a guaranteed proc"), Hit->HasIntent(Burn->Type),
                   bForceBurn || RollSucceeds(Chance, SourceRolls.Branch(Burn->RollId).Roll(ERollLane::StatusProc)));
@@ -488,7 +482,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
         TestTrue(TEXT("the matching context reuses admission"), FMythicHarmScope::Allows(SkillHit, A.Avatar, B.Avatar));
         TestEqual(TEXT("the skill checks the relationship once"), Skill.ReuseCount, 1);
     }
-    FGameplayEffectContextHandle Earlier;
+    FMythicEffectContextHandle Earlier;
     {
         FMythicHarmScope Dispatch(Action, A.Avatar);
         TestTrue(TEXT("a later hit checks the relationship again"), FMythicHarmScope::Allows(SkillHit, A.Avatar, B.Avatar));
@@ -514,7 +508,7 @@ bool FMythicHarmScopeTest::RunTest(const FString &Parameters) {
     bool bJoined = false;
     int32 PreEvents = 0;
     auto &Callbacks = UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE);
-    const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
+    const auto Listener = Callbacks.AddLambda([&](const FMythicEventData *Event) {
         if (Event && Event->Target == B.Avatar) {
             ++PreEvents;
             bJoined = JoinSameParty(World, A, B);
@@ -557,10 +551,6 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     TestFalse(TEXT("PvP starts off"), Fixture.GameState->GetSessionRuleBool(SESSION_RULE_PVP));
     TestFalse(TEXT("friendly fire starts off"), Fixture.GameState->GetSessionRuleBool(SESSION_RULE_FRIENDLYFIRE));
 
-    UClass *BlueprintDamage = LoadClass<UGameplayEffect>(nullptr, TEXT("/Game/Mythic/GAS/Damage/GE_ApplyDamage.GE_ApplyDamage_C"));
-    if (!TestNotNull(TEXT("GE_ApplyDamage loads"), BlueprintDamage)) {
-        return false;
-    }
     const FGameplayTag Stun = FGameplayTag::RequestGameplayTag(FName(TEXT("Status.Type.Stun")));
 
     struct FPath {
@@ -571,15 +561,13 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     Paths.Add({TEXT("a weapon contact"), [&] {
         return HealthDropped(B.ASC, [&] { MythicMassHit::ActorHitsActor(*A.ASC, *B.Avatar); });
     }});
-    Paths.Add({TEXT("a swing that names GE_ApplyDamage"), [&] {
-        auto Damage = MythicWeaponDamage::MakeDamageContainer();
-        Damage.DamageApplicationEffect = BlueprintDamage;
-        return HealthDropped(B.ASC, [&] { Swing(*A.Avatar, *A.ASC, {B.Avatar}, MythicMassHit::MakeWeaponContext(*A.ASC), Damage); });
+    Paths.Add({TEXT("a swing"), [&] {
+        return HealthDropped(B.ASC, [&] { Swing(*A.Avatar, *A.ASC, {B.Avatar}, MythicMassHit::MakeWeaponContext(*A.ASC)); });
     }});
     Paths.Add({TEXT("damage of a fixed size"), [&] {
-        FGameplayEffectSpec Spec(GetDefault<UMythicGE_WeaponDamageApplication>(), MythicMassHit::MakeWeaponContext(*A.ASC));
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, 10.0f);
-        return HealthDropped(B.ASC, [&] { UMythicDamageApplication::ExecuteTargetDamage(Spec, B.ASC, GAS_SETBYCALLER_GENERIC); });
+        FMythicEffectSpec Spec(*GetDefault<UMythicEffect>(), MythicMassHit::MakeWeaponContext(*A.ASC), 1.f);
+        Spec.Supplied.Add(GAS_SETBYCALLER_GENERIC, 10.0f);
+        return HealthDropped(B.ASC, [&] { FMythicDamageApplication::ExecuteTargetDamage(Spec, B.ASC, GAS_SETBYCALLER_GENERIC); });
     }});
     Paths.Add({TEXT("ApplyStatusToActor"), [&] {
         const bool bApplied = UMythicStatusRegistry::ApplyStatusToActor(B.Avatar, Stun, A.Avatar);
@@ -599,7 +587,7 @@ bool FMythicSessionRulesPvPOffBlocksEveryPathTest::RunTest(const FString &Parame
     Paths.Add({TEXT("a swing's Dmg.Pre"), [&] {
         int32 EventsNamingB = 0;
         const FDelegateHandle Listener = UMythicEventComponent::On(*A.ASC, GAS_EVENT_DMG_PRE).AddLambda(
-            [&](const FGameplayEventData *Payload) {
+            [&](const FMythicEventData *Payload) {
                 if (Payload && Payload->Target == B.Avatar) {
                     ++EventsNamingB;
                 }
@@ -846,10 +834,10 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     FProficiency Combat;
     Combat.Definition = MakeCombatProficiencyDefinition();
     Proficiency->Proficiencies.Add(Combat);
-    const FGameplayAttribute CombatXP = UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute();
+    const FMythicStat CombatXP = STAT_COMBAT_PROFICIENCY;
     // The cap clamps every XP write; production seeds it from the registry, which this fixture does not run.
-    KillerASC->SetNumericAttributeBase(UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(), 1000.0f);
-    KillerASC->SetNumericAttributeBase(CombatXP, 0.0f);
+    KillerASC->SetStatBase(STAT_COMBAT_PROFICIENCY_MAX, 1000.0f);
+    KillerASC->SetStatBase(CombatXP, 0.0f);
 
     const FGameplayTag BestiaryTag = FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Wolf"));
     FGameplayTagContainer KeySource;
@@ -859,8 +847,8 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
         return false;
     }
 
-    KillerASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 1.0e6f);
-    KillerASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute(), 1.0f);
+    KillerASC->SetStatBase(STAT_DAMAGE_PER_HIT, 1.0e6f);
+    KillerASC->SetStatBase(STAT_OUTGOING_DAMAGE_MULTIPLIER, 1.0f);
     auto Kill = [&](AActor &Victim) { MythicMassHit::ActorHitsActor(*KillerASC, Victim); };
 
     // The claim: a player victim, even one carrying a bestiary tag, pays neither XP nor a codex entry.
@@ -884,7 +872,7 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
         AdvanceClock(World, BleedOut);
     }
     TestTrue(TEXT("the downed player bleeds out to a real death"), UMythicTagComponent::Has(Victim.ASC, GAS_STATE_DEAD));
-    const float PlayerVictimXP = KillerASC->GetNumericAttributeBase(CombatXP);
+    const float PlayerVictimXP = KillerASC->GetStatBase(CombatXP);
     const int32 PlayerVictimKills = Codex->GetKillCount(BestiaryKey);
     TestEqual(TEXT("a PvP kill pays no combat XP"), PlayerVictimXP, 0.0f, 0.0f);
     TestEqual(TEXT("a PvP kill registers no bestiary kill"), PlayerVictimKills, 0);
@@ -894,9 +882,9 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     if (!TestNotNull(TEXT("the control NPC spawns"), ControlNpc)) {
         return false;
     }
-    UMythicCombatComponent *ControlASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*ControlNpc);
-    ControlASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    UMythicAttributeSet_Life::SeedHealth(*ControlASC, 100.0f);
+    UMythicCombatComponent *ControlASC = FMythicTestBody::Give(*ControlNpc);
+    ControlASC->SetStatBase(STAT_MAX_HEALTH, 100.0f);
+    UMythicCombatComponent::SeedHealth(*ControlASC, 100.0f);
     UMythicLifeComponent *ControlLife = NewObject<UMythicLifeComponent>(ControlNpc);
     ControlLife->RegisterComponent();
     ControlLife->InitializeWithAbilitySystem(ControlASC);
@@ -904,11 +892,11 @@ bool FMythicSessionRulesPvPKillPaysNothingTest::RunTest(const FString &Parameter
     UMythicTagComponent::Add(*ControlASC, FGameplayTagContainer(BestiaryTag));
     Kill(*ControlNpc);
     TestTrue(TEXT("the control hit is lethal"), UMythicTagComponent::Has(ControlASC, GAS_STATE_DEAD));
-    TestEqual(TEXT("an NPC kill pays the authored combat XP"), KillerASC->GetNumericAttributeBase(CombatXP), 50.0f, KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("an NPC kill pays the authored combat XP"), KillerASC->GetStatBase(CombatXP), 50.0f, KINDA_SMALL_NUMBER);
     TestEqual(TEXT("an NPC kill registers one bestiary kill"), Codex->GetKillCount(BestiaryKey), 1);
 
     AddInfo(FString::Printf(TEXT("2 lethal hits: player victim paid %.0f XP and %d kills, NPC control paid %.0f XP and %d kills"),
-                            PlayerVictimXP, PlayerVictimKills, KillerASC->GetNumericAttributeBase(CombatXP),
+                            PlayerVictimXP, PlayerVictimKills, KillerASC->GetStatBase(CombatXP),
                             Codex->GetKillCount(BestiaryKey)));
     const auto *Library = Fixture.Game->GetSubsystem<UMythicCodexRegistry>();
     const auto Key = FGameplayTag::RequestGameplayTag(TEXT("Codex.Bestiary.Npc.Bandit"));

@@ -1,5 +1,4 @@
 #include "GAS/MythicCombatComponent.h"
-#include "AbilitySystemGlobals.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 
@@ -8,23 +7,19 @@
 #include "System/MythicAssetManager.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/InventoryProviderInterface.h"
-#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Engine/Engine.h"
 #include "GameFramework/Pawn.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 #include "TimerManager.h"
-#include "GameplayCueManager.h"
+#include "GAS/Cues/MythicCue.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
 
@@ -44,11 +39,6 @@ void UMythicCombatComponent::InitializeComponent() {
     Super::InitializeComponent();
     // A Blueprint player state copies this from its defaults after the constructor runs.
     HeldCues.Character = this;
-    TArray<UObject *> Children;
-    GetObjectsWithOuter(GetOwner(), Children, EGetObjectsFlags::None);
-    for (auto *Child : Children) {
-        if (auto *Set = Cast<UMythicAttributeSet>(Child); IsValid(Set)) AddSet(*Set);
-    }
     SetAvatar(GetOwner());
 }
 
@@ -62,9 +52,6 @@ void UMythicCombatComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty
 
 void UMythicCombatComponent::BeginPlay() {
     Super::BeginPlay();
-
-    ReconcileAllBoundedAttributes();
-
     OnAbilityProjectionChanged.Broadcast();
 
     if (!AbilityTagRelationshipMapping) {
@@ -81,6 +68,7 @@ void UMythicCombatComponent::BeginPlay() {
 }
 
 void UMythicCombatComponent::SetAvatar(AActor *Next) {
+    if (!Stats && IsOwnerActorAuthoritative()) RecordStats();
     if (Avatar.IsValid() && Avatar != Next) ClearOwnedShields();
     Avatar = Next;
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicCombatComponent, Avatar, this);
@@ -101,7 +89,6 @@ void UMythicCombatComponent::BindAvatar() {
         if (Equipment) Equipment->OnEquipmentChanged.AddUObject(this, &ThisClass::InvalidatePressureSnapshot);
     }
 
-    ReconcileAllBoundedAttributes();
     InvalidatePressureSnapshot();
     OnAbilityProjectionChanged.Broadcast();
 
@@ -116,54 +103,8 @@ void UMythicCombatComponent::BindAvatar() {
     if (Affixes) Affixes->NotifyAvatarSet(this);
 }
 
-UMythicAttributeSet *UMythicCombatComponent::FindSet(const UClass *Type) const {
-    if (!Type) return nullptr;
-    for (const auto &Set : Sets) if (Set->IsA(Type)) return Set;
-    return nullptr;
-}
-
-void UMythicCombatComponent::AddSet(UMythicAttributeSet &Set) {
-    if (Sets.Contains(&Set)) return;
-    Sets.Add(&Set);
-    Set.Combat = this;
-    if (IsOwnerActorAuthoritative()) RecordStats(Set);
-}
-
-void UMythicCombatComponent::GetAllAttributes(TArray<FGameplayAttribute> &Out) const {
-    for (const auto &Set : Sets) Set->GetAttributes(Out);
-}
-
-float UMythicCombatComponent::GetNumericAttribute(const FGameplayAttribute &Attribute) const {
-    const auto *Set = FindSet(Attribute.GetAttributeSetClass());
-    return Set ? Attribute.GetNumericValue(Set) : 0.f;
-}
-
-float UMythicCombatComponent::GetNumericAttributeBase(const FGameplayAttribute &Attribute) const {
-    const auto *Set = FindSet(Attribute.GetAttributeSetClass());
-    return Set ? Attribute.GetGameplayAttributeData(Set)->GetBaseValue() : 0.f;
-}
-
-void UMythicCombatComponent::SetNumericAttributeBase(const FGameplayAttribute &Attribute, float Value) {
-    auto *Set = FindSet(Attribute.GetAttributeSetClass());
-    if (!ensureMsgf(Set, TEXT("%s has no %s to write"), *GetNameSafe(GetOwner()), *Attribute.GetName())) return;
-    Set->PreAttributeBaseChange(Attribute, Value);
-    auto &Data = *Attribute.GetGameplayAttributeData(Set);
-    const float Before = Data.GetCurrentValue();
-    Data.SetBaseValue(Value);
-    Attribute.SetNumericValueChecked(Value, Set);
-    const auto *Listeners = StatListeners.Find(Attribute);
-    if (!Listeners) return;
-    FOnAttributeChangeData Change;
-    Change.Attribute = Attribute;
-    Change.OldValue = Before;
-    Change.NewValue = Data.GetCurrentValue();
-    // A listener can start listening to another stat and move the map.
-    const auto Told = *Listeners;
-    Told.Broadcast(Change);
-}
-
-FGameplayEffectContextHandle UMythicCombatComponent::MakeEffectContext() const {
-    FGameplayEffectContextHandle Handle(UAbilitySystemGlobals::Get().AllocGameplayEffectContext());
+FMythicEffectContextHandle UMythicCombatComponent::MakeEffectContext() const {
+    auto Handle = FMythicEffectContextHandle::Make();
     Handle.AddInstigator(GetOwner(), Avatar.Get());
     return Handle;
 }
@@ -209,7 +150,6 @@ FMythicCombatPressureSnapshot UMythicCombatComponent::GetCachedAuthorityPressure
         && PtrMatches(World, CachedPressureSnapshot.bHasWorld, CachedPressureSnapshot.World)
         && PtrMatches(GameState, CachedPressureSnapshot.bHasGameState, CachedPressureSnapshot.GameState)
         && CachedPressureSnapshot.bIsPlayerControlled == bIsPlayerControlled
-        && CachedPressureSnapshot.SetCount == Sets.Num()
         && CachedPressureSnapshot.WeaponDamageMaximumMultiplier == Settings->WeaponDamageMaximumMultiplier
         && CachedPressureSnapshot.CombatRatingFallbackAttacksPerSecond == Settings->CombatRatingFallbackAttacksPerSecond
         && CachedPressureSnapshot.MinAttackSpeedPlayRate == Settings->MinAttackSpeedPlayRate
@@ -232,7 +172,6 @@ FMythicCombatPressureSnapshot UMythicCombatComponent::GetCachedAuthorityPressure
     CachedPressureSnapshot.bHasWorld = World != nullptr;
     CachedPressureSnapshot.GameState = GameState;
     CachedPressureSnapshot.bHasGameState = GameState != nullptr;
-    CachedPressureSnapshot.SetCount = Sets.Num();
     CachedPressureSnapshot.bIsPlayerControlled = bIsPlayerControlled;
     CachedPressureSnapshot.WeaponDamageMaximumMultiplier = Settings->WeaponDamageMaximumMultiplier;
     CachedPressureSnapshot.CombatRatingFallbackAttacksPerSecond = Settings->CombatRatingFallbackAttacksPerSecond;
@@ -255,50 +194,20 @@ void UMythicCombatComponent::InvalidatePressureSnapshot() const {
     CachedPressureSnapshot.bValid = false;
 }
 
-void UMythicCombatComponent::NotifyAttributeChangedForPressure(
-    const FGameplayAttribute &Attribute) const {
-    if (!CachedPressureSnapshot.bValid) {
-        return;
-    }
-    CachedPressureSnapshot.bValid = false;
-}
-
-void UMythicCombatComponent::ReconcileAllBoundedAttributes() {
-    for (const auto &Set : Sets) Set->ReconcileAllBoundedAttributes();
-}
-
-void UMythicCombatComponent::ExecuteGameplayCueMulticast(FGameplayTag CueTag, const FGameplayCueParameters &CueParams) {
+void UMythicCombatComponent::ExecuteCue(FGameplayTag CueTag, const FMythicCueParameters &CueParams) {
     if (!CueTag.IsValid() || !IsOwnerActorAuthoritative()) return;
     GetOwner()->ForceNetUpdate();
-    MulticastPlayCue(CueTag, EGameplayCueEvent::Executed, CueParams);
+    MulticastPlayCue(CueTag, CueParams);
 }
 
-void UMythicCombatComponent::ExecuteEffectCues(const UGameplayEffect &Definition, FGameplayCueParameters &Params,
-        float Level, const FGameplayAttribute &Modified, float Amount) {
-    Params.GameplayEffectLevel = static_cast<int32>(Level);
-    Params.AbilityLevel = Params.EffectContext.GetAbilityLevel();
-    Params.bGameplayEffectActive = true;
-    for (auto Cue : Definition.GameplayCues) {
-        Params.RawMagnitude = Cue.MagnitudeAttribute.IsValid() && Cue.MagnitudeAttribute == Modified ? Amount : 0.f;
-        Params.NormalizedMagnitude = Cue.NormalizeLevel(Level);
-        for (const auto Tag : Cue.GameplayCueTags) ExecuteGameplayCueMulticast(Tag, Params);
-    }
-}
-
-void UMythicCombatComponent::ExecuteGameplayCueOwnerOnly(FGameplayTag CueTag, const FGameplayCueParameters &CueParams) {
+void UMythicCombatComponent::ExecuteCueForOwner(FGameplayTag CueTag, const FMythicCueParameters &CueParams) {
     if (CueTag.IsValid() && IsOwnerActorAuthoritative()) ClientPlayCue(CueTag, CueParams);
 }
 
-void UMythicCombatComponent::ClientPlayCue_Implementation(FGameplayTag Cue, const FGameplayCueParameters &Parameters) {
-    PlayCue(Cue, EGameplayCueEvent::Executed, Parameters);
+void UMythicCombatComponent::ClientPlayCue_Implementation(FGameplayTag Cue, const FMythicCueParameters &Parameters) {
+    if (auto *Body = Avatar.Get()) UMythicCueDefinition::Play(Cue, *Body, Parameters);
 }
 
-void UMythicCombatComponent::MulticastPlayCue_Implementation(FGameplayTag Cue, EGameplayCueEvent::Type Event,
-        const FGameplayCueParameters &Parameters) {
-    PlayCue(Cue, Event, Parameters);
-}
-
-void UMythicCombatComponent::PlayCue(const FGameplayTag &Cue, EGameplayCueEvent::Type Event,
-        const FGameplayCueParameters &Parameters) const {
-    if (auto *Body = Avatar.Get()) UAbilitySystemGlobals::Get().GetGameplayCueManager()->HandleGameplayCue(Body, Cue, Event, Parameters);
+void UMythicCombatComponent::MulticastPlayCue_Implementation(FGameplayTag Cue, const FMythicCueParameters &Parameters) {
+    if (auto *Body = Avatar.Get()) UMythicCueDefinition::Play(Cue, *Body, Parameters);
 }

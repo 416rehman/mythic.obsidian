@@ -90,13 +90,13 @@ struct MYTHIC_API FMythicSkillTargeting {
 
 struct MYTHIC_API FMythicAreaAction {
     FMythicSkillShape Scaled;
-    const FMythicDamageContainer *Damage;
+    bool bDealsDamage;
     FGameplayTag Status;
     float Chance;
     float Duration = 0.f;
     FMythicEntityId AimedAt;
 
-    int32 Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source) const;
+    int32 Apply(const FMythicDamageAction &Strike, FMythicEffectContextHandle Source) const;
 };
 
 /**
@@ -154,9 +154,9 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
     FMythicSkillShape Shape;
 
-    /** Damage dealt to every target. Leave both effects unset for a skill that deals none, such as a stance or a blink. */
+    /** Hit every target with the caster's stats and weapon. Off for a skill that deals none, such as a stance or a blink. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
-    FMythicDamageContainer Damage;
+    bool bDealsDamage = false;
 
     /** The status each target can receive. Leave empty for none. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (Categories = "Status.Type"))
@@ -168,7 +168,7 @@ public:
 
     /** Healing, food or a timed buff the caster receives. Validate Assets explains an effect the caster cannot take. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill")
-    TSubclassOf<UGameplayEffect> SelfEffect;
+    TSubclassOf<UMythicEffect> SelfEffect;
 
     /** Seconds a buff in Self Effect lasts, before gear and modifiers. Zero uses the effect's own duration. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Skill", meta = (ClampMin = "0.0", Units = "s"))
@@ -231,8 +231,6 @@ public:
 
     // Where a Dash or a Teleport aims. They differ in how they travel, not in where they land.
     static FVector ComputeMovementDestination(const FVector &Start, const FVector &Forward, float Distance);
-
-    bool HasDamage() const { return Damage.DamageCalculationEffect != nullptr || Damage.DamageApplicationEffect != nullptr; }
 
 protected:
     virtual void OnWindowStarted_Implementation() override;

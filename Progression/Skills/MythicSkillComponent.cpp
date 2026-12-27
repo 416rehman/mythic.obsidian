@@ -14,6 +14,7 @@
 #include "Mythic/Settings/MythicValuesSettings.h"
 #include "System/MythicAssetManager.h"
 #include "Net/UnrealNetwork.h"
+#include "Stats/MythicTags_Stats.h"
 
 void FMythicSkillProgressArray::PostReplicatedReceive(const FFastArraySerializer::FPostReplicatedReceiveParameters&) {
     if (Owner) { Owner->RebuildProgressIndex(); Owner->OnSkillsChanged.Broadcast(); }

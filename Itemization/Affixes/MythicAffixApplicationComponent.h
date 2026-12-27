@@ -2,10 +2,11 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Combat/MythicWornOutcomes.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
+#include "MassAbilityProfile.h"
 #include "Stats/MythicStatTypes.h"
 #include "MythicAffixApplicationComponent.generated.h"
 
@@ -28,7 +29,7 @@ struct FMythicAffixApplicationCandidate {
     FRolledAffix Snapshot;
 };
 
-/** A not-yet-published equipment slot value used to reconcile GAS before Fast Array state is committed. */
+/** A not-yet-published equipment slot value used to settle the wearer's stats before Fast Array state is committed. */
 struct FMythicAffixEquipmentSlotOverride {
     UMythicInventoryComponent *Inventory = nullptr;
     int32 SlotIndex = INDEX_NONE;
@@ -43,15 +44,14 @@ struct FMythicAppliedAffixState {
     TWeakObjectPtr<UMythicItemInstance> SourceItem;
     FRolledAffix Snapshot;
     EMythicAffixApplyResult State = EMythicAffixApplyResult::Suppressed;
-    FGameplayTag TargetStatTag;
+    FMythicStat TargetStatTag;
     FGameplayTag StackingGroup;
     EMythicAffixStackingRule StackingRule = EMythicAffixStackingRule::UniquePerItem;
     FGameplayTagContainer ConflictGroups;
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::AddBase;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
     EMythicStatComparisonDirection ComparisonDirection = EMythicStatComparisonDirection::HigherIsBetter;
     float NeutralValue = 0.0f;
     float Magnitude = 0.0f;
-    FGameplayAttribute TargetAttribute;
     FMythicAffixApplicationRule Application;
     FGameplayTagContainer SourceItemTags;
 
@@ -66,18 +66,18 @@ struct FMythicAppliedAffixState {
 /** Value snapshot includes suppressed candidates; eligibility is evaluated before selecting winners. */
 struct MYTHIC_API FMythicActionAffixSnapshot {
     TMap<FGuid,FMythicAppliedAffixState> Candidates;
-    TMap<FGameplayAttribute,float> NonEquipmentBases;
+    TMap<FMythicStat,float> NonEquipmentBases;
 
     void CaptureCandidates(const TMap<FGuid, FMythicAppliedAffixState> &Rolls);
     static bool SelectActionRolls(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
         const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
         const FGameplayTagContainer &State, TSet<FGuid> &Winners);
     bool Resolve(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
-        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out, const FMythicCombatStats *Live = nullptr) const;
+        const FGameplayTagContainer &State, TMap<FMythicStat, float> &Out, const FMythicCombatStats *Live = nullptr) const;
     static bool SelectPermanent(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, TSet<FGuid> &Winners);
-    static bool Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, const TMap<FGameplayAttribute, float> &Bases,
-        const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases);
-    bool Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const;
+    static bool Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls, const TMap<FMythicStat, float> &Bases,
+        const TSet<FGuid> &Winners, TMap<FMythicStat, float> &OutBases);
+    bool Compose(const TSet<FGuid> &Winners, TMap<FMythicStat, float> &OutBases) const;
 
 private:
     static double GetNormalizedContributionDelta(const FMythicAppliedAffixState &Candidate);
@@ -100,7 +100,7 @@ struct MYTHIC_API FMythicEquippedAffixes {
 struct FMythicPermanentStatSourceSpec {
     FGuid SourceGuid;
     FMythicStatDefinitionHandle StatDefinition;
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::AddBase;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
     float Magnitude = 0.0f;
 };
 
@@ -113,7 +113,7 @@ public:
     UMythicAffixApplicationComponent();
     bool CaptureActionAffixState(FMythicActionAffixSnapshot& Out) const;
     static bool ResolveHitBases(UMythicCombatComponent &System, const FGameplayTagContainer &Action,
-        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out);
+        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FMythicStat, float>> &Out);
 
     /** Adds an entire source batch in one ledger transition. A failure changes nothing. */
     bool ApplySnapshotsTransactional(UMythicItemInstance *SourceItem,
@@ -171,7 +171,7 @@ public:
     bool SetPermanentStatSourceTransactional(
         FGuid SourceGuid,
         FMythicStatDefinitionHandle StatDefinition,
-        TEnumAsByte<EGameplayModOp::Type> ModifierOp,
+        EMassAbilityOperation ModifierOp,
         float Magnitude);
 
     /** Removes one exact permanent progression/reward source and recomposes active equipment atomically. */

@@ -1,7 +1,7 @@
 #include "Itemization/Inventory/MythicItemBenefit.h"
 
 #include "GAS/Effects/MythicVitalEffect.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 

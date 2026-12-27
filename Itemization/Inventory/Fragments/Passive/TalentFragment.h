@@ -9,7 +9,7 @@
 
 class UMythicLootSettings;
 class UMythicCombatComponent;
-struct FGameplayEventData;
+struct FMythicEventData;
 struct FMythicTriggerState;
 
 UCLASS(Blueprintable, BlueprintType)
@@ -173,7 +173,7 @@ private:
     void ReconcileTalents(bool bWorn);
     void Listen(UMythicCombatComponent &Owner, FGuid ItemId);
     void StopListening();
-    void OnTalentEvent(const FGameplayEventData *Payload, FGameplayTag Event, uint64 Version);
+    void OnTalentEvent(const FMythicEventData *Payload, FGameplayTag Event, uint64 Version);
 
     struct FListener {
         int32 Index;

@@ -761,15 +761,14 @@ bool FMythicAppliedAffixState::Resolve(const UMythicItemizationDataRegistrySubsy
         return false;
     }
     const UMythicStatDefinition *Stat = Registry.FindStat(Definition->TargetStat.GetPrimaryAssetId());
-    if (!Stat || !Stat->bCanBeAffixTarget || !Stat->StatTag.IsValid() || !Stat->Attribute.IsValid()
+    if (!Stat || !Stat->bCanBeAffixTarget || !Stat->StatTag.IsValid()
         || !FMath::IsFinite(Snapshot.Magnitude)
         || (MythicAffix::ModifierRequiresNonZeroMagnitude(Definition->ModifierOp)
             && FMath::IsNearlyZero(Snapshot.Magnitude))) {
         return false;
     }
-    if (Definition->Application.Scope==EMythicAffixApplicationScope::Action && !FMythicAbilityActionSource::CanModifyHit(Stat->Attribute)) return false;
+    if (Definition->Application.Scope==EMythicAffixApplicationScope::Action && !FMythicAbilityActionSource::CanModifyHit(Stat->StatTag)) return false;
     TargetStatTag = Stat->StatTag;
-    TargetAttribute = Stat->Attribute;
     Application = Definition->Application;
     SourceItemTags = SourceItem.IsValid() ? SourceItem->GetItemTags() : FGameplayTagContainer();
     StackingGroup = Definition->GetEffectiveStackingGroup();
@@ -815,7 +814,7 @@ bool UMythicAffixApplicationComponent::ResolveCandidateContributions(
     const UMythicStatDefinition *Stat = TargetStatId.IsValid()
                                             ? Registry->FindStat(TargetStatId)
                                             : Definition->TargetStat.GetAsset();
-    if (!Stat || !Stat->bCanBeAffixTarget || !Stat->StatTag.IsValid() || !Stat->Attribute.IsValid()) {
+    if (!Stat || !Stat->bCanBeAffixTarget || !Stat->StatTag.IsValid()) {
         return Fail(TEXT("The current Affix Definition does not resolve to an affix-safe Stat Definition."));
     }
     if (!FMath::IsFinite(Candidate.Snapshot.Magnitude)
@@ -824,7 +823,7 @@ bool UMythicAffixApplicationComponent::ResolveCandidateContributions(
         return Fail(TEXT("Rolled magnitude is invalid for the current Affix Definition's operation."));
     }
 
-    OutContribution = {Candidate.RollGuid, Stat->Attribute, Definition->ModifierOp, Candidate.Snapshot.Magnitude,
+    OutContribution = {Candidate.RollGuid, Stat->StatTag, Definition->ModifierOp, Candidate.Snapshot.Magnitude,
         EMythicPermanentStatLayer::Equipment};
     return true;
 }
@@ -841,16 +840,16 @@ bool UMythicAffixApplicationComponent::ResolvePermanentStatSource(
         Registry && Registry->IsCoreSemanticReady() && StatId.IsValid()
             ? Registry->FindStat(StatId) : nullptr;
     if (!Spec.SourceGuid.IsValid() || !RegisteredStat || RegisteredStat != AuthoredStat
-        || !RegisteredStat->Attribute.IsValid() || !AbilitySystemComponent
-        || !AbilitySystemComponent->HasAttributeSetForAttribute(RegisteredStat->Attribute)
-        || !MythicAffix::IsSupportedModifierOp(Spec.ModifierOp.GetValue())
+        || !RegisteredStat->StatTag.IsValid() || !AbilitySystemComponent
+        || !AbilitySystemComponent->HasStat(RegisteredStat->StatTag)
+        || !MythicAffix::IsSupportedModifierOp(Spec.ModifierOp)
         || !FMath::IsFinite(Spec.Magnitude)
-        || (MythicAffix::ModifierRequiresNonZeroMagnitude(Spec.ModifierOp.GetValue())
+        || (MythicAffix::ModifierRequiresNonZeroMagnitude(Spec.ModifierOp)
             && FMath::IsNearlyZero(Spec.Magnitude))) {
         return false;
     }
 
-    OutContribution = {Spec.SourceGuid, RegisteredStat->Attribute, Spec.ModifierOp, Spec.Magnitude,
+    OutContribution = {Spec.SourceGuid, RegisteredStat->StatTag, Spec.ModifierOp, Spec.Magnitude,
         EMythicPermanentStatLayer::Progression};
     return true;
 }
@@ -1013,7 +1012,7 @@ bool UMythicAffixApplicationComponent::TransitionLedgerTransactional(
 bool UMythicAffixApplicationComponent::SetPermanentStatSourceTransactional(
     const FGuid SourceGuid,
     const FMythicStatDefinitionHandle StatDefinition,
-    const TEnumAsByte<EGameplayModOp::Type> ModifierOp,
+    const EMassAbilityOperation ModifierOp,
     const float Magnitude) {
     const FMythicPermanentStatSourceSpec Desired{
         SourceGuid, StatDefinition, ModifierOp, Magnitude};
@@ -1180,16 +1179,16 @@ bool UMythicAffixApplicationComponent::SnapshotsEquivalent(const FRolledAffix &A
 double FMythicActionAffixSnapshot::GetNormalizedContributionDelta(
     const FMythicAppliedAffixState &Candidate) {
     const double Magnitude = static_cast<double>(Candidate.Magnitude);
-    switch (Candidate.ModifierOp.GetValue()) {
-    case EGameplayModOp::AddBase:
-    case EGameplayModOp::AddFinal:
+    switch (Candidate.ModifierOp) {
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::AddFinal:
         return Magnitude;
-    case EGameplayModOp::MultiplyAdditive:
-    case EGameplayModOp::MultiplyCompound:
+    case EMassAbilityOperation::MultiplyAdditive:
+    case EMassAbilityOperation::MultiplyCompound:
         return Magnitude - 1.0;
-    case EGameplayModOp::DivideAdditive:
+    case EMassAbilityOperation::DivideAdditive:
         return 1.0 / Magnitude - 1.0;
-    case EGameplayModOp::Override:
+    case EMassAbilityOperation::Override:
         return Magnitude - static_cast<double>(Candidate.NeutralValue);
     default:
         return std::numeric_limits<double>::quiet_NaN();
@@ -1201,7 +1200,7 @@ bool UMythicAffixApplicationComponent::CaptureActionAffixState(FMythicActionAffi
     const auto Stats = AbilitySystemComponent ? AbilitySystemComponent->GetStats() : nullptr;
     if (!Stats || !Equipped->IsReady()) return false;
     for (const auto &Pair : Ledger) {
-        const auto &Attribute = Pair.Value.TargetAttribute;
+        const auto &Attribute = Pair.Value.TargetStatTag;
         Out.NonEquipmentBases.Add(Attribute, Stats->FindBase(Attribute)->BeforeGear);
     }
     Out.CaptureCandidates(Ledger);
@@ -1214,7 +1213,7 @@ void FMythicActionAffixSnapshot::CaptureCandidates(const TMap<FGuid, FMythicAppl
 }
 
 bool FMythicCombatStats::ResolveEquipment(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
-        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out) const {
+        const FGameplayTagContainer &State, TMap<FMythicStat, float> &Out) const {
     if (!Equipment) {
         Out.Reset();
         return true;
@@ -1223,7 +1222,7 @@ bool FMythicCombatStats::ResolveEquipment(const FGameplayTagContainer &Action, c
 }
 
 bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
-        const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out, const FMythicCombatStats *Live) const {
+        const FGameplayTagContainer &State, TMap<FMythicStat, float> &Out, const FMythicCombatStats *Live) const {
     Out.Reset();
     const auto *Gear = Live ? Live->Equipment.Get() : nullptr;
     if (Gear && !Gear->IsReady()) return false;
@@ -1234,11 +1233,11 @@ bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, co
     const auto &Active = Gear->ActiveRollGuids;
     if (Winners.Num() == Active.Num() && Winners.Includes(Active)) return true;
 
-    TMap<FGameplayAttribute, float> BeforeGear;
+    TMap<FMythicStat, float> BeforeGear;
     for (const auto &Pair : Candidates) {
-        const auto *Base = Live->FindBase(Pair.Value.TargetAttribute);
+        const auto *Base = Live->FindBase(Pair.Value.TargetStatTag);
         if (!Base) return false;
-        BeforeGear.Add(Pair.Value.TargetAttribute, Base->BeforeGear);
+        BeforeGear.Add(Pair.Value.TargetStatTag, Base->BeforeGear);
     }
     if (!Compose(Candidates, BeforeGear, Winners, Out)) return false;
     for (auto It = Out.CreateIterator(); It; ++It) {
@@ -1248,27 +1247,27 @@ bool FMythicActionAffixSnapshot::Resolve(const FGameplayTagContainer &Action, co
 }
 
 bool UMythicAffixApplicationComponent::ResolveHitBases(UMythicCombatComponent &System, const FGameplayTagContainer &Action,
-        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FGameplayAttribute, float>> &Out) {
+        const FGameplayTagContainer &Ability, TSharedPtr<const TMap<FMythicStat, float>> &Out) {
     Out.Reset();
-    TMap<FGameplayAttribute, float> Bases;
+    TMap<FMythicStat, float> Bases;
     if (!System.GetStats()->ResolveEquipment(Action, Ability, UMythicTagComponent::Read(&System), Bases)) return false;
-    if (!Bases.IsEmpty()) Out = MakeShared<TMap<FGameplayAttribute, float>>(MoveTemp(Bases));
+    if (!Bases.IsEmpty()) Out = MakeShared<TMap<FMythicStat, float>>(MoveTemp(Bases));
     return true;
 }
 
-bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) const {
+bool FMythicActionAffixSnapshot::Compose(const TSet<FGuid> &Winners, TMap<FMythicStat, float> &OutBases) const {
     return Compose(Candidates, NonEquipmentBases, Winners, OutBases);
 }
 
 bool FMythicActionAffixSnapshot::Compose(const TMap<FGuid, FMythicAppliedAffixState> &Rolls,
-        const TMap<FGameplayAttribute, float> &Bases, const TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &OutBases) {
+        const TMap<FMythicStat, float> &Bases, const TSet<FGuid> &Winners, TMap<FMythicStat, float> &OutBases) {
     OutBases.Reset();
-    TMap<FGameplayAttribute, TArray<FMythicPermanentStat>> Contributions;
+    TMap<FMythicStat, TArray<FMythicPermanentStat>> Contributions;
     for (const auto &Winner : Winners) {
         const auto &Candidate = Rolls.FindChecked(Winner);
-        if (!Candidate.TargetAttribute.IsValid() || !Bases.Contains(Candidate.TargetAttribute)) return false;
-        Contributions.FindOrAdd(Candidate.TargetAttribute).Add(
-            {Candidate.RollGuid, Candidate.TargetAttribute, Candidate.ModifierOp, Candidate.Magnitude});
+        if (!Candidate.TargetStatTag.IsValid() || !Bases.Contains(Candidate.TargetStatTag)) return false;
+        Contributions.FindOrAdd(Candidate.TargetStatTag).Add(
+            {Candidate.RollGuid, Candidate.TargetStatTag, Candidate.ModifierOp, Candidate.Magnitude});
     }
     const TArray<FMythicPermanentStat> Empty;
     for (const auto &Base : Bases) {

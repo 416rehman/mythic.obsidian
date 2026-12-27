@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -6,8 +8,9 @@
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "MassAbilities/Captures.h"
 #include "MassAbilitySet.h"
@@ -41,8 +44,8 @@ struct FTrial {
     MythicEffectStudy::FCohort Group;
     TConstArrayView<FMythicStatusProc> Procs;
     const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
-    TArray<FMythicGameplayEffectContext> LiveContexts;
-    TArray<FGameplayAttribute> Attributes;
+    TArray<FMythicEffectContext> LiveContexts;
+    TArray<FMythicStat> Attributes;
     TArray<FGameplayTag> Types;
     TArray<FModifierValue> Values;
     TArray<FMythicHitIntent> Results;
@@ -67,10 +70,10 @@ struct FTrial {
         if (!Registry) return false;
         Procs = Registry->GetOnHit();
         if (Procs.IsEmpty() || Count > MAX_int32 / (Procs.Num() + 1)) return false;
-        Attributes.Add(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute());
+        Attributes.Add(STAT_CRITICAL_HIT_CHANCE);
         Types.Add(GAS_HIT_CRITICAL);
         for (const auto &Proc : Procs) {
-            Attributes.Add(Proc.Chance.AttributeToCapture);
+            Attributes.Add(Proc.Chance);
             Types.Add(Proc.Type);
         }
         TArray<FAttributeRead> Reads;
@@ -86,7 +89,7 @@ struct FTrial {
             Group.Components.Add(ASC);
             for (int32 Slot = 0; Slot < Types.Num(); ++Slot) {
                 const float Raw = SoftCap * ((I + Slot) % Types.Num()) / (Types.Num() - 1) * 2.f;
-                ASC->SetNumericAttributeBase(Attributes[Slot], Raw);
+                ASC->SetStatBase(Attributes[Slot], Raw);
                 Values.Add({Raw, Raw});
             }
             Keys.Add({FGuid::NewDeterministicGuid(StudyName, I + 1), 0});
@@ -123,7 +126,7 @@ struct FTrial {
     }
 
     bool Resolve(int32 Source, int32 I) {
-        return ReadSource(Source) && UMythicDamageCalculation::ResolveCapturedIntents(Keys[I], Procs, Arguments, SoftCap,
+        return ReadSource(Source) && FMythicDamageCalculation::ResolveCapturedIntents(Keys[I], Procs, Arguments, SoftCap,
                 MakeArrayView(Results).Slice(I * Types.Num(), Types.Num()));
     }
 
@@ -155,15 +158,15 @@ struct FTrial {
     }
 
     bool CheckNoChance(FAutomationTestBase &Test) {
-        auto *Source = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Group.Fixture.World->SpawnActor<AActor>());
-        FMythicGameplayEffectContext Context;
+        auto *Source = FMythicTestBody::Give(*Group.Fixture.World->SpawnActor<AActor>());
+        FMythicEffectContext Context;
         Context.SourceRolls = Keys[0];
         for (const auto Type : Types) Context.SetCalculatedIntent(Type, true);
-        UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
+        FMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
         if (!Test.TestTrue(TEXT("A stat at zero never succeeds"), Context.HitIntents.IsEmpty())) return false;
         Context.SetIntent(Types[0], true);
         Context.SetIntent(Types[1], false);
-        UMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
+        FMythicDamageCalculation::ResolveLiveSource(*Source, Context, {});
         return Test.TestEqual(TEXT("A guarantee still applies"), Context.HitIntents.Num(), 1)
             && Test.TestTrue(TEXT("Only the guaranteed result remains"), Context.HasIntent(Types[0]))
             && Test.TestTrue(TEXT("Prevention is still explicit"), Context.IntentOverrides.HasTagExact(Types[1]));
@@ -179,7 +182,7 @@ struct FTrial {
                 const double Start = FPlatformTime::Seconds();
                 for (int32 I = 0; I < Count; ++I) {
                     if (Path == Live) {
-                        UMythicDamageCalculation::ResolveLiveSource(*Group.Components[I], LiveContexts[I], {});
+                        FMythicDamageCalculation::ResolveLiveSource(*Group.Components[I], LiveContexts[I], {});
                         continue;
                     }
                     const int32 Index = Pass % 2 ? Count - 1 - I : I;
@@ -288,7 +291,7 @@ struct FSweep : FTrial {
     bool ReadAction(int32 From) {
         const auto &ASC = *Group.Components[From];
         FMythicAbilityActionSource Snapshot;
-        GetDefault<UMythicDamageCalculation>()->CaptureActionAttributes(&ASC, Snapshot);
+        FMythicDamageApplication::CaptureActionAttributes(&ASC, Snapshot);
         // ResolveLiveSource evaluates this self-applied calculation against the source's own tags on both sides.
         const auto &Tags = UMythicTagComponent::Read(&ASC);
         for (int32 Slot = 0; Slot < Attributes.Num(); ++Slot) {
@@ -342,13 +345,13 @@ struct FSweep : FTrial {
                     Context.SourceRolls = Keys[I];
                     Context.IntentOverrides.Reset();
                     for (const auto &[Type, Choice] : Contact.Decisions.All()) Context.SetIntent(Type, Choice.Guaranteed());
-                    UMythicDamageCalculation::ResolveLiveSource(*Group.Components[From], Context, {});
+                    FMythicDamageCalculation::ResolveLiveSource(*Group.Components[From], Context, {});
                 } else if (Path != GearOnly) {
                     auto Out = MakeArrayView(Output).Slice(I * Types.Num(), Types.Num());
                     for (int32 J = 0; J < Types.Num(); ++J) Out[J] = Contact.Intent(Types[J]);
                     if (Path == Compiled) {
                         if (!Resolve(From, I)) return;
-                    } else if (!UMythicDamageCalculation::ResolveCapturedIntents(Keys[I], Procs, Arguments, SoftCap, Out)) {
+                    } else if (!FMythicDamageCalculation::ResolveCapturedIntents(Keys[I], Procs, Arguments, SoftCap, Out)) {
                         return;
                     }
                 }

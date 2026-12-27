@@ -5,7 +5,6 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Logging/MessageLog.h"
 #include "Mythic/Utility/MythicReplicatedObject.h"
-#include "GAS/MythicCombatComponent.h"
 #if WITH_EDITOR
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"

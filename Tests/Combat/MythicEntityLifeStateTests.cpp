@@ -1,16 +1,15 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
-#include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeState.h"
+#include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -177,11 +176,11 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     };
 
     const float MaxHealth = 200.0f;
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-    UMythicAttributeSet_Life::SeedHealth(*VictimASC, MaxHealth);
-    UMythicAttributeSet_Defense::SeedShield(*VictimASC, 0.0f);
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.0f);
-    VictimASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetPoiseAttribute(), CombatSettings->BasePoise);
+    VictimASC->SetStatBase(STAT_MAX_HEALTH, MaxHealth);
+    UMythicCombatComponent::SeedHealth(*VictimASC, MaxHealth);
+    UMythicCombatComponent::SeedShield(*VictimASC, 0.0f);
+    VictimASC->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.0f);
+    VictimASC->SetStatBase(STAT_POISE, CombatSettings->BasePoise);
 
     // Movement sampling on player via Clock.
     Fixture.Step(Interval * 1.001);

@@ -4,6 +4,7 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicGuestProof.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -25,7 +26,6 @@
 #include "MassNavigationProcessors.h"
 #include "MassNavigationSubsystem.h"
 #include "MassProcessingContext.h"
-#include "Misc/ScopeExit.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "Settings/MythicSessionSettings.h"
@@ -33,11 +33,10 @@
 
 #include "GameModes/MythicGameMode.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
-#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -591,7 +590,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
                  && Presentation->GetAuthorityEntityId() == State->GetPersistentEntityId())) {
             return;
         }
-        TestTrue(TEXT("the player's GAS avatar is the possessed pawn"), State->GetCombatComponent()->GetAvatarActor() == Pawn);
+        TestTrue(TEXT("the player's avatar is the possessed pawn"), State->GetCombatComponent()->GetAvatarActor() == Pawn);
         TestFalse(TEXT("the restart callback is released"), State->OnPersistentEntityIdentityReady().IsBoundToObject(Mode));
 
         UWorld *PlayerWorld = Pawn->GetWorld();
@@ -628,7 +627,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         }
         auto &System = *State->GetCombatComponent();
         const auto Stats = Values->CombatStats;
-        const auto Key = UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute();
+        const FMythicStat Key = STAT_OUTGOING_DAMAGE_MULTIPLIER;
         FMythicAbilityActionSource Launched;
         float Initial = 0.f;
         if (!TestTrue(TEXT("the skill takes its rules from the possessed player's Mass entity"),
@@ -636,15 +635,15 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
                       && Stats->Read(Key, {}, {}, Initial) && Launched.CaptureCombatStats(*Stats))) return;
         TestTrue(TEXT("possession uses the inventory's committed gear on Mass"),
                  Stats->Equipment && Stats->Equipment->IsReady());
-        const float Base = System.GetNumericAttributeBase(Key);
-        System.SetNumericAttributeBase(Key, Base + .25f);
+        const float Base = System.GetStatBase(Key);
+        System.SetStatBase(Key, Base + .25f);
         float Current = 0.f;
         TestTrue(TEXT("the next contact sees the new base without registering the player again"),
-                 Stats->Read(Key, {}, {}, Current) && Current != Initial && Current == System.GetNumericAttribute(Key));
+                 Stats->Read(Key, {}, {}, Current) && Current != Initial && Current == System.GetStat(Key));
         float Saved = 0.f;
         TestTrue(TEXT("the launched skill retains its original rules across a stat change"),
                  Launched.EvaluateStat(Key, {}, nullptr, Saved) && Saved == Initial);
-        System.SetNumericAttributeBase(Key, Base);
+        System.SetStatBase(Key, Base);
 
         const float Before = Vitals->GetCurrentStamina();
         float Paid = 0.f;
@@ -694,7 +693,7 @@ bool FMythicCharacterLoginPossessionTest::RunTest(const FString &Parameters) {
         TestFalse(TEXT("the retired generation leaves Mass"), Manager.IsEntityValid(Entity));
         TestFalse(TEXT("the retired generation leaves the grid"), InGrid());
         TestTrue(TEXT("the character keeps their stats between bodies"), Stats == System.GetStats()
-            && System.GetNumericAttributeBase(Key) == Base);
+            && System.GetStatBase(Key) == Base);
         TestTrue(TEXT("the launched skill retains its original rules after the player leaves"),
                  Launched.EvaluateStat(Key, {}, nullptr, Saved) && Saved == Initial);
     }, Registry));

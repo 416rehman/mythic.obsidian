@@ -5,10 +5,46 @@
 #include "World/Camping/MythicCampsiteCore.h"
 #include "MythicValuesSettings.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicAchievementSet;
 class UMythicSkillDefinition;
 class UMythicUnlockRuleSet;
+
+/** Extra overall XP for a character who is good at many kinds of work. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicBreadthBonus {
+    GENERATED_BODY()
+
+    /** How far a proficiency has to be, as a fraction of its maximum XP from 0 to 1. Raise it so that only near masters count. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0", ClampMax = "1"))
+    float Progress = 0.f;
+
+    /** How many proficiencies have to reach Progress before the bonus is given. Raise it to ask for a broader character. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "1"))
+    int32 Tracks = 1;
+
+    /** Added to the overall XP multiplier, so 0.15 gives 15% more. Bonuses of several rows add up and raise the overall level. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0"))
+    float Bonus = 0.f;
+};
+
+/** How the XP of every proficiency becomes one overall level. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicOverallXpRules {
+    GENERATED_BODY()
+
+    /** Bonuses for broad characters, highest Progress first. A proficiency counts only for the highest row it reaches. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (TitleProperty = "{Tracks} at {Progress}: +{Bonus}"))
+    TArray<FMythicBreadthBonus> Breadth;
+
+    /** A character with one proficiency in the first row and at most this many in the second is one-sided. Raise it to call more characters one-sided. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0"))
+    int32 OneSidedTracks = 0;
+
+    /** Taken off the overall XP multiplier of a one-sided character, so 0.2 costs 20%. Raise it to push players towards a second kind of work. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0", ClampMax = "1"))
+    float OneSidedPenalty = 0.f;
+};
 
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Values"))
 class MYTHIC_API UMythicValuesSettings : public UDeveloperSettings {
@@ -103,19 +139,19 @@ public:
 
     /** Stat changes while Starving, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes hunger more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
-    TSoftClassPtr<UGameplayEffect> SurvivalStarvingEffect;
+    TSoftClassPtr<UMythicEffect> SurvivalStarvingEffect;
 
     /** Stat changes while Well Fed, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger bonus rewards keeping food up. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
-    TSoftClassPtr<UGameplayEffect> SurvivalWellFedEffect;
+    TSoftClassPtr<UMythicEffect> SurvivalWellFedEffect;
 
     /** Stat changes while Dehydrated, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes water more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
-    TSoftClassPtr<UGameplayEffect> SurvivalDehydratedEffect;
+    TSoftClassPtr<UMythicEffect> SurvivalDehydratedEffect;
 
     /** Stat changes while Cold, on players and NPCs. Use fixed Add (Base) modifiers on an infinite effect: a larger penalty makes warmth more urgent. Clear for the notice alone. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "States")
-    TSoftClassPtr<UGameplayEffect> SurvivalColdEffect;
+    TSoftClassPtr<UMythicEffect> SurvivalColdEffect;
 
     /** Baseline nourishment capacity in points, greater than zero. Raise to hold more food or lower to reach starvation sooner. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Capacity", meta = (ClampMin = "0"))
@@ -171,7 +207,7 @@ public:
 
     /** Effect a player keeps while at least one ally is near. Its duration is ignored. It ends when the last ally leaves. Leave empty for no ally effect. Validate Assets names any setting a player cannot hold. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camaraderie")
-    TSoftClassPtr<UGameplayEffect> CamaraderieEffect;
+    TSoftClassPtr<UMythicEffect> CamaraderieEffect;
 
     /** Campfire comfort radius, maximum camp pieces per player, and Rested XP multiplier scaling shared across the camping subsystem and proficiency awards. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Camping")
@@ -180,6 +216,10 @@ public:
     /** Maximum overall character level derived from summed proficiency ranks in ProficiencyComponent, recipes, and scaling bands. Raise carefully with curve tables. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "1"))
     int32 MaxLevel = 60;
+
+    /** How overall XP rewards broad characters and holds back one-sided ones. Each proficiency's own weight is on its asset. The result sets the overall level. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression")
+    FMythicOverallXpRules OverallXp;
 
     /** Fraction of within-level proficiency XP lost on full player death, from zero to one. Zero disables XP loss; higher values impose steeper setbacks without de-leveling. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Progression", meta = (ClampMin = "0.0", ClampMax = "1.0"))

@@ -6,13 +6,13 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Combat/MythicTestBody.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatDiminishingTest,
@@ -44,21 +44,21 @@ bool FMythicStatDiminishingTest::RunTest(const FString &Parameters) {
 
     FMythicStatDiminishingConfig Config;
     FMythicStatDiminishing Row;
-    Row.Attribute = UMythicAttributeSet_Offense::GetBurnBonusDamageAttribute();
+    Row.Attribute = STAT_BURN_BONUS_DAMAGE;
     Row.SoftCapBonus = 0.5f;
     Row.CeilingBonus = 2.0f;
     Config.Stats.Add(Row);
     Config.DefaultCeilingBonus = 0.0f;
 
     float Soft = -1.0f, Ceiling = -1.0f;
-    FMythicStatDiminishingRules::FindCurve(Config, UMythicAttributeSet_Offense::GetBurnBonusDamageAttribute(), Soft, Ceiling);
+    FMythicStatDiminishingRules::FindCurve(Config, STAT_BURN_BONUS_DAMAGE, Soft, Ceiling);
     TestEqual(TEXT("a named stat finds its own curve"), Soft, 0.5f);
     TestEqual(TEXT("and its own ceiling"), Ceiling, 2.0f);
 
-    FMythicStatDiminishingRules::FindCurve(Config, UMythicAttributeSet_Offense::GetPoisonBonusDamageAttribute(), Soft, Ceiling);
+    FMythicStatDiminishingRules::FindCurve(Config, STAT_POISON_BONUS_DAMAGE, Soft, Ceiling);
     TestEqual(TEXT("an unnamed stat falls back to the default"), Ceiling, 0.0f);
     TestEqual(TEXT("so an unnamed stat is uncurved"),
-              FMythicStatDiminishingRules::Apply(Config, UMythicAttributeSet_Offense::GetPoisonBonusDamageAttribute(), 6.0f), 6.0f);
+              FMythicStatDiminishingRules::Apply(Config, STAT_POISON_BONUS_DAMAGE, 6.0f), 6.0f);
 
     return true;
 }
@@ -89,7 +89,7 @@ bool FMythicStatusApplierScaleTest::RunTest(const FString &Parameters) {
         GameInstance->Shutdown();
     };
 
-    const FGameplayAttribute BurnDamage = UMythicAttributeSet_Offense::GetBurnBonusDamageAttribute();
+    const FMythicStat BurnDamage = STAT_BURN_BONUS_DAMAGE;
 
     // An applier with no ability system at all - a trap, a hazard, a script. It must inflict the authored band,
     // not nothing, or every environmental status in the game silently deals zero.
@@ -100,38 +100,38 @@ bool FMythicStatusApplierScaleTest::RunTest(const FString &Parameters) {
               UMythicStatusRegistry::ResolveApplierBonus(nullptr, BurnDamage), 1.0f);
 
     AActor *Applier = World->SpawnActor<AActor>();
-    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Applier);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Applier);
 
     // A status that names no stat is authored-band-only, whatever the applier is wearing.
     TestEqual(TEXT("a status naming no stat scales by one"),
-              UMythicStatusRegistry::ResolveApplierBonus(Applier, FGameplayAttribute()), 1.0f);
+              UMythicStatusRegistry::ResolveApplierBonus(Applier, FMythicStat()), 1.0f);
 
     TestEqual(TEXT("an applier with default gear scales by one"),
               UMythicStatusRegistry::ResolveApplierBonus(Applier, BurnDamage), 1.0f);
 
     // A Bonus stat is 0.0-based, so +100% is a raw 1.0 and comes back as a scale of 2.0. Reading this stat with
     // the multiplier convention instead would be off by exactly one, in a direction nothing else would catch.
-    ASC->SetNumericAttributeBase(BurnDamage, 1.0f);
+    ASC->SetStatBase(BurnDamage, 1.0f);
     TestEqual(TEXT("a bonus at the soft cap arrives whole"),
               UMythicStatusRegistry::ResolveApplierBonus(Applier, BurnDamage), 2.0f);
 
     // Past it, gear still pays but not at face value.
-    ASC->SetNumericAttributeBase(BurnDamage, 2.5f);
+    ASC->SetStatBase(BurnDamage, 2.5f);
     const float Deep = UMythicStatusRegistry::ResolveApplierBonus(Applier, BurnDamage);
     TestTrue(TEXT("a deep stack is bent down"), Deep < 3.5f);
     TestTrue(TEXT("but still beats the soft cap"), Deep > 2.0f);
 
     // The attribute set clamps at zero, so cursed gear cannot invert a debuff into a benefit.
-    ASC->SetNumericAttributeBase(BurnDamage, -5.0f);
+    ASC->SetStatBase(BurnDamage, -5.0f);
     TestTrue(TEXT("a negative stat cannot heal the target"),
              UMythicStatusRegistry::ResolveApplierBonus(Applier, BurnDamage) >= 0.0f);
 
     // Hard crowd control is on a far tighter curve than damage, deliberately.
     // Stun duration is a *Multiplier stat, so it reads through the other resolver - and is on a far tighter
     // curve than damage, deliberately.
-    const FGameplayAttribute StunDuration = UMythicAttributeSet_Offense::GetStunDurationMultiplierAttribute();
-    ASC->SetNumericAttributeBase(StunDuration, 5.0f);
-    ASC->SetNumericAttributeBase(BurnDamage, 5.0f);
+    const FMythicStat StunDuration = STAT_STUN_DURATION_MULTIPLIER;
+    ASC->SetStatBase(StunDuration, 5.0f);
+    ASC->SetStatBase(BurnDamage, 5.0f);
     TestTrue(TEXT("stun duration is capped harder than burn damage"),
              UMythicStatusRegistry::ResolveApplierMultiplier(Applier, StunDuration)
              < UMythicStatusRegistry::ResolveApplierBonus(Applier, BurnDamage));
@@ -140,17 +140,17 @@ bool FMythicStatusApplierScaleTest::RunTest(const FString &Parameters) {
 
     // Power lifts a status's base damage through the authored contribution, so a damage-over-time build keeps pace
     // with the character instead of dealing the same few points at level 200 (issue #115).
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 0.0f);
+    ASC->SetStatBase(STAT_POWER, 0.0f);
     TestEqual(TEXT("no Power leaves the base unscaled"),
               UMythicStatusRegistry::ResolveApplierPowerMultiplier(Applier), 1.0f);
     TestEqual(TEXT("a source with no ability system scales by one"),
               UMythicStatusRegistry::ResolveApplierPowerMultiplier(Bare), 1.0f);
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 100.0f);
+    ASC->SetStatBase(STAT_POWER, 100.0f);
     const float PowerMult = UMythicStatusRegistry::ResolveApplierPowerMultiplier(Applier);
     TestTrue(TEXT("Power raises status base damage"), PowerMult > 1.0f);
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 400.0f);
+    ASC->SetStatBase(STAT_POWER, 400.0f);
     const float MorePower = UMythicStatusRegistry::ResolveApplierPowerMultiplier(Applier);
     TestTrue(TEXT("more Power is more status damage"), MorePower > PowerMult);
     // Same authored curve as a weapon roll, so it decelerates rather than running away.

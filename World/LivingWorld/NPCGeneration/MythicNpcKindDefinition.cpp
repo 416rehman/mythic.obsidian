@@ -5,7 +5,7 @@
 #include "Animation/AnimSequence.h"
 #include "AnimationRuntime.h"
 #include "Engine/SkeletalMesh.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/Combat/MythicStartingStats.h"
 #include "GAS/MythicTags_GAS.h"
 #include "AI/MythicTags_AI.h"
@@ -128,7 +128,7 @@ void UMythicNpcKindDefinition::Validate(FGameplayTag RoleKind, TArray<FString>& 
         const auto *Reason = StrikeError(Body, bRoles);
         Reject(Reason ? Reason : TEXT("Choose a rig, valid dimensions, combat and rewards, a bestiary entry and matching animations."));
     }
-    TArray<FGameplayAttribute> Read;
+    TArray<FMythicStat> Read;
     TArray<FText> Problems;
     FMythicStartingStats().Read(Body.Effects, Read, Problems);
     for (const auto &Problem : Problems) Reject(*Problem.ToString());

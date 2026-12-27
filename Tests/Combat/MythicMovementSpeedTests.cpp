@@ -1,8 +1,10 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicStatRules.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicMovementSpeedAttributeTest,
@@ -10,31 +12,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicMovementSpeedAttributeTest::RunTest(const FString &Parameters) {
-    UMythicAttributeSet_Utility *Utility = NewObject<UMythicAttributeSet_Utility>();
-    if (!TestNotNull(TEXT("utility attribute set constructs"), Utility)) {
+    const auto *Rule = FMythicStatRules::Get().Find(STAT_MOVEMENT_SPEED_MULTIPLIER);
+    if (!TestNotNull(TEXT("the speed multiplier is a stat"), Rule)) {
         return false;
     }
+    TestEqual(TEXT("defaults to 1.0, which the sheet reads as 100%"), Rule->Default, 1.0f);
+    TestFalse(TEXT("no second speed stat exists for sprinting"), FMythicStat::Find(TEXT("BonusSprintSpeed")).IsValid());
 
-    TestTrue(TEXT("MovementSpeedMultiplier attribute resolves"), UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute().IsValid());
-    TestEqual(TEXT("defaults to 1.0, which the sheet reads as 100%"), Utility->GetMovementSpeedMultiplier(), 1.0f);
-
-    // The collapsed model: one speed attribute, so the sprint-only fraction must be gone from the set entirely.
-    TArray<FGameplayAttribute> Attributes;
-    Utility->GetAttributes(Attributes);
-    bool bFoundSprintFraction = false;
-    for (const FGameplayAttribute &Attribute : Attributes) {
-        bFoundSprintFraction |= Attribute.GetName() == TEXT("BonusSprintSpeed");
-    }
-    TestTrue(TEXT("the sweep found the set's attributes"), Attributes.Num() > 5);
-    TestFalse(TEXT("no second speed attribute survives on the set"), bFoundSprintFraction);
-
-
-    auto Clamped = [Utility](float In) {
-        float Value = In;
-        Utility->PreAttributeChange(UMythicAttributeSet_Utility::GetMovementSpeedMultiplierAttribute(), Value);
-        return Value;
-    };
-
+    const auto Clamped = [Rule](float Value) { return Rule->Limit(Value, MAX_flt); };
     TestEqual(TEXT("a buff passes through untouched"), Clamped(1.5f), 1.5f);
     TestEqual(TEXT("a heavy slow passes through untouched"), Clamped(0.25f), 0.25f);
     TestEqual(TEXT("a deep slow retains its own magnitude"), Clamped(.025f), .025f);

@@ -8,7 +8,7 @@
 
 class UMythicCombatComponent;
 class UMythicInventoryComponent;
-struct FGameplayEventData;
+struct FMythicEventData;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMythicOnCounterChanged, FGameplayTag, Tag, int64, NewValue);
 
@@ -86,9 +86,9 @@ private:
     int32 ComputeTotalCurrency() const;
 
     void BindGameplayEvents();
-    void HandleKillEvent(const FGameplayEventData *Payload);
-    void HandleDeathEvent(const FGameplayEventData *Payload);
-    void HandleItemAcquiredEvent(const FGameplayEventData *Payload);
+    void HandleKillEvent(const FMythicEventData *Payload);
+    void HandleDeathEvent(const FMythicEventData *Payload);
+    void HandleItemAcquiredEvent(const FMythicEventData *Payload);
     FDelegateHandle KillEventHandle;
     FDelegateHandle DeathEventHandle;
     FDelegateHandle ItemAcquiredEventHandle;

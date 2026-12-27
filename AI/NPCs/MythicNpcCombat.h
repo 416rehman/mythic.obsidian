@@ -5,7 +5,7 @@
 #include "Templates/SubclassOf.h"
 #include "World/Entity/MythicEntityId.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicNpcAffixPool;
 struct FMythicNPCData;
 struct FMythicNpcAssignment;
@@ -18,7 +18,7 @@ struct FMythicNpcCombatSpec {
     FGameplayTag Tier;
     FGameplayTag Bestiary;
     bool bTrained;
-    TConstArrayView<TSubclassOf<UGameplayEffect>> Effects;
+    TConstArrayView<TSubclassOf<UMythicEffect>> Effects;
     const UMythicNpcAffixPool *Affixes;
     float PartyHealth;
     float PartyDamage;

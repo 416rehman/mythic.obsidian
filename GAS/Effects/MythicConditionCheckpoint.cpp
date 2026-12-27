@@ -1,6 +1,6 @@
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Mythic.h"
@@ -254,7 +254,7 @@ bool FMythicConditionCheckpoint::Prepare(FMythicCondition &Row, const UMythicSta
         const auto *Definition = Statuses ? Statuses->FindStatus(Group.Status) : nullptr;
         const auto *Effect = Definition ? Definition->EffectToApply.GetDefaultObject() : nullptr;
         if (!Effect || !Group.Rolls.IsValid() || Group.Stacks <= 0
-            || (Effect->StackLimitCount > 0 && Group.Stacks > Effect->StackLimitCount)
+            || (Effect->StackLimit > 0 && Group.Stacks > Effect->StackLimit)
             || (Group.bWorldSource && Group.Source.IsValid())
             || !FMath::IsFinite(Group.Level) || Group.Level <= 0.f
             || (Definition->bWorldExposure && !Group.bWorldSource)
@@ -263,9 +263,9 @@ bool FMythicConditionCheckpoint::Prepare(FMythicCondition &Row, const UMythicSta
             || !FMath::IsWithinInclusive(Group.ArmorMitigation, 0.f, 1.f)
             || (Group.Control.IsSet() && !FMath::IsFinite(Group.Control.GetValue()))
             || !FMath::IsFinite(Group.Remaining) || Group.Remaining <= 0.
-            || !FMath::IsFinite(Group.Period) || Group.Period != Effect->Period.GetValueAtLevel(Group.Level)
+            || !FMath::IsFinite(Group.Period) || Group.Period != Effect->Period
             || !FMath::IsWithinInclusive(Group.FirstPulse, 0., Group.Period)) return false;
-        Group.GrantedTags = Effect->GetGrantedTags().GetGameplayTagArray();
+        Group.GrantedTags = Effect->GrantedTags.GetGameplayTagArray();
     }
     for (const auto &Effect : Row.Running) {
         if (!FMath::IsFinite(Effect.Level) || Effect.Level <= 0.f || Effect.Stacks <= 0

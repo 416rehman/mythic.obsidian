@@ -4,7 +4,7 @@
 #include "Net/UnrealNetwork.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
@@ -134,10 +134,10 @@ void UMythicRegionTrackerComponent::Sample() {
 
     if (bDangerIncreased) {
         if (UMythicCombatComponent *MythicASC = PS->GetCombatComponent()) {
-            FGameplayCueParameters CueParams;
+            FMythicCueParameters CueParams;
             CueParams.Location = PawnLoc;
             CueParams.Instigator = PS->GetPawn();
-            MythicASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_World_EnteringDanger, CueParams);
+            MythicASC->ExecuteCue(TAG_GameplayCue_World_EnteringDanger, CueParams);
         }
     }
 }

@@ -2,16 +2,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "MythicGE_PrimaryGrowth.generated.h"
 
 /**
- * The one effect that makes primary stats rise with character level. Infinite, applied with the player
- * state's default effects; both modifiers are additive magnitudes from the authored player-growth curves,
- * captured non-snapshot so a level-up moves Power and Strength - and everything derived from them - live.
+ * Makes the primary stats rise with character level. It is one of the player state's default effects, and both
+ * modifiers read the authored player growth curves, so a level-up moves Power, Strength and everything they feed.
  */
 UCLASS()
-class MYTHIC_API UMythicGE_PrimaryGrowth : public UGameplayEffect {
+class MYTHIC_API UMythicGE_PrimaryGrowth : public UMythicEffect {
     GENERATED_BODY()
 
 public:

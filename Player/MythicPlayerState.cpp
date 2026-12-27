@@ -3,13 +3,8 @@
 #include "Character/Appearance/MythicAppearanceComponent.h"
 #include "AI/Party/PartySubsystem.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
 #include "GAS/Combat/MythicStartingStats.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicEventComponent.h"
@@ -51,14 +46,6 @@ AMythicPlayerState::AMythicPlayerState() {
         CreateDefaultSubobject<UMythicAffixApplicationComponent>(TEXT("AffixApplicationComponent"));
 
     SetNetUpdateFrequency(30);
-
-    LifeAttributes = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
-    OffenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Offense>(TEXT("OffenseAttributes"));
-    DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
-    UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
-    ProficiencyAttributes = CreateDefaultSubobject<UMythicAttributeSet_Proficiencies>(TEXT("ProficiencyAttributes"));
-
-    SurvivalAttributes = CreateDefaultSubobject<UMythicAttributeSet_Survival>(TEXT("SurvivalAttributes"));
 
     Reputation = CreateDefaultSubobject<UMythicReputationComponent>(TEXT("Reputation"));
 
@@ -205,7 +192,7 @@ void AMythicPlayerState::BeginPlay() {
 #if WITH_EDITOR
 EDataValidationResult AMythicPlayerState::IsDataValid(FDataValidationContext &Context) const {
     auto Result = Super::IsDataValid(Context);
-    TArray<FGameplayAttribute> Read;
+    TArray<FMythicStat> Read;
     TArray<FText> Problems;
     FMythicStartingStats().Read(DefaultGameplayEffects, Read, Problems);
     for (const auto &Problem : Problems) {

@@ -4,7 +4,7 @@
 #include "Mythic.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
@@ -265,7 +265,7 @@ FText UObjectiveTracker::BuildObjectiveNotificationText(const FText &DisplayText
     }
 }
 
-void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
+void UObjectiveTracker::HandleGameplayEvent(const FMythicEventData *Payload) {
     if (!Payload || !GetOwner() || !GetOwner()->HasAuthority()) {
         return;
     }
@@ -297,7 +297,7 @@ void UObjectiveTracker::HandleGameplayEvent(const FGameplayEventData *Payload) {
             continue;
         }
         if (Prog.Definition->RequiredTargetFaction.IsValid() || Prog.Definition->RequiredTargetRole.IsValid()) {
-            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+            const auto *Context = Payload->ContextHandle.Get();
             const auto *Kill = Context ? Context->GetTerminalKill(*Payload) : nullptr;
             // An NPC on Mass has no actor, so its kill names no event target.
             const bool bOnMass = Kill && Kill->Victim.IsExplicitlyNull();

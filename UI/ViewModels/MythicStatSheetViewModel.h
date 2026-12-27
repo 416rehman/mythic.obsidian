@@ -3,7 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "MVVMViewModelBase.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "MythicStatDisplay.h"
 #include "Stats/MythicStatRegistry.h"
 #include "MythicStatSheetViewModel.generated.h"
@@ -41,7 +41,7 @@ class MYTHIC_API UMythicStatSheetViewModel : public UMVVMViewModelBase {
     GENERATED_BODY()
 
 public:
-    /** Binds to the local player's Ability System Component and builds the first snapshot; safe to call on every open. */
+    /** Binds to the local player's combat component and builds the first snapshot; safe to call on every open. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
     void InitializeForASC(UMythicCombatComponent *InASC);
 
@@ -63,7 +63,7 @@ public:
      * A hand-written tooltip string is the defect this exists to prevent.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|Stats")
-    TArray<FMythicStatContributionLine> GetContributionsFor(FGameplayAttribute Stat) const;
+    TArray<FMythicStatContributionLine> GetContributionsFor(FMythicStat Stat) const;
 
     /** True when the category asset enables contribution drill-down for this row. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Stats")

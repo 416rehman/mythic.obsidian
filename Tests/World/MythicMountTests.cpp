@@ -6,7 +6,6 @@
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"

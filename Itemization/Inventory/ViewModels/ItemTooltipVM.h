@@ -41,7 +41,7 @@ struct MYTHIC_API FMythicWeaponAttackViewData {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Tooltip|Attack")
     float AverageDamagePerHit = 0.0f;
 
-    /** Item-local AttackSpeed bonus fraction after all affixes targeting that GAS attribute are composed. */
+    /** Item-local AttackSpeed bonus fraction after all affixes targeting that stat are composed. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Tooltip|Attack")
     float AttackSpeedBonus = 0.0f;
 
@@ -274,8 +274,8 @@ public:
     /** Returns true only for equipment weapons that own a typed Attack Fragment. */
     static bool ShouldUseWeaponAttackPresentation(UMythicItemInstance *Item);
 
-    /** Returns true for the two GAS attributes owned by the dedicated weapon attack block. */
-    static bool IsWeaponAttackAttribute(const FGameplayAttribute &Attribute);
+    /** Returns true for the two stats owned by the dedicated weapon attack block. */
+    static bool IsWeaponAttackAttribute(const FMythicStat &Attribute);
 
     /**
      * Pure numeric weapon-metric calculation shared by runtime presentation and automation tests. It applies the

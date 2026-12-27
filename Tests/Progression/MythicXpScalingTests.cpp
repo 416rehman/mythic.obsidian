@@ -1,7 +1,8 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicCombatComponent.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicXpScalingTest,
@@ -9,7 +10,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicXpScalingTest::RunTest(const FString &Parameters) {
-    const auto Compose = &UMythicAttributeSet_Proficiencies::ComposeXpMultipliers;
+    const auto Compose = &MythicProficiencyLevels::ComposeXpMultipliers;
     TestEqual(TEXT("nothing applied leaves xp alone"), Compose(0.0f, 0.0f), 1.0f);
     TestEqual(TEXT("the xp bonus stat adds"), Compose(0.25f, 0.0f), 1.25f);
     TestEqual(TEXT("enlighten adds"), Compose(0.0f, 0.5f), 1.5f);

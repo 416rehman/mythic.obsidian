@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "GameplayTagContainer.h"
 
 class UMythicCombatComponent;
@@ -42,7 +42,7 @@ namespace MythicCombat {
 MYTHIC_API bool ResolveWeaponDamageProjection(
     float DamagePerHit,
     const FGameplayTagContainer &AttackSourceTags,
-    TFunctionRef<float(const FGameplayAttribute &)> ReadSourceStat,
+    TFunctionRef<float(const FMythicStat &)> ReadSourceStat,
     FMythicWeaponDamageProjection &OutProjection);
 
 /**

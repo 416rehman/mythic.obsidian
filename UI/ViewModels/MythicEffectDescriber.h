@@ -2,13 +2,14 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
+#include "MassAbilityProfile.h"
 #include "Templates/SubclassOf.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "MythicEffectDescriber.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 struct FRollDefinition;
 
 USTRUCT(BlueprintType)
@@ -47,19 +48,19 @@ struct MYTHIC_API FMythicEffectLine {
 namespace MythicEffectDescriber {
 MYTHIC_API FText MakeRollMarkup(const FText &FormattedValue, float Min, float Max, EMythicStatFormat Format);
 
-MYTHIC_API FMythicEffectLine DescribeModifier(const FGameplayAttribute &Attribute, float Magnitude,
-                                              TEnumAsByte<EGameplayModOp::Type> Op = EGameplayModOp::Additive);
+MYTHIC_API FMythicEffectLine DescribeModifier(const FMythicStat &Attribute, float Magnitude,
+                                              EMassAbilityOperation Op = EMassAbilityOperation::AddBase);
 
 /**
  * ItemLevel scales the printed range the same way the roll scaled the value. Passing 0 prints the authored
  * band, which only matches the value on an unscaled roll.
  */
-MYTHIC_API FMythicEffectLine DescribeRolledModifier(const FGameplayAttribute &Attribute, float Value,
+MYTHIC_API FMythicEffectLine DescribeRolledModifier(const FMythicStat &Attribute, float Value,
                                                     const FRollDefinition &Roll, int32 ItemLevel = 0);
 
-MYTHIC_API TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UGameplayEffect> EffectClass);
+MYTHIC_API TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UMythicEffect> EffectClass);
 
-MYTHIC_API FText SummariseEffect(TSubclassOf<UGameplayEffect> EffectClass);
+MYTHIC_API FText SummariseEffect(TSubclassOf<UMythicEffect> EffectClass);
 
-MYTHIC_API FText SummariseEffectPlain(TSubclassOf<UGameplayEffect> EffectClass);
+MYTHIC_API FText SummariseEffectPlain(TSubclassOf<UMythicEffect> EffectClass);
 }

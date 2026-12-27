@@ -26,12 +26,12 @@
 #include "UI/MythicUIKit.h"
 #include "UI/MythicUIStyle.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/MythicStatComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 const FName Prof_Percent(TEXT("Percent"));
@@ -134,8 +134,9 @@ void UMythicProficiencyPageWidget::Unbind() {
     bBound = false;
 }
 
-void UMythicProficiencyPageWidget::HandleStatChanged(const FGameplayAttribute &Stat, float, float) {
-    if (Stat.GetAttributeSetClass() == UMythicAttributeSet_Proficiencies::StaticClass()) Refresh();
+void UMythicProficiencyPageWidget::HandleStatChanged(const FMythicStat &Stat, float, float) {
+    // Overall XP follows every change of a proficiency.
+    if (Stat == STAT_OVERALL_XP || Stat == STAT_OVERALL_XP_MAX) Refresh();
 }
 
 FMythicProficiencyRow &UMythicProficiencyPageWidget::GetOrCreateRow(int32 Index) {

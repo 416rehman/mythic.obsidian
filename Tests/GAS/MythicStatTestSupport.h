@@ -8,14 +8,14 @@
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Tests/Combat/MythicTestBody.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/UnrealType.h"
 
 namespace MythicStatTest {
-inline TArray<TSubclassOf<UGameplayEffect>> ReadEffectClasses(const UObject *Owner, const FName PropertyName) {
-    TArray<TSubclassOf<UGameplayEffect>> Effects;
+inline TArray<TSubclassOf<UMythicEffect>> ReadEffectClasses(const UObject *Owner, const FName PropertyName) {
+    TArray<TSubclassOf<UMythicEffect>> Effects;
     const FProperty *Property = Owner ? Owner->GetClass()->FindPropertyByName(PropertyName) : nullptr;
     if (const FArrayProperty *List = CastField<FArrayProperty>(Property)) {
         if (const FClassProperty *Entry = CastField<FClassProperty>(List->Inner)) {
@@ -29,20 +29,6 @@ inline TArray<TSubclassOf<UGameplayEffect>> ReadEffectClasses(const UObject *Own
         Effects.Add(Cast<UClass>(Single->GetObjectPropertyValue_InContainer(Owner)));
     }
     return Effects;
-}
-
-/** A bare actor with the attribute sets OwnerClass builds, so its shipped effects land as in game. */
-inline UMythicCombatComponent *MakeAbilitySystemLike(UWorld &World, const UClass &OwnerClass) {
-    AActor &Actor = *World.SpawnActor<AActor>();
-    auto *Combat = FMythicTestBody::Give(Actor);
-    TArray<UObject *> Subobjects;
-    OwnerClass.GetDefaultObject()->GetDefaultSubobjects(Subobjects);
-    for (UObject *Subobject : Subobjects) {
-        if (Subobject->IsA<UMythicAttributeSet>()) {
-            Combat->AddSet(*NewObject<UMythicAttributeSet>(&Actor, Subobject->GetClass(), NAME_None, RF_NoFlags, Subobject));
-        }
-    }
-    return Combat;
 }
 }
 

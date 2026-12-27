@@ -1,8 +1,7 @@
 #include "MythicCharacter.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
-#include "AbilitySystemGlobals.h"
-#include "GameplayCueManager.h"
+#include "GAS/Cues/MythicCue.h"
 
 void AMythicCharacter::PublishAbilityPoseRemnant(const FMythicAbilityPoseRemnantEvent& Event,bool bCancel) {
     if (HasAuthority() && Event.HasValidKey() && Event.Avatar==this) MulticastAbilityPoseRemnant(Event,bCancel);
@@ -14,11 +13,11 @@ void AMythicCharacter::MulticastAbilityPoseRemnant_Implementation(FMythicAbility
         if (auto* Remnants=World->GetSubsystem<UMythicAbilityPoseRemnantSubsystem>()) Remnants->Receive(Event,bCancel);
 }
 
-void AMythicCharacter::PublishAbilityCue(FGameplayTag Cue,const FGameplayCueParameters& Parameters) {
+void AMythicCharacter::PublishAbilityCue(FGameplayTag Cue,const FMythicCueParameters& Parameters) {
     if (HasAuthority() && Cue.IsValid()) MulticastAbilityCue(Cue,Parameters);
 }
 
-void AMythicCharacter::MulticastAbilityCue_Implementation(FGameplayTag Cue,FGameplayCueParameters Parameters) {
+void AMythicCharacter::MulticastAbilityCue_Implementation(FGameplayTag Cue,FMythicCueParameters Parameters) {
     if (GetNetMode()!=NM_DedicatedServer && Cue.IsValid())
-        UAbilitySystemGlobals::Get().GetGameplayCueManager()->HandleGameplayCue(this,Cue,EGameplayCueEvent::Executed,Parameters);
+        UMythicCueDefinition::Play(Cue,*this,Parameters);
 }

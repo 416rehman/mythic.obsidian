@@ -1,11 +1,11 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/Combat/MythicImpactRules.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "GAS/MythicTagComponent.h"
@@ -43,7 +43,7 @@ struct FImpact {
 
 float FImpactExecution::Multiplier(const UMythicCombatSettings &Settings) {
     return FMythicStatDiminishingRules::ApplyToBonus(
-        Settings.StatDiminishing, FOffense::GetCriticalHitDamageAttribute(), CriticalScale);
+        Settings.StatDiminishing, STAT_CRITICAL_HIT_DAMAGE, CriticalScale);
 }
 
 struct FDamageNotice {
@@ -53,10 +53,10 @@ struct FDamageNotice {
     float Absorbed = 0.f;
 
     FDelegateHandle Listen(UMythicCombatComponent &ASC, FGameplayTag Tag) {
-        return UMythicEventComponent::On(ASC, Tag).AddLambda([this, Tag](const FGameplayEventData *Data) {
+        return UMythicEventComponent::On(ASC, Tag).AddLambda([this, Tag](const FMythicEventData *Data) {
             ++Count;
             if (!Data || Data->EventTag != Tag) return;
-            if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Data->ContextHandle)) {
+            if (const auto *Context = Data->ContextHandle.Get()) {
                 Total = Data->EventMagnitude;
                 Lost = Context->ResolvedDamage.HealthLost;
                 Absorbed = Context->ResolvedDamage.ShieldAbsorbed;
@@ -91,7 +91,7 @@ struct FImpactTrial {
     FConversionResult Converted;
     UMythicCombatComponent *Source = nullptr;
     const UMythicCombatSettings &Settings = *GetDefault<UMythicCombatSettings>();
-    const UGameplayEffect *Fixed = nullptr;
+    const UMythicEffect *Fixed = nullptr;
     const AMythicGameState *State = nullptr;
     TArray<FImpact> Cases;
     int32 Dodged = 0;
@@ -199,10 +199,8 @@ struct FImpactTrial {
             }
         }
         Cases.Add_GetRef({Attack, Amount, Amount / 4.f}).bOverkill = true;
-        if (auto *Class = Settings.FallDamageEffect.LoadSynchronous()) Fixed = Class->GetDefaultObject<UGameplayEffect>();
-        if (!Test.TestTrue(TEXT("Authored fixed execution"), Fixed && Fixed->Executions.ContainsByPredicate([](const auto &Rule) {
-            return Rule.CalculationClass.Get() == UMythicFixedDamage::StaticClass();
-        }))) return false;
+        if (auto *Class = Settings.FallDamageEffect.LoadSynchronous()) Fixed = Class->GetDefaultObject<UMythicEffect>();
+        if (!Test.TestTrue(TEXT("The shipped fall deals the damage it is given"), Fixed && Fixed->Damage == EMythicEffectDamage::Fixed)) return false;
         if (!Group.Create(Cases.Num() + 1)) return false;
         auto *Clock = Group.Fixture.World->GetSubsystem<UMythicClockSubsystem>();
         if (!Clock) return false;
@@ -272,24 +270,23 @@ struct FImpactTrial {
         if (!Origin || !Group.Matches(Index) || !Group.Matches(Cases.Num())) return false;
         const FMythicTargetDamageRules Rules{*Origin};
         auto *ASC = Reference(Group, Index);
-        ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Case.Shield);
-        UMythicAttributeSet_Defense::SeedShield(*ASC, Case.Shield);
-        ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), Case.Armor);
-        ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), Case.Incoming);
-        ASC->SetNumericAttributeBase(FDefense::GetDodgeChanceAttribute(), Case.Dodge);
+        ASC->SetStatBase(STAT_MAX_SHIELD, Case.Shield);
+        UMythicCombatComponent::SeedShield(*ASC, Case.Shield);
+        ASC->SetStatBase(STAT_ARMOR, Case.Armor);
+        ASC->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, Case.Incoming);
+        ASC->SetStatBase(STAT_DODGE_CHANCE, Case.Dodge);
         if (Case.bInvincible) UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_BUFF_INVINCIBLE));
 
-        if (Case.bOverkill) UMythicAttributeSet_Life::SeedHealth(*ASC, Case.Amount / 4.f);
+        if (Case.bOverkill) UMythicCombatComponent::SeedHealth(*ASC, Case.Amount / 4.f);
         FBalance Balance;
-        const float Health = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+        const float Health = ASC->GetHealth();
         Balance.Values[FBalance::Health] = {Health, Health};
         Balance.Values[FBalance::Shield] = {Case.Shield, Case.Shield};
-        const auto *Effect = Case.bFixed ? Fixed : MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject();
         auto Handle = Source->MakeEffectContext();
-        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-        if (!Hit || !Effect) return false;
+        auto *Hit = Handle.Get();
+        if (!Hit) return false;
         Hit->DamageOrigin = Case.Origin;
-        MythicCombat::FHitRollKey Key{FGuid::NewDeterministicGuid(Effect->GetPathName(), Index + 1), uint32(Index)};
+        MythicCombat::FHitRollKey Key{FGuid::NewDeterministicGuid(Fixed->GetPathName(), Index + 1), uint32(Index)};
         if (Case.Dodge > 0.f) {
             while (MythicCombat::FHitRolls(Key).Roll(MythicCombat::ERollLane::Dodge) > Case.Dodge) ++Key.HitIndex;
         }
@@ -313,10 +310,10 @@ struct FImpactTrial {
         if (!Case.bFixed) {
             auto Snapshot = MakeShared<FMythicAbilityActionSnapshot>();
             auto Data = MakeShared<FMythicAbilityActionSource>();
-            const auto Outgoing = FOffense::GetOutgoingDamageMultiplierAttribute();
-            Data->Stats.Add(Outgoing, Source->GetNumericAttribute(Outgoing));
-            Data->Stats.Add(FOffense::GetCriticalHitDamageAttribute(), FImpactExecution::CriticalScale);
-            Data->Stats.Add(FOffense::GetCriticalHitChanceAttribute(), Chance);
+            const FMythicStat Outgoing = STAT_OUTGOING_DAMAGE_MULTIPLIER;
+            Data->Stats.Add(Outgoing, Source->GetStat(Outgoing));
+            Data->Stats.Add(STAT_CRITICAL_HIT_DAMAGE, FImpactExecution::CriticalScale);
+            Data->Stats.Add(STAT_CRITICAL_HIT_CHANCE, Chance);
             if (Case.bBehind || Case.Gear.bProtected) Hit->SetCriticalHit(bExpected);
             if (bExtra) Hit->SetBonusDamageMultiplier(1.f + BonusFraction);
             if (!ResolveContact(Index, Key, Chance, Critical, Damage)) return false;
@@ -330,12 +327,12 @@ struct FImpactTrial {
             Contact.Settled.Reset();
             Contact.Settled.Action.AddTag(Case.Origin);
         }
-        FGameplayEffectSpec Spec(Effect, Handle, 1.f);
-        if (Case.bFixed) Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Case.Amount);
+        FMythicEffectSpec Spec(*Fixed, Handle, 1.f);
+        Spec.Supplied.Add(GAS_SETBYCALLER_GENERIC, Case.Amount);
         FDamageNotice Delivered, Received;
         const auto Sent = Delivered.Listen(*Source, GAS_EVENT_DMG_DELIVERED);
         const auto Taken = Received.Listen(*ASC, GAS_EVENT_DMG_RECEIVED);
-        if (Case.bFixed) UMythicDamageApplication::ExecuteTargetDamage(Spec, ASC, GAS_SETBYCALLER_GENERIC);
+        if (Case.bFixed) FMythicDamageApplication::ExecuteTargetDamage(Spec, ASC, GAS_SETBYCALLER_GENERIC);
         else MythicMassHit::ActorHitsActor(*Source, *ASC->GetAvatarActor(), Handle);
         UMythicEventComponent::On(*Source, GAS_EVENT_DMG_DELIVERED).Remove(Sent);
         UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Taken);
@@ -366,8 +363,8 @@ struct FImpactTrial {
             && Test.TestEqual(Label + TEXT(" dodge"), Result.bDodged, bDodge)
             && Test.TestEqual(Label + TEXT(" absorbed"), Result.ShieldAbsorbed, Payment.Shield, UE_KINDA_SMALL_NUMBER)
             && Test.TestEqual(Label + TEXT(" loss"), Result.HealthLost, Health - Balance.GetHealth(), UE_KINDA_SMALL_NUMBER)
-            && Test.TestEqual(Label + TEXT(" shield"), ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield(), Balance.GetShield())
-            && Test.TestEqual(Label + TEXT(" health"), ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth(), Balance.GetHealth());
+            && Test.TestEqual(Label + TEXT(" shield"), ASC->GetShield(), Balance.GetShield())
+            && Test.TestEqual(Label + TEXT(" health"), ASC->GetHealth(), Balance.GetHealth());
     }
 };
 

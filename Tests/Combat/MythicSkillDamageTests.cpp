@@ -8,7 +8,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSkillDamageTest::RunTest(const FString &Parameters) {
-    using D = UMythicDamageApplication;
+    using D = FMythicDamageApplication;
 
     TestEqual(TEXT("non-skill hit ignores the bonus"), D::ApplySkillDamageBonus(100.0f, false, 0.5f), 100.0f);
     TestEqual(TEXT("skill hit scales by (1+bonus)"), D::ApplySkillDamageBonus(100.0f, true, 0.5f), 150.0f);

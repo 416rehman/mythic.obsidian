@@ -8,7 +8,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/ScopeExit.h"
 
@@ -41,15 +41,15 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     };
     const auto Find = [&](const UMythicStatusEffectDefinition &Definition, const AActor *Source) -> TOptional<FMythicTimedStatus> {
         for (const auto &Active : FMythicTestBody::FindStatuses(*ASC, Definition)) {
-            if (Active.Spec.Data->GetContext().GetInstigator() == Source) return Active;
+            if (Active.Spec->Context.GetInstigator() == Source) return Active;
         }
         return {};
     };
     const auto SecondsLeft = [World](const FMythicTimedStatus &Status) {
         return Status.Remaining(FTimespan::FromSeconds(UMythicClockSubsystem::Now(*World)));
     };
-    const auto Damage = [](const FGameplayEffectSpec &Spec) {
-        return Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
+    const auto Damage = [](const FMythicEffectSpec &Spec) {
+        return Spec.Read(GAS_SETBYCALLER_STATUS_DAMAGE);
     };
     TArray<const UMythicStatusEffectDefinition*> Priority = {Burn, Poison, Weaken};
     for (const auto *Status : Registry->GetAllStatuses()) {
@@ -66,8 +66,8 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     TestTrue(TEXT("independent source B Burn applies"),Apply(Burn,SourceB,4));
     const auto A = Find(*Burn, SourceA), B = Find(*Burn, SourceB);
     if (!TestTrue(TEXT("each source has its own group"), A && B)) return false;
-    const float DamageA = Damage(*A->Spec.Data);
-    const FGameplayEffectSpec SpecB = *B->Spec.Data;
+    const float DamageA = Damage(*A->Spec);
+    const FMythicEffectSpec SpecB = *B->Spec;
     const double RemainingB = SecondsLeft(*B);
     auto First=FMythicStatusGroupReservation::Reserve(ASC,Priority);
     auto Rival=FMythicStatusGroupReservation::Reserve(ASC,Priority);
@@ -92,10 +92,10 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     TestFalse(TEXT("source A's group was removed"), Find(*Burn, SourceA).IsSet());
     const auto Kept = Find(*Burn, SourceB);
     if (!TestTrue(TEXT("source B's own group remains"), Kept && Kept->Handle == B->Handle)) return false;
-    TestTrue(TEXT("source B context remains identical"), Kept->Spec.Data->GetContext().Get() == SpecB.GetContext().Get());
+    TestTrue(TEXT("source B context remains identical"), Kept->Spec->Context.Get() == SpecB.Context.Get());
     TestEqual(TEXT("source B keeps its time"), SecondsLeft(*Kept), RemainingB, static_cast<double>(UE_KINDA_SMALL_NUMBER));
-    TestEqual(TEXT("source B stack count unchanged"), Kept->Spec.Data->GetStackCount(), SpecB.GetStackCount());
-    TestEqual(TEXT("source B magnitude unchanged"), Damage(*Kept->Spec.Data), Damage(SpecB));
+    TestEqual(TEXT("source B stack count unchanged"), Kept->Spec->Stacks, SpecB.Stacks);
+    TestEqual(TEXT("source B magnitude unchanged"), Damage(*Kept->Spec), Damage(SpecB));
 
     for (int32 Index=0;Index<3;++Index) TestTrue(TEXT("restore capped A group"),Apply(Burn,SourceA,12));
     auto Capped=FMythicStatusGroupReservation::Reserve(ASC,Priority);
@@ -129,7 +129,7 @@ bool FMythicStatusGroupReservationTest::RunTest(const FString&) {
     TestTrue(TEXT("Weaken applies from the first source"),Apply(Weaken,SourceB,5));
     const auto Shared = Find(*Weaken, SourceB);
     if (!TestTrue(TEXT("Weaken groups by target"), Shared
-        && Shared->Spec.Data->Def->GetStackingType() == EGameplayEffectStackingType::AggregateByTarget)) return false;
+        && Shared->Spec->Def->Stacking == EMassEffectGrouping::Target)) return false;
     TestTrue(TEXT("the second source refreshes Weaken"),Apply(Weaken,SourceC,12));
     const auto Refreshed = Find(*Weaken, SourceC);
     TestTrue(TEXT("both appliers share one group"), Refreshed && Refreshed->Handle == Shared->Handle);

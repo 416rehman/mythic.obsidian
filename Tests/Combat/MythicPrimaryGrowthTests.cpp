@@ -1,10 +1,11 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicValuesSettings.h"
 
@@ -54,13 +55,13 @@ bool FMythicOverallLevelFormulaTest::RunTest(const FString &Parameters) {
     // Bounds and monotonicity across the whole band. The formula inverts a geometric curve, so early
     // XP must buy levels visibly faster than a flat ratio would (the flat ratio parked a fresh
     // character at level 1 for hours).
-    TestEqual(TEXT("Zero XP is level 1"), UMythicAttributeSet_Proficiencies::LevelFromXp(0.0f, MaxXp), 1);
-    TestEqual(TEXT("Full XP is max level"), UMythicAttributeSet_Proficiencies::LevelFromXp(MaxXp, MaxXp), Values->MaxLevel);
-    TestEqual(TEXT("No denominator means level 1"), UMythicAttributeSet_Proficiencies::LevelFromXp(500.0f, 0.0f), 1);
+    TestEqual(TEXT("Zero XP is level 1"), MythicProficiencyLevels::LevelFromXp(0.0f, MaxXp), 1);
+    TestEqual(TEXT("Full XP is max level"), MythicProficiencyLevels::LevelFromXp(MaxXp, MaxXp), Values->MaxLevel);
+    TestEqual(TEXT("No denominator means level 1"), MythicProficiencyLevels::LevelFromXp(500.0f, 0.0f), 1);
 
     int32 Prev = 0;
     for (float Xp = 0.0f; Xp <= MaxXp; Xp += MaxXp / 200.0f) {
-        const int32 L = UMythicAttributeSet_Proficiencies::LevelFromXp(Xp, MaxXp);
+        const int32 L = MythicProficiencyLevels::LevelFromXp(Xp, MaxXp);
         TestTrue(TEXT("Level never decreases with XP"), L >= Prev);
         Prev = L;
     }
@@ -70,8 +71,8 @@ bool FMythicOverallLevelFormulaTest::RunTest(const FString &Parameters) {
         int32 Level = 0;
         float Into = 0.0f;
         float Span = 0.0f;
-        UMythicAttributeSet_Proficiencies::GetLevelXpWindow(Xp, MaxXp, Level, Into, Span);
-        TestEqual(TEXT("Window level matches the level formula"), Level, UMythicAttributeSet_Proficiencies::LevelFromXp(Xp, MaxXp));
+        MythicProficiencyLevels::GetLevelXpWindow(Xp, MaxXp, Level, Into, Span);
+        TestEqual(TEXT("Window level matches the level formula"), Level, MythicProficiencyLevels::LevelFromXp(Xp, MaxXp));
         if (Level < Values->MaxLevel) {
             TestTrue(TEXT("Progress sits inside the level span"), Into >= 0.0f && Span > 0.0f && Into <= Span + 1.0f);
         }

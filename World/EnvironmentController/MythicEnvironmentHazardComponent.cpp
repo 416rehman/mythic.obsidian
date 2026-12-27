@@ -6,7 +6,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTagComponent.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Mythic.h"

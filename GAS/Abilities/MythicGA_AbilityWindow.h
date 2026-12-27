@@ -1,7 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbilityTypes.h"
-#include "MythicDamageContainer.h"
+#include "GAS/MythicEventData.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "MythicAbilityWindowTypes.h"
 #include "MythicAbilityActionTypes.h"
 #include "GAS/Effects/MythicStatusGroupReservation.h"
@@ -12,6 +12,7 @@
 
 class UMythicAbilityCost;
 class UMythicCombatComponent;
+class UMythicEffect;
 class UMythicSkillComponent;
 class UMythicSkillDefinition;
 namespace MythicMassCombat { class FShieldGrants; }
@@ -20,7 +21,7 @@ struct FMythicAbilityPayment;
 class ACharacter;
 class UCharacterMovementComponent;
 struct FMythicLootCreditContext;
-struct FMythicGameplayEffectContext;
+struct FMythicEffectContext;
 struct FMythicTerminalKill;
 struct FLootTierBonus;
 class UMythicEntityPresentationComponent;
@@ -28,7 +29,8 @@ class UMythicEntityPresentationComponent;
 USTRUCT(BlueprintType)
 struct FMythicAbilityPayload {
     GENERATED_BODY()
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FMythicDamageContainer Damage;
+    /** Hit the target with the caster's stats and weapon. Off, the payload only applies its status. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) bool bDealsDamage = false;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FGameplayTag Status;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float Chance = 1;
     UPROPERTY(EditAnywhere,BlueprintReadOnly,meta=(ClampMin="0")) float StatusDuration = 0;
@@ -99,7 +101,8 @@ public:
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FGameplayTag,EMythicAbilityIntent> IntentOverrides;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FName,int32> Budgets;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TMap<FName,FMythicAbilityPayload> Payloads;
-    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TSubclassOf<UGameplayEffect> HealingEffect;
+    /** Instant effect that carries every heal of this ability. The ability supplies the amount in health points. Leave it empty if nothing is healed. */
+    UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") TSubclassOf<UMythicEffect> HealingEffect;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bAcceptRecast = false;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") bool bListenForLootCredits = false;
     UPROPERTY(EditDefaultsOnly,BlueprintReadOnly,Category="Window") FGameplayTag CastCue;
@@ -129,7 +132,7 @@ public:
     UFUNCTION(BlueprintPure,Category="Window") bool HasRecipientStatus(const FMythicAbilityRecipient &Recipient, FGameplayTag Status) const;
     UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryGetResolvedUtilityParameter(FName ActionId,FName Name,float& Value) const;
     UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryGetUtilityActionParameter(FGuid ActionHandle,FName Name,float& Value) const;
-    UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryReadUtilityActionSourceAttribute(FGuid ActionHandle,FGameplayAttribute Attribute,float& Value) const;
+    UFUNCTION(BlueprintPure,Category="Window|Utility") bool TryReadUtilityActionSourceAttribute(FGuid ActionHandle,FMythicStat Attribute,float& Value) const;
     UFUNCTION(BlueprintPure,Category="Window") bool HasAbilityFlag(FGameplayTag Tag) const;
     UFUNCTION(BlueprintPure,Category="Window") FVector GetWindowOrigin() const { return Origin; }
     UFUNCTION(BlueprintPure,Category="Window") AActor* GetWindowTarget() const;
@@ -205,7 +208,7 @@ protected:
     virtual void OnWindowSignal_Implementation(FName Name, const FMythicAbilitySignal &Signal) {}
     void AbortCast();
     UMythicCombatComponent *SourceSystem() const;
-    FGameplayEffectContextHandle MakeEffectContext() const;
+    FMythicEffectContextHandle MakeEffectContext() const;
 
     FGameplayTagContainer Classification;
     int32 CastLevel = 0;
@@ -272,14 +275,14 @@ private:
     bool ValidatePreparedUtilityEscape(FGuid Preparation) const;
     void BeginSequence();
     void PublishLifecycleEvent(FGameplayTag EventTag);
-    void DispatchReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicGameplayEffectContext *Context,
+    void DispatchReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicEffectContext *Context,
         FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
     void ExtendReaction(FName Name, FMythicAbilitySignal &Signal, const FMythicEntityId &Owner,
         const FMythicEntityId &Other, FName Event, const FMythicTerminalKill *TerminalKill = nullptr);
     void DispatchSignal(FName Name,FMythicAbilitySignal Signal,const FMythicTerminalKill* TerminalKill=nullptr);
     void CleanupWindow();
-    void HandleActorEvent(const FGameplayEventData* Event,TWeakObjectPtr<AActor> Actor,FName Name);
-    void HandleShieldAbsorption(FGuid Handle, float Amount, const FGameplayEffectContextHandle &Context);
+    void HandleActorEvent(const FMythicEventData* Event,TWeakObjectPtr<AActor> Actor,FName Name);
+    void HandleShieldAbsorption(FGuid Handle, float Amount, const FMythicEffectContextHandle &Context);
     void CreditShield(FGuid Handle, float Amount, const FMythicEntityId &Source, FGameplayTag OriginTag,
         const FMythicReactionPath &Reactions);
     void HandleLootCredit(const FMythicLootCreditContext& Credit,FLootTierBonus& Bonus);
@@ -310,7 +313,7 @@ private:
         FGuid Activation;
         FMythicAbilityActionProfile Profile;
         FMythicMassDamageSource Damage;
-        FGameplayEffectContextHandle Context;
+        FMythicEffectContextHandle Context;
         TArray<TSet<FMythicAbilityRecipient>> ClaimedTargets;
     };
     bool PrepareDamage(FActionGroup &Group) const;
@@ -375,7 +378,7 @@ private:
     TSet<FGuid> LootReceipts;
     const FMythicLootCreditContext* CurrentLootCredit = nullptr;
     FLootTierBonus* CurrentLootBonus = nullptr;
-    FGameplayEffectContextHandle CurrentOutgoingContext;
+    FMythicEffectContextHandle CurrentOutgoingContext;
     TWeakObjectPtr<UCharacterMovementComponent> MotionOwner;
     uint16 MotionId = 0;
     FName MovementSignal;

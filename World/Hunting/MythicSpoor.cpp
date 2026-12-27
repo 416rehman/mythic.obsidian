@@ -1,6 +1,6 @@
 #include "World/Hunting/MythicSpoor.h"
 
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassCommonFragments.h"
@@ -127,7 +127,7 @@ bool UMythicSpoor::Perform(FMythicParticipant& User, const FMythicEntityId& Subj
     const auto& Rules = UMythicDirectorSettings::Get().Spoor;
     const auto Quarry = FindQuarry(Trail);
     const bool bClose = Quarry && FVector::Dist2D(*Quarry, Trail.Tracks) <= Rules.StepDistance;
-    FGameplayCueParameters Cue;
+    FMythicCueParameters Cue;
     Cue.Location = Trail.Tracks;
     Living->GetSites()->Remove(Subject);
     if (const auto Next = bClose ? TOptional<FVector>() : FindNext(Subject, Trail, Trail.Tracks)) {

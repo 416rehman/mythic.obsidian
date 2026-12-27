@@ -18,7 +18,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Player/MythicCharacter_Player.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"

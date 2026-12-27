@@ -3,7 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/HitResult.h"
 #include "GAS/Combat/MythicMassCombat.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 
 class AActor;
 class UMythicCombatComponent;
@@ -23,8 +23,8 @@ FMythicAbilityDamageResult PlayerHitsNpc(UMythicLivingWorldSubsystem &Living, UM
     FMassEntityHandle Victim, float Damage, bool bCritical = false, const UAttackFragment *Weapon = nullptr, const FHitResult &Contact = {});
 /** A weapon hit between two actors. Handle carries what the test set on the hit. The damage comes from the attacker's own
  *  stats, or from the action saved on Handle. */
-bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FGameplayEffectContextHandle Handle = {});
-FGameplayEffectContextHandle MakeWeaponContext(const UMythicCombatComponent &Attacker);
+bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FMythicEffectContextHandle Handle = {});
+FMythicEffectContextHandle MakeWeaponContext(const UMythicCombatComponent &Attacker);
 
 bool NpcGivesNpcStatus(UMythicLivingWorldSubsystem &Living, FMassEntityHandle Attacker, FMassEntityHandle Victim,
     FGameplayTag Status, float Seconds);

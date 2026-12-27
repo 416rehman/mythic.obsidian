@@ -2,12 +2,9 @@
 
 #include "Stats/MythicStatRegistry.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 FText AssetError(const UObject* Asset, const FText& Error) {
@@ -21,6 +18,12 @@ FText DuplicateError(const TCHAR* Kind, const FString& Identity, const UObject* 
         FText::FromString(Kind), FText::FromString(Identity), FText::FromString(GetNameSafe(First)),
         FText::FromString(GetNameSafe(Second)));
 }
+
+bool HasBalance(const FGameplayTag& Capacity) {
+    return Capacity == STAT_MAX_HEALTH || Capacity == STAT_MAX_SHIELD || Capacity == STAT_MAX_STAMINA
+        || Capacity == STAT_MAX_NOURISHMENT || Capacity == STAT_MAX_HYDRATION
+        || Capacity == STAT_MAX_WARMTH || Capacity == STAT_MAX_WETNESS;
+}
 }
 
 void FMythicStatRegistry::Reset() {
@@ -29,7 +32,6 @@ void FMythicStatRegistry::Reset() {
     OrderedCategories.Reset();
     StatsById.Reset();
     StatsByTag.Reset();
-    StatsByAttribute.Reset();
     StatsByCategory.Reset();
     OrderedStats.Reset();
     bBuilt = false;
@@ -86,7 +88,6 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
 
     TMap<FPrimaryAssetId, const UMythicStatDefinition*> CandidateStatsById;
     TMap<FGameplayTag, const UMythicStatDefinition*> CandidateStatsByTag;
-    TMap<FGameplayAttribute, const UMythicStatDefinition*> CandidateStatsByAttribute;
     TArray<const UMythicStatDefinition*> CandidateOrderedStats;
 
     for (const UMythicStatDefinition* Stat : Stats) {
@@ -116,13 +117,6 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
             CandidateStatsByTag.Add(Stat->StatTag, Stat);
         }
 
-        if (const UMythicStatDefinition* const* Existing = CandidateStatsByAttribute.Find(Stat->Attribute)) {
-            OutErrors.Add(DuplicateError(TEXT("GAS attribute"), Stat->Attribute.GetName(), *Existing, Stat));
-        }
-        else if (Stat->Attribute.IsValid()) {
-            CandidateStatsByAttribute.Add(Stat->Attribute, Stat);
-        }
-
         const FPrimaryAssetId CategoryId = Stat->Category.GetPrimaryAssetId();
         if (!CandidateCategoriesById.Contains(CategoryId)) {
             OutErrors.Add(AssetError(
@@ -135,7 +129,13 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
     }
 
     for (const UMythicStatDefinition* Stat : CandidateOrderedStats) {
-        if (!Stat || Stat->PairRole == EMythicStatPairRole::None || !Stat->PairedStat.IsValid()) {
+        if (Stat->LimitedBy.IsValid()) {
+            const auto* Limit = CandidateStatsByTag.FindRef(Stat->LimitedBy);
+            if (!Limit || Limit->IsResourceBalance() || Limit->LimitedBy.IsValid()) {
+                OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "BadLimit", "LimitedBy must name a stat that has a definition, is not a balance and has no such limit itself.")));
+            }
+        }
+        if (Stat->PairRole == EMythicStatPairRole::None || !Stat->PairedStat.IsValid()) {
             continue;
         }
 
@@ -150,10 +150,7 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
         }
 
         const UMythicStatDefinition* Pair = *PairPtr;
-        if (Stat->IsResourceBalance() && Pair->Attribute != UMythicAttributeSet_Utility::GetMaxStaminaAttribute()
-            && Pair->Attribute != UMythicAttributeSet_Defense::GetMaxShieldAttribute()
-            && Pair->Attribute != UMythicAttributeSet_Life::GetMaxHealthAttribute()
-            && !UMythicAttributeSet_Survival::FindBalance(Pair->Attribute)) {
+        if (Stat->IsResourceBalance() && !HasBalance(Pair->StatTag)) {
             OutErrors.Add(AssetError(Stat, NSLOCTEXT("MythicStatRegistry", "NoBalance", "This capacity has no Mass balance.")));
         }
         if (Pair->PairedStat.GetPrimaryAssetId() != Stat->GetPrimaryAssetId()) {
@@ -202,7 +199,6 @@ bool FMythicStatRegistry::Build(TConstArrayView<UMythicStatCategoryDefinition*> 
     OrderedCategories = MoveTemp(CandidateOrderedCategories);
     StatsById = MoveTemp(CandidateStatsById);
     StatsByTag = MoveTemp(CandidateStatsByTag);
-    StatsByAttribute = MoveTemp(CandidateStatsByAttribute);
     OrderedStats = MoveTemp(CandidateOrderedStats);
 
     // OrderedStats is already sorted category-major, so bucketing preserves each category's sheet order.
@@ -234,12 +230,7 @@ const UMythicStatDefinition* FMythicStatRegistry::FindStat(FGameplayTag StatTag)
     return Found ? *Found : nullptr;
 }
 
-const UMythicStatDefinition* FMythicStatRegistry::FindStat(const FGameplayAttribute& Attribute) const {
-    const UMythicStatDefinition* const* Found = StatsByAttribute.Find(Attribute);
-    return Found ? *Found : nullptr;
-}
-
-const UMythicStatDefinition* FMythicStatRegistry::FindBalance(const FGameplayAttribute& Capacity) const {
+const UMythicStatDefinition* FMythicStatRegistry::FindBalance(FGameplayTag Capacity) const {
     const auto *Stat = FindStat(Capacity);
     return Stat && Stat->PairRole == EMythicStatPairRole::Capacity ? FindStat(Stat->PairedStat.GetPrimaryAssetId()) : nullptr;
 }

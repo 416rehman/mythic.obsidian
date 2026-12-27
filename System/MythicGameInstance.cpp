@@ -27,6 +27,12 @@ UMythicGameInstance::UMythicGameInstance(const FObjectInitializer &ObjectInitial
 
 void UMythicGameInstance::Init() {
     Super::Init();
+    auto &Assets = UMythicAssetManager::Get();
+#if WITH_EDITOR
+    // Some stats start at a number from project settings, which may have changed since the last play session.
+    Assets.ForgetStatRules();
+#endif
+    Assets.LoadCues();
     FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldBeginTearDown);
 }
 

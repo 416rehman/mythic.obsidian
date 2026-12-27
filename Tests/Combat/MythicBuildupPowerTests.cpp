@@ -10,7 +10,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicBuildupPerProcTest::RunTest(const FString &Parameters) {
-    using Exec = UMythicDamageApplication;
+    using Exec = FMythicDamageApplication;
 
     TestEqual(TEXT("an unmodified attacker applies the authored amount"), Exec::ComputeBuildupPerProc(25.0f, 1.0f), 25.0f);
     TestEqual(TEXT("stacked buildup speed applies proportionally more"), Exec::ComputeBuildupPerProc(25.0f, 1.5f), 37.5f);

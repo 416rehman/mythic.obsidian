@@ -17,6 +17,7 @@
 #include "Knowledge/MythicCodexComponent.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Progression/MythicUnlockComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"

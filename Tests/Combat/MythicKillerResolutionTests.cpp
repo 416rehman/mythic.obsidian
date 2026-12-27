@@ -9,7 +9,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
 
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicKillerResolutionTest,
@@ -48,30 +48,30 @@ bool FMythicKillerResolutionTest::RunTest(const FString &Parameters) {
     APlayerState *OutPlayerState = nullptr;
 
     // An NPC instigates from its pawn.
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(Pawn, OutPawn, OutController, OutPlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(Pawn, OutPawn, OutController, OutPlayerState);
     TestEqual(TEXT("pawn instigator resolves the pawn"), OutPawn, Pawn);
     TestEqual(TEXT("pawn instigator resolves the controller"), OutController, Controller);
     TestEqual(TEXT("pawn instigator resolves the player state"), OutPlayerState, PlayerState);
 
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(Controller, OutPawn, OutController, OutPlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(Controller, OutPawn, OutController, OutPlayerState);
     TestEqual(TEXT("controller instigator resolves the pawn"), OutPawn, Pawn);
     TestEqual(TEXT("controller instigator resolves the controller"), OutController, Controller);
     TestEqual(TEXT("controller instigator resolves the player state"), OutPlayerState, PlayerState);
 
     // A player's abilities instigate from the PlayerState, because that is what owns their ASC. Every kill
     // reward branch reads the killer from here, so this is the case that must not regress.
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(PlayerState, OutPawn, OutController, OutPlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(PlayerState, OutPawn, OutController, OutPlayerState);
     TestEqual(TEXT("player state instigator resolves the pawn"), OutPawn, Pawn);
     TestEqual(TEXT("player state instigator resolves the controller"), OutController, Controller);
     TestEqual(TEXT("player state instigator resolves the player state"), OutPlayerState, PlayerState);
 
     AActor *Unrelated = World->SpawnActor<AActor>();
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(Unrelated, OutPawn, OutController, OutPlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(Unrelated, OutPawn, OutController, OutPlayerState);
     TestNull(TEXT("an unrelated actor resolves no pawn"), OutPawn);
     TestNull(TEXT("an unrelated actor resolves no controller"), OutController);
     TestNull(TEXT("an unrelated actor resolves no player state"), OutPlayerState);
 
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(nullptr, OutPawn, OutController, OutPlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(nullptr, OutPawn, OutController, OutPlayerState);
     TestNull(TEXT("a null instigator resolves no pawn"), OutPawn);
     TestNull(TEXT("a null instigator resolves no controller"), OutController);
     TestNull(TEXT("a null instigator resolves no player state"), OutPlayerState);

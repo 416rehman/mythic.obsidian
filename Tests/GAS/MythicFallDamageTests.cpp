@@ -4,21 +4,19 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "Misc/ScopeExit.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/GAS/MythicFallDamageTestTypes.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 
@@ -45,15 +43,15 @@ AMythicDamageTestPlayer *SpawnFallDamagePawn(UWorld *World) {
 }
 
 float FallDamageHealthOf(const AMythicDamageTestPlayer *Pawn) {
-    return Pawn->AbilitySystem->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    return Pawn->AbilitySystem->GetHealth();
 }
 
 float FallDamageTakenOf(const AMythicDamageTestPlayer *Pawn) {
-    return Pawn->AbilitySystem->GetNumericAttribute(UMythicAttributeSet_Defense::GetFallDamageTakenAttribute());
+    return Pawn->AbilitySystem->GetStat(STAT_FALL_DAMAGE_TAKEN);
 }
 
 void SetFallDamageTaken(AMythicDamageTestPlayer *Pawn, const float Multiplier) {
-    Pawn->AbilitySystem->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetFallDamageTakenAttribute(), Multiplier);
+    Pawn->AbilitySystem->SetStatBase(STAT_FALL_DAMAGE_TAKEN, Multiplier);
 }
 
 float DamagingLandingSpeed() {
@@ -88,14 +86,14 @@ struct FMythicFallDamageReceivedRecord {
     int32 Count = 0;
     float Magnitude = 0.0f;
     FGameplayTagContainer InstigatorTags;
-    FGameplayEffectContextHandle Context;
+    FMythicEffectContextHandle Context;
     TWeakObjectPtr<const AActor> Instigator;
     TWeakObjectPtr<const UObject> Effect;
 };
 
 FDelegateHandle BindFallDamageReceived(AMythicDamageTestPlayer *Pawn, FMythicFallDamageReceivedRecord &Record) {
     return UMythicEventComponent::On(*Pawn->AbilitySystem, GAS_EVENT_DMG_RECEIVED).AddLambda(
-        [&Record](const FGameplayEventData *Payload) {
+        [&Record](const FMythicEventData *Payload) {
             Record.Count++;
             if (!Payload) {
                 return;
@@ -363,7 +361,7 @@ bool FMythicFallDamagePlainLandingDamageMetaTest::RunTest(const FString &Paramet
     TestTrue(TEXT("the vehicle was the authored fall effect"),
              Received.Effect.IsValid() && Received.Effect->GetClass() == GetDefault<UMythicCombatSettings>()->FallDamageEffect.Get());
 
-    const FMythicGameplayEffectContext *Context = FMythicGameplayEffectContext::ExtractEffectContext(Received.Context);
+    const FMythicEffectContext *Context = Received.Context.Get();
     if (TestNotNull(TEXT("the fall context is a Mythic context"), Context)) {
         TestTrue(TEXT("stamped with GAS.Hit.Fall"), Context->DamageOrigin == GAS_HIT_FALL);
         TestTrue(TEXT("no redundant hit tag"), Context->GetHitTags().IsEmpty());

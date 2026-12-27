@@ -672,7 +672,7 @@ public:
     UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards")
     FName CorpseHazardCadenceId;
 
-    /** Status applied to nearby bodies when a corpse becomes contagious. Select a world exposure whose GAS curves use disease severity as their input. */
+    /** Status applied to nearby bodies when a corpse becomes contagious. Select a world exposure whose curves use disease severity as their input. */
     UPROPERTY(Config, EditAnywhere, Category = "Corpse Hazards", meta = (Categories = "Status.Type"))
     FGameplayTag DiseaseStatus;
 

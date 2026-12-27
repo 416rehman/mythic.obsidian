@@ -2,20 +2,48 @@
 
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicCondition.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"
 #include "MassAbilityStatSnapshot.h"
-#include "World/Survival/MythicSurvivalComponent.h"
 #include "Settings/MythicValuesSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
+#include "World/Survival/MythicSurvivalComponent.h"
 #include "World/Survival/SurvivalCore.h"
+#include "Stats/MythicTags_Stats.h"
+
+UMythicCombatComponent::FLevel UMythicCombatComponent::FindBalance(const FMythicStat &Capacity) {
+    if (Capacity == STAT_MAX_NOURISHMENT) return &FMythicNeedLevels::Nourishment;
+    if (Capacity == STAT_MAX_HYDRATION) return &FMythicNeedLevels::Hydration;
+    if (Capacity == STAT_MAX_WARMTH) return &FMythicNeedLevels::Warmth;
+    if (Capacity == STAT_MAX_WETNESS) return &FMythicNeedLevels::Wetness;
+    return nullptr;
+}
+
+bool UMythicCombatComponent::IsNeed(const FMythicStat &Stat) {
+    return FindBalance(Stat) || Stat == STAT_NOURISHMENT_CHANGE || Stat == STAT_NOURISHMENT_DECAY_RATE || Stat == STAT_HYDRATION_DECAY_RATE;
+}
+
+FMythicNeedLevels UMythicCombatComponent::GetLevels() const {
+    if (const auto *Body = BoundLife.Get()) return Body->GetSurvivalValues().Read(UMythicClockSubsystem::Now(*GetWorld()));
+    if (PausedLevels) return *PausedLevels;
+    return {GetStat(STAT_MAX_NOURISHMENT), GetStat(STAT_MAX_HYDRATION),
+        UMythicValuesSettings::Get().NeutralWarmthFraction * GetStat(STAT_MAX_WARMTH), 0.f};
+}
+
+float UMythicCombatComponent::GetHunger() const {
+    const float Full = GetStat(STAT_MAX_NOURISHMENT);
+    return Full > 0.f ? 1.f - GetNourishment() / Full : 0.f;
+}
+
+float UMythicCombatComponent::GetThirst() const {
+    const float Full = GetStat(STAT_MAX_HYDRATION);
+    return Full > 0.f ? 1.f - GetHydration() / Full : 0.f;
+}
 
 void UMythicCombatComponent::ClearSurvivalStates() {
     if (!bSurvivalBound) return;
@@ -26,17 +54,16 @@ void UMythicCombatComponent::ClearSurvivalStates() {
 
 bool UMythicCombatComponent::RefreshSurvivalStates(TOptional<uint8> Previous) {
     auto *Owner = VitalOwner.Get();
-    const auto *Set = GetSet<UMythicAttributeSet_Survival>();
-    if (!Owner || !Set || !IsOwnerActorAuthoritative() || bChangingSurvival) return false;
+    if (!Owner || !IsOwnerActorAuthoritative() || bChangingSurvival) return false;
     const auto &Values = UMythicValuesSettings::Get();
     if (!FMythicSurvivalCore::IsSurvivalActive(Values.bSurvivalNeedsEnabled, true, UMythicTagComponent::Has(this, GAS_STATE_DEAD))) {
         ClearSurvivalStates();
         return true;
     }
-    const auto Levels = Set->GetLevels();
+    const auto Levels = GetLevels();
     const uint8 Mask = FMythicSurvivalCore::ResolveGauges(
-        Levels.Nourishment, Set->GetMaxNourishment(), Levels.Hydration, Set->GetMaxHydration(),
-        Levels.Warmth, Set->GetMaxWarmth(), Levels.Wetness, Set->GetMaxWetness(),
+        Levels.Nourishment, GetStat(STAT_MAX_NOURISHMENT), Levels.Hydration, GetStat(STAT_MAX_HYDRATION),
+        Levels.Warmth, GetStat(STAT_MAX_WARMTH), Levels.Wetness, GetStat(STAT_MAX_WETNESS),
         FSurvivalThresholds(Values), Previous.Get(ActiveSurvivalMask));
     bSurvivalBound = true;
     if (!Mask && !ActiveSurvivalMask) return true;
@@ -107,11 +134,10 @@ bool FMythicRecovery::AppendExposureChanges(const UMythicStatusRegistry &Registr
         const auto *Effect = Status->EffectToApply.GetDefaultObject();
         if (!Effect) return false;
         for (const auto &Modifier : Effect->Modifiers) {
-            const bool bHealth = Modifier.Attribute == UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
-            if (!bHealth && Modifier.Attribute != UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute()) continue;
+            const bool bHealth = Modifier.Stat == STAT_HEALTH_REGEN_RATE;
+            if (!bHealth && Modifier.Stat != STAT_STAMINA_REGEN_RATE) continue;
             float Change;
-            if (Modifier.ModifierOp != EGameplayModOp::Additive
-                || !Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(Group.Level, Change)
+            if (Modifier.Operation != EMassAbilityOperation::AddBase || !Modifier.Amount.ReadNumber(Group.Level, Change)
                 || !FMath::IsFinite(Change)) return false;
             Changes.Add({Group.Remaining, bHealth ? -Change : 0.f, bHealth ? 0.f : -Change});
         }
@@ -147,8 +173,8 @@ bool UMythicCombatComponent::PlanRecovery(FMythicRecovery &Out, double From, dou
 
     // Evaluate each prospective AddBase change through the character's current rule. Multipliers, overrides and
     // modifiers from items or perks stay in the same channels, and changing a rate never applies an effect twice.
-    const auto Evaluate = [&](const FGameplayAttribute &Attribute, float FMythicRecovery::FChange::*Member) {
-        const auto Rule = UMythicAttributeSet::CaptureCombatStat(*this, Attribute);
+    const auto Evaluate = [&](const FMythicStat &Stat, float FMythicRecovery::FChange::*Member) {
+        const auto Rule = CaptureStat(Stat);
         if (!Rule) return false;
         float Base = Rule->GetBase();
         for (auto &Change : Out.Changes) {
@@ -159,8 +185,8 @@ bool UMythicCombatComponent::PlanRecovery(FMythicRecovery &Out, double From, dou
         }
         return true;
     };
-    return Evaluate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute(), &FMythicRecovery::FChange::Health)
-        && Evaluate(UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(), &FMythicRecovery::FChange::Stamina);
+    return Evaluate(STAT_HEALTH_REGEN_RATE, &FMythicRecovery::FChange::Health)
+        && Evaluate(STAT_STAMINA_REGEN_RATE, &FMythicRecovery::FChange::Stamina);
 }
 
 void UMythicCombatComponent::AdjustRecovery(TOptional<float> &HealthValue, TOptional<float> &StaminaValue, double From, double Until) {

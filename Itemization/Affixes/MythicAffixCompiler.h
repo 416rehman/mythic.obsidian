@@ -6,6 +6,7 @@
 #include "Itemization/Affixes/MythicAffixPool.h"
 #include "Itemization/Affixes/MythicAffixProfile.h"
 #include "Itemization/Affixes/MythicAffixRollPolicy.h"
+#include "MassAbilityProfile.h"
 #include "MythicAffixCompiler.generated.h"
 
 class UMythicItemizationDataRegistrySubsystem;
@@ -75,12 +76,11 @@ struct MYTHIC_API FCompiledAffixDefinition {
     int32 PresentationRevision = 1;
     FPrimaryAssetId TargetStatId;
     FPrimaryAssetId TargetCategoryId;
-    FGameplayTag TargetStatTag;
-    FGameplayAttribute TargetAttribute;
+    FMythicStat TargetStatTag;
     int32 TargetStatRevision = 1;
     int32 TargetStatPresentationRevision = 1;
     int32 TargetCategoryPresentationRevision = 1;
-    EGameplayModOp::Type ModifierOp = EGameplayModOp::AddBase;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
     FMythicAffixApplicationRule Application;
     FMythicAffixQuantization Quantization;
     EMythicStatComparisonDirection ComparisonDirection = EMythicStatComparisonDirection::HigherIsBetter;

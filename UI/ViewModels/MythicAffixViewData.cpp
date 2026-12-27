@@ -9,45 +9,45 @@
 #include "UI/ViewModels/MythicStatDisplay.h"
 
 namespace {
-bool IsMultiplyOperation(const EGameplayModOp::Type Op) {
-    return Op == EGameplayModOp::MultiplyAdditive || Op == EGameplayModOp::MultiplyCompound
-        || Op == EGameplayModOp::DivideAdditive;
+bool IsMultiplyOperation(const EMassAbilityOperation Op) {
+    return Op == EMassAbilityOperation::MultiplyAdditive || Op == EMassAbilityOperation::MultiplyCompound
+        || Op == EMassAbilityOperation::DivideAdditive;
 }
 
-float ToTargetSpaceValue(const float Magnitude, const EGameplayModOp::Type Op) {
-    return Op == EGameplayModOp::DivideAdditive ? 1.0f / Magnitude : Magnitude;
+float ToTargetSpaceValue(const float Magnitude, const EMassAbilityOperation Op) {
+    return Op == EMassAbilityOperation::DivideAdditive ? 1.0f / Magnitude : Magnitude;
 }
 
-float ContributionIdentity(const EGameplayModOp::Type Op, const float StatNeutral) {
+float ContributionIdentity(const EMassAbilityOperation Op, const float StatNeutral) {
     return IsMultiplyOperation(Op) ? 1.0f
-        : Op == EGameplayModOp::Override ? StatNeutral : 0.0f;
+        : Op == EMassAbilityOperation::Override ? StatNeutral : 0.0f;
 }
 
-FText FormatModifierValue(const float Magnitude, const EGameplayModOp::Type Op,
+FText FormatModifierValue(const float Magnitude, const EMassAbilityOperation Op,
                           const FMythicStatNumberPresentation &Presentation) {
     const float EffectiveValue = ToTargetSpaceValue(Magnitude, Op);
     switch (Op) {
-    case EGameplayModOp::AddBase:
-    case EGameplayModOp::AddFinal:
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::AddFinal:
         return MythicStatDisplay::FormatBonus(EffectiveValue, Presentation);
-    case EGameplayModOp::MultiplyAdditive:
-    case EGameplayModOp::MultiplyCompound:
-    case EGameplayModOp::DivideAdditive:
+    case EMassAbilityOperation::MultiplyAdditive:
+    case EMassAbilityOperation::MultiplyCompound:
+    case EMassAbilityOperation::DivideAdditive:
         return MythicStatDisplay::FormatBonus(EffectiveValue - 1.0f, Presentation);
-    case EGameplayModOp::Override:
+    case EMassAbilityOperation::Override:
     default:
         return MythicStatDisplay::FormatValue(EffectiveValue, Presentation);
     }
 }
 
-FText FormatRangeEndpoint(const float Magnitude, const EGameplayModOp::Type Op,
+FText FormatRangeEndpoint(const float Magnitude, const EMassAbilityOperation Op,
                           const FMythicStatNumberPresentation &Presentation) {
     const float EffectiveValue = ToTargetSpaceValue(Magnitude, Op);
     if (IsMultiplyOperation(Op)) {
         const FText Signed = MythicStatDisplay::FormatBonus(EffectiveValue - 1.0f, Presentation);
         return Signed.IsEmpty() ? MythicStatDisplay::FormatValue(EffectiveValue, Presentation) : Signed;
     }
-    if (Op == EGameplayModOp::AddBase || Op == EGameplayModOp::AddFinal) {
+    if (Op == EMassAbilityOperation::AddBase || Op == EMassAbilityOperation::AddFinal) {
         const FText Signed = MythicStatDisplay::FormatBonus(EffectiveValue, Presentation);
         return Signed.IsEmpty() ? MythicStatDisplay::FormatValue(EffectiveValue, Presentation) : Signed;
     }
@@ -131,7 +131,7 @@ bool BuildViewDataInternal(
     const FPrimaryAssetId DefinitionId = Snapshot.AffixDefinition.GetPrimaryAssetId();
     const UMythicAffixDefinition *Definition = Registry->FindAffix(DefinitionId);
     if (!Definition || !Definition->AffixTag.IsValid() || !Definition->TargetStat.IsValid()
-        || !MythicAffix::IsSupportedModifierOp(Definition->ModifierOp.GetValue())
+        || !MythicAffix::IsSupportedModifierOp(Definition->ModifierOp)
         || !Definition->Quantization.IsValid()
         || (MythicAffix::ModifierRequiresNonZeroMagnitude(Definition->ModifierOp)
             && FMath::IsNearlyZero(Snapshot.Magnitude))) {
@@ -181,7 +181,7 @@ bool BuildViewDataInternal(
         MythicStatDisplay::ResolveModifierPresentation(*Stat, Definition->ModifierOp);
     Value.NumberPresentation = Presentation;
     Value.FormattedValue = FormatModifierValue(Snapshot.Magnitude,
-                                               Definition->ModifierOp.GetValue(), Presentation);
+                                               Definition->ModifierOp, Presentation);
     if (Value.FormattedValue.IsEmpty()) {
         Value.FormattedValue = MythicStatDisplay::FormatValue(Snapshot.Magnitude, Presentation);
     }
@@ -194,7 +194,7 @@ bool BuildViewDataInternal(
                 Progression->Tiers[TierIndex].Magnitude, ItemLevel, RangeMin, RangeMax)) {
             RangeMin = Definition->Quantization.Apply(RangeMin);
             RangeMax = Definition->Quantization.Apply(RangeMax);
-            if (Definition->ModifierOp == EGameplayModOp::DivideAdditive
+            if (Definition->ModifierOp == EMassAbilityOperation::DivideAdditive
                 && !FMath::IsNearlyZero(RangeMin) && !FMath::IsNearlyZero(RangeMax)) {
                 Swap(RangeMin, RangeMax);
             }
@@ -202,8 +202,8 @@ bool BuildViewDataInternal(
                 && !FMath::IsNearlyEqual(RangeMin, RangeMax, 0.0001f)) {
                 Value.FormattedRange = FText::Format(
                     NSLOCTEXT("MythicAffixes", "AffixRange", "[{0}-{1}]"),
-                    FormatRangeEndpoint(RangeMin, Definition->ModifierOp.GetValue(), Presentation),
-                    FormatRangeEndpoint(RangeMax, Definition->ModifierOp.GetValue(), Presentation));
+                    FormatRangeEndpoint(RangeMin, Definition->ModifierOp, Presentation),
+                    FormatRangeEndpoint(RangeMax, Definition->ModifierOp, Presentation));
             }
         }
     }

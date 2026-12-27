@@ -2,7 +2,7 @@
 
 #include "SurvivalCore.h"
 #include "SurvivalTags.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Settings/MythicValuesSettings.h"
 #include "GAS/MythicCombatComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"

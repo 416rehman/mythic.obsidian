@@ -271,7 +271,7 @@ void CheckOutcome(FStorageStudy &Study) {
         }).Num();
     };
     Study.Test.TestEqual(TEXT("nothing happens before the story ends"), CountInsults(), 0);
-    FGameplayEventData Talk;
+    FMythicEventData Talk;
     Talk.EventTag = Task->TriggerEventTag;
     UMythicEventComponent::Send(*UMythicCombatComponent::Find(World.Player), Talk);
     Study.Test.TestEqual(TEXT("the ending changes the world once, in the player's name"), CountInsults(), 1);

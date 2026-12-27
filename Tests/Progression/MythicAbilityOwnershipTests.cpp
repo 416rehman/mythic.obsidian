@@ -11,8 +11,8 @@
 #include "Rewards/AbilityReward.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityCharacterOwnershipTest,"Mythic.Progression.Skills.AbilityCharacterOwnership",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -106,16 +106,16 @@ bool FAbilityLifecycleTest::RunTest(const FString&) {
     if (!TestTrue(TEXT("the real avatar can pay stamina"),Life->CanSpendStamina(10))) return false;
     TestTrue(TEXT("the combat component points at the possessed avatar"),ASC->GetAvatarActor()==Avatar && Avatar->GetPlayerState()==Player);
     int32 Begins=0,Ends=0; FGuid BegunActivation;
-    auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData* Event) {
+    auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FMythicEventData* Event) {
         ++Begins;
-        const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        const auto* Context=Event->ContextHandle.Get();
         TestTrue(TEXT("skill lifecycle carries its source and activation identity"),Context && Context->DamageOrigin==GAS_HIT_SKILL && Context->SourceActivationId.IsValid());
         if (Context) BegunActivation=Context->SourceActivationId;
         TestNull(TEXT("a solo cast cannot target its caster for Other talents"),Event->Target.Get());
     });
-    auto End=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_END).AddLambda([&](const FGameplayEventData* Event) {
+    auto End=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_END).AddLambda([&](const FMythicEventData* Event) {
         ++Ends;
-        const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        const auto* Context=Event->ContextHandle.Get();
         TestTrue(TEXT("finish event belongs to the committed cast"),Context && Context->SourceActivationId==BegunActivation);
         TestNull(TEXT("solo finish does not debuff the caster"),Event->Target.Get());
     });

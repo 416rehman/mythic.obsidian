@@ -11,7 +11,7 @@
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
 #include "Mass/Fragments/MythicMassFragments.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "MassCommandBuffer.h"
 #include "MassCommonFragments.h"
 #include "MassEntityBuilder.h"

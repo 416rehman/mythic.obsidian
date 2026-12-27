@@ -2,26 +2,32 @@
 
 #include "GAS/Executions/MythicMMC_PrimaryFromLevel.h"
 
-#include "GameplayEffectAggregator.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "Algo/BinarySearch.h"
+#include "MassAbilities/ModifierPlan.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
-UMythicMMC_PrimaryFromLevel::UMythicMMC_PrimaryFromLevel() {
-    XpDef = FGameplayEffectAttributeCaptureDefinition(
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute(), EGameplayEffectAttributeCaptureSource::Target, false);
-    RelevantAttributesToCapture.Add(XpDef);
+namespace {
+/** The first half of Params holds the XP where each level begins. The second half holds what the level adds. */
+bool AddGrowth(float &Amount, TConstArrayView<float> Args, TConstArrayView<float> Params) {
+    const int32 Levels = Params.Num() / 2;
+    Amount = Params[Levels + FMath::Max(0, Algo::UpperBound(Params.Left(Levels), Args[0]) - 1)];
+    return true;
+}
 }
 
-float UMythicMMC_PrimaryFromLevel::CalculateBaseMagnitude_Implementation(const FGameplayEffectSpec &Spec) const {
-    FAggregatorEvaluateParameters Evaluation;
-    Evaluation.SourceTags = Spec.CapturedSourceTags.GetAggregatedTags();
-    Evaluation.TargetTags = Spec.CapturedTargetTags.GetAggregatedTags();
-    float CombatXp = 0.f;
-    if (!GetCapturedAttributeMagnitude(XpDef, Spec, Evaluation, CombatXp)) return 0.f;
-
-    const auto *Combat = UProficiencyDefinition::FindByProgressAttribute(XpDef.AttributeToCapture);
-    return Combat ? GrowthAtLevel(UProficiencyDefinition::CalcLevelAtXP(CombatXp, Combat)) : 0.f;
+bool UMythicMMC_PrimaryFromLevel::Bind(const FMythicEffectModifier &Mod, TArray<FMythicStat> &Keys,
+        UE::MassAbilities::FModifierCalculation &Out) const {
+    const auto *Combat = UProficiencyDefinition::FindByProgressAttribute(STAT_COMBAT_PROFICIENCY);
+    if (!Combat || Mod.Operation != EMassAbilityOperation::AddBase) return false;
+    const int32 Levels = FMath::Max(1, Combat->MaxLevel);
+    Out.Compute = AddGrowth;
+    Out.Reads = {Keys.AddUnique(STAT_COMBAT_PROFICIENCY)};
+    Out.Parameters.Reserve(Levels * 2);
+    for (int32 Level = 1; Level <= Levels; ++Level) Out.Parameters.Add(UProficiencyDefinition::CalcCumulativeXPForLevel(Level, Combat));
+    for (int32 Level = 1; Level <= Levels; ++Level) Out.Parameters.Add(GrowthAtLevel(Level));
+    return true;
 }
 
 float UMythicMMC_PrimaryFromLevel::GrowthAtLevel(int32 Level) const {

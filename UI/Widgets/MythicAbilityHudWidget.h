@@ -4,7 +4,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Styling/SlateBrush.h"
 #include "MassAbilityCooldown.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "MythicAbilityHudWidget.generated.h"
 
 class UImage;
@@ -65,7 +65,7 @@ private:
     double CostDeadline = 0.;
     void RefreshIcon(int32 Index,const FSoftObjectPath& Path);
     void HandleTagChanged(FGameplayTag,int32);
-    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
+    void HandleStatChanged(const FMythicStat &Stat, float Before, float After);
     UPROPERTY(Transient) TArray<FMythicAbilityHudCell> Cells;
     UPROPERTY(Transient) FSlateBrush SlotPlate;
     UPROPERTY(Transient) FSlateBrush LockedPlate;

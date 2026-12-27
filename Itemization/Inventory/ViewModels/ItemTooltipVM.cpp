@@ -7,7 +7,7 @@
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Affixes/MythicTags_Affixes.h"
@@ -19,16 +19,17 @@
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 
 bool ComposeItemLocalAttackAttribute(
-    const FGameplayAttribute &Attribute,
+    const FMythicStat &Attribute,
     const UMythicStatDefinition &StatDefinition,
     const UMythicItemizationDataRegistrySubsystem &Registry,
     const TConstArrayView<FAffixDisplayData> DisplayAffixes,
     float &OutValue) {
-    if (!Attribute.IsValid() || StatDefinition.Attribute != Attribute
+    if (!Attribute.IsValid() || StatDefinition.StatTag != Attribute
         || !FMath::IsFinite(StatDefinition.NeutralValue)) {
         return false;
     }
@@ -37,7 +38,7 @@ bool ComposeItemLocalAttackAttribute(
     for (const FAffixDisplayData &DisplayData : DisplayAffixes) {
         if (DisplayData.ViewData.ApplicationScope != EMythicAffixApplicationScope::Permanent) continue;
         const UMythicStatDefinition *EntryStat = Registry.FindStat(DisplayData.StatTag);
-        if (!EntryStat || EntryStat->Attribute != Attribute) {
+        if (!EntryStat || EntryStat->StatTag != Attribute) {
             continue;
         }
         if (DisplayData.ViewData.Values.Num() != 1
@@ -256,7 +257,7 @@ bool UItemTooltipVM::BuildAffixDisplayData(UMythicItemInstance *Item,
         Entry.bOwnedByWeaponAttackPresentation = bUseWeaponAttackPresentation
             && Entry.ViewData.ApplicationScope == EMythicAffixApplicationScope::Permanent
             && Entry.ViewData.SourceKind == AFFIX_SOURCE_IMPLICIT
-            && IsWeaponAttackAttribute(StatDefinition->Attribute);
+            && IsWeaponAttackAttribute(StatDefinition->StatTag);
 
         Candidate.Add(MoveTemp(Entry));
     }
@@ -274,9 +275,9 @@ bool UItemTooltipVM::ShouldUseWeaponAttackPresentation(UMythicItemInstance *Item
     return Definition && Definition->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
 }
 
-bool UItemTooltipVM::IsWeaponAttackAttribute(const FGameplayAttribute &Attribute) {
-    return Attribute == UMythicAttributeSet_Offense::GetDamagePerHitAttribute()
-        || Attribute == UMythicAttributeSet_Offense::GetAttackSpeedAttribute();
+bool UItemTooltipVM::IsWeaponAttackAttribute(const FMythicStat &Attribute) {
+    return Attribute == STAT_DAMAGE_PER_HIT
+        || Attribute == STAT_ATTACK_SPEED;
 }
 
 bool UItemTooltipVM::CalculateWeaponAttackMetrics(
@@ -348,10 +349,10 @@ bool UItemTooltipVM::BuildWeaponAttackDisplayData(
         return false;
     }
 
-    const FGameplayAttribute DamageAttribute =
-        UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
-    const FGameplayAttribute AttackSpeedAttribute =
-        UMythicAttributeSet_Offense::GetAttackSpeedAttribute();
+    const FMythicStat DamageAttribute =
+        STAT_DAMAGE_PER_HIT;
+    const FMythicStat AttackSpeedAttribute =
+        STAT_ATTACK_SPEED;
     const UMythicStatDefinition *DamageStat = Registry->FindStat(DamageAttribute);
     const UMythicStatDefinition *AttackSpeedStat = Registry->FindStat(AttackSpeedAttribute);
     if (!DamageStat || !AttackSpeedStat) {

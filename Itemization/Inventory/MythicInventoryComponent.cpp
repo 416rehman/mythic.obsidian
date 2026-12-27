@@ -828,7 +828,7 @@ void UMythicInventoryComponent::ServerApplyArmorWear() {
         return;
     }
 
-    // Callbacks can move gear. Settle the complete hit before publishing any threshold or recomputing GAS winners.
+    // Callbacks can move gear. Settle the complete hit before publishing any threshold or choosing the winning affixes again.
     TRACE_COUNTER_ADD(MythicArmorWearVisited, EquippedArmor.Num());
     TArray<TPair<UDurabilityFragment *, EMythicItemDurabilityBeat>, TInlineAllocator<4>> Beats;
     bool bAnyBroken = false;

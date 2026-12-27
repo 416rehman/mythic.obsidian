@@ -15,7 +15,7 @@ class UMythicNpcKindDefinition;
 class UProficiencyDefinition;
 class USoundBase;
 class UWorld;
-struct FGameplayCueParameters;
+struct FMythicCueParameters;
 struct FMythicBelief;
 struct FMythicSecretDef;
 struct FRewardsToGive;
@@ -153,7 +153,7 @@ public:
     /** Plays a stroke with what is in the participant's hands. */
     virtual void Swing(float Seconds) = 0;
     /** Shows a cue to everybody near this participant. */
-    virtual void Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) = 0;
+    virtual void Show(FGameplayTag Cue, const FMythicCueParameters& Parameters) = 0;
 
 protected:
     FMythicParticipant(UWorld& InWorld, const FMythicEntityId& InId) : World(InWorld), Id(InId) {}

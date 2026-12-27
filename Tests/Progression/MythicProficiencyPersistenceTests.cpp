@@ -1,12 +1,11 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
@@ -23,24 +22,16 @@ FGameplayTag RegisteredProficiencyTestTag(const TCHAR *Name) {
     return FGameplayTag::RequestGameplayTag(FName(Name), true);
 }
 
-UMythicStatDefinition *MakeStatDefinition(
-    const TCHAR *TagName,
-    const FGameplayAttribute &Attribute) {
-    UMythicStatDefinition *Stat = NewObject<UMythicStatDefinition>();
-    Stat->StatTag = RegisteredProficiencyTestTag(TagName);
-    Stat->Attribute = Attribute;
-    return Stat;
+UMythicStatDefinition *MakeStatDefinition(const FMythicStat &Stat) {
+    auto *Definition = NewObject<UMythicStatDefinition>();
+    Definition->StatTag = Stat;
+    return Definition;
 }
 
-UProficiencyDefinition *MakeProficiencyDefinition(
-    const TCHAR *TrackTagName,
-    const TCHAR *ProgressStatTagName,
-    const FGameplayAttribute &ProgressAttribute) {
-    UMythicStatDefinition *ProgressStat = MakeStatDefinition(
-        ProgressStatTagName, ProgressAttribute);
-    UProficiencyDefinition *Definition = NewObject<UProficiencyDefinition>();
+UProficiencyDefinition *MakeProficiencyDefinition(const TCHAR *TrackTagName, const FMythicStat &Progress) {
+    auto *Definition = NewObject<UProficiencyDefinition>();
     Definition->TrackTag = RegisteredProficiencyTestTag(TrackTagName);
-    Definition->ProgressStat.SetAsset(ProgressStat);
+    Definition->ProgressStat.SetAsset(MakeStatDefinition(Progress));
     return Definition;
 }
 
@@ -85,7 +76,6 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
         AbilitySystem->RegisterComponent();
     }
     AbilitySystem->SetAvatar(PlayerState);
-    AbilitySystem->AddSet(*NewObject<UMythicAttributeSet_Proficiencies>(PlayerState));
 
     UProficiencyComponent *Component = NewObject<UProficiencyComponent>(PlayerState);
     PlayerState->AddInstanceComponent(Component);
@@ -94,12 +84,8 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UProficiencyDefinition *Combat = MakeProficiencyDefinition(
-        TEXT("Proficiency.Combat"), TEXT("Stat.Attribute.CombatProficiency"),
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute());
-    UProficiencyDefinition *Mining = MakeProficiencyDefinition(
-        TEXT("Proficiency.Mining"), TEXT("Stat.Attribute.MiningProficiency"),
-        UMythicAttributeSet_Proficiencies::GetMiningProficiencyAttribute());
+    UProficiencyDefinition *Combat = MakeProficiencyDefinition(TEXT("Proficiency.Combat"), STAT_COMBAT_PROFICIENCY);
+    UProficiencyDefinition *Mining = MakeProficiencyDefinition(TEXT("Proficiency.Mining"), STAT_MINING_PROFICIENCY);
     FProficiency CombatProficiency;
     CombatProficiency.Definition = Combat;
     Component->Proficiencies.Add(CombatProficiency);
@@ -107,14 +93,14 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
     MiningProficiency.Definition = Mining;
     Component->Proficiencies.Add(MiningProficiency);
 
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(), 500.0f);
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Proficiencies::GetMiningProficiencyMaxAttribute(), 500.0f);
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute(), 123.5f);
-    AbilitySystem->SetNumericAttributeBase(
-        UMythicAttributeSet_Proficiencies::GetMiningProficiencyAttribute(), 456.0f);
+    AbilitySystem->SetStatBase(
+        STAT_COMBAT_PROFICIENCY_MAX, 500.0f);
+    AbilitySystem->SetStatBase(
+        STAT_MINING_PROFICIENCY_MAX, 500.0f);
+    AbilitySystem->SetStatBase(
+        STAT_COMBAT_PROFICIENCY, 123.5f);
+    AbilitySystem->SetStatBase(
+        STAT_MINING_PROFICIENCY, 456.0f);
 
     TArray<FSerializedProficiencyData> Saved;
     TestTrue(TEXT("typed proficiency roster serializes"),
@@ -127,9 +113,9 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
               Saved[0].ProficiencyDefinition.Get(), Combat);
     TestEqual(TEXT("second save entry retains the definition reference"),
               Saved[1].ProficiencyDefinition.Get(), Mining);
-    TestTrue(TEXT("combat XP is read from its definition-derived GAS attribute"),
+    TestTrue(TEXT("combat XP is read from its stat its definition names"),
              FMath::IsNearlyEqual(Saved[0].CurrentXP, 123.5f));
-    TestTrue(TEXT("mining XP is read from its definition-derived GAS attribute"),
+    TestTrue(TEXT("mining XP is read from its stat its definition names"),
              FMath::IsNearlyEqual(Saved[1].CurrentXP, 456.0f));
 
     Component->Proficiencies[0].SavedXP = 1.0f;
@@ -190,9 +176,7 @@ bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
     TestSentinelXp(TEXT("non-finite XP rejection"));
 
     ResetSentinelXp();
-    UProficiencyDefinition *Unknown = MakeProficiencyDefinition(
-        TEXT("Proficiency.Cooking"), TEXT("Stat.Attribute.CookingProficiency"),
-        UMythicAttributeSet_Proficiencies::GetCookingProficiencyAttribute());
+    UProficiencyDefinition *Unknown = MakeProficiencyDefinition(TEXT("Proficiency.Cooking"), STAT_COOKING_PROFICIENCY);
     const TArray<FSerializedProficiencyData> UnknownEntry{
         MakeSavedEntry(Unknown, 50.0f)};
     TestFalse(TEXT("save data cannot inject an unauthored proficiency"),
@@ -216,23 +200,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicProficiencyTrackRebuildTest::RunTest(const FString &Parameters) {
-    UProficiencyDefinition *Definition = MakeProficiencyDefinition(
-        TEXT("Proficiency.Combat"), TEXT("Stat.Attribute.CombatProficiency"),
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute());
+    UProficiencyDefinition *Definition = MakeProficiencyDefinition(TEXT("Proficiency.Combat"), STAT_COMBAT_PROFICIENCY);
     Definition->MaxLevel = 4;
     Definition->KeyMilestones.AddDefaulted_GetRef().Name = FText::FromString(TEXT("Capstone"));
 
-    UMythicStatDefinition *Armor = MakeStatDefinition(
-        TEXT("Stat.Attribute.Armor"),
-        UMythicAttributeSet_Defense::GetArmorAttribute());
-    UMythicStatDefinition *Strength = MakeStatDefinition(
-        TEXT("Stat.Attribute.Strength"),
-        UMythicAttributeSet_Defense::GetStrengthAttribute());
+    UMythicStatDefinition *Armor = MakeStatDefinition(STAT_ARMOR);
+    UMythicStatDefinition *Strength = MakeStatDefinition(STAT_STRENGTH);
     Definition->AttributeGoals.Add(
-        FAttributeGoal(FMythicStatDefinitionHandle(), 20.0f, EGameplayModOp::AddBase));
+        FAttributeGoal(FMythicStatDefinitionHandle(), 20.0f, EMassAbilityOperation::AddBase));
     Definition->AttributeGoals.Last().TargetStat.SetAsset(Armor);
     Definition->AttributeGoals.Add(
-        FAttributeGoal(FMythicStatDefinitionHandle(), 8.0f, EGameplayModOp::AddBase));
+        FAttributeGoal(FMythicStatDefinitionHandle(), 8.0f, EMassAbilityOperation::AddBase));
     Definition->AttributeGoals.Last().TargetStat.SetAsset(Strength);
 
     FProficiency Proficiency;
@@ -305,27 +283,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicAuthoredProficiencyRewardMaterializationTest::RunTest(const FString &Parameters) {
-    UProficiencyDefinition *Definition = MakeProficiencyDefinition(
-        TEXT("Proficiency.Combat"), TEXT("Stat.Attribute.CombatProficiency"),
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute());
+    UProficiencyDefinition *Definition = MakeProficiencyDefinition(TEXT("Proficiency.Combat"), STAT_COMBAT_PROFICIENCY);
     Definition->MaxLevel = 4;
 
-    UMythicStatDefinition *Armor = MakeStatDefinition(
-        TEXT("Stat.Attribute.Armor"),
-        UMythicAttributeSet_Defense::GetArmorAttribute());
+    UMythicStatDefinition *Armor = MakeStatDefinition(STAT_ARMOR);
     Definition->AttributeGoals.Add(
-        FAttributeGoal(FMythicStatDefinitionHandle(), 20.0f, EGameplayModOp::AddBase));
+        FAttributeGoal(FMythicStatDefinitionHandle(), 20.0f, EMassAbilityOperation::AddBase));
     Definition->AttributeGoals.Last().TargetStat.SetAsset(Armor);
 
     UAttributeReward *SharedAuthoredReward = NewObject<UAttributeReward>(Definition);
     SharedAuthoredReward->PermanentSourceGuid = FGuid(11, 22, 33, 44);
     SharedAuthoredReward->TargetStat.SetAsset(Armor);
-    SharedAuthoredReward->Modifier = EGameplayModOp::AddBase;
+    SharedAuthoredReward->Modifier = EMassAbilityOperation::AddBase;
     SharedAuthoredReward->Magnitude = 7.5f;
 
     UAttributeReward *InvalidIdentityAuthoredReward = NewObject<UAttributeReward>(Definition);
     InvalidIdentityAuthoredReward->TargetStat.SetAsset(Armor);
-    InvalidIdentityAuthoredReward->Modifier = EGameplayModOp::Override;
+    InvalidIdentityAuthoredReward->Modifier = EMassAbilityOperation::Override;
     InvalidIdentityAuthoredReward->Magnitude = 99.0f;
 
     FMilestone &Capstone = Definition->KeyMilestones.AddDefaulted_GetRef();

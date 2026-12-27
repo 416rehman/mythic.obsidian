@@ -151,7 +151,7 @@ bool UAffixesFragment::RerollUnlockedAffixes(int32 ItemLevel) {
         return false;
     }
 
-    // The only fallible operation was the complete GAS transition above. Publish replicated/save snapshots last.
+    // The only fallible operation was the complete stat change above. Publish replicated/save snapshots last.
     for (const FReplacement &Replacement : Replacements) {
         FMythicReplicatedAffixItem &Item = AffixSnapshots.Items[Replacement.Index];
         Item.Affix = Replacement.New;

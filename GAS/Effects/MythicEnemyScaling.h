@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagContainer.h"
 #include "NativeGameplayTags.h"
 #include "MythicEnemyScaling.generated.h"
@@ -49,11 +49,9 @@ struct MYTHIC_API FMythicEnemyScaling {
 };
 
 UCLASS()
-class MYTHIC_API UMythicGE_CombatScaling : public UGameplayEffect {
+class MYTHIC_API UMythicGE_CombatScaling : public UMythicEffect {
     GENERATED_BODY()
 
 public:
     UMythicGE_CombatScaling();
-
-    virtual void PostInitProperties() override;
 };

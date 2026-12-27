@@ -1,7 +1,6 @@
 #pragma once
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "MassAbilities/Execution.h"
 #include "GAS/Executions/MythicMassImpact.h"

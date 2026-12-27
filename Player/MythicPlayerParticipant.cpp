@@ -3,10 +3,10 @@
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "Itemization/Conversion/MythicCraftingOrder.h"
 #include "Itemization/Cooking/MythicCookingRecipe.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
@@ -254,6 +254,6 @@ void FMythicPlayerParticipant::Hear(USoundBase& Sound, float Volume, float Pitch
     Player.ClientPlaySound(&Sound, Volume, Pitch);
 }
 
-void FMythicPlayerParticipant::Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) {
-    if (auto* Combat = UMythicCombatComponent::Find(&Body)) Combat->ExecuteGameplayCueMulticast(Cue, Parameters);
+void FMythicPlayerParticipant::Show(FGameplayTag Cue, const FMythicCueParameters& Parameters) {
+    if (auto* Combat = UMythicCombatComponent::Find(&Body)) Combat->ExecuteCue(Cue, Parameters);
 }

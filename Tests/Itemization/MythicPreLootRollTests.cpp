@@ -7,7 +7,6 @@
 #include "Misc/ScopeExit.h"
 #include "UObject/UObjectIterator.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -19,6 +18,7 @@
 #include "Rewards/LootScaling.h"
 #include "Tests/Itemization/MythicPreLootRollTestTypes.h"
 #include "Tests/Itemization/MythicStorageStudy.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 
@@ -73,8 +73,8 @@ AMythicPlayerController *SpawnPreLootRollPlayer(FAutomationTestBase &Test, UWorl
         ASC->InitializeComponent();
     }
     ASC->SetAvatar(PS);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemRarityFindAttribute(), 0.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute(), 0.0f);
+    ASC->SetStatBase(STAT_ITEM_RARITY_FIND, 0.0f);
+    ASC->SetStatBase(STAT_ITEM_QUANTITY_FIND, 0.0f);
     auto *Bag = PC->GetInventoryView()[0];
     Bag->InventoryProfile = FStorageStudy::MakeSlots(*Bag, 32);
     Bag->InitializeSlots();

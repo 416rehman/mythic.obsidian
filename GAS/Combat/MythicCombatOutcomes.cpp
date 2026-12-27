@@ -1,7 +1,7 @@
 #include "GAS/Combat/MythicCombatOutcomes.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Pawn.h"
 #include "HAL/IConsoleManager.h"

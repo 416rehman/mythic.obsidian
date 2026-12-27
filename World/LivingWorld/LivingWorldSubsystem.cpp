@@ -8,18 +8,17 @@
 #include "World/LivingWorld/Simulation/MythicWeatherSimulation.h"
 #include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Mass/MythicNpcAgent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Farming/MythicFarms.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "MassMovementFragments.h"
 #include "MassCommonFragments.h"
 #include "Replication/MythicNpcReplication.h"
@@ -457,7 +456,7 @@ void UMythicLivingWorldSubsystem::SettleCheckpointConditions() {
     if (!World || World->GetNetMode() == NM_Client || bReplacingCheckpoint) return;
     const double Now = UMythicClockSubsystem::Now(*World);
     const auto *Saves = World->GetGameInstance()->GetSubsystem<UMythicSaveGameSubsystem>();
-    // GAS can retire a body or trigger a drop. Finish the scan before dispatching any callbacks.
+    // An effect can retire a body or trigger a drop. Finish the scan before dispatching any callbacks.
     TArray<TWeakObjectPtr<UMythicCombatComponent>> Due;
     const auto Collect = [&](UMythicCombatComponent *ASC) {
         if (ASC && ASC->HasDueCondition(Now)) Due.Add(ASC);
@@ -741,7 +740,7 @@ FMythicEncounterVitals UMythicLivingWorldSubsystem::ReadBodyVitals(
         });
     }
     if (Values.MaxHealth > UE_SMALL_NUMBER) {
-        // Use the same pulse order and rate changes as GAS restoration without copying stored effects.
+        // Use the same pulse order and rate changes as a restored body without copying stored effects.
         const float Health = Spill ? FMythicStatusProjection(Values, Spill->Groups, Spill->Recovery, Elapsed).Health
                                    : Values.Health.Read(Elapsed, Values.MaxHealth);
         Vitals.HealthFraction = Health / Values.MaxHealth;

@@ -2,7 +2,7 @@
 
 #include "GAS/MythicCombatComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/MythicTagComponent.h"
 #include "Settings/MythicCombatSettings.h"

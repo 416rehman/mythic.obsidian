@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -9,7 +10,7 @@
 #include "Engine/World.h"
 // ItemDefinition.h, reached through the fragment headers, names USkeletalMesh without declaring it.
 #include "Engine/SkeletalMesh.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GameplayTagContainer.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "Serialization/BufferArchive.h"
@@ -86,7 +87,7 @@ bool BuildSocketFixture(FAutomationTestBase &Test, FMythicSocketFixture &Out) {
     Stat->DesignerPurpose = TEXT("Socket integration fixture.");
     Stat->StatTag = FGameplayTag::RequestGameplayTag(
         FName(TEXT("Stat.Attribute.Power")), true);
-    Stat->Attribute = UMythicAttributeSet_Offense::GetPowerAttribute();
+    Stat->StatTag = STAT_POWER;
     Stat->DisplayName = AddText(TEXT("PowerStat"), TEXT("Power"));
     Stat->Category.SetAsset(Category);
     Stat->bCanBeAffixTarget = true;
@@ -99,7 +100,7 @@ bool BuildSocketFixture(FAutomationTestBase &Test, FMythicSocketFixture &Out) {
     Out.AffixDefinition->DisplayNameTemplate = AddText(
         TEXT("PowerAffix"), TEXT("Power"));
     Out.AffixDefinition->TargetStat.SetAsset(Stat);
-    Out.AffixDefinition->ModifierOp = EGameplayModOp::AddBase;
+    Out.AffixDefinition->ModifierOp = EMassAbilityOperation::AddBase;
     Out.AffixDefinition->StackingRule = EMythicAffixStackingRule::StackAll;
     FMythicAffixTierProgressionDefinition &Progression =
         Out.AffixDefinition->TierProgressions.AddDefaulted_GetRef();

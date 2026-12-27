@@ -19,8 +19,6 @@
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicTagComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "Input/MythicControlsComponent.h"
@@ -38,6 +36,7 @@
 #include "UI/Controls/MythicQuickUseHudCell.h"
 #include "TimerManager.h"
 #include "World/Clock/MythicClockSubsystem.h"
+#include "Stats/MythicTags_Stats.h"
 
 UMythicAbilityHudWidget::UMythicAbilityHudWidget(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(false); }
 
@@ -253,8 +252,8 @@ void UMythicAbilityHudWidget::RefreshSecondary(bool bAcceptsInput) {
 void UMythicAbilityHudWidget::HandleOwnerChanged() { if (!BindToLocalPlayer()) RetryBinding(); QueueRefresh(); }
 void UMythicAbilityHudWidget::HandlePawnChanged(APawn*,APawn*) { HandleOwnerChanged(); }
 void UMythicAbilityHudWidget::HandleTagChanged(FGameplayTag,int32) { QueueRefresh(); }
-void UMythicAbilityHudWidget::HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After) {
-    if (Stat == UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute()) QueueRefresh();
+void UMythicAbilityHudWidget::HandleStatChanged(const FMythicStat &Stat, float Before, float After) {
+    if (Stat == STAT_STAMINA_COST_REDUCTION) QueueRefresh();
 }
 void UMythicAbilityHudWidget::RefreshIcon(int32 Index,const FSoftObjectPath& Path) {
     auto& Cell=Cells[Index]; if (Cell.IconPath==Path) return;

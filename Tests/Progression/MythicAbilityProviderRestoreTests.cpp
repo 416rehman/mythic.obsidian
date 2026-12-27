@@ -7,6 +7,7 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Subsystem/SaveSystem/Character/SavedProficiency.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Tests/Combat/MythicTestBody.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace {
@@ -50,12 +51,12 @@ public:
             return false;
         };
         Test->TestFalse(TEXT("learning equips nothing"),HasEquipped());
-        TArray<FGameplayAttribute> Attributes; ASC->GetAllAttributes(Attributes);
-        TMap<FGameplayAttribute,float> Before;
-        for (const auto& Attribute:Attributes) Before.Add(Attribute,ASC->GetNumericAttributeBase(Attribute));
+        const auto Attributes=FMythicTestBody::AllStats();
+        TMap<FMythicStat,float> Before;
+        for (const auto& Attribute:Attributes) Before.Add(Attribute,ASC->GetStatBase(Attribute));
         Component->ApplyLoadedProficiencies();
         Test->TestEqual(TEXT("repeat mature replay cannot duplicate learned rows"),Skills->GetSkillProgress().Num(),3);
-        for (const auto& Row:Before) Test->TestTrue(*FString::Printf(TEXT("repeat replay preserves permanent base %s"),*Row.Key.GetName()),FMath::IsNearlyEqual(Row.Value,ASC->GetNumericAttributeBase(Row.Key)));
+        for (const auto& Row:Before) Test->TestTrue(*FString::Printf(TEXT("repeat replay preserves permanent base %s"),*Row.Key.GetName()),FMath::IsNearlyEqual(Row.Value,ASC->GetStatBase(Row.Key)));
         Test->TestFalse(TEXT("a repeated replay equips nothing"),HasEquipped());
         const auto Server=Component->GetSummary(0);
         Test->TestFalse(TEXT("a level 15 fighter still has a milestone ahead"),Server.NextMilestoneName.IsEmpty());

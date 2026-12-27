@@ -136,7 +136,7 @@ bool FMythicSpawnCatalogTest::RunTest(const FString&) {
     Person.Traits.AddTag(Person.Assignment);
     TestTrue(TEXT("Extra traits cannot assign jobs"), InvalidRoles());
     Person = Authored;
-    Person.Proficiencies.AddDefaulted();
+    Person.Proficiencies.Add({}, 1.f);
     TestTrue(TEXT("A missing proficiency fails before an NPC can be hit"), InvalidRoles());
     Person = Authored;
     Person.SightRadius = Scheduled->Body.Sight;

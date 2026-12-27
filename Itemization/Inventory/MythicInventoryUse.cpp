@@ -6,7 +6,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicPlayerController.h"

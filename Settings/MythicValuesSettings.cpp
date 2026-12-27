@@ -1,7 +1,7 @@
 #include "Settings/MythicValuesSettings.h"
 
 #if WITH_EDITOR
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/MythicEffectProjection.h"
 #include "Misc/DataValidation.h"
 #endif
@@ -20,9 +20,9 @@ void UMythicValuesSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPat
 
 EDataValidationResult UMythicValuesSettings::IsDataValid(FDataValidationContext &Context) const {
     auto Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
-    const auto Check = [&](const TSoftClassPtr<UGameplayEffect> &Soft, const FText &Field, TFunctionRef<FText(const UGameplayEffect &)> Unsupported) {
+    const auto Check = [&](const TSoftClassPtr<UMythicEffect> &Soft, const FText &Field, TFunctionRef<FText(const UMythicEffect &)> Unsupported) {
         if (Soft.IsNull()) return;
-        const TSubclassOf<UGameplayEffect> Class = Soft.LoadSynchronous();
+        const TSubclassOf<UMythicEffect> Class = Soft.LoadSynchronous();
         const auto *Effect = Class.GetDefaultObject();
         const auto Problem = Effect ? Unsupported(*Effect) : LOCTEXT("Missing", "It no longer exists.");
         if (Problem.IsEmpty()) return;
@@ -35,7 +35,7 @@ EDataValidationResult UMythicValuesSettings::IsDataValid(FDataValidationContext 
     Check(SurvivalDehydratedEffect, LOCTEXT("Dehydrated", "Survival Dehydrated Effect"), Need);
     Check(SurvivalColdEffect, LOCTEXT("Cold", "Survival Cold Effect"), Need);
     Check(CamaraderieEffect, LOCTEXT("Camaraderie", "Camaraderie Effect"),
-        [](const UGameplayEffect &Effect) { return MythicEffectTranslation::UnsupportedHold(Effect, true); });
+        [](const UMythicEffect &Effect) { return MythicEffectTranslation::UnsupportedHold(Effect, true); });
     return Result;
 }
 

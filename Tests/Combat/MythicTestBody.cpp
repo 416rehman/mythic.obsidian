@@ -2,24 +2,25 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicEventComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassEntityBuilder.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
+#include "Stats/MythicStatRules.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
-UMythicCombatComponent &FMythicTestBody::AddComponents(AActor &Actor) {
+UMythicCombatComponent *FMythicTestBody::Give(AActor &Actor) {
     // The others look for the combat component when they register.
     auto &Combat = *NewObject<UMythicCombatComponent>(&Actor);
     for (UActorComponent *Part : TArray<UActorComponent *>{&Combat, NewObject<UMythicTagComponent>(&Actor),
@@ -27,7 +28,14 @@ UMythicCombatComponent &FMythicTestBody::AddComponents(AActor &Actor) {
         Actor.AddInstanceComponent(Part);
         Part->RegisterComponent();
     }
-    return Combat;
+    Combat.SetAvatar(&Actor);
+    return &Combat;
+}
+
+TArray<FMythicStat> FMythicTestBody::AllStats() {
+    TArray<FMythicStat> Stats;
+    for (const auto &Rule : FMythicStatRules::Get().GetAll()) Stats.Add(Rule.Stat);
+    return Stats;
 }
 
 UMythicLifeComponent *FMythicTestBody::Join(UMythicCombatComponent &System) {
@@ -53,13 +61,10 @@ UMythicLifeComponent *FMythicTestBody::Join(UMythicCombatComponent &System) {
 }
 
 UE::MassAbilities::FEffectHandle FMythicTestBody::ChangeStat(UMythicCombatComponent &System,
-        const FGameplayAttribute &Attribute, float Amount, EGameplayModOp::Type Op) {
-    auto *Effect = NewObject<UGameplayEffect>();
-    Effect->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    auto &Change = Effect->Modifiers.AddDefaulted_GetRef();
-    Change.Attribute = Attribute;
-    Change.ModifierOp = Op;
-    Change.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(Amount));
+        const FMythicStat &Stat, float Amount, EMassAbilityOperation Op) {
+    auto *Effect = NewObject<UMythicEffect>();
+    Effect->Lifetime = EMassEffectLifetime::Infinite;
+    Effect->Modifiers.Add({Stat, Op, Amount});
     return FMythicVitalSchedule::ForPlayer(System)->Hold(System, FMythicHeldEffect(*Effect));
 }
 
@@ -68,7 +73,7 @@ TArray<FMythicTimedStatus> FMythicTestBody::FindStatuses(const UMythicCombatComp
     TArray<FMythicTimedStatus> Found;
     if (const auto Clock = FMythicVitalSchedule::ForStatus(System)) {
         Clock->VisitStatuses(System, [&](const FMythicTimedStatus &Active) {
-            if (Active.Spec.Data->Def->GetClass() == Status.EffectToApply) Found.Add(Active);
+            if (Active.Spec->Def->GetClass() == Status.EffectToApply) Found.Add(Active);
         });
     }
     return Found;
@@ -90,16 +95,16 @@ bool FMythicTestBody::Expire(const UMythicCombatComponent &System, const UMythic
 }
 
 void FMythicTestBody::ClearStatuses(UMythicCombatComponent &System) {
-    UMythicStatusRegistry::RemoveMatching(System, [](const FGameplayEffectSpec &) { return true; });
+    UMythicStatusRegistry::RemoveMatching(System, [](const FMythicEffectSpec &) { return true; });
 }
 
 bool FMythicTestBody::Hurt(UMythicCombatComponent &System, float Amount) {
-    auto *Effect = NewObject<UGameplayEffect>();
-    Effect->DurationPolicy = EGameplayEffectDurationType::Instant;
+    auto *Effect = NewObject<UMythicEffect>();
+    Effect->Lifetime = EMassEffectLifetime::Instant;
     const auto Handle = System.MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_SELF;
-    FGameplayEffectSpec Spec(Effect, Handle);
-    Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Amount);
-    return UMythicDamageApplication::ExecuteTargetDamage(Spec, &System, GAS_SETBYCALLER_GENERIC);
+    Handle.Get()->DamageOrigin = GAS_HIT_SELF;
+    FMythicEffectSpec Spec(*Effect, Handle, 1.f);
+    Spec.Supplied.Add(GAS_SETBYCALLER_GENERIC, Amount);
+    return FMythicDamageApplication::ExecuteTargetDamage(Spec, &System, GAS_SETBYCALLER_GENERIC);
 }
 #endif

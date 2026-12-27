@@ -2,17 +2,18 @@
 #include "Settings/MythicCombatSettings.h"
 
 #include "Engine/World.h"
-#include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Effects/MythicEffect.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicAbilityTagRelationshipMapping.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
-FMythicStatDiminishing MakeCurve(const FGameplayAttribute &Attribute, float SoftCap, float Ceiling) {
+FMythicStatDiminishing MakeCurve(const FMythicStat &Attribute, float SoftCap, float Ceiling) {
     FMythicStatDiminishing Curve;
     Curve.Attribute = Attribute;
     Curve.SoftCapBonus = SoftCap;
@@ -48,47 +49,46 @@ UMythicCombatSettings::UMythicCombatSettings() {
         MakeBand(GAS_STATE_HEALTH_UNHURT, 0.90f, 1.0f),
     };
 
-    using Off = UMythicAttributeSet_Offense;
     StatDiminishing.Stats = {
         // Damage over time is where a specialised build should be able to go furthest, so it gets the longest
         // runway: face value to +100%, then bending, approaching but never reaching +400%.
-        MakeCurve(Off::GetBurnBonusDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBleedBonusDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetPoisonBonusDamageAttribute(), 1.0f, 4.0f),
+        MakeCurve(STAT_BURN_BONUS_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BLEED_BONUS_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_POISON_BONUS_DAMAGE, 1.0f, 4.0f),
 
         // Duration compounds with damage - a longer burn is also a bigger burn - so it bends sooner and lower.
-        MakeCurve(Off::GetBurnDurationMultiplierAttribute(), 0.5f, 1.5f),
-        MakeCurve(Off::GetBleedDurationMultiplierAttribute(), 0.5f, 1.5f),
-        MakeCurve(Off::GetPoisonDurationMultiplierAttribute(), 0.5f, 1.5f),
-        MakeCurve(Off::GetSlowDurationMultiplierAttribute(), 0.5f, 1.5f),
-        MakeCurve(Off::GetWeakenDurationMultiplierAttribute(), 0.5f, 1.5f),
-        MakeCurve(Off::GetTerrifyDurationMultiplierAttribute(), 0.5f, 1.5f),
+        MakeCurve(STAT_BURN_DURATION_MULTIPLIER, 0.5f, 1.5f),
+        MakeCurve(STAT_BLEED_DURATION_MULTIPLIER, 0.5f, 1.5f),
+        MakeCurve(STAT_POISON_DURATION_MULTIPLIER, 0.5f, 1.5f),
+        MakeCurve(STAT_SLOW_DURATION_MULTIPLIER, 0.5f, 1.5f),
+        MakeCurve(STAT_WEAKEN_DURATION_MULTIPLIER, 0.5f, 1.5f),
+        MakeCurve(STAT_TERRIFY_DURATION_MULTIPLIER, 0.5f, 1.5f),
 
         // Freeze and stun take control away from a player entirely, and the escalation rules already fight
         // repeat application. Their duration gets the tightest curve in the game: a hard stun build is possible,
         // an unbreakable one is not.
-        MakeCurve(Off::GetFreezeDurationMultiplierAttribute(), 0.2f, 0.5f),
-        MakeCurve(Off::GetStunDurationMultiplierAttribute(), 0.2f, 0.5f),
+        MakeCurve(STAT_FREEZE_DURATION_MULTIPLIER, 0.2f, 0.5f),
+        MakeCurve(STAT_STUN_DURATION_MULTIPLIER, 0.2f, 0.5f),
 
         // Weapon-class bonus is the primary damage of a weapon-specialised build, and the narrowest, most
         // stackable damage stat in the game - one family, so every roll concentrates. It gets the specialist's
         // runway (face value to +100%, bending toward but never reaching +400%), never an unbounded stack.
-        MakeCurve(Off::GetBonusSwordDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusAxeDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusDaggerDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusSickleDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusSpearDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusHammerDamageAttribute(), 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_SWORD_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_AXE_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_DAGGER_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_SICKLE_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_SPEAR_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_HAMMER_DAMAGE, 1.0f, 4.0f),
 
         // Skill damage and the two conditional damage bonuses ride the same specialist runway as weapon class.
-        MakeCurve(Off::GetBonusSkillDamageAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetControlPotencyAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetIncreasedDamageToEnemiesUnderStatusEffectsAttribute(), 1.0f, 4.0f),
-        MakeCurve(Off::GetBonusDamageToSuperiorEnemiesAttribute(), 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_SKILL_DAMAGE, 1.0f, 4.0f),
+        MakeCurve(STAT_CONTROL_POTENCY, 1.0f, 4.0f),
+        MakeCurve(STAT_INCREASED_DAMAGE_TO_ENEMIES_UNDER_STATUS_EFFECTS, 1.0f, 4.0f),
+        MakeCurve(STAT_BONUS_DAMAGE_TO_SUPERIOR_ENEMIES, 1.0f, 4.0f),
 
         // Critical damage is its own build archetype and gets the longest runway of any stat - face value to
         // +300%, approaching but never reaching +1000% - so a crit build stays strong while stacking still bends.
-        MakeCurve(Off::GetCriticalHitDamageAttribute(), 3.0f, 10.0f),
+        MakeCurve(STAT_CRITICAL_HIT_DAMAGE, 3.0f, 10.0f),
     };
 
     // Higher tiers shrug off repeat crowd control faster: a boss escalates hard and goes immune after two stuns,
@@ -170,7 +170,7 @@ EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FGamepl
     return EMythicActionCategory::Melee;
 }
 
-EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FMythicGameplayEffectContext *Context,
+EMythicActionCategory UMythicCombatSettings::ResolveActionCategory(const FMythicEffectContext *Context,
                                                                    const FGameplayTagContainer *SourceTags) {
     if (!Context) {
         return ResolveActionCategory(FGameplayTag{}, FGameplayTag{}, FGameplayTagContainer::EmptyContainer, SourceTags);

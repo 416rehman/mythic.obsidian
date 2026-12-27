@@ -7,15 +7,13 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagsManager.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "Tests/Combat/MythicStatusDamagePresentationTestTypes.h"
 #include "Tests/Combat/MythicTestBody.h"
@@ -32,14 +30,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusDamageHealthResolutionPolicyTest::RunTest(const FString &Parameters) {
-    using Life = UMythicAttributeSet_Life;
 
     TestEqual(TEXT("ordinary damage reports the health actually removed"),
-              Life::ResolveAppliedHealthDamage(100.0f, 75.0f), 25.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(100.0f, 75.0f), 25.0f);
     TestEqual(TEXT("lethal overkill reports remaining health rather than the authored hit"),
-              Life::ResolveAppliedHealthDamage(3.25f, 0.0f), 3.25f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(3.25f, 0.0f), 3.25f);
     TestEqual(TEXT("unchanged health resolves no damage"),
-              Life::ResolveAppliedHealthDamage(50.0f, 50.0f), 0.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(50.0f, 50.0f), 0.0f);
     TestEqual(TEXT("a new rolled status stack adds to the snapshotted aggregate"),
               UMythicStatusRegistry::ResolveStackedDamageMagnitude(12.0f, 7.5f, 2, 3), 19.5f);
     TestEqual(TEXT("a capped status reapplication cannot rewrite aggregate tick damage"),
@@ -57,37 +54,37 @@ bool FMythicStatusDamageHealthResolutionPolicyTest::RunTest(const FString &Param
                   0.875f, 0.9f, 3, 3, EMythicStatusControlOperation::Reduction),
               0.875f);
     TestEqual(TEXT("a health increase never becomes negative damage"),
-              Life::ResolveAppliedHealthDamage(25.0f, 40.0f), 0.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(25.0f, 40.0f), 0.0f);
     TestEqual(TEXT("fractional shield absorption is preserved exactly for transport"),
-              Life::ResolveAppliedShieldDamage(3.25f), 3.25f);
+              UMythicCombatComponent::ResolveAppliedShieldDamage(3.25f), 3.25f);
     TestEqual(TEXT("negative shield absorption fails closed"),
-              Life::ResolveAppliedShieldDamage(-4.0f), 0.0f);
+              UMythicCombatComponent::ResolveAppliedShieldDamage(-4.0f), 0.0f);
 
     const float NaN = std::numeric_limits<float>::quiet_NaN();
     const float Infinity = std::numeric_limits<float>::infinity();
     TestEqual(TEXT("a non-finite old health fails closed"),
-              Life::ResolveAppliedHealthDamage(NaN, 0.0f), 0.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(NaN, 0.0f), 0.0f);
     TestEqual(TEXT("a non-finite new health fails closed"),
-              Life::ResolveAppliedHealthDamage(10.0f, NaN), 0.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(10.0f, NaN), 0.0f);
     TestEqual(TEXT("infinite health input fails closed"),
-              Life::ResolveAppliedHealthDamage(Infinity, 0.0f), 0.0f);
+              UMythicCombatComponent::ResolveAppliedHealthDamage(Infinity, 0.0f), 0.0f);
     TestEqual(TEXT("non-finite shield absorption fails closed"),
-              Life::ResolveAppliedShieldDamage(NaN), 0.0f);
+              UMythicCombatComponent::ResolveAppliedShieldDamage(NaN), 0.0f);
     TestEqual(TEXT("infinite shield absorption fails closed"),
-              Life::ResolveAppliedShieldDamage(Infinity), 0.0f);
+              UMythicCombatComponent::ResolveAppliedShieldDamage(Infinity), 0.0f);
 
     TestTrue(TEXT("positive authoritative damage emits combat text"),
-             Life::ShouldEmitResolvedCombatText(0.01f, true));
+             UMythicCombatComponent::ShouldEmitResolvedCombatText(0.01f, true));
     TestFalse(TEXT("a client-side resolution cannot emit a duplicate"),
-              Life::ShouldEmitResolvedCombatText(10.0f, false));
+              UMythicCombatComponent::ShouldEmitResolvedCombatText(10.0f, false));
     TestFalse(TEXT("zero damage emits no number"),
-              Life::ShouldEmitResolvedCombatText(0.0f, true));
+              UMythicCombatComponent::ShouldEmitResolvedCombatText(0.0f, true));
     TestFalse(TEXT("negative damage emits no number"),
-              Life::ShouldEmitResolvedCombatText(-10.0f, true));
+              UMythicCombatComponent::ShouldEmitResolvedCombatText(-10.0f, true));
     TestFalse(TEXT("NaN damage emits no number"),
-              Life::ShouldEmitResolvedCombatText(NaN, true));
+              UMythicCombatComponent::ShouldEmitResolvedCombatText(NaN, true));
     TestFalse(TEXT("infinite damage emits no number"),
-              Life::ShouldEmitResolvedCombatText(Infinity, true));
+              UMythicCombatComponent::ShouldEmitResolvedCombatText(Infinity, true));
     return true;
 }
 
@@ -97,25 +94,24 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusDamageRoutingPolicyTest::RunTest(const FString &Parameters) {
-    using Life = UMythicAttributeSet_Life;
 
     TestTrue(TEXT("a distinct source viewer receives an outgoing copy"),
-             Life::ShouldRouteResolvedCombatTextToSource(true, false));
+             UMythicCombatComponent::ShouldRouteResolvedCombatTextToSource(true, false));
     TestTrue(TEXT("a target viewer receives an incoming copy"),
-             Life::ShouldRouteResolvedCombatTextToTarget(true));
+             UMythicCombatComponent::ShouldRouteResolvedCombatTextToTarget(true));
 
     TestFalse(TEXT("an actor-less world source has no outgoing viewer"),
-              Life::ShouldRouteResolvedCombatTextToSource(false, false));
+              UMythicCombatComponent::ShouldRouteResolvedCombatTextToSource(false, false));
     TestTrue(TEXT("actor-less world damage still reaches its target as incoming"),
-             Life::ShouldRouteResolvedCombatTextToTarget(true));
+             UMythicCombatComponent::ShouldRouteResolvedCombatTextToTarget(true));
 
     TestFalse(TEXT("self-authored damage does not masquerade as outgoing damage dealt"),
-              Life::ShouldRouteResolvedCombatTextToSource(true, true));
+              UMythicCombatComponent::ShouldRouteResolvedCombatTextToSource(true, true));
     TestTrue(TEXT("self-authored damage is retained as one incoming copy"),
-             Life::ShouldRouteResolvedCombatTextToTarget(true));
+             UMythicCombatComponent::ShouldRouteResolvedCombatTextToTarget(true));
 
     TestFalse(TEXT("a missing target viewer receives no incoming copy"),
-              Life::ShouldRouteResolvedCombatTextToTarget(false));
+              UMythicCombatComponent::ShouldRouteResolvedCombatTextToTarget(false));
     return true;
 }
 
@@ -158,34 +154,32 @@ bool FMythicStatusDamageContextClassificationTest::RunTest(const FString &Parame
     UMythicStatusEffectDefinition *Definition = NewObject<UMythicStatusEffectDefinition>();
     TestNotNull(TEXT("a canonical status definition can be constructed"), Definition);
 
-    FMythicGameplayEffectContext *StatusContext = new FMythicGameplayEffectContext();
+    const auto StatusHandle = FMythicEffectContextHandle::Make();
+    auto *StatusContext = StatusHandle.Get();
     StatusContext->SetCriticalHit(true);
-    FGameplayEffectContextHandle StatusHandle(StatusContext);
     StatusHandle.AddSourceObject(Definition);
+    StatusContext->SetStatusDefinition(Definition);
+    StatusContext->DamageOrigin = GAS_HIT_PERIODIC;
 
     TestTrue(TEXT("the context carries the exact status Data Asset as SourceObject"),
              StatusHandle.GetSourceObject() == Definition);
     const UMythicStatusEffectDefinition *ResolvedStatus =
-        UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(1.0f, StatusHandle);
-    TestTrue(TEXT("a periodic typed context resolves the exact canonical status definition"),
+        UMythicCombatComponent::ResolvePeriodicStatusDefinition(StatusHandle);
+    TestTrue(TEXT("a pulse resolves the status it belongs to"),
              ResolvedStatus == Definition);
 
-    TestNull(TEXT("the same typed context remains direct when its effect is not periodic"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(0.0f, StatusHandle));
-    TestNull(TEXT("negative periods cannot classify as status ticks"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(-1.0f, StatusHandle));
-    TestNull(TEXT("non-finite periods cannot classify as status ticks"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(
-                 std::numeric_limits<float>::quiet_NaN(), StatusHandle));
+    const FMythicEffectContextHandle DirectHandle = StatusHandle.Duplicate();
+    DirectHandle.Get()->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    TestNull(TEXT("a hit that names a status stays a direct hit"),
+             UMythicCombatComponent::ResolvePeriodicStatusDefinition(DirectHandle));
     TestNull(TEXT("an empty context cannot classify as a status tick"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(
-                 1.0f, FGameplayEffectContextHandle()));
+             UMythicCombatComponent::ResolvePeriodicStatusDefinition(FMythicEffectContextHandle()));
 
-    UGameplayEffect *UntypedSource = NewObject<UGameplayEffect>();
-    FGameplayEffectContextHandle UntypedHandle(new FGameplayEffectContext());
-    UntypedHandle.AddSourceObject(UntypedSource);
-    TestNull(TEXT("an arbitrary periodic SourceObject is not mistaken for a status definition"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(1.0f, UntypedHandle));
+    const auto UntypedHandle = FMythicEffectContextHandle::Make();
+    UntypedHandle.Get()->DamageOrigin = GAS_HIT_PERIODIC;
+    UntypedHandle.AddSourceObject(NewObject<UMythicEffect>());
+    TestNull(TEXT("another source object is not mistaken for a status"),
+             UMythicCombatComponent::ResolvePeriodicStatusDefinition(UntypedHandle));
 
     FMythicResolvedCombatTextEvent StatusEvent;
     StatusEvent.StatusDefinition = Definition;
@@ -199,7 +193,7 @@ bool FMythicStatusDamageContextClassificationTest::RunTest(const FString &Parame
               StatusEvent.bCritical);
 
     const UMythicStatusEffectDefinition *DirectStatus =
-        UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(0.0f, StatusHandle);
+        UMythicCombatComponent::ResolvePeriodicStatusDefinition(DirectHandle);
     FMythicResolvedCombatTextEvent DirectEvent;
     DirectEvent.Origin = DirectStatus
                              ? EMythicCombatTextOrigin::StatusTick
@@ -249,7 +243,7 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
     }
 
     SourceASC->SetAvatar(Source);
-    auto *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    auto *TargetASC = FMythicTestBody::Give(*Target);
     FMythicTestBody::Join(*TargetASC);
 
     if (!TestTrue(TEXT("Burn applies through the source-owned outgoing spec"),
@@ -259,21 +253,20 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
 
     const auto First = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
     if (!TestEqual(TEXT("the target owns exactly one active Burn"), First.Num(), 1)) return false;
-    const FGameplayEffectSpec &ActiveBurn = *First[0].Spec.Data;
-    TestTrue(TEXT("the Burn ends and pulses until then"), ActiveBurn.GetDuration() > 0.f && !First[0].Phase.Period.IsZero());
-    const FGameplayEffectContextHandle &Context = ActiveBurn.GetEffectContext();
+    const FMythicEffectSpec &ActiveBurn = *First[0].Spec;
+    TestTrue(TEXT("the Burn ends and pulses until then"), ActiveBurn.Duration > 0.f && !First[0].Phase.Period.IsZero());
+    const FMythicEffectContextHandle &Context = ActiveBurn.Context;
     TestTrue(TEXT("the applied spec retains the exact Burn definition as SourceObject"),
              Context.GetSourceObject() == Burn);
     TestTrue(TEXT("the applied spec retains the real source actor"),
-             Context.GetOriginalInstigator() == Source);
+             Context.GetInstigator() == Source);
     TestTrue(TEXT("the applied spec retains the source actor's ASC"),
-             FMythicGameplayEffectContext::FindSource(Context) == SourceASC);
-    TestTrue(TEXT("each pulse resolves back to the exact Burn definition"),
-             UMythicAttributeSet_Life::ResolvePeriodicStatusDefinition(
-                 ActiveBurn.GetPeriod(), Context) == Burn);
+             FMythicEffectContext::FindSource(Context) == SourceASC);
+    TestTrue(TEXT("each pulse can name the exact Burn definition"),
+             Context.Get() && Context.Get()->GetStatusDefinition() == Burn);
 
-    const FMythicGameplayEffectContext *MythicContext =
-        FMythicGameplayEffectContext::ExtractEffectContext(Context);
+    const FMythicEffectContext *MythicContext =
+        Context.Get();
     if (TestNotNull(TEXT("the status spec uses a Mythic gameplay-effect context"), MythicContext)) {
         TestFalse(TEXT("a fresh status context does not inherit critical-hit state"),
                   MythicContext->IsCriticalHit());
@@ -287,8 +280,8 @@ bool FMythicStatusDamageApplicationProvenanceTest::RunTest(const FString &Parame
     const auto ReadStack = [&] {
         const auto Active = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
         if (!TestEqual(TEXT("one source keeps one Burn"), Active.Num(), 1)) return FStack{};
-        return FStack{Active[0].Spec.Data->GetStackCount(),
-            Active[0].Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f)};
+        return FStack{Active[0].Spec->Stacks,
+            Active[0].Spec->Read(GAS_SETBYCALLER_STATUS_DAMAGE)};
     };
     const auto Stack = [&] {
         TestTrue(TEXT("another Burn applies"), UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Source, Source));
@@ -385,7 +378,7 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
         return false;
     }
 
-    auto *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    auto *TargetASC = FMythicTestBody::Give(*Target);
     FMythicTestBody::Join(*TargetASC);
 
     for (int32 ApplicationIndex = 0; ApplicationIndex < 4; ++ApplicationIndex) {
@@ -393,26 +386,26 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
                  UMythicStatusRegistry::ApplyStatusEffect(TargetASC, Burn, Hazard, Hazard));
     }
 
-    const auto Find = [&](const AActor *From) -> FGameplayEffectSpecHandle {
+    const auto Find = [&](const AActor *From) -> TSharedPtr<FMythicEffectSpec> {
         for (const auto &Active : FMythicTestBody::FindStatuses(*TargetASC, *Burn)) {
-            if (Active.Spec.Data->GetContext().GetOriginalInstigator() == From) return Active.Spec;
+            if (Active.Spec->Context.GetInstigator() == From) return Active.Spec;
         }
         return {};
     };
-    const auto Damage = [](const FGameplayEffectSpecHandle &Spec) {
-        return Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.0f);
+    const auto Damage = [](const TSharedPtr<FMythicEffectSpec> &Spec) {
+        return Spec->Read(GAS_SETBYCALLER_STATUS_DAMAGE);
     };
     const auto CountBurns = [&] { return FMythicTestBody::FindStatuses(*TargetASC, *Burn).Num(); };
     const auto FirstBurn = Find(Hazard);
     if (!TestTrue(TEXT("applications from one hazard share one bounded source stack"), CountBurns() == 1 && FirstBurn.IsValid())) {
         return false;
     }
-    const FGameplayEffectContextHandle Context = FirstBurn.Data->GetEffectContext();
+    const FMythicEffectContextHandle Context = FirstBurn->Context;
     const float FirstHazardAggregate = Damage(FirstBurn);
-    TestEqual(TEXT("environmental Burn respects the authored cap"), FirstBurn.Data->GetStackCount(), 3);
+    TestEqual(TEXT("environmental Burn respects the authored cap"), FirstBurn->Stacks, 3);
     TestTrue(TEXT("the physical hazard remains the gameplay instigator for exact attribution"),
-             Context.GetOriginalInstigator() == Hazard);
-    TestNull(TEXT("Burn does not borrow a combat component"), FMythicGameplayEffectContext::FindSource(Context));
+             Context.GetInstigator() == Hazard);
+    TestNull(TEXT("Burn does not borrow a combat component"), FMythicEffectContext::FindSource(Context));
     TestNull(TEXT("Burn never adds a component to the hazard"), Hazard->FindComponentByClass<UMythicCombatComponent>());
     TestTrue(TEXT("the physical hazard remains exact typed attribution"), Context.GetEffectCauser() == Hazard);
     TestTrue(TEXT("the canonical Burn definition remains the SourceObject"), Context.GetSourceObject() == Burn);
@@ -423,11 +416,11 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     if (!TestTrue(TEXT("distinct hazards own distinct Burns"), CountBurns() == 2 && FirstHazardBurn.IsValid() && SecondHazardBurn.IsValid())) {
         return false;
     }
-    TestEqual(TEXT("a second hazard cannot rewrite the first hazard's stack count"), FirstHazardBurn.Data->GetStackCount(), 3);
-    TestEqual(TEXT("a second hazard starts at one independent stack"), SecondHazardBurn.Data->GetStackCount(), 1);
+    TestEqual(TEXT("a second hazard cannot rewrite the first hazard's stack count"), FirstHazardBurn->Stacks, 3);
+    TestEqual(TEXT("a second hazard starts at one independent stack"), SecondHazardBurn->Stacks, 1);
     TestEqual(TEXT("a second hazard cannot rewrite the first hazard's tick damage"), Damage(FirstHazardBurn), FirstHazardAggregate);
     TestNull(TEXT("The second hazard also applies Burn without a component"),
-        FMythicGameplayEffectContext::FindSource(SecondHazardBurn.Data->GetEffectContext()));
+        FMythicEffectContext::FindSource(SecondHazardBurn->Context));
     TestNull(TEXT("The second hazard remains unchanged"), SecondHazard->FindComponentByClass<UMythicCombatComponent>());
 
     TArray<FMythicStatusSpill> Groups;
@@ -440,7 +433,7 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
     if (!Registry->ApplyStatusEffect(TargetASC, Burn, SecondHazard, SecondHazard)) return false;
     const auto Resumed = Find(SecondHazard), Original = Find(Hazard);
     TestTrue(TEXT("A returning hazard refreshes only its own Burn without acquiring a component"),
-        Resumed.IsValid() && Resumed.Data->GetStackCount() == 2 && Original.IsValid() && Original.Data->GetStackCount() == 3
+        Resumed.IsValid() && Resumed->Stacks == 2 && Original.IsValid() && Original->Stacks == 3
         && CountBurns() == 2 && !SecondHazard->FindComponentByClass<UMythicCombatComponent>());
 
     if (!Registry->ClearCapturedGroups(*TargetASC)
@@ -453,10 +446,10 @@ bool FMythicStatusDamageEnvironmentalProvenanceTest::RunTest(const FString &Para
         || !Registry->ResumeGroup(*TargetASC, Group, Group.Remaining, Group.FirstPulse)) return false;
     const auto Restored = FMythicTestBody::FindStatuses(*TargetASC, *Burn);
     if (!TestEqual(TEXT("one actorless group resumed"), Restored.Num(), 1)) return false;
-    const auto &RestoredContext = Restored[0].Spec.Data->GetEffectContext();
+    const auto &RestoredContext = Restored[0].Spec->Context;
     TestTrue(TEXT("the world still owns the burn after it resumes"),
-             RestoredContext.GetOriginalInstigator() == EnvironmentSource
-             && !FMythicGameplayEffectContext::FindSource(RestoredContext));
+             RestoredContext.GetInstigator() == EnvironmentSource
+             && !FMythicEffectContext::FindSource(RestoredContext));
     TestNull(TEXT("the world is never presented as a physical causer"), RestoredContext.GetEffectCauser());
     return true;
 }
@@ -470,13 +463,6 @@ bool FMythicStatusDamageContentContractTest::RunTest(const FString &Parameters) 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     UMythicStatusEffectLibrary *Library = Settings ? Settings->StatusEffectLibrary.LoadSynchronous() : nullptr;
     if (!TestNotNull(TEXT("status library loads"), Library)) {
-        return false;
-    }
-
-    const FGameplayTag StaleHealingCue = UGameplayTagsManager::Get().RequestGameplayTag(
-        FName(TEXT("GameplayCue.Ability.Heal.Received")), false);
-    if (!TestTrue(TEXT("the stale healing cue tag is registered, so the contract can detect it"),
-                  StaleHealingCue.IsValid())) {
         return false;
     }
 
@@ -499,31 +485,30 @@ bool FMythicStatusDamageContentContractTest::RunTest(const FString &Parameters) 
         if (!TestNotNull(*FString::Printf(TEXT("%s resolves from the status library"), StatusName), Definition)) {
             continue;
         }
-        const UGameplayEffect *Effect = Definition->EffectToApply
-                                            ? GetDefault<UGameplayEffect>(Definition->EffectToApply)
+        const UMythicEffect *Effect = Definition->EffectToApply
+                                            ? GetDefault<UMythicEffect>(Definition->EffectToApply)
                                             : nullptr;
         if (!TestNotNull(*FString::Printf(TEXT("%s resolves its GameplayEffect"), StatusName), Effect)) {
             continue;
         }
 
-        const float Period = Effect->Period.GetValueAtLevel(1.0f);
+        const float Period = Effect->Period;
         TestTrue(*FString::Printf(TEXT("%s has a finite positive tick period"), StatusName),
                  FMath::IsFinite(Period) && Period > 0.0f);
-        TestTrue(*FString::Printf(TEXT("%s has one status execution and no ongoing damage modifier"), StatusName),
-                 Effect->Modifiers.IsEmpty() && Effect->Executions.Num() == 1
-                 && Effect->Executions[0].CalculationClass == UMythicStatusDamage::StaticClass());
+        TestTrue(*FString::Printf(TEXT("%s pays the status damage and changes no stat"), StatusName),
+                 Effect->Modifiers.IsEmpty() && Effect->Damage == EMythicEffectDamage::Status);
         TestFalse(*FString::Printf(TEXT("%s does not tick immediately on application"), StatusName),
-                  Effect->bExecutePeriodicEffectOnApplication);
+                  Effect->bPulseOnStart);
         TestTrue(*FString::Printf(TEXT("%s stacks independently for each source"), StatusName),
-                 Effect->GetStackingType() == EGameplayEffectStackingType::AggregateBySource);
+                 Effect->Stacking == EMassEffectGrouping::Source);
         TestTrue(*FString::Printf(TEXT("%s reapplication cannot reset and starve the tick cadence"), StatusName),
-                 Effect->StackPeriodResetPolicy == EGameplayEffectStackingPeriodPolicy::NeverReset);
+                 !Effect->bRestartPeriod);
         TestEqual(*FString::Printf(TEXT("%s has the authored three-stack cap"), StatusName),
-                  Effect->StackLimitCount, 3);
+                  Effect->StackLimit, 3);
         TestFalse(*FString::Printf(TEXT("%s stores aggregate rolled damage without multiplying stack count twice"), StatusName),
-                  Effect->bFactorInStackCount);
-        TestTrue(*FString::Printf(TEXT("%s owns no stale or presentation-coupled GameplayCues"), StatusName),
-                 Effect->GameplayCues.IsEmpty());
+                  Effect->bScaleWithStacks);
+        TestTrue(*FString::Printf(TEXT("%s plays no cue of its own"), StatusName),
+                 Effect->Cues.IsEmpty());
 
         const FLinearColor &DisplayColor = Definition->DisplayColor;
         TestTrue(*FString::Printf(TEXT("%s has a finite canonical presentation color"), StatusName),
@@ -532,12 +517,6 @@ bool FMythicStatusDamageContentContractTest::RunTest(const FString &Parameters) 
                      && FMath::IsFinite(DisplayColor.B)
                      && FMath::IsFinite(DisplayColor.A));
 
-        bool bHasStaleHealingCue = false;
-        for (const FGameplayEffectCue &Cue : Effect->GameplayCues) {
-            bHasStaleHealingCue |= Cue.GameplayCueTags.HasTagExact(StaleHealingCue);
-        }
-        TestFalse(*FString::Printf(TEXT("%s has no stale healing GameplayCue"), StatusName),
-                  bHasStaleHealingCue);
     }
     return true;
 }

@@ -6,14 +6,12 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicEventComponent.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicTestBody.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicShieldOnHitTest,
@@ -36,30 +34,30 @@ bool FMythicShieldOnHitTest::RunTest(const FString &Parameters) {
     };
 
     AActor *Source = World->SpawnActor<AActor>();
-    UMythicCombatComponent *SourceASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Source);
-    SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.0f);
-    SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.0f);
+    UMythicCombatComponent *SourceASC = FMythicTestBody::Give(*Source);
+    SourceASC->SetStatBase(STAT_POWER, 1.0f);
+    SourceASC->SetStatBase(STAT_DAMAGE_PER_HIT, 10.0f);
 
     AActor *Target = World->SpawnActor<AActor>();
-    UMythicCombatComponent *TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
-    TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    UMythicAttributeSet_Life::SeedHealth(*TargetASC, 100.0f);
+    UMythicCombatComponent *TargetASC = FMythicTestBody::Give(*Target);
+    TargetASC->SetStatBase(STAT_MAX_HEALTH, 100.0f);
+    UMythicCombatComponent::SeedHealth(*TargetASC, 100.0f);
     // Far more shield than the hit can possibly be, so nothing reaches health.
-    TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100000.0f);
-    UMythicAttributeSet_Defense::SeedShield(*TargetASC, 100000.0f);
+    TargetASC->SetStatBase(STAT_MAX_SHIELD, 100000.0f);
+    UMythicCombatComponent::SeedShield(*TargetASC, 100000.0f);
 
     int32 ReceivedCount = 0;
     float ReceivedMagnitude = 0.0f;
     UMythicEventComponent::On(*TargetASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
-        [&ReceivedCount, &ReceivedMagnitude](const FGameplayEventData *Payload) {
+        [&ReceivedCount, &ReceivedMagnitude](const FMythicEventData *Payload) {
             ++ReceivedCount;
             ReceivedMagnitude = Payload ? Payload->EventMagnitude : 0.0f;
         });
 
     TestTrue(TEXT("the hit is accepted"), MythicMassHit::ActorHitsActor(*SourceASC, *Target));
 
-    const float ShieldLeft = TargetASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
-    const float HealthLeft = TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float ShieldLeft = TargetASC->GetShield();
+    const float HealthLeft = TargetASC->GetHealth();
     const float Absorbed = 100000.0f - ShieldLeft;
 
     TestTrue(TEXT("the shield absorbed the hit"), Absorbed > 0.0f);

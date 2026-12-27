@@ -4,7 +4,7 @@
 #include "AI/Party/PartySubsystem.h"
 #include "Async/ParallelFor.h"
 #include "Debug/MythicLivingWorldDecisionHistory.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"

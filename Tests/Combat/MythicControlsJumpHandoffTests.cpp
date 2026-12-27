@@ -41,7 +41,7 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto* PC=World->SpawnActor<AMythicPlayerController>();
     auto* State=World->SpawnActor<AMythicPlayerState>();
-    if (!TestNotNull(TEXT("owned local controller"),PC) || !TestNotNull(TEXT("owned GAS state"),State)) return false;
+    if (!TestNotNull(TEXT("owned local controller"),PC) || !TestNotNull(TEXT("owned player state"),State)) return false;
     auto* Controls=PC->FindComponentByClass<UMythicControlsComponent>();
     if (!TestNotNull(TEXT("production input router"),Controls)) return false;
     FMythicControlsJumpHandoffTestAccess::Initialize(Controls,PC);

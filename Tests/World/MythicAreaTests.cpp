@@ -106,7 +106,7 @@ bool ExerciseArrivals(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     int32 Arrivals = 0;
     auto* Combat = UMythicCombatComponent::Find(Fixture.Controller);
     if (!Test.TestNotNull(TEXT("The player can receive events"), Combat)) return false;
-    UMythicEventComponent::On(*Combat, GAS_EVENT_REACHED_LOCATION).AddLambda([&Arrivals](const FGameplayEventData* Event) {
+    UMythicEventComponent::On(*Combat, GAS_EVENT_REACHED_LOCATION).AddLambda([&Arrivals](const FMythicEventData* Event) {
         if (Event->TargetTags.HasTagExact(TAG_Secret_Found)) ++Arrivals;
     });
     Stand(Fixture, AreaPlace);

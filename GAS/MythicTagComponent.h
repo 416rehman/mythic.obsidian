@@ -1,13 +1,16 @@
 #pragma once
 
 #include "Components/ActorComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameplayTagContainer.h"
 #include "MythicTagComponent.generated.h"
 
 class FMythicVitalSchedule;
 class UMythicCombatComponent;
 struct FMythicControlMagnitudes;
+struct FMythicEffectSpec;
+
+DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicTagCountChanged, FGameplayTag /* Tag */, int32 /* Sources */);
 
 /** One state a character is in, such as Dead, In Combat or Slowed. */
 USTRUCT()
@@ -66,11 +69,11 @@ public:
     static void Set(UMythicCombatComponent &Character, const FGameplayTag &Tag, bool bHeld);
 
     /** The first source of the tag or one of its children arrived, or the last one left. */
-    static FOnGameplayEffectTagCountChanged &OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag);
+    static FMythicTagCountChanged &OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag);
     /** A source of the tag or one of its children arrived or left, or their strength changed. */
-    static FOnGameplayEffectTagCountChanged &OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag);
+    static FMythicTagCountChanged &OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag);
     /** Any tag was gained or lost. */
-    static FOnGameplayEffectTagCountChanged &OnAny(UMythicCombatComponent &Character);
+    static FMythicTagCountChanged &OnAny(UMythicCombatComponent &Character);
 
     void ReadControl(const FGameplayTag &State, FMythicControlMagnitudes &Out) const;
 
@@ -82,8 +85,8 @@ private:
     friend class UMythicCombatComponent;
 
     struct FWatch {
-        FOnGameplayEffectTagCountChanged Held;
-        FOnGameplayEffectTagCountChanged Sources;
+        FMythicTagCountChanged Held;
+        FMythicTagCountChanged Sources;
     };
     struct FChange {
         FGameplayTag Tag;
@@ -102,7 +105,7 @@ private:
     void ChangeAll(const FGameplayTagContainer &Changed, int32 Delta);
     /** Count a timed status group in or out. Zero reads the strength of the groups again. */
     void ChangeStatus(const FGameplayTagContainer &Granted, int32 Delta, const FMythicVitalSchedule &Schedule,
-        const FGameplayEffectSpec *Spec);
+        const FMythicEffectSpec *Spec);
     void SetHeld(const FGameplayTag &Tag, bool bHeld);
     void Queue(TConstArrayView<FChange> Changes);
     void Notify();
@@ -118,7 +121,7 @@ private:
 
     FGameplayTagContainer Tags;
     TMap<FGameplayTag, TSharedPtr<FWatch>> Watches;
-    FOnGameplayEffectTagCountChanged AnyHeld;
+    FMythicTagCountChanged AnyHeld;
     TArray<FNotice> Notices;
     bool bNotifying = false;
 };

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Abilities/GameplayAbilityTypes.h"
+#include "GAS/MythicEventData.h"
 #include "Components/ActorComponent.h"
 #include "MythicEventComponent.generated.h"
 
@@ -23,13 +23,13 @@ public:
      * Event Tag decides who listens, and it replaces the tag inside Payload. Does nothing when Actor is not a player.
      */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Events", meta = (DisplayName = "Send Player Event"))
-    static void SendToActor(AActor *Actor, FGameplayTag EventTag, FGameplayEventData Payload);
+    static void SendToActor(AActor *Actor, FGameplayTag EventTag, FMythicEventData Payload);
 
     /** Add or remove a listener. It hears this exact event, not the events below it. */
-    static FGameplayEventMulticastDelegate &On(UMythicCombatComponent &Character, const FGameplayTag &Event);
+    static FMythicEventHeard &On(UMythicCombatComponent &Character, const FGameplayTag &Event);
 
     /** Tell everyone who listens. */
-    static void Send(UMythicCombatComponent &Character, const FGameplayEventData &Event);
+    static void Send(UMythicCombatComponent &Character, const FMythicEventData &Event);
 
     /** False when an event would reach nobody, so its data need not be gathered. */
     static bool IsHeard(const UMythicCombatComponent &Character, const FGameplayTag &Event);
@@ -37,8 +37,8 @@ public:
     virtual void OnRegister() override;
 
 private:
-    void Tell(const FGameplayTag &Event, const FGameplayEventData *Data) const;
+    void Tell(const FGameplayTag &Event, const FMythicEventData *Data) const;
 
     /** Shared, because a listener can add another one and move the map while an event is told. */
-    TMap<FGameplayTag, TSharedPtr<FGameplayEventMulticastDelegate>> Listeners;
+    TMap<FGameplayTag, TSharedPtr<FMythicEventHeard>> Listeners;
 };

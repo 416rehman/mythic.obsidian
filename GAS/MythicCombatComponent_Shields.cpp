@@ -1,51 +1,46 @@
 #include "GAS/MythicCombatComponent.h"
-#include "AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Abilities/MythicSkillActions.h"
 #include "Combat/MythicMassCombat.h"
 #include "Combat/MythicShieldGrants.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Net/Core/PushModel/PushModel.h"
+#include "Stats/MythicTags_Stats.h"
 
-int32 UMythicCombatComponent::AddAbilityGameplayCue(FGameplayTag Tag, const FGameplayCueParameters &Parameters) {
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Parameters.EffectContext);
-    if (!IsOwnerActorAuthoritative() || !Tag.IsValid() || !Context || !Context->SourceActivationId.IsValid()) return INDEX_NONE;
+int32 UMythicCombatComponent::HoldCue(FGameplayTag Tag, const FMythicCueParameters &Parameters, FGuid ActivationId) {
+    if (!IsOwnerActorAuthoritative() || !Tag.IsValid() || !ActivationId.IsValid()) return INDEX_NONE;
     const auto *Existing = HeldCues.Items.FindByPredicate([&](const FMythicHeldCue &Held) {
-        const auto *Source = FMythicGameplayEffectContext::ExtractEffectContext(Held.Parameters.EffectContext);
-        return Held.Cue == Tag && Source && Source->SourceActivationId == Context->SourceActivationId;
+        return Held.Cue == Tag && Held.Activation == ActivationId;
     });
     if (Existing) return Existing->ReplicationID;
     auto &Added = HeldCues.Items.AddDefaulted_GetRef();
     Added.Cue = Tag;
     Added.Parameters = Parameters;
-    Added.Body = Avatar;
+    Added.Activation = ActivationId;
+    Added.Show(*this);
     HeldCues.MarkItemDirty(Added);
     const int32 Id = Added.ReplicationID;
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicCombatComponent, HeldCues, this);
     GetOwner()->ForceNetUpdate();
-    MulticastPlayCue(Tag, EGameplayCueEvent::OnActive, Parameters);
-    PlayCue(Tag, EGameplayCueEvent::WhileActive, Parameters);
     return Id;
 }
 
-bool UMythicCombatComponent::RemoveAbilityGameplayCue(int32 ReplicationId) {
+bool UMythicCombatComponent::ReleaseCue(int32 ReplicationId) {
     const int32 Index = HeldCues.Items.IndexOfByPredicate([ReplicationId](const FMythicHeldCue &Held) {
         return Held.ReplicationID == ReplicationId;
     });
     if (Index == INDEX_NONE || ReplicationId == INDEX_NONE || !IsOwnerActorAuthoritative()) return false;
-    const auto Ended = HeldCues.Items[Index];
+    HeldCues.Items[Index].Hide();
     HeldCues.Items.RemoveAt(Index);
     HeldCues.MarkArrayDirty();
     MARK_PROPERTY_DIRTY_FROM_NAME(UMythicCombatComponent, HeldCues, this);
     GetOwner()->ForceNetUpdate();
-    PlayCue(Ended.Cue, EGameplayCueEvent::Removed, Ended.Parameters);
     return true;
 }
 
 FGuid UMythicCombatComponent::GrantOwnedShield(const AActor *Source, FGuid ActivationId, FName Key, float Amount, float Duration) {
-    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>());
     auto *World = GetWorld();
-    if (!Defense || !IsOwnerActorAuthoritative() || !IsValid(Source) || !ActivationId.IsValid() || Key.IsNone()
+    if (!IsOwnerActorAuthoritative() || !IsValid(Source) || !ActivationId.IsValid() || Key.IsNone()
         || !FMath::IsFinite(Amount) || Amount < 0.f || !FMath::IsFinite(Duration) || Duration <= 0.f
         || !World || Source->GetWorld() != World) return {};
 
@@ -62,15 +57,15 @@ FGuid UMythicCombatComponent::GrantOwnedShield(const AActor *Source, FGuid Activ
     if (Previous.IsValid()) Grants->Remove(Target, Previous);
     if (Amount == 0.f) return {};
 
-    const float Before = Defense->GetShield();
+    const float Before = GetShield();
     float Maximum;
-    if (!Defense->ProjectShieldCapacity(*this, Grants->ExtraCapacity(Target) + Amount, Maximum)) return {};
+    if (!ProjectShieldCapacity(Grants->ExtraCapacity(Target) + Amount, Maximum)) return {};
     const float Added = FMath::Min(Amount, Maximum - Before);
     const FGuid Id = Grants->Grant(Target, Supplier, ActivationId, Key, Amount, Added, Duration,
         MythicMassCombat::FShieldGrants::FRemoved::CreateUObject(this, &ThisClass::OnShieldRemoved));
     if (!Id.IsValid()) return {};
     RefreshShieldCapacity();
-    if (!Defense->SetShield(Before + Added)) {
+    if (!SetShield(Before + Added)) {
         Grants->Remove(Target, Id);
         return {};
     }
@@ -78,7 +73,7 @@ FGuid UMythicCombatComponent::GrantOwnedShield(const AActor *Source, FGuid Activ
 }
 
 void UMythicCombatComponent::RefreshShieldCapacity() {
-    RefreshStat(UMythicAttributeSet_Defense::GetMaxShieldAttribute());
+    RefreshStat(STAT_MAX_SHIELD);
 }
 
 float UMythicCombatComponent::ExtraShieldCapacity() const {
@@ -87,11 +82,7 @@ float UMythicCombatComponent::ExtraShieldCapacity() const {
 }
 
 void UMythicCombatComponent::OnShieldRemoved(FGuid Id, float Remaining) {
-    if (Remaining > 0.f) {
-        if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(GetSet<UMythicAttributeSet_Defense>())) {
-            Defense->SetShield(Defense->GetShield() - Remaining);
-        }
-    }
+    if (Remaining > 0.f) SetShield(GetShield() - Remaining);
     RefreshShieldCapacity();
     OnOwnedShieldRemoved.Broadcast(Id);
 }
@@ -117,17 +108,17 @@ float UMythicCombatComponent::GetTotalOwnedShield() const {
     return Grants ? Grants->Total(ShieldTarget) : 0.f;
 }
 
-void UMythicCombatComponent::SettleShieldLoss(float Before, float After, const FGameplayEffectContextHandle &Context) {
+void UMythicCombatComponent::SettleShieldLoss(float Before, float After, const FMythicEffectContextHandle &Context) {
     const auto Grants = ShieldGrants.Pin();
     if (!Grants || !IsOwnerActorAuthoritative()) return;
-    auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+    auto *Hit = Context.Get();
     Grants->Settle(ShieldTarget, Before, After, Hit && Hit->GetShieldAbsorbed() > 0.f, [Hit](FGuid Id, float Spent) {
         Hit->OwnedShieldAbsorption.Add({Id, Spent});
     });
 }
 
-void UMythicCombatComponent::PublishOwnedShieldDamage(const FGameplayEffectContextHandle& Context) {
-    if (auto* Mythic=FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
+void UMythicCombatComponent::PublishOwnedShieldDamage(const FMythicEffectContextHandle& Context) {
+    if (auto* Mythic=Context.Get()) {
         const auto Receipts=MoveTemp(Mythic->OwnedShieldAbsorption);
         Mythic->OwnedShieldAbsorption.Reset();
         for (const auto& Receipt:Receipts) OnOwnedShieldAbsorbed.Broadcast(Receipt.Handle,Receipt.Amount,Context);

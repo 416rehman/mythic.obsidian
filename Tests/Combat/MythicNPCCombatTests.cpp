@@ -12,12 +12,9 @@
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "World/Death/MythicCorpses.h"
 #include "World/Death/MythicCorpseHazardSubsystem.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -25,6 +22,7 @@
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/Feedback/MythicCamaraderieComponent.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include <limits>
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
@@ -46,8 +44,6 @@
 #include "Itemization/ItemizationSubsystem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicTriggerState.h"
@@ -73,7 +69,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 #include "GAS/Effects/MythicConditionCheckpoint.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Executions/MythicDeathRecord.h"
@@ -90,8 +86,7 @@
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -107,6 +102,7 @@
 #include "Misc/ScopeExit.h"
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Engine/LocalPlayer.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Combat/MythicMassHit.h"
@@ -118,14 +114,14 @@
 #include "Settings/MythicClockSettings.h"
 
 namespace {
-float FindBaseline(const UGameplayEffect *Effect, const FGameplayAttribute &Attribute) {
+float FindBaseline(const UMythicEffect *Effect, const FMythicStat &Attribute) {
     if (!Effect) {
         return -1.0f;
     }
-    for (const FGameplayModifierInfo &Mod : Effect->Modifiers) {
-        if (Mod.Attribute == Attribute) {
+    for (const FMythicEffectModifier &Mod : Effect->Modifiers) {
+        if (Mod.Stat == Attribute) {
             float Magnitude = 0.0f;
-            Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.0f, Magnitude);
+            Mod.Amount.ReadNumber(1.0f, Magnitude);
             return Magnitude;
         }
     }
@@ -164,12 +160,12 @@ bool FMythicNPCsCanFightTest::RunTest(const FString &Parameters) {
     }
     bool bGrantsDamage = false;
     bool bGrantsArmor = false;
-    for (const TSubclassOf<UGameplayEffect> &EffectClass : Kind->Body.Effects) {
-        const UGameplayEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UGameplayEffect>() : nullptr;
-        if (FindBaseline(Effect, UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) > 0.0f) {
+    for (const TSubclassOf<UMythicEffect> &EffectClass : Kind->Body.Effects) {
+        const UMythicEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UMythicEffect>() : nullptr;
+        if (FindBaseline(Effect, STAT_DAMAGE_PER_HIT) > 0.0f) {
             bGrantsDamage = true;
         }
-        if (FindBaseline(Effect, UMythicAttributeSet_Defense::GetArmorAttribute()) > 0.0f) {
+        if (FindBaseline(Effect, STAT_ARMOR) > 0.0f) {
             bGrantsArmor = true;
         }
     }
@@ -189,9 +185,9 @@ bool FMythicNPCTierDamageTest::RunTest(const FString &Parameters) {
     const auto* Kind = MythicNpcSpawner::GetKinds().RoleKind;
     if (!TestNotNull(TEXT("The shared combat baseline is available"), Kind)) return false;
     float Baseline = 0.0f;
-    for (const TSubclassOf<UGameplayEffect> &EffectClass : Kind->Body.Effects) {
-        const UGameplayEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UGameplayEffect>() : nullptr;
-        Baseline = FMath::Max(Baseline, FindBaseline(Effect, UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
+    for (const TSubclassOf<UMythicEffect> &EffectClass : Kind->Body.Effects) {
+        const UMythicEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UMythicEffect>() : nullptr;
+        Baseline = FMath::Max(Baseline, FindBaseline(Effect, STAT_DAMAGE_PER_HIT));
     }
     TestTrue(TEXT("the boss has a non-zero damage baseline to scale"), Baseline > 0.0f);
 
@@ -325,12 +321,12 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     const auto &Target = Fixture.Bandit;
     const auto &Pose = Fixture.Manager->GetFragmentDataChecked<FTransformFragment>(Target.Entity).GetTransform();
     int32 Openings = 0;
-    FGameplayEffectContextHandle Opening;
+    FMythicEffectContextHandle Opening;
     bool bSelected = false;
-    const auto OnBegin = UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData *Event) {
+    const auto OnBegin = UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FMythicEventData *Event) {
         ++Openings;
         Opening = Event->ContextHandle;
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
+        const auto *Context = Opening.Get();
         const auto *Participant = Context ? Context->MassParticipant : nullptr;
         bSelected = Participant && Participant->Entity == Target.Entity && Context->MassTarget == Target.Id
             && Participant->HealthFraction > 0.f && Participant->HealthFraction < 1.f
@@ -339,10 +335,10 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     });
     int32 PreHits = 0;
     FGuid Interrupt;
-    const auto BeforeHit = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+    const auto BeforeHit = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).AddLambda([&](const FMythicEventData *Event) {
+        const auto *Hit = Event ? Event->ContextHandle.Get() : nullptr;
         if (Hit && Hit->MassParticipant && Hit->MassParticipant->Entity == Target.Entity && Hit->MassTarget == Target.Id
-            && Event->TargetTags == Hit->MassParticipant->Tags && Event->TargetData.Num() == 1) {
+            && Event->TargetTags == Hit->MassParticipant->Tags) {
             ++PreHits;
             if (Interrupt.IsValid() && Hit->ActionGroupId == Interrupt) Window->EndAbilityAction(Interrupt);
         }
@@ -352,8 +348,8 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     FGameplayTagContainer DeliveredTags;
     FMythicCondition AtImpact;
     auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
-    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+    const auto Listener = Events.AddLambda([&](const FMythicEventData *Event) {
+        const auto *Hit = Event ? Event->ContextHandle.Get() : nullptr;
         if (!Hit || !Hit->MassParticipant || Hit->MassTarget != Target.Id || !Hit->ActionSnapshot
             || Hit->SourceActivationId != Window->GetWindowActivationId()) return;
         ++Delivered;
@@ -388,7 +384,7 @@ bool FinishEquippedSkill(FAutomationTestBase &Test, FMassCombatWorld &Fixture) {
     UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).Remove(BeforeHit);
     Test.TestTrue(TEXT("A pre-hit reaction that ends the action prevents its damage"),
         Interrupt.IsValid() && PreHits == 2 && !Cancelled.bAccepted && Fixture.Read(Target.Entity).Health.Value == After.Health.Value);
-    const auto *Stored = FMythicGameplayEffectContext::ExtractEffectContext(Opening);
+    const auto *Stored = Opening.Get();
     if (!Test.TestTrue(TEXT("One paid cast exposes the wounded bandit only during its opening event"),
         Openings == 1 && bSelected && Stored && !Stored->MassParticipant && Window->IsWindowAuthority()
         && Vitals->GetCurrentStamina() < Stamina && Skills->GetCooldownRemaining(Skills->GetSkillInSlot(0)) > 0.f)) return false;
@@ -437,7 +433,7 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixtu
     auto *Definition = MakeAbilityWindowTestDefinition(Fixture.Game.Get(), FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash")));
     auto *Skill = EquipAbilityTestWindow<UMythicGA_Skill>(*Fixture.Player, *Definition, Slot);
     if (!Test.TestNotNull(TEXT("The area skill is equipped"), Skill)) return false;
-    Skill->Damage = MythicWeaponDamage::MakeDamageContainer();
+    Skill->bDealsDamage = true;
     Skill->Shape.Shape = EMythicSkillShape::Sphere;
     Skill->Shape.Radius = 500.f;
     Skill->Shape.MaxTargets = 0;
@@ -448,8 +444,8 @@ bool ExerciseMassAreaSkill(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixtu
     TArray<FMythicEntityId> Order;
     TArray<MythicCombat::FHitRollKey> Keys;
     auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
-    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+    const auto Listener = Events.AddLambda([&](const FMythicEventData *Event) {
+        const auto *Hit = Event ? Event->ContextHandle.Get() : nullptr;
         if (!Hit || !Hit->MassParticipant || Hit->DamageOrigin != GAS_HIT_SKILL) return;
         Order.Add(Hit->MassTarget);
         Keys.Add(Hit->HitRolls);
@@ -503,8 +499,8 @@ bool EquipResidentWeapon(FMythicNpcTestWorld &Fixture, const FMythicStrikeTarget
 
 bool HasRecoveryRolls(const UMythicItemizationDataRegistrySubsystem &Data, const UMythicItemInstance &Weapon) {
     const auto *Fragment = Weapon.GetFragment<UAffixesFragment>();
-    const auto *Hit = Data.FindStat(UMythicAttributeSet_Defense::GetLifePerHitAttribute());
-    const auto *Kill = Data.FindStat(UMythicAttributeSet_Defense::GetLifePerKillAttribute());
+    const auto *Hit = Data.FindStat(STAT_LIFE_PER_HIT);
+    const auto *Kill = Data.FindStat(STAT_LIFE_PER_KILL);
     if (!Fragment || !Hit || !Kill) return false;
     bool bHit = false, bKill = false;
     for (const auto &Row : Fragment->GetAffixSnapshots().Items) {
@@ -552,10 +548,8 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     auto &Inventory = *Fixture.Player->GetEquipmentInventory();
     const int32 Slot = MythicNpcPossessionTests::FindSlot(Inventory, *Weapon.Item.Get(), EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("The player equips the weapon"), Slot != INDEX_NONE && Inventory.TryTransferToSlot(Weapon.Item.Get(), Slot))) return false;
-    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
-    if (!Defense) return false;
-    Fixture.PerHit = Defense->GetLifePerHit();
-    Fixture.PerKill = Defense->GetLifePerKill();
+    Fixture.PerHit = ASC->GetStat(STAT_LIFE_PER_HIT);
+    Fixture.PerKill = ASC->GetStat(STAT_LIFE_PER_KILL);
     if (!Test.TestTrue(TEXT("The rolled weapon grants both recovery bonuses"), Fixture.PerHit > 0.f && Fixture.PerKill > 0.f)) return false;
     const auto *Attack = Weapon.Item->GetFragment<UAttackFragment>();
     const auto *Durability = Weapon.Item->GetFragment<UDurabilityFragment>();
@@ -564,7 +558,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
     if (!Test.TestTrue(TEXT("The live weapon has an authored hit window"),
         Attack && Attack->GetRuntimeAttackSectionNames(Sections) && !Sections.IsEmpty()
         && Attack->GetRuntimeAuthorizedHitSamples(Sections[0], Samples) && !Samples.IsEmpty())) return false;
-    FGameplayEventData Report;
+    FMythicEventData Report;
     const auto Swing = [&](const FMythicStrikeTarget &Target, const FMythicCondition &Before) {
         const auto *Sample = Samples[0];
         FMythicCombatCapsule Bounds;
@@ -581,9 +575,9 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
 
         int32 Delivered = 0;
         auto &Callbacks = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED);
-        const auto Listener = Callbacks.AddLambda([&](const FGameplayEventData *Event) {
-            const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
-            if (Context && !Context->GetAbility() && Context->GetSourceObject() == Attack
+        const auto Listener = Callbacks.AddLambda([&](const FMythicEventData *Event) {
+            const auto *Context = Event ? Event->ContextHandle.Get() : nullptr;
+            if (Context && Context->GetSourceObject() == Attack
                 && Context->DamageOrigin == GAS_HIT_DIRECTWEAPON && Context->MassParticipant && Context->MassParticipant->Entity == Target.Entity
                 && Context->MassTarget == Target.Id && Context->HitRolls.IsValid()
                 && Context->HitRolls == Context->SourceRolls && Context->ResolvedDamage.bAccepted) {
@@ -594,7 +588,7 @@ bool ExerciseMassWeaponHit(FAutomationTestBase &Test, FMassCombatWorld &Fixture,
         const int32 Fresh = Durability ? Durability->GetCurrentDurability() : 0;
         const FMythicMassContact Contact{Target, Hit.ToHitResult(Origin)};
         bool bWearPaid = false;
-        const bool Accepted = MythicWeaponDamage::ApplyHits(*Attack, *ASC, *Attack, {}, MakeArrayView(&Contact, 1), bWearPaid);
+        const bool Accepted = FMythicDamageAction::SwingWeapon(*Attack, *ASC, *Attack, {}, MakeArrayView(&Contact, 1), bWearPaid);
         UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).Remove(Listener);
         if (!Test.TestTrue(TEXT("The equipped item pays for a swing without a granted ability"), Accepted && bWearPaid)) return false;
         const auto Paid = Fixture.Read(Target.Entity);
@@ -748,8 +742,8 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     int32 Hits = 0;
     MythicCombat::FHitRollKey Roll;
     const auto Listener = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).AddLambda(
-        [&](const FGameplayEventData *Event) {
-            const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        [&](const FMythicEventData *Event) {
+            const auto *Hit = Event ? Event->ContextHandle.Get() : nullptr;
             if (!Hit || Hit->DamageOrigin != GAS_HIT_RUNE || Hit->GetSourceObject() != Rune) return;
             ++Hits;
             if (Hit->MassTarget == Target.Id && Hit->GetBonusDamageMultiplier() > 1.f) Roll = Hit->HitRolls;
@@ -770,7 +764,7 @@ bool ExerciseLandingRune(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     const auto *Control = After.Statuses.FindByPredicate([](const auto &Row) {
         return Row.GrantedState == GAS_DEBUFF_STUNNED;
     });
-    const float Damage = ASC->GetNumericAttribute(UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
+    const float Damage = ASC->GetStat(STAT_DAMAGE_PER_HIT);
     Test.AddInfo(FString::Printf(TEXT("Landing base %.2f, hits %d, enemy %.2f -> %.2f, companion %.2f -> %.2f, rolled stun %.3f, remaining %.3f"),
         Damage, Hits, Before.HealthFraction, Struck.HealthFraction, Safe.HealthFraction, Protected.HealthFraction, Stun,
         Control ? Control->Remaining : 0.));
@@ -798,10 +792,10 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
 
     const auto &Stats = Resident->Gear->Stats;
     TSet<FGuid> Winners;
-    TMap<FGameplayAttribute, float> Equipped;
+    TMap<FMythicStat, float> Equipped;
     if (!FMythicActionAffixSnapshot::SelectPermanent(Stats.Candidates, Winners) || !Stats.Compose(Winners, Equipped)) return false;
-    const float PerHit = Equipped.FindRef(UMythicAttributeSet_Defense::GetLifePerHitAttribute());
-    const float PerKill = Equipped.FindRef(UMythicAttributeSet_Defense::GetLifePerKillAttribute());
+    const float PerHit = Equipped.FindRef(STAT_LIFE_PER_HIT);
+    const float PerKill = Equipped.FindRef(STAT_LIFE_PER_KILL);
     if (!Test.TestTrue(TEXT("The bandit's full outfit includes both weapon rolls"),
             PerHit >= Fixture.PerHit && PerKill >= Fixture.PerKill)) return false;
     const auto *Blade = Resident->Gear->Weapon.Get();
@@ -900,7 +894,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto *Poison = Statuses ? Statuses->FindStatusByMeter(EMythicStatusMeter::Poison) : nullptr;
     if (!Poison) return false;
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
-    const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
+    const auto Read = [](const FMythicStat &, const FGameplayTagContainer &) { return 1.f; };
     constexpr float Duration = 5.f;
     const auto ApplyStatus = [&](const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Id, uint32 Index) {
         MythicMassCombat::FAttack Source{Id, FVector::ZeroVector, Empty, Empty, Empty, GAS_HIT_TALENT, Read};
@@ -910,7 +904,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto Apply = [&](const FMythicEntityId &Id, uint32 Index) { return ApplyStatus(*Poison, Id, Index); };
     TArray<FMythicEntityId> Sources;
     const auto OnStatus = UMythicEventComponent::On(*ASC, TAG_Event_ApplyStatus).AddLambda(
-        [&](const FGameplayEventData *Payload) {
+        [&](const FMythicEventData *Payload) {
             if (!Payload || !Payload->InstigatorTags.HasTagExact(Poison->StatusType)) return;
             FMythicTriggerParty Party;
             Party.ReadOther(*Payload);
@@ -931,12 +925,12 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto ReadStatus = [&](const UMythicStatusEffectDefinition &Definition, const FMythicEntityId &Applier) {
         FMythicTimedStatus Match;
         Store->VisitStatuses(*ASC, [&](const FMythicTimedStatus &Status) {
-            const auto &Spec = *Status.Spec.Data;
-            const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+            const auto &Spec = *Status.Spec;
+            const auto *Context = Spec.Context.Get();
             if (!Context || Context->GetSourceObject() != &Definition || Context->StatusSource != Applier) return;
             Test.TestTrue(TEXT("A source has exactly one group with no borrowed component"),
                 !Match.Handle.IsValid() && !Context->GetSource()
-                && Store->FindStack(*ASC, Spec).Data == Status.Spec.Data);
+                && Store->FindStack(*ASC, Spec) == Status.Spec);
             Match = Status;
         });
         return Match;
@@ -946,14 +940,14 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const auto OtherPoison = ReadPoison(First.Id);
     if (!Test.TestTrue(TEXT("Only the reapplying source adds a stack"),
         BanditPoison.Handle.IsValid() && OtherPoison.Handle.IsValid()
-        && BanditPoison.Spec.Data->GetStackCount() == 2 && OtherPoison.Spec.Data->GetStackCount() == 1)) return false;
+        && BanditPoison.Spec->Stacks == 2 && OtherPoison.Spec->Stacks == 1)) return false;
     if (!Test.TestTrue(TEXT("Cleansing one attacker leaves the other poison active"),
         Store->RemoveStatus(*ASC, BanditPoison.Handle) && !ReadPoison(Bandit.Id).Handle.IsValid()
         && ReadPoison(First.Id).Handle == OtherPoison.Handle && UMythicTagComponent::Count(*ASC, Poison->GrantedStateTag) == 1)
         || !Apply(Bandit.Id, 3)) return false;
     const auto Fresh = ReadPoison(Bandit.Id);
     if (!Test.TestTrue(TEXT("Reapplying after a cleanse starts fresh and preserves the other attacker"),
-        Fresh.Handle.IsValid() && Fresh.Handle != BanditPoison.Handle && Fresh.Spec.Data->GetStackCount() == 1
+        Fresh.Handle.IsValid() && Fresh.Handle != BanditPoison.Handle && Fresh.Spec->Stacks == 1
         && ReadPoison(First.Id).Handle == OtherPoison.Handle)) return false;
 
     TArray<FMythicStatusSpill> SavedGroups;
@@ -990,7 +984,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!ApplyStatus(*Slow, First.Id, 3) || !CheckSpeed()) return false;
     const auto Slowed = ReadStatus(*Slow, First.Id);
     if (!Test.TestTrue(TEXT("The second attacker slows the player independently and can refresh its own group"),
-            Slowed.Handle.IsValid() && Slowed.Spec.Data->GetStackCount() == 2 && OneSlow < Speed && BothSlow < OneSlow)
+            Slowed.Handle.IsValid() && Slowed.Spec->Stacks == 2 && OneSlow < Speed && BothSlow < OneSlow)
         || !Store->RemoveStatus(*ASC, Slowed.Handle) || !CheckSpeed()
         || !Test.TestEqual(TEXT("Cleansing one attacker preserves the first Slow"), Movement->MaxWalkSpeed, OneSlow)) return false;
     UMythicTagComponent::Set(*ASC, GAS_STATE_DOWNED, true);
@@ -1003,7 +997,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     if (!ApplyStatus(*Weaken, First.Id, 4)) return false;
     const auto BothWeak = ReadStatus(*Weaken, First.Id);
     if (!Test.TestTrue(TEXT("Target-wide control keeps one group and remembers the latest attacker"),
-        BothWeak.Handle.IsValid() && BothWeak.Handle == OneWeak.Handle && BothWeak.Spec.Data->GetStackCount() == 2
+        BothWeak.Handle.IsValid() && BothWeak.Handle == OneWeak.Handle && BothWeak.Spec->Stacks == 2
         && UMythicTagComponent::Count(*ASC, Weaken->GrantedStateTag) == 1 && Store->RemoveStatus(*ASC, BothWeak.Handle)
         && !UMythicTagComponent::Has(ASC, Weaken->GrantedStateTag))) return false;
 
@@ -1017,25 +1011,24 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     Fixture.Pawn->AddActorWorldOffset(Sender.Center + Offset / Variants.Num() - Bounds.Center);
     const float Health = Life->GetHealth();
     int32 Received = 0;
-    FGameplayEffectContextHandle Receipt;
+    FMythicEffectContextHandle Receipt;
     auto &Events = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
-    const auto Listener = Events.AddLambda([&](const FGameplayEventData *Event) {
+    const auto Listener = Events.AddLambda([&](const FMythicEventData *Event) {
         if (!Event) return;
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+        const auto *Context = Event->ContextHandle.Get();
         if (Context && Context->StatusSource == Bandit.Id && Context->MassTarget == Bandit.Id
             && Context->MassParticipant && Context->MassParticipant->Entity == Entity && Context->HitRolls.IsValid()
             && !Context->GetSource()) {
             Test.TestTrue(TEXT("The hit keeps its authored weapon and attack tags for reactions"),
                 Context->MassSource && Event->InstigatorTags.HasAllExact(Context->MassSource->Weapon)
-                && Event->InstigatorTags.HasAllExact(Context->ActionFacets)
-                && Event->OptionalObject == MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject());
+                && Event->InstigatorTags.HasAllExact(Context->ActionFacets));
             ++Received;
             Receipt = Event->ContextHandle;
         }
     });
     const bool bResolved = Strike(PlayerTarget);
     UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Listener);
-    const auto *After = FMythicGameplayEffectContext::ExtractEffectContext(Receipt);
+    const auto *After = Receipt.Get();
     Test.AddInfo(FString::Printf(TEXT("Mass weapon against player %.2f -> %.2f, events %d"),
         Health, Life->GetHealth(), Received));
     if (!bResolved || !Test.TestTrue(TEXT("The player received a hit from the same resident"),
@@ -1057,8 +1050,8 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
     const float Guarded = Life->GetHealth();
     int32 Replies = 0;
     const auto Reply = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_DELIVERED).AddLambda(
-        [&](const FGameplayEventData *Event) {
-            const auto *Hit = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        [&](const FMythicEventData *Event) {
+            const auto *Hit = Event ? Event->ContextHandle.Get() : nullptr;
             if (Hit && Hit->DamageOrigin == GAS_HIT_RUNE && Hit->GetSourceObject() == Counter && Hit->MassTarget == Bandit.Id
                 && Hit->MassParticipant && Hit->MassParticipant->Entity == Entity && Hit->GetReactions().Num() == 1) {
                 CounterLoss += Hit->ResolvedDamage.HealthLost;
@@ -1090,7 +1083,7 @@ bool ExerciseResidentStrike(FAutomationTestBase &Test, FMassCombatWorld &Fixture
         return Combat.ApplyStatus(Manager, Source, Victim, Definition.StatusType, Duration, Key, 0.f);
     };
     if (!Test.TestTrue(TEXT("The bandit poisons a second guard"), Inflict(*Poison))) return false;
-    const auto &Granted = Poison->EffectToApply.GetDefaultObject()->GetGrantedTags();
+    const auto &Granted = Poison->EffectToApply.GetDefaultObject()->GrantedTags;
     MythicMassCombat::FEventTarget Current;
     FGameplayTagContainer States;
     if (!Test.TestTrue(TEXT("Combat and the living world see all poison tags"),
@@ -1812,10 +1805,9 @@ namespace {
 bool ExerciseShove(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
     UClass *Class = Settings.FallDamageEffect.Get();
-    const auto *Effect = Class ? Class->GetDefaultObject<UGameplayEffect>() : nullptr;
-    if (!Test.TestTrue(TEXT("the shipped landing uses one recipient execution"), Effect && Effect->Modifiers.IsEmpty()
-            && Effect->DurationPolicy == EGameplayEffectDurationType::Instant && Effect->Executions.Num() == 1
-            && Effect->Executions[0].CalculationClass == UMythicFixedDamage::StaticClass())
+    const auto *Effect = Class ? Class->GetDefaultObject<UMythicEffect>() : nullptr;
+    if (!Test.TestTrue(TEXT("the shipped landing deals the damage it is given"), Effect && Effect->Modifiers.IsEmpty()
+            && Effect->Lifetime == EMassEffectLifetime::Instant && Effect->Damage == EMythicEffectDamage::Fixed)
         || Settings.FallCurve.Num() < 2 || !Fixture.SpawnPlayer()) return false;
     auto &Living = *Fixture.Living;
     auto *Clock = Fixture.World->GetSubsystem<UMythicClockSubsystem>();
@@ -1834,8 +1826,8 @@ bool ExerciseShove(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     if (!Test.TestTrue(TEXT("the active strike belongs to the bandit"), Shove())) return false;
 
     FMythicEntityId Credited;
-    const auto Handle = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
-        const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+    const auto Handle = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FMythicEventData *Event) {
+        const auto *Context = Event ? Event->ContextHandle.Get() : nullptr;
         if (Context && Context->DamageOrigin == GAS_HIT_FALL) Credited = Context->StatusSource;
     });
     ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Handle); };
@@ -1929,14 +1921,13 @@ bool FMythicActiveVitalTest::RunTest(const FString &) {
     if (!Fixture.SpawnPlayer()) return false;
     auto *ASC = Fixture.Player->GetCombatComponent();
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
-    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
-    if (!Vitals || !Utility || !Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f)) return false;
+    if (!Vitals || !Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f)) return false;
 
     TStrongObjectPtr<UMythicPlayerStatusViewModel> HUD(NewObject<UMythicPlayerStatusViewModel>());
     HUD->InitializeForASC(ASC);
     const float Sample = Vitals->GetCurrentStamina();
-    const float Maximum = Utility->GetMaxStamina();
-    const float Rate = Utility->GetStaminaRegenRate();
+    const float Maximum = ASC->GetStat(STAT_MAX_STAMINA);
+    const float Rate = ASC->GetStat(STAT_STAMINA_REGEN_RATE);
     if (!TestTrue(TEXT("a real cost starts recovery"), Rate > 0.f && Maximum > Sample && Sample > 0.f
             && Vitals->GetStaminaSample().PerSecond == Rate && ASC->HasActiveVitalRates())) return false;
     const double Start = Clock->GetWorldTime();
@@ -1951,7 +1942,7 @@ bool FMythicActiveVitalTest::RunTest(const FString &) {
         Fixture.World->Tick(LEVELTICK_All, 0.f);
     };
     const float Halfway = (Maximum + Sample) / 2.f;
-    const float Reduction = Utility->GetStaminaCostReduction();
+    const float Reduction = ASC->GetStat(STAT_STAMINA_COST_REDUCTION);
     const float UnitCost = FMythicLifeRules::EffectiveStaminaCost(1.f, Reduction);
     if (UnitCost <= 0.f) return false;
     const float PendingCost = Halfway / UnitCost;
@@ -1997,22 +1988,19 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     if (!Fixture.SpawnPlayer()) return false;
     auto *ASC = Fixture.Player->GetCombatComponent();
-    const auto Count = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
+    const auto Count = [&](const TSoftClassPtr<UMythicEffect> &Effect) {
         return CountHeldEffects(*ASC, Effect.Get());
     };
-    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
-    const auto *Offense = ASC->GetSet<UMythicAttributeSet_Offense>();
-    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
     auto *Vitals = UMythicLifeComponent::FindHealthComponent(Fixture.Pawn);
     if (!TestTrue(TEXT("a player joins Mass with the shipped Well Fed effect once"),
-            Utility && Offense && Life && Vitals && Count(Values.SurvivalWellFedEffect) == 1
+            Vitals && Count(Values.SurvivalWellFedEffect) == 1
             && Vitals->TrySpendStamina(Vitals->GetCurrentStamina() / 2.f))) return false;
 
-    const float Speed = Offense->GetAttackSpeed();
+    const float Speed = ASC->GetStat(STAT_ATTACK_SPEED);
     FMythicCondition Meal;
     if (!Meal.Capture(*ASC) || Meal.Stamina.PerSecond <= 0.f) return false;
     // Keep both changes observable before the normal recovery reaches the cap.
-    const float RecoveryTime = (Utility->GetMaxStamina() - Meal.Stamina.Value) / Meal.Stamina.PerSecond;
+    const float RecoveryTime = (ASC->GetStat(STAT_MAX_STAMINA) - Meal.Stamina.Value) / Meal.Stamina.PerSecond;
     const double Elapsed = RecoveryTime / 2.;
     const float Step = static_cast<float>(Elapsed / 3.);
     auto &Needs = Meal.Needs;
@@ -2020,7 +2008,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     Needs.Hydration.Value = Thresholds.LowEntry(Thresholds.DehydratedEnter, Needs.MaxHydration) - Needs.Hydration.PerSecond * Step * 2.f;
     Meal.Health.Value = Meal.MaxHealth / 2.f;
     if (!TestTrue(TEXT("the authored recovery spans both need changes"),
-        Step > 0.f && Meal.Stamina.Read(Elapsed, Utility->GetMaxStamina()) < Utility->GetMaxStamina()
+        Step > 0.f && Meal.Stamina.Read(Elapsed, ASC->GetStat(STAT_MAX_STAMINA)) < ASC->GetStat(STAT_MAX_STAMINA)
         && Meal.Restore(*ASC) && Count(Values.SurvivalWellFedEffect) == 1)) return false;
 
     FMythicCondition Saved;
@@ -2028,7 +2016,7 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
         Saved.Recovery.Changes.Num() >= 2 && Saved.Recovery.Changes[0].At > 0. && Saved.Recovery.Changes[1].At < Elapsed)) return false;
     Fixture.Pawn->GetEntityPresentationComponent_Implementation()->AuthorityDeactivateEmbodiment();
     if (!TestTrue(TEXT("leaving Mass ends the effect"), ASC->GetStats()->GetModifiers().IsEmpty()
-        && Offense->GetAttackSpeed() == Speed && Count(Values.SurvivalWellFedEffect) == 0)) return false;
+        && ASC->GetStat(STAT_ATTACK_SPEED) == Speed && Count(Values.SurvivalWellFedEffect) == 0)) return false;
     Fixture.Controller->UnPossess();
     Fixture.Controller->Possess(Fixture.Pawn);
     if (!TestTrue(TEXT("Well Fed survives a new body inside the hysteresis band"),
@@ -2037,29 +2025,29 @@ bool FMythicSurvivalCombatTest::RunTest(const FString &) {
     Clock->Restore(Saved.WrittenAt + Elapsed);
     Fixture.World->Tick(LEVELTICK_All, 0.f);
     Clock->SetPaused(true);
-    const float ActiveHealth = Life->GetHealth();
+    const float ActiveHealth = ASC->GetHealth();
     const float ActiveStamina = Vitals->GetCurrentStamina();
-    const float Slower = Offense->GetAttackSpeed();
+    const float Slower = ASC->GetStat(STAT_ATTACK_SPEED);
     if (!TestTrue(TEXT("water and food cross on Clock and the real penalties reach the player"),
         Count(Values.SurvivalWellFedEffect) == 0 && Count(Values.SurvivalDehydratedEffect) == 1 && Slower < Speed
-        && ActiveStamina < Saved.Stamina.Read(Elapsed, Utility->GetMaxStamina()))) return false;
+        && ActiveStamina < Saved.Stamina.Read(Elapsed, ASC->GetStat(STAT_MAX_STAMINA)))) return false;
 
     // Reuse the saved condition on the same character to compare a late Clock dispatch with no body at all.
     if (!Saved.Restore(*ASC)) return false;
-    TestEqual(TEXT("health recovery matches the bodiless integral"), Life->GetHealth(), ActiveHealth, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("health recovery matches the bodiless integral"), ASC->GetHealth(), ActiveHealth, UE_KINDA_SMALL_NUMBER);
     TestEqual(TEXT("stamina recovery matches the bodiless integral"), Vitals->GetCurrentStamina(), ActiveStamina, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("restoring cannot double the attack-speed penalty"), Offense->GetAttackSpeed(), Slower);
+    TestEqual(TEXT("restoring cannot double the attack-speed penalty"), ASC->GetStat(STAT_ATTACK_SPEED), Slower);
     TestEqual(TEXT("only one effect owns the penalty"), Count(Values.SurvivalDehydratedEffect), 1);
 
     const auto Feed = [&](float Food) {
-        auto Levels = ASC->GetSet<UMythicAttributeSet_Survival>()->GetLevels();
+        auto Levels = ASC->GetLevels();
         Levels.Nourishment = Food;
         return Vitals->CommitNeeds(Levels);
     };
-    const float Fed = Offense->GetOutgoingDamageMultiplier();
+    const float Fed = ASC->GetStat(STAT_OUTGOING_DAMAGE_MULTIPLIER);
     TestTrue(TEXT("hunger lowers the damage dealt"), Feed(0.f) && Count(Values.SurvivalStarvingEffect) == 1
-        && Offense->GetOutgoingDamageMultiplier() < Fed);
-    TestTrue(TEXT("eating restores the number"), Feed(Needs.MaxNourishment) && Offense->GetOutgoingDamageMultiplier() == Fed);
+        && ASC->GetStat(STAT_OUTGOING_DAMAGE_MULTIPLIER) < Fed);
+    TestTrue(TEXT("eating restores the number"), Feed(Needs.MaxNourishment) && ASC->GetStat(STAT_OUTGOING_DAMAGE_MULTIPLIER) == Fed);
     return true;
 }
 
@@ -2076,18 +2064,18 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     auto *ASC = Fixture.Player->GetCombatComponent();
     const auto &Config = GetDefault<UMythicWorldSimulationSettings>()->CorpseHazards;
-    const auto &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
-    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
-    const auto Read = [&](const FGameplayAttribute &Attribute) { return ASC->GetNumericAttribute(Attribute); };
+    const auto &Power = STAT_POWER;
+    const auto &Regen = STAT_HEALTH_REGEN_RATE;
+    const auto Read = [&](const FMythicStat &Attribute) { return ASC->GetStat(Attribute); };
     // Leave room under Power for the worst authored severity.
     float Drain = 0.f;
     const float Severity = FMythicCorpseHazardRules::DiseaseSeverity(FMythicCorpseHazardRules::MaxStageInt, Config);
     const auto *Effect = Disease->EffectToApply.GetDefaultObject();
-    const auto *Weakness = Effect->Modifiers.FindByPredicate([&](const auto &Mod) { return Mod.Attribute == Power; });
+    const auto *Weakness = Effect->Modifiers.FindByPredicate([&](const auto &Mod) { return Mod.Stat == Power; });
     if (!TestTrue(TEXT("Disease takes Power"), Weakness
-        && Weakness->ModifierMagnitude.GetStaticMagnitudeIfPossible(Severity, Drain) && Drain < 0.f)) return false;
-    ASC->SetNumericAttributeBase(Power, Read(Power) - Drain * 2.f);
-    ASC->SetNumericAttributeBase(Regen, 100.f);
+        && Weakness->Amount.ReadNumber(Severity, Drain) && Drain < 0.f)) return false;
+    ASC->SetStatBase(Power, Read(Power) - Drain * 2.f);
+    ASC->SetStatBase(Regen, 100.f);
     const float Before[] = {Read(Power), Read(Regen)};
 
     const double Duration = GetDefault<UMythicCombatSettings>()->MinStatusDurationSeconds;
@@ -2100,22 +2088,22 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
         && CountHeldEffects(*ASC, Disease->EffectToApply) == 1)) return false;
     TestEqual(TEXT("Power drops by the authored amount"), Read(Power), Before[0] + Drain, UE_KINDA_SMALL_NUMBER);
     TestTrue(TEXT("the player heals slower"), Read(Regen) < Before[1]);
-    TestEqual(TEXT("the base stays free of the effect"), ASC->GetNumericAttributeBase(Power), Before[0]);
+    TestEqual(TEXT("the base stays free of the effect"), ASC->GetStatBase(Power), Before[0]);
     float Resolved = 0.f;
-    TestTrue(TEXT("a hit reads the same Power"), UMythicAttributeSet::ReadCombatStat(*ASC, Power, {}, {}, Resolved) && Resolved == Read(Power));
+    TestTrue(TEXT("a hit reads the same Power"), ASC->ReadStat(Power, {}, {}, Resolved) && Resolved == Read(Power));
 
     FMythicAttributeBreakdown Breakdown;
     if (!TestTrue(TEXT("the stat explains itself"), ASC->ReadAttribute(Power, Breakdown))) return false;
     const auto *Term = Breakdown.Terms.FindByPredicate([&](const auto &Row) { return Row.Definition == Effect; });
     TestTrue(TEXT("the breakdown names Disease, its amount and its time left"), Term && Term->bCounts && Term->Magnitude == Drain
         && Term->Level == Severity && Term->ModifierIndex == int32(Weakness - Effect->Modifiers.GetData())
-        && Term->TimeRemaining > 0.f && Term->TimeRemaining <= Duration && Term->Context.GetOriginalInstigator() == Fixture.World->GetGameState());
+        && Term->TimeRemaining > 0.f && Term->TimeRemaining <= Duration && Term->Context.GetInstigator() == Fixture.World->GetGameState());
     TestTrue(TEXT("the listed terms add up to the live value"), Breakdown.Base == Before[0] && Breakdown.Evaluated == Read(Power)
         && Breakdown.Stored == Read(Power));
 
-    ASC->SetNumericAttributeBase(Power, Before[0] + 1.f);
+    ASC->SetStatBase(Power, Before[0] + 1.f);
     TestEqual(TEXT("new gear stacks with the penalty"), Read(Power), Before[0] + 1.f + Drain, UE_KINDA_SMALL_NUMBER);
-    ASC->SetNumericAttributeBase(Power, Before[0]);
+    ASC->SetStatBase(Power, Before[0]);
 
     // A client holds no effect to work the number out from, so its screens read the one the server sent.
     const float Sick = Read(Power);
@@ -2131,19 +2119,19 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
     TestEqual(TEXT("Power returns"), Read(Power), Before[0]);
     TestEqual(TEXT("healing returns"), Read(Regen), Before[1]);
 
-    const TSubclassOf<UGameplayEffect> Derivation = LoadClass<UGameplayEffect>(nullptr, TEXT("/Game/Mythic/GAS/Derivation/GE_StatDerivation.GE_StatDerivation_C"));
+    const TSubclassOf<UMythicEffect> Derivation = LoadClass<UMythicEffect>(nullptr, TEXT("/Game/Mythic/GAS/Derivation/GE_StatDerivation.GE_StatDerivation_C"));
     const auto Schedule = FMythicVitalSchedule::ForStatus(*ASC, true);
     if (!Derivation || !Schedule) return false;
     ASC->SetStartingStats({Derivation});
-    const auto &Strength = UMythicAttributeSet_Defense::GetStrengthAttribute();
-    const auto &MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
-    ASC->SetNumericAttributeBase(Strength, 20.f);
-    auto *Frailty = NewObject<UGameplayEffect>(GetTransientPackage());
-    Frailty->DurationPolicy = EGameplayEffectDurationType::Infinite;
+    const auto &Strength = STAT_STRENGTH;
+    const auto &MaxHealth = STAT_MAX_HEALTH;
+    ASC->SetStatBase(Strength, 20.f);
+    auto *Frailty = NewObject<UMythicEffect>(GetTransientPackage());
+    Frailty->Lifetime = EMassEffectLifetime::Infinite;
     auto &Mod = Frailty->Modifiers.AddDefaulted_GetRef();
-    Mod.Attribute = Strength;
-    Mod.ModifierOp = EGameplayModOp::AddBase;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(FScalableFloat(-Read(Strength) / 2.f));
+    Mod.Stat = Strength;
+    Mod.Operation = EMassAbilityOperation::AddBase;
+    Mod.Amount = -Read(Strength) / 2.f;
     const float Hale[] = {Read(Strength), Read(MaxHealth)};
     auto Held = Schedule->Hold(*ASC, FMythicHeldEffect(*Frailty));
     TestEqual(TEXT("Strength drops by half"), Read(Strength), Hale[0] / 2.f);
@@ -2158,8 +2146,8 @@ bool FMythicPlayerEffectStatsTest::RunTest(const FString &) {
 }
 
 namespace {
-TSubclassOf<UGameplayEffect> LoadHeldEffect(const TCHAR *Path) {
-    return LoadClass<UGameplayEffect>(nullptr, *FString::Printf(TEXT("/Game/Mythic/GAS/Effects/%s_C"), Path));
+TSubclassOf<UMythicEffect> LoadHeldEffect(const TCHAR *Path) {
+    return LoadClass<UMythicEffect>(nullptr, *FString::Printf(TEXT("/Game/Mythic/GAS/Effects/%s_C"), Path));
 }
 }
 
@@ -2178,10 +2166,10 @@ bool FMythicKeptEffectsTest::RunTest(const FString &) {
     const auto Stamina = LoadHeldEffect(TEXT("Buffs/GE_Buff_StaminaCostReduction.GE_Buff_StaminaCostReduction"));
     if (!TestTrue(TEXT("the shipped rune effects load"), Clock && Stride && NoRegen && Planted && Ember && Stamina)) return false;
     Clock->SetPaused(true);
-    const auto &Critical = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
-    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
-    const auto Read = [&](const FGameplayAttribute &Attribute) { return ASC->GetNumericAttribute(Attribute); };
-    ASC->SetNumericAttributeBase(Regen, 5.f);
+    const auto &Critical = STAT_CRITICAL_HIT_CHANCE;
+    const auto &Regen = STAT_HEALTH_REGEN_RATE;
+    const auto Read = [&](const FMythicStat &Attribute) { return ASC->GetStat(Attribute); };
+    ASC->SetStatBase(Regen, 5.f);
     const float Before = Read(Critical);
     const float Rested = Read(Regen);
     constexpr float Gain = .25f;
@@ -2199,7 +2187,7 @@ bool FMythicKeptEffectsTest::RunTest(const FString &) {
     auto *Display = Fixture.Pawn->GetEntityPresentationComponent_Implementation();
     const auto Statuses = Fixture.Game->GetSubsystem<UMythicStatusRegistry>()->GetAllStatuses();
     const auto *Badge = Statuses.FindByPredicate([&](const auto *Status) {
-        return Status && Status->GrantedStateTag.IsValid() && Ember.GetDefaultObject()->GetGrantedTags().HasTag(Status->GrantedStateTag);
+        return Status && Status->GrantedStateTag.IsValid() && Ember.GetDefaultObject()->GrantedTags.HasTag(Status->GrantedStateTag);
     });
     if (!TestTrue(TEXT("the bonus has a status badge"), Display && Badge)) return false;
     Fixture.World->Tick(LEVELTICK_All, 0.f);
@@ -2212,7 +2200,7 @@ bool FMythicKeptEffectsTest::RunTest(const FString &) {
     Display->AuthorityDeactivateEmbodiment();
     TestEqual(TEXT("bonuses pause with the body"), Read(Critical), Before);
     TestEqual(TEXT("so does an override"), Read(Regen), 5.f);
-    TestFalse(TEXT("its tags leave too"), UMythicTagComponent::Read(ASC).HasAny(Stride.GetDefaultObject()->GetGrantedTags()));
+    TestFalse(TEXT("its tags leave too"), UMythicTagComponent::Read(ASC).HasAny(Stride.GetDefaultObject()->GrantedTags));
     TestFalse(TEXT("a timed bonus needs a body"), Rune->SetRuneBonus(Ember, 0.f, Seconds));
     TestTrue(TEXT("a lasting one can start and stop without a body"), Rune->SetRuneBonus(Planted, 10.f));
     Rune->ClearRuneBonus(NoRegen);
@@ -2255,10 +2243,10 @@ bool FMythicHeldSourcesTest::RunTest(const FString &) {
     const auto NoRegen = LoadHeldEffect(TEXT("Runes/GE_Rune_RedTithe_NoRegen.GE_Rune_RedTithe_NoRegen"));
     const auto Power = LoadHeldEffect(TEXT("Buffs/GE_Buff_Power.GE_Buff_Power"));
     if (!NoRegen || !Power) return false;
-    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
-    const auto &Strength = UMythicAttributeSet_Offense::GetPowerAttribute();
-    ASC->SetNumericAttributeBase(Regen, 5.f);
-    const float Rested = ASC->GetNumericAttribute(Regen);
+    const auto &Regen = STAT_HEALTH_REGEN_RATE;
+    const auto &Strength = STAT_POWER;
+    ASC->SetStatBase(Regen, 5.f);
+    const float Rested = ASC->GetStat(Regen);
     TestFalse(TEXT("a hazard has no amount to give a Set By Caller effect"),
         FMythicHeldEffect::Bind(*Power.GetDefaultObject(), 1.f, [](FGameplayTag) -> const float * { return nullptr; }, true).IsSet());
 
@@ -2269,19 +2257,19 @@ bool FMythicHeldSourcesTest::RunTest(const FString &) {
     Fixture.Controller->DispatchBeginPlay();
     Hazard->RegisterComponent();
     TestTrue(TEXT("a hazard is held on Mass"), CountHeldEffects(*ASC, NoRegen) == 1
-        && ASC->GetNumericAttribute(Regen) == 0.f);
+        && ASC->GetStat(Regen) == 0.f);
     UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_BUFF_FORTIFY));
-    TestEqual(TEXT("protection ends it"), ASC->GetNumericAttribute(Regen), Rested);
+    TestEqual(TEXT("protection ends it"), ASC->GetStat(Regen), Rested);
     UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(GAS_BUFF_FORTIFY));
-    TestEqual(TEXT("losing protection brings it back"), ASC->GetNumericAttribute(Regen), 0.f);
+    TestEqual(TEXT("losing protection brings it back"), ASC->GetStat(Regen), 0.f);
     Hazard->DestroyComponent();
-    TestTrue(TEXT("nothing outlives the hazard component"), ASC->GetNumericAttribute(Regen) == Rested && !CountHeldEffects(*ASC, NoRegen));
+    TestTrue(TEXT("nothing outlives the hazard component"), ASC->GetStat(Regen) == Rested && !CountHeldEffects(*ASC, NoRegen));
 
     auto &Settings = *GetMutableDefault<UMythicValuesSettings>();
-    TGuardValue<TSoftClassPtr<UGameplayEffect>> Effect(Settings.CamaraderieEffect, TSoftClassPtr<UGameplayEffect>(Power.Get()));
+    TGuardValue<TSoftClassPtr<UMythicEffect>> Effect(Settings.CamaraderieEffect, TSoftClassPtr<UMythicEffect>(Power.Get()));
     TGuardValue<float> PerAlly(Settings.PerAllyBonus, 3.f);
     TGuardValue<bool> Enabled(Settings.bCamaraderieEnabled, true);
-    const float Alone = ASC->GetNumericAttribute(Strength);
+    const float Alone = ASC->GetStat(Strength);
     auto *Camaraderie = NewObject<UMythicCamaraderieComponent>(Fixture.Player);
     Fixture.Player->DispatchBeginPlay();
     Camaraderie->RegisterComponent();
@@ -2296,9 +2284,9 @@ bool FMythicHeldSourcesTest::RunTest(const FString &) {
     };
     Friend->SetActorLocation(Body->GetActorLocation(), false, nullptr, ETeleportType::TeleportPhysics);
     TestTrue(TEXT("a nearby ally grants the authored effect"), Wait(1) && CountHeldEffects(*ASC, Power) == 1);
-    TestEqual(TEXT("each ally adds the configured amount"), ASC->GetNumericAttribute(Strength), Alone + 3.f);
+    TestEqual(TEXT("each ally adds the configured amount"), ASC->GetStat(Strength), Alone + 3.f);
     Friend->SetActorLocation(Body->GetActorLocation() + FVector(Settings.CamaraderieRadius * 4.f, 0., 0.), false, nullptr, ETeleportType::TeleportPhysics);
-    TestTrue(TEXT("it ends when the ally leaves"), Wait(0) && ASC->GetNumericAttribute(Strength) == Alone);
+    TestTrue(TEXT("it ends when the ally leaves"), Wait(0) && ASC->GetStat(Strength) == Alone);
     Camaraderie->DestroyComponent();
     return Self && Seat;
 }
@@ -2452,8 +2440,8 @@ bool ExercisePulses(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     const auto *Poison = Fixture.FindStatus(EMythicStatusMeter::Poison);
     if (!Clock || !Poison || !Poison->EffectToApply) return false;
     const auto *Effect = Poison->EffectToApply.GetDefaultObject();
-    const double Period = Effect->Period.GetValueAtLevel(1.f);
-    if (!Test.TestTrue(TEXT("the shipped poison can stack before its first tick"), Period > 0. && Effect->StackLimitCount > 1)) return false;
+    const double Period = Effect->Period;
+    if (!Test.TestTrue(TEXT("the shipped poison can stack before its first tick"), Period > 0. && Effect->StackLimit > 1)) return false;
     const auto Fighter = Fixture.Place(MythicTestIdentity::GuardRole());
     const auto Rival = Fixture.Place(MythicTestIdentity::BanditRole());
     const auto Apply = [&] {
@@ -2570,8 +2558,8 @@ bool ExercisePulseShield(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture
     if (!Poison) return false;
     for (const auto *Status : Registry->GetAllStatuses()) {
         const auto *Definition = Status->EffectToApply.GetDefaultObject();
-        if (Definition && Definition->Period.GetValueAtLevel(1.f) > 0.f) {
-            Test.TestTrue(*FString::Printf(TEXT("%s supports direct damage"), *Status->GetName()), MythicEffectTranslation::PaysStatusDamage(*Definition));
+        if (Definition && Definition->Period > 0.f) {
+            Test.TestTrue(*FString::Printf(TEXT("%s supports direct damage"), *Status->GetName()), Definition->Damage == EMythicEffectDamage::Status);
         }
     }
     const auto Fighter = Fixture.Place(MythicTestIdentity::GuardRole());
@@ -2795,10 +2783,7 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     auto *ASC = Player->GetCombatComponent();
     if (!ASC) return false;
     ASC->SetAvatar(Pawn);
-    using Defense = UMythicAttributeSet_Defense;
-    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
-    if (!Life) return false;
-    ASC->SetNumericAttributeBase(Defense::GetMaxShieldAttribute(), Life->GetMaxHealth());
+    ASC->SetStatBase(STAT_MAX_SHIELD, ASC->GetStat(STAT_MAX_HEALTH));
     FMythicCondition Fresh;
     if (!Fresh.Capture(*ASC) || !Fresh.IsSet() || Fresh.MaxStamina <= 0.f || Fresh.MaxShield <= 0.f) return false;
     auto Wound = Fresh;
@@ -2818,15 +2803,14 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     FMythicReactionPath Path;
     if (!Path.TryAppend(Grant) || !Path.TryAppend(SecondItem)
         || !MythicMassHit::NpcGivesPlayerStatus(*Living, Rival, *Pawn, Poison->StatusType, 0.f, Path)) return false;
-    auto *ControlState = const_cast<Defense *>(ASC->GetSet<Defense>());
     const auto *Freeze = Registry->FindStatusByMeter(EMythicStatusMeter::Freeze);
     const auto *Stun = Registry->FindStatusByMeter(EMythicStatusMeter::Stun);
     if (!TestTrue(TEXT("The status library declares two hard controls"),
-        ControlState && Freeze && Stun && Freeze->bHardCrowdControl && Stun->bHardCrowdControl)) return false;
+        Freeze && Stun && Freeze->bHardCrowdControl && Stun->bHardCrowdControl)) return false;
     const auto Controls = FMythicCrowdControlRules::ConfigForTier(GetDefault<UMythicCombatSettings>()->CcEscalationByTier, INDEX_NONE);
-    if (Controls.ImmunityTriggerCount > 1 && !ControlState->TryAdmitHardCrowdControl(Freeze->StatusType)) return false;
+    if (Controls.ImmunityTriggerCount > 1 && !ASC->TryAdmitHardCrowdControl(Freeze->StatusType)) return false;
     for (int32 Index = 0; Index < Controls.ImmunityTriggerCount; ++Index) {
-        const bool bAdmitted = ControlState->TryAdmitHardCrowdControl(Stun->StatusType);
+        const bool bAdmitted = ASC->TryAdmitHardCrowdControl(Stun->StatusType);
         TestEqual(TEXT("The authored trigger grants immunity"), bAdmitted, Index + 1 < Controls.ImmunityTriggerCount);
     }
     FMythicCondition Before;
@@ -2842,7 +2826,7 @@ bool FMythicPlayerConditionCheckpointTest::RunTest(const FString &) {
     Controller->UnPossess();
     ASC->SetAvatar(Player);
     if (!TestTrue(TEXT("login accepts the initial PlayerState avatar"), Living->RestorePlayerCondition(*Player))
-        || !TestEqual(TEXT("the saved wound waits for possession"), Life->GetHealth(), Fresh.Health.Value)) return false;
+        || !TestEqual(TEXT("the saved wound waits for possession"), ASC->GetHealth(), Fresh.Health.Value)) return false;
     Controller->Possess(Pawn);
     if (!Living->RestorePlayerCondition(*Player)) return false;
     FMythicCondition After;
@@ -2920,10 +2904,10 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
     auto *Definition = LoadObject<UMythicRuneDefinition>(nullptr, TEXT("/Game/Mythic/Progression/Runes/Rune_WolfsStride.Rune_WolfsStride"));
     if (!TestTrue(TEXT("the shipped effects load"), Clock && ASC && Life && Buff && Ember && Mending && Definition)) return false;
     Clock->SetPaused(true);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute(), 0.f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
-    const auto &Discount = Buff.GetDefaultObject()->Modifiers[0].Attribute;
-    const float Plain = ASC->GetNumericAttribute(Discount);
+    ASC->SetStatBase(STAT_HEALTH_REGEN_RATE, 0.f);
+    ASC->SetStatBase(STAT_MAX_HEALTH, 1000.f);
+    const auto &Discount = Buff.GetDefaultObject()->Modifiers[0].Stat;
+    const float Plain = ASC->GetStat(Discount);
     constexpr float Amount = .1f;
     constexpr float Gain = 10.f;
     constexpr float Seconds = 30.f;
@@ -2931,7 +2915,7 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
         return [&](FGameplayTag Tag) { return Tag == GAS_SETBYCALLER_GENERIC ? &Strength : Tag == GAS_SETBYCALLER_DURATION ? &Seconds : nullptr; };
     };
     const auto Schedule = Living->VitalEffects();
-    const auto EndsIn = [&](const TSubclassOf<UGameplayEffect> &Effect) {
+    const auto EndsIn = [&](const TSubclassOf<UMythicEffect> &Effect) {
         double Left = 0.;
         Schedule->VisitEffects(*ASC, [&](const FMythicPlayerEffect &Held) {
             if (Held.Definition == Effect.GetDefaultObject()) Left = Held.Remaining;
@@ -2946,7 +2930,7 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
     if (!TestTrue(TEXT("a potion, a heal and a rune bonus start"), Held && Heal && Heal->IsTimed() && Rune
             && Schedule->Hold(*ASC, *Held).IsValid()
             && Heal->TryApply(*ASC, ASC->MakeEffectContext(), {}) && Rune->SetRuneBonus(Ember, 0.f, Seconds))) return false;
-    const float Period = Mending.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    const float Period = Mending.GetDefaultObject()->Period;
     const auto Wait = [&](double For) {
         Clock->Restore(Clock->GetWorldTime() + For, true);
         Schedule->Drain();
@@ -2978,8 +2962,8 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
             && Restored->Amounts == Saved.Amounts && Restored->Level == Saved.Level && Restored->Stacks == Saved.Stacks
             && Restored->Origin == Saved.Origin && Restored->DamageOrigin == Saved.DamageOrigin);
     }
-    TestEqual(TEXT("the buff still changes its stat"), ASC->GetNumericAttribute(Discount), Plain + Amount, UE_KINDA_SMALL_NUMBER);
-    TestTrue(TEXT("its tags are back"), UMythicTagComponent::Read(ASC).HasAll(Buff.GetDefaultObject()->GetGrantedTags()));
+    TestEqual(TEXT("the buff still changes its stat"), ASC->GetStat(Discount), Plain + Amount, UE_KINDA_SMALL_NUMBER);
+    TestTrue(TEXT("its tags are back"), UMythicTagComponent::Read(ASC).HasAll(Buff.GetDefaultObject()->GrantedTags));
 
     Rune = UMythicRuneTestSeamAbility::Equip(ASC, Definition);
     if (!Rune) return false;
@@ -2987,7 +2971,7 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
         Rune->SetRuneBonus(Ember, 0.f, Seconds * 2.f) && CountHeldEffects(*ASC, Ember) == 1 && EndsIn(Ember) > Seconds);
 
     // The rune bonus regenerates health on top of the heal.
-    const float Tick = Period * ASC->GetNumericAttribute(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute());
+    const float Tick = Period * ASC->GetStat(STAT_HEALTH_REGEN_RATE);
     const float Health = Life->GetHealth();
     Wait(Period);
     TestEqual(TEXT("the heal goes on at the same pace"), Life->GetHealth(), Health + Gain + Tick, UE_KINDA_SMALL_NUMBER);
@@ -3019,7 +3003,7 @@ bool FMythicRunningEffectsSaveTest::RunTest(const FString &) {
     const float Rested = Life->GetHealth();
     if (!Left.Restore(*ASC)) return false;
     TestTrue(TEXT("everything is over after a long absence"), CountHeldEffects(*ASC, Buff) == 0 && CountHeldEffects(*ASC, Mending) == 0
-        && FMath::IsNearlyEqual(ASC->GetNumericAttribute(Discount), Plain));
+        && FMath::IsNearlyEqual(ASC->GetStat(Discount), Plain));
     TestEqual(TEXT("the rest of the heal was not lost"), Life->GetHealth(), Rested + Gain * Unpaid, .01f);
 
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();

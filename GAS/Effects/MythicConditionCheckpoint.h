@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 
 class UMythicStatusRegistry;
 

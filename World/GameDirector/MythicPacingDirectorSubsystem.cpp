@@ -3,11 +3,11 @@
 #include "Settings/MythicDirectorSettings.h"
 #include "Mythic.h"
 
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 
 #include "Engine/World.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -151,6 +151,6 @@ void UMythicPacingDirectorSubsystem::HandlePlayerDowned(AActor *) {
     LastThreatTime = Now;
 }
 
-void UMythicPacingDirectorSubsystem::HandleKillEvent(const FGameplayEventData *) {
+void UMythicPacingDirectorSubsystem::HandleKillEvent(const FMythicEventData *) {
     KillTimestamps.Add(Clock->GetWorldTime());
 }

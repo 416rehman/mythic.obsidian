@@ -8,7 +8,7 @@
 #include "Animation/AnimMontage.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/Abilities/MythicDamageContainer.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "GAS/Combat/MythicAttackActions.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicSwingContacts.h"

@@ -6,7 +6,7 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicAbilityCost_InventoryItem)
 
 UMythicAbilityCost_InventoryItem::UMythicAbilityCost_InventoryItem() {
-    Quantity.SetValue(1.0f);
+    Quantity.Value = 1.0f;
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 

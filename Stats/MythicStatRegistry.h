@@ -2,7 +2,6 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
 #include "Containers/ArrayView.h"
 #include "Engine/AssetManagerTypes.h"
 #include "GameplayTagContainer.h"
@@ -34,8 +33,7 @@ public:
 
     const UMythicStatDefinition* FindStat(const FPrimaryAssetId& StatId) const;
     const UMythicStatDefinition* FindStat(FGameplayTag StatTag) const;
-    const UMythicStatDefinition* FindStat(const FGameplayAttribute& Attribute) const;
-    const UMythicStatDefinition* FindBalance(const FGameplayAttribute& Capacity) const;
+    const UMythicStatDefinition* FindBalance(FGameplayTag Capacity) const;
 
     void GetAllCategories(TArray<const UMythicStatCategoryDefinition*>& OutCategories) const;
     void GetAllStatDefinitions(TArray<const UMythicStatDefinition*>& OutStats) const;
@@ -54,7 +52,6 @@ private:
 
     TMap<FPrimaryAssetId, const UMythicStatDefinition*> StatsById;
     TMap<FGameplayTag, const UMythicStatDefinition*> StatsByTag;
-    TMap<FGameplayAttribute, const UMythicStatDefinition*> StatsByAttribute;
     TMap<FPrimaryAssetId, TArray<const UMythicStatDefinition*>> StatsByCategory;
     TArray<const UMythicStatDefinition*> OrderedStats;
 

@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -15,16 +16,12 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/Effects/MythicEffect.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -99,9 +96,9 @@ struct FFamilyReadings {
     FBandReading TypicalDropSlowest{0.0f};
 };
 
-bool IsInstant(const TSubclassOf<UGameplayEffect> &Effect) {
-    const UGameplayEffect *Definition = Effect.GetDefaultObject();
-    return Definition && Definition->DurationPolicy == EGameplayEffectDurationType::Instant;
+bool IsInstant(const TSubclassOf<UMythicEffect> &Effect) {
+    const UMythicEffect *Definition = Effect.GetDefaultObject();
+    return Definition && Definition->Lifetime == EMassEffectLifetime::Instant;
 }
 
 /**
@@ -220,14 +217,14 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         PlayerStateClass ? Cast<AMythicPlayerState>(PlayerStateClass->GetDefaultObject()) : nullptr;
     const UMythicAffixDefinition *Implicit = LoadObject<UMythicAffixDefinition>(nullptr, ImplicitDamagePath);
     const UMythicStatDefinition *ImplicitStat = Implicit ? Implicit->TargetStat.Asset.LoadSynchronous() : nullptr;
-    const FGameplayAttribute DamagePerHit = UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
-    const FGameplayAttribute CombatXp = UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute();
+    const FMythicStat DamagePerHit = STAT_DAMAGE_PER_HIT;
+    const FMythicStat CombatXp = STAT_COMBAT_PROFICIENCY;
     const UProficiencyDefinition *CombatTrack = UProficiencyDefinition::FindByProgressAttribute(CombatXp);
     if (!TestNotNull(TEXT("the gameplay game mode names a Mythic game state"), GameState)
         || !TestNotNull(TEXT("the gameplay game mode names a Mythic player state"), PlayerState)
         || !TestNotNull(TEXT("the weapon damage implicit loads"), Implicit)
         || !TestTrue(TEXT("the weapon damage implicit raises DamagePerHit"),
-                     ImplicitStat && ImplicitStat->Attribute == DamagePerHit)
+                     ImplicitStat && ImplicitStat->StatTag == DamagePerHit)
         || !TestNotNull(TEXT("a proficiency track fills combat XP, so the player has a combat level"), CombatTrack)) {
         return false;
     }
@@ -283,9 +280,9 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    const TArray<TSubclassOf<UGameplayEffect>> PlayerEffects =
+    const TArray<TSubclassOf<UMythicEffect>> PlayerEffects =
         ReadEffectClasses(PlayerState, TEXT("DefaultGameplayEffects"));
-    UMythicCombatComponent *Player = MakeAbilitySystemLike(*World, *PlayerStateClass);
+    UMythicCombatComponent *Player = FMythicTestBody::Give(*World->SpawnActor<AActor>());
     if (!TestFalse(TEXT("the player state lists its default effects"), PlayerEffects.IsEmpty())
         || !TestNotNull(TEXT("the player ability system exists"), Player)) {
         return false;
@@ -296,8 +293,8 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         1, 0.0f, 0.0f, WorldTier.EnemyHealth, WorldTier.EnemyDamage).X);
 
     // UProficiencyComponent seeds the track's capacity when it binds; combat XP is what levels the player.
-    Player->SetNumericAttributeBase(
-        UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(),
+    Player->SetStatBase(
+        STAT_COMBAT_PROFICIENCY_MAX,
         FMath::CeilToFloat(UProficiencyDefinition::CalcCumulativeXPForLevel(CombatTrack->MaxLevel, CombatTrack)));
 
     // ResolveCombatLevelAt: the danger tier's level, raised by the world tier's item-level floor.
@@ -321,7 +318,7 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         FCombatant &Combatant = Combatants.AddDefaulted_GetRef();
         Combatant.Name = Kind->Profile.KindTag.ToString();
         Combatant.Tier = AI_TIER_NORMAL;
-        Combatant.AbilitySystem = MakeAbilitySystemLike(*World, *PlayerStateClass);
+        Combatant.AbilitySystem = FMythicTestBody::Give(*World->SpawnActor<AActor>());
         Combatant.AbilitySystem->SetStartingStats(Body.Effects);
     }
     if (!TestFalse(TEXT("The project ships normal-tier combatants to measure"), Combatants.IsEmpty())) return false;
@@ -333,14 +330,14 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
         TEXT("Measured %d normal-tier combatants (%s) at levels 1-%d with %d weapon families; the player's combat level stops at %d."),
         Combatants.Num(), *CombatantNames, TopLevel, Ladders.Num(), CombatTrack->MaxLevel));
 
-    const auto ReadPlayer = [Player](const FGameplayAttribute &Attribute) -> float {
-        return Attribute.IsValid() && Player->HasAttributeSetForAttribute(Attribute)
-            ? Player->GetNumericAttribute(Attribute)
+    const auto ReadPlayer = [Player](const FMythicStat &Attribute) -> float {
+        return Attribute.IsValid() && Player->HasStat(Attribute)
+            ? Player->GetStat(Attribute)
             : 0.0f;
     };
     // The world's scaling multiplies the finished maximum.
     const auto ScaledMaxHealth = [](const UMythicCombatComponent &Foe, float HealthMultiplier) {
-        return Foe.GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()) * HealthMultiplier;
+        return Foe.GetStat(STAT_MAX_HEALTH) * HealthMultiplier;
     };
 
     TArray<FFamilyReadings> Readings;
@@ -348,34 +345,34 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
     for (int32 Level = 1; Level <= TopLevel; ++Level) {
         const int32 PlayerLevel = FMath::Min(Level, CombatTrack->MaxLevel);
         // XP writes are scaled as gains, so write from zero and read the level back.
-        Player->SetNumericAttributeBase(CombatXp, 0.0f);
-        Player->SetNumericAttributeBase(CombatXp, UProficiencyDefinition::CalcCumulativeXPForLevel(PlayerLevel, CombatTrack));
+        Player->SetStatBase(CombatXp, 0.0f);
+        Player->SetStatBase(CombatXp, UProficiencyDefinition::CalcCumulativeXPForLevel(PlayerLevel, CombatTrack));
         if (!TestEqual(*FString::Printf(TEXT("combat XP brings the player to combat level %d"), PlayerLevel),
-                       UProficiencyDefinition::CalcLevelAtXP(Player->GetNumericAttribute(CombatXp), CombatTrack),
+                       UProficiencyDefinition::CalcLevelAtXP(Player->GetStat(CombatXp), CombatTrack),
                        PlayerLevel)) {
             return false;
         }
 
-        const FGameplayAttribute CriticalDamage = UMythicAttributeSet_Offense::GetCriticalHitDamageAttribute();
+        const FMythicStat CriticalDamage = STAT_CRITICAL_HIT_DAMAGE;
         const float CriticalMultiplier = FMath::Max(1.0f, FMythicStatDiminishingRules::ApplyToBonus(
                                                               Settings->StatDiminishing, CriticalDamage,
                                                               ReadPlayer(CriticalDamage)));
         // The expected value of the crit roll, weighed as ComputeEffectivePressure weighs it.
         const float CriticalScale = 1.0f
             + MythicCombat::DiminishProbability(
-                  ReadPlayer(UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute()), Settings->ProbabilitySoftCap)
+                  ReadPlayer(STAT_CRITICAL_HIT_CHANCE), Settings->ProbabilitySoftCap)
             * (CriticalMultiplier - 1.0f);
         const float Outgoing =
-            FMath::Max(0.0f, ReadPlayer(UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute()));
+            FMath::Max(0.0f, ReadPlayer(STAT_OUTGOING_DAMAGE_MULTIPLIER));
 
         const auto HitWith = [&](const FWeaponFamily &Family, const float Roll, float &OutDamage) {
             FString Refusal;
             FMythicWeaponDamageProjection Projection;
             TArray<FMythicPermanentStat> Worn;
-            Worn.Add({FGuid(1, 0, 0, 0), ImplicitStat->Attribute, Implicit->ModifierOp, Roll});
+            Worn.Add({FGuid(1, 0, 0, 0), ImplicitStat->StatTag, Implicit->ModifierOp, Roll});
             const bool bProjected = Player->SetPermanentStats(MoveTemp(Worn), Refusal)
                 && MythicCombat::ResolveWeaponDamageProjection(
-                    Player->GetNumericAttribute(DamagePerHit), FGameplayTagContainer(Family.Tag), ReadPlayer, Projection);
+                    Player->GetStat(DamagePerHit), FGameplayTagContainer(Family.Tag), ReadPlayer, Projection);
             OutDamage = Projection.EffectiveAverageDamage * Outgoing * CriticalScale;
             return TestTrue(*FString::Printf(TEXT("level %d: a %s roll of %.0f projects a hit that does damage"),
                                              Level, Family.Name, Roll),
@@ -427,9 +424,9 @@ bool FMythicHitsToKillBandTest::RunTest(const FString &Parameters) {
             const float WeakestHealth = ScaledMaxHealth(Foe, Scaling * FMath::Min(LevelLow, LevelHigh));
             const float MedianHealth = ScaledMaxHealth(Foe, Scaling * FMath::Lerp(LevelLow, LevelHigh, 0.5f));
             const float ToughestHealth = ScaledMaxHealth(Foe, Scaling * FMath::Max(LevelLow, LevelHigh));
-            const float Armor = FMath::Max(0.0f, Foe.GetNumericAttribute(UMythicAttributeSet_Defense::GetArmorAttribute()));
+            const float Armor = FMath::Max(0.0f, Foe.GetStat(STAT_ARMOR));
             const float Landed =
-                FMath::Max(0.0f, Foe.GetNumericAttribute(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute()))
+                FMath::Max(0.0f, Foe.GetStat(STAT_INCOMING_DAMAGE_MULTIPLIER))
                 * (1.0f - GameState->GetArmorMitigation(Armor));
             if (!TestTrue(*FString::Printf(TEXT("level %d %s has health and takes damage"), Level, *Combatant.Name),
                           WeakestHealth > 0.0f && Landed > 0.0f)) {

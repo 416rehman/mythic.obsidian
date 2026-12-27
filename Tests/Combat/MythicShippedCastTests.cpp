@@ -1,13 +1,14 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicEventComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/GameModeBase.h"
@@ -21,7 +22,6 @@
 #include "UObject/StrongObjectPtr.h"
 
 namespace MythicShippedCast {
-using FUtility = UMythicAttributeSet_Utility;
 
 /** What a skill's own data says about its timing, in seconds. */
 struct FSchedule {
@@ -62,8 +62,8 @@ struct FCastLog {
         ArrivedAt = World->GetTimeSeconds();
     }
 
-    void Hear(const FGameplayEventData *Event) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle);
+    void Hear(const FMythicEventData *Event) {
+        const auto *Context = Event->ContextHandle.Get();
         auto &Ids = Event->EventTag == GAS_EVENT_SKILL_BEGIN ? Began : Finished;
         Ids.Add(Context ? Context->SourceActivationId : FGuid());
     }
@@ -132,13 +132,12 @@ class FRun final : public IAutomationLatentCommand {
         if (!Test.TestTrue(TEXT("the skill's timing can be read from its data"), Schedule.Read(Skill, *Window))) return false;
 
         const float Raw = Cost->AtLevel(Skills.GetSkillLevel(&Skill));
-        Combat.SetNumericAttributeBase(FUtility::GetMaxStaminaAttribute(), Raw * 2);
+        Combat.SetStatBase(STAT_MAX_STAMINA, Raw * 2);
         auto *Life = UMythicLifeComponent::FindHealthComponent(Avatar.Get());
         if (!Life || !Life->AdjustStamina(-Life->GetCurrentStamina())) return false;
-        const auto *Utility = Combat.GetSet<FUtility>();
-        const float Price = FMythicLifeRules::EffectiveStaminaCost(Raw, Utility->GetStaminaCostReduction());
+        const float Price = FMythicLifeRules::EffectiveStaminaCost(Raw, Combat.GetStat(STAT_STAMINA_COST_REDUCTION));
         Test.TestEqual(TEXT("an empty stamina bar refuses a skill that costs stamina"), Window->CanStart(), Price == 0.f);
-        if (!Life->AdjustStamina(Utility->GetMaxStamina())) return false;
+        if (!Life->AdjustStamina(Combat.GetStat(STAT_MAX_STAMINA))) return false;
         const float Full = Life->GetCurrentStamina();
 
         FGameplayTagContainer Required, Blocked;

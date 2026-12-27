@@ -5,7 +5,7 @@
 #include "System/MythicAssetManager.h"
 
 #include "AI/MythicTags_AI.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Knowledge/MythicBestiaryEntry.h"
 #include "Knowledge/MythicCodexRegistry.h"
 #include "Settings/MythicKnowledgeSettings.h"
@@ -27,6 +27,7 @@
 #endif
 #include "Settings/MythicDirectorSettings.h"
 #include "Objectives/ObjectiveDefinition.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicIdentitySettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
@@ -129,10 +130,10 @@ void CompileAssignments(FRoleCatalog& Catalog, const UMythicNpcKindDefinition& K
                 Catalog.Errors.Add(FString::Printf(TEXT("%s cannot add trait %s."), *Row.Assignment.ToString(), *Trait.ToString()));
             }
         }
-        for (const auto& Roll : Row.Proficiencies) {
-            if (!Roll.Attribute.IsValid() || !Roll.Attribute.GetAttributeSetClass()->IsChildOf(UMythicAttributeSet_Proficiencies::StaticClass())
-                || !FMath::IsFinite(Roll.Value)) {
-                Catalog.Errors.Add(FString::Printf(TEXT("Invalid proficiency on %s."), *Row.Assignment.ToString()));
+        for (const auto& [Stat, Xp] : Row.Proficiencies) {
+            if (!UProficiencyDefinition::FindByProgressAttribute(Stat) || !FMath::IsFinite(Xp) || Xp < 0.f) {
+                Catalog.Errors.Add(FString::Printf(TEXT("%s on %s must be a proficiency's progress stat with XP of zero or more."),
+                    *Stat.ToString(), *Row.Assignment.ToString()));
             }
         }
         for (const auto& Tie : Row.Ties) {

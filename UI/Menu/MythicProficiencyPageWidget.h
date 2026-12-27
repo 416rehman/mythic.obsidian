@@ -14,7 +14,7 @@ class UPanelWidget;
 class UTextBlock;
 class UUniformGridPanel;
 class UVerticalBox;
-struct FGameplayAttribute;
+struct FMythicStat;
 struct FProficiencySummary;
 
 /** One authored family of tracks: the label the section announces, and the tracks that belong under it. */
@@ -160,7 +160,7 @@ private:
     void Refresh();
     void Bind();
     void Unbind();
-    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
+    void HandleStatChanged(const FMythicStat &Stat, float Before, float After);
 
     FMythicProficiencyRow &GetOrCreateRow(int32 Index);
     void ApplyRow(FMythicProficiencyRow &Row, const FProficiencySummary &Summary);

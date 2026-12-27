@@ -1,10 +1,11 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -91,7 +92,7 @@ void BuildSemanticGraph(const FScopedHardeningStringTable &Texts,
     OutStat->DeveloperName = TEXT("IncomingDamageMultiplier");
     OutStat->DesignerPurpose = TEXT("Registry hardening fixture.");
     OutStat->StatTag = RequireHardeningTag(TEXT("Stat.Attribute.IncomingDamageMultiplier"));
-    OutStat->Attribute = UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute();
+    OutStat->StatTag = STAT_INCOMING_DAMAGE_MULTIPLIER;
     OutStat->DisplayName = Texts.Add(TEXT("IncomingDamage"), TEXT("Incoming Damage"));
     OutStat->Category.SetAsset(OutCategory);
     OutStat->NumberPresentation.Format = EMythicStatFormat::Multiplier;
@@ -106,7 +107,7 @@ void BuildSemanticGraph(const FScopedHardeningStringTable &Texts,
     OutDefinition->DisplayNameTemplate = Texts.Add(
         TEXT("IncomingDamageAffix"), TEXT("Incoming Damage"));
     OutDefinition->TargetStat.SetAsset(OutStat);
-    OutDefinition->ModifierOp = EGameplayModOp::MultiplyCompound;
+    OutDefinition->ModifierOp = EMassAbilityOperation::MultiplyCompound;
     OutDefinition->Quantization.Mode = EMythicAffixQuantizationMode::Step;
     OutDefinition->Quantization.Step = 0.1f;
     OutDefinition->StackingGroup = OutDefinition->AffixTag;
@@ -333,7 +334,7 @@ bool FMythicAffixExactRankGrantHardeningTest::RunTest(const FString &Parameters)
     TestEqual(TEXT("compiled grant keeps the direct Definition asset"),
               Closure->Affix.Definition.Definition.GetAsset(), Definition);
     TestEqual(TEXT("modifier operation remains canonical compiler data"),
-              Closure->Affix.Definition.ModifierOp, EGameplayModOp::MultiplyCompound);
+              Closure->Affix.Definition.ModifierOp, EMassAbilityOperation::MultiplyCompound);
 
     FMythicAffixGrantContext Context;
     Context.ItemInstanceGuid = FGuid(1, 2, 3, 4);

@@ -51,7 +51,7 @@ struct FMythicAbilityPoseRemnantLease {
     int32 BoneCount=0;
 };
 
-/** Finite local component leases. No actor, collision, gameplay effect or component tick per remnant. */
+/** Finite local component leases. No actor, collision, effect or component tick per remnant. */
 UCLASS()
 class MYTHIC_API UMythicAbilityPoseRemnantSubsystem : public UWorldSubsystem {
     GENERATED_BODY()

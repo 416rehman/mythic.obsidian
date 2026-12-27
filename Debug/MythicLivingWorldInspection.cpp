@@ -12,7 +12,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "GAS/MythicStatComponent.h"
@@ -35,6 +35,7 @@
 #include "World/Death/MythicCorpses.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Stats/MythicStatRules.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
@@ -113,11 +114,11 @@ void AppendAttributeBreakdowns(FString& Text, UMythicCombatComponent& ASC) {
         AddLine(Text, TEXT("  ") + MythicStatDisplay::DescribeBreakdownSummary(Breakdown, UMythicStatComponent::Read(&ASC, Breakdown.Attribute)));
     }
 
-    TArray<FGameplayAttribute> Attributes;
-    ASC.GetAllAttributes(Attributes);
-    Attributes.Sort([](const FGameplayAttribute& A, const FGameplayAttribute& B) { return A.GetName() < B.GetName(); });
+    TArray<FMythicStat> Attributes;
+    for (const auto& Rule : FMythicStatRules::Get().GetAll()) Attributes.Add(Rule.Stat);
+    Attributes.Sort([](const FMythicStat& A, const FMythicStat& B) { return A.GetName() < B.GetName(); });
     TArray<FString> Unchanged;
-    for (const FGameplayAttribute& Attribute : Attributes) {
+    for (const FMythicStat& Attribute : Attributes) {
         if (!Modified.ContainsByPredicate([&Attribute](const FMythicAttributeBreakdown& Breakdown) { return Breakdown.Attribute == Attribute; })) {
             Unchanged.Add(FString::Printf(TEXT("%s=%s"), *Attribute.GetName(), *FString::SanitizeFloat(UMythicStatComponent::Read(&ASC, Attribute))));
         }

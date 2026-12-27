@@ -12,7 +12,7 @@ USTRUCT(BlueprintType)
 struct FSerializedProficiencyData {
     GENERATED_BODY()
 
-    /** Typed proficiency identity; the Progress Stat and its GAS attributes are derived from this definition. */
+    /** Typed proficiency identity; the Progress Stat is derived from this definition. */
     UPROPERTY(BlueprintReadWrite)
     TSoftObjectPtr<UProficiencyDefinition> ProficiencyDefinition;
 

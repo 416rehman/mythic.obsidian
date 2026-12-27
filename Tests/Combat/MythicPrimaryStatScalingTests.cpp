@@ -1,21 +1,20 @@
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicStatContribution.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 /** What a character actually hits for: the weapon roll lifted by Power's authored, diminished contribution. */
 float WeaponDamageAt(TConstArrayView<FMythicStatContribution> Rows, float WeaponBase, float Power) {
     // The same function the damage execution calls, so this cannot pass while the real path is broken.
     return FMythicStatContributionRules::ApplyToBase(
-        Rows, UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), WeaponBase,
-        [Power](const FGameplayAttribute &Attr) -> float {
-            return Attr == UMythicAttributeSet_Offense::GetPowerAttribute() ? Power : 0.0f;
+        Rows, STAT_DAMAGE_PER_HIT, WeaponBase,
+        [Power](const FMythicStat &Attr) -> float {
+            return Attr == STAT_POWER ? Power : 0.0f;
         });
 }
 }
@@ -74,9 +73,9 @@ bool FMythicPowerNotQuadraticTest::RunTest(const FString &Parameters) {
     // And the contribution itself must genuinely decelerate, which is the diminishing claim.
     auto Contribution = [&Rows](float Power) {
         return FMythicStatContributionRules::ResolveTarget(
-            Rows, UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),
-            [Power](const FGameplayAttribute &Attr) -> float {
-                return Attr == UMythicAttributeSet_Offense::GetPowerAttribute() ? Power : 0.0f;
+            Rows, STAT_DAMAGE_PER_HIT,
+            [Power](const FMythicStat &Attr) -> float {
+                return Attr == STAT_POWER ? Power : 0.0f;
             });
     };
     const float F1 = Contribution(10.0f), F2 = Contribution(40.0f), F3 = Contribution(160.0f);
@@ -165,12 +164,12 @@ bool FMythicIndependentMappingsTest::RunTest(const FString &Parameters) {
     // scaling, not one coefficient applied twice. If they ever produce the same number for the same input,
     // the independence has been lost and a designer can no longer tune skills apart from weapons.
     auto Read = [](float Value) {
-        return [Value](const FGameplayAttribute &) -> float { return Value; };
+        return [Value](const FMythicStat &) -> float { return Value; };
     };
     const float Weapon = FMythicStatContributionRules::ResolveTarget(
-        Rows, UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Read(50.0f));
+        Rows, STAT_DAMAGE_PER_HIT, Read(50.0f));
     const float Skill = FMythicStatContributionRules::ResolveTarget(
-        Rows, UMythicAttributeSet_Offense::GetBonusSkillDamageAttribute(), Read(50.0f));
+        Rows, STAT_BONUS_SKILL_DAMAGE, Read(50.0f));
 
     TestTrue(TEXT("Power feeds weapon damage"), Weapon > 0.0f);
     TestTrue(TEXT("Power feeds skill damage"), Skill > 0.0f);
@@ -178,9 +177,9 @@ bool FMythicIndependentMappingsTest::RunTest(const FString &Parameters) {
 
     // Strength drives survivability, and its two mappings are likewise separate.
     const float Health = FMythicStatContributionRules::ResolveTarget(
-        Rows, UMythicAttributeSet_Life::GetMaxHealthAttribute(), Read(50.0f));
+        Rows, STAT_MAX_HEALTH, Read(50.0f));
     const float Armor = FMythicStatContributionRules::ResolveTarget(
-        Rows, UMythicAttributeSet_Defense::GetArmorAttribute(), Read(50.0f));
+        Rows, STAT_ARMOR, Read(50.0f));
 
     TestTrue(TEXT("Strength feeds max health"), Health > 0.0f);
     TestTrue(TEXT("Strength feeds armor"), Armor > 0.0f);
@@ -208,8 +207,8 @@ bool FMythicEffectiveWeaponDamageProjectionTest::RunTest(const FString &Paramete
              MythicCombat::ResolveWeaponDamageProjection(
                  DamagePerHit,
                  NoWeaponClassTags,
-                 [Power](const FGameplayAttribute &Attribute) -> float {
-                     return Attribute == UMythicAttributeSet_Offense::GetPowerAttribute()
+                 [Power](const FMythicStat &Attribute) -> float {
+                     return Attribute == STAT_POWER
                          ? Power : 0.0f;
                  },
                  Projection));
@@ -253,11 +252,11 @@ bool FMythicEffectiveWeaponDamageProjectionTest::RunTest(const FString &Paramete
              MythicCombat::ResolveWeaponDamageProjection(
                  4.0f,
                  AxeTags,
-                 [Power, AxeBonus](const FGameplayAttribute &Attribute) -> float {
-                     if (Attribute == UMythicAttributeSet_Offense::GetPowerAttribute()) {
+                 [Power, AxeBonus](const FMythicStat &Attribute) -> float {
+                     if (Attribute == STAT_POWER) {
                          return Power;
                      }
-                     if (Attribute == UMythicAttributeSet_Offense::GetBonusAxeDamageAttribute()) {
+                     if (Attribute == STAT_BONUS_AXE_DAMAGE) {
                          return AxeBonus;
                      }
                      return 0.0f;
@@ -282,7 +281,7 @@ bool FMythicEffectiveWeaponDamageProjectionTest::RunTest(const FString &Paramete
               MythicCombat::ResolveWeaponDamageProjection(
                   4.0f,
                   AmbiguousWeaponTags,
-                  [](const FGameplayAttribute &) -> float { return 0.0f; },
+                  [](const FMythicStat &) -> float { return 0.0f; },
                   AmbiguousProjection));
     TestFalse(TEXT("a failed projection publishes no stale weapon class"),
               AmbiguousProjection.WeaponClassTag.IsValid());

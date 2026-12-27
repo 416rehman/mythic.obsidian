@@ -2,7 +2,7 @@
 #pragma once
 
 #include "MythicAbilityCost.h"
-#include "ScalableFloat.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagContainer.h"
 #include "MythicAbilityCost_Stamina.generated.h"
 
@@ -20,7 +20,7 @@ public:
 protected:
     /** Stamina spent per activation (keyed on ability level). StaminaCostReduction is applied on top. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Costs)
-    FScalableFloat Cost;
+    FMythicScaledValue Cost;
 
     /** Tag sent back when the cost cannot be paid (drives "out of stamina" feedback, e.g. a UI flash). */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = Costs)

@@ -11,10 +11,8 @@
 #include "Misc/ScopeExit.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicEventComponent.h"
@@ -29,7 +27,6 @@ struct FMythicLifeHookFixture {
     UWorld *World = nullptr;
     ACharacter *Pawn = nullptr;
     UMythicCombatComponent *ASC = nullptr;
-    const UMythicAttributeSet_Life *LifeSet = nullptr;
     UMythicLifeComponent *Life = nullptr;
 };
 
@@ -64,8 +61,7 @@ bool BuildLifeHookFixture(FAutomationTestBase &Test, FMythicLifeHookFixture &Out
         }
     }
 
-    Out.ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Out.Pawn);
-    Out.LifeSet = Out.ASC->GetSet<UMythicAttributeSet_Life>();
+    Out.ASC = FMythicTestBody::Give(*Out.Pawn);
     if (!Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative())) {
         return false;
     }
@@ -116,11 +112,11 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
     int32 PreCalls = 0;
     int32 PostCalls = 0;
     UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_POST).AddLambda(
-        [&PostCalls](const FGameplayEventData *) { ++PostCalls; });
+        [&PostCalls](const FMythicEventData *) { ++PostCalls; });
 
     // What a cheat-death rune does inside Death.Pre: claim the death and put health back.
     const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
-        [ASC, Life, &PreCalls](const FGameplayEventData *) {
+        [ASC, Life, &PreCalls](const FMythicEventData *) {
             ++PreCalls;
             UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_PIPELINE_DEATH_HANDLED));
             Life->ServerSetHealthFraction(0.5f);
@@ -131,7 +127,7 @@ bool FMythicRuneDeathPreClaimSurvivesTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Death.Pre fired once for the lethal damage hit"), PreCalls, 1);
     TestEqual(TEXT("the claim restored health"), Life->GetHealth(), MaxHealth * 0.5f);
     TestFalse(TEXT("GAS.State.Dead stays unset"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
-    TestFalse(TEXT("the death latch stays clear"), Fixture.LifeSet->IsDead());
+    TestFalse(TEXT("the death latch stays clear"), Fixture.ASC->IsDead());
     TestEqual(TEXT("OnDeath did not broadcast"), Deaths, 0);
     TestEqual(TEXT("Death.Post did not fire"), PostCalls, 0);
     TestFalse(TEXT("the pipeline cleared the Handled tag"),
@@ -177,7 +173,7 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
 
     // A claim that restores nothing still has to leave the pawn alive: the pipeline owes it the one-point floor.
     const FDelegateHandle Claim = UMythicEventComponent::On(*ASC, GAS_EVENT_DEATH_PRE).AddLambda(
-        [ASC](const FGameplayEventData *) { UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_PIPELINE_DEATH_HANDLED)); });
+        [ASC](const FMythicEventData *) { UMythicTagComponent::Add(*ASC, FGameplayTagContainer(GAS_PIPELINE_DEATH_HANDLED)); });
 
     const float MaxHealth = Life->GetMaxHealth();
     FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
@@ -191,7 +187,7 @@ bool FMythicRuneDeathHandledClearedTest::RunTest(const FString &Parameters) {
     FMythicTestBody::Hurt(*ASC, MaxHealth * 5.0f);
     TestEqual(TEXT("the second lethal hit empties health"), Life->GetHealth(), 0.0f);
     TestTrue(TEXT("the second lethal hit sets GAS.State.Dead"), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD));
-    TestTrue(TEXT("the second lethal hit latches death"), Fixture.LifeSet->IsDead());
+    TestTrue(TEXT("the second lethal hit latches death"), Fixture.ASC->IsDead());
     TestEqual(TEXT("the second lethal hit broadcasts OnDeath once"), Deaths, 1);
 
     return true;
@@ -230,7 +226,7 @@ bool FMythicRuneMovementSignalTest::RunTest(const FString &Parameters) {
     float MovedTotal = 0.0f;
     int32 MovedRaises = 0;
     UMythicEventComponent::On(*ASC, GAS_EVENT_MOVED).AddLambda(
-        [&MovedTotal, &MovedRaises](const FGameplayEventData *Payload) {
+        [&MovedTotal, &MovedRaises](const FMythicEventData *Payload) {
             ++MovedRaises;
             MovedTotal += Payload ? Payload->EventMagnitude : 0.0f;
         });
@@ -501,7 +497,7 @@ bool FMythicRuneCreditedTravelTest::RunTest(const FString &Parameters) {
     int32 MovedRaises = 0;
     float LastMoved = 0.0f;
     UMythicEventComponent::On(*ASC, GAS_EVENT_MOVED).AddLambda(
-        [&MovedRaises, &LastMoved](const FGameplayEventData *Payload) {
+        [&MovedRaises, &LastMoved](const FMythicEventData *Payload) {
             ++MovedRaises;
             LastMoved = Payload ? Payload->EventMagnitude : 0.0f;
         });

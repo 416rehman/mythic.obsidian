@@ -5,7 +5,7 @@
 #include "CoreMinimal.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GameplayTagContainer.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameFramework/Character.h"
 #include "Engine/NetSerialization.h"
 #include "MythicRegistryInterface.h"
@@ -15,7 +15,7 @@
 #include "MythicCharacter.generated.h"
 
 class AMythicCharacter;
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicInputConfig;
 class ULoadingProcessTask;
 DECLARE_DYNAMIC_MULTICAST_SPARSE_DELEGATE_TwoParams(FOnMovementModeChangeSignature, AMythicCharacter, OnMythicMovementModeChange, EMovementMode,
@@ -197,13 +197,13 @@ public:
     void GatherAbilityPoseMeshes(TArray<USkeletalMeshComponent*>& Out) const;
     /** Uses character relevancy; the persistent PlayerState ASC must not broadcast cosmetics to the whole server. */
     void PublishAbilityPoseRemnant(const FMythicAbilityPoseRemnantEvent& Event,bool bCancel);
-    void PublishAbilityCue(FGameplayTag Cue,const FGameplayCueParameters& Parameters);
+    void PublishAbilityCue(FGameplayTag Cue,const FMythicCueParameters& Parameters);
 
 protected:
     UFUNCTION(NetMulticast,Reliable)
     void MulticastAbilityPoseRemnant(FMythicAbilityPoseRemnantEvent Event,bool bCancel);
     UFUNCTION(NetMulticast,Unreliable)
-    void MulticastAbilityCue(FGameplayTag Cue,FGameplayCueParameters Parameters);
+    void MulticastAbilityCue(FGameplayTag Cue,FMythicCueParameters Parameters);
     UPROPERTY()
     UMythicCombatComponent* CachedASC;
 
@@ -229,7 +229,7 @@ private:
     void ServerReportSpawnGrounding(uint32 Revision, EMythicArrivalProbe Result);
 
     friend class UMythicPlayerRegistrySubsystem;
-    friend class UMythicDamageApplication;
+    friend class FMythicDamageApplication;
     void BeginSpawnGrounding();
     void WaitForSpawnGrounding();
     void TickSpawnGrounding(double Now);

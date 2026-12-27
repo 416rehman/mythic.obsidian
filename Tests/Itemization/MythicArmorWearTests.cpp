@@ -1,15 +1,15 @@
 #include "Misc/AutomationTest.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GameFramework/GameModeBase.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
@@ -158,18 +158,17 @@ void CheckPeriodicWear(FAutomationTestBase &Test, AMythicPlayerState &Player, TC
     TArray<int32> Before;
     for (const auto *Piece : Gear) Before.Add(Piece->GetCurrentDurability());
     const int32 Strikes = Life->GetStrikeCount();
-    const auto *Vitals = ASC->GetSet<UMythicAttributeSet_Life>();
-    UMythicAttributeSet_Life::SeedHealth(*ASC, Vitals->GetMaxHealth());
+    UMythicCombatComponent::SeedHealth(*ASC, ASC->GetStat(STAT_MAX_HEALTH));
     Clock->SetPaused(true);
     if (!Test.TestTrue(TEXT("a world status applies"), Registry->ApplyStatusEffect(ASC, Poison, nullptr, nullptr))) return;
 
     FMythicAbilityDamageResult Hit;
     auto &Received = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED);
-    const auto Listener = Received.AddLambda([&Hit](const FGameplayEventData *Payload) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle);
+    const auto Listener = Received.AddLambda([&Hit](const FMythicEventData *Payload) {
+        const auto *Context = Payload->ContextHandle.Get();
         if (Context) Hit = Context->ResolvedDamage;
     });
-    const double Period = Poison->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+    const double Period = Poison->EffectToApply.GetDefaultObject()->Period;
     Clock->Restore(Clock->GetWorldTime() + Period);
     World->Tick(LEVELTICK_All, 0.f);
     UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).Remove(Listener);
@@ -199,7 +198,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game, bool bPer
         Controller->Possess(Avatar);
     }
     auto *Application = Player->GetAffixApplicationComponent();
-    if (!Test.TestNotNull(TEXT("player has GAS equipment application"), Application)) return;
+    if (!Test.TestNotNull(TEXT("player has an equipment component"), Application)) return;
     if (!Application->UActorComponent::IsRegistered()) Application->RegisterComponent();
     auto *Inventory = Player->GetEquipmentInventory();
     if (!Test.TestTrue(TEXT("ASC owner resolves the controller's shipped equipment profile"),
@@ -334,12 +333,12 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game, bool bPer
         }
     }
     if (!Test.TestEqual(TEXT("every worn gear piece restored"), Gear.Num(), Armor.Num())) return;
-    Test.TestFalse(TEXT("the shipped armour rolls have active GAS contributions"), ActiveRolls.IsEmpty());
+    Test.TestFalse(TEXT("the shipped armour rolls have active contributions"), ActiveRolls.IsEmpty());
     auto &ASC = *Player->GetCombatComponent();
     CheckWornTalents(Test, ASC, Gear, true);
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) Test.TestTrue(TEXT("one hit breaks all remaining pieces"), Piece->IsBroken());
-    for (const auto &Roll : ActiveRolls) Test.TestFalse(TEXT("broken gear loses GAS contributions"), Application->IsActive(Roll));
+    for (const auto &Roll : ActiveRolls) Test.TestFalse(TEXT("broken gear loses its contributions"), Application->IsActive(Roll));
     CheckWornTalents(Test, ASC, Gear, false);
     CheckBrokenSockets(Test, Game, Gear, *Application);
     for (auto *Piece : Gear) Piece->ServerRepairFull();

@@ -2,26 +2,26 @@
 
 #include "MythicStatTextLibrary.h"
 
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Stats/MythicStatDefinition.h"
 #include "UI/ViewModels/MythicEffectDescriber.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 
 namespace {
-bool PresentationForRoll(FGameplayAttribute Attribute, bool /*bIsPercentage*/,
+bool PresentationForRoll(FMythicStat Attribute, bool /*bIsPercentage*/,
                          FMythicStatNumberPresentation& OutPresentation) {
     const UMythicStatDefinition* Definition = MythicStatDisplay::FindResidentDefinition(Attribute);
     if (!Definition) {
         return false;
     }
     OutPresentation = MythicStatDisplay::ResolveModifierPresentation(
-        *Definition, EGameplayModOp::Additive);
+        *Definition, EMassAbilityOperation::AddBase);
     return true;
 }
 }
 
-FText UMythicStatTextLibrary::GetAttributeLabel(FGameplayAttribute Attribute) {
+FText UMythicStatTextLibrary::GetAttributeLabel(FMythicStat Attribute) {
     if (!Attribute.IsValid()) {
         return FText::GetEmpty();
     }
@@ -31,14 +31,14 @@ FText UMythicStatTextLibrary::GetAttributeLabel(FGameplayAttribute Attribute) {
     return MythicStatDisplay::GetUnknownStatDiagnostic();
 }
 
-FText UMythicStatTextLibrary::FormatAffixValue(FGameplayAttribute Attribute, float Value, bool bIsPercentage) {
+FText UMythicStatTextLibrary::FormatAffixValue(FMythicStat Attribute, float Value, bool bIsPercentage) {
     FMythicStatNumberPresentation Presentation;
     return PresentationForRoll(Attribute, bIsPercentage, Presentation)
         ? MythicStatDisplay::FormatBonus(Value, Presentation)
         : FText::GetEmpty();
 }
 
-FText UMythicStatTextLibrary::FormatAffixRange(FGameplayAttribute Attribute, float Min, float Max,
+FText UMythicStatTextLibrary::FormatAffixRange(FMythicStat Attribute, float Min, float Max,
                                                float LevelScaling, int32 ItemLevel, bool bIsPercentage) {
     const float Scaled = LevelScaling * static_cast<float>(ItemLevel);
     const float ScaledMin = Min + Scaled;
@@ -57,7 +57,7 @@ FText UMythicStatTextLibrary::FormatAffixRange(FGameplayAttribute Attribute, flo
                          MythicStatDisplay::FormatValue(ScaledMax, Presentation));
 }
 
-FText UMythicStatTextLibrary::DescribeAffixRichText(FGameplayAttribute Attribute, float Value, float Min,
+FText UMythicStatTextLibrary::DescribeAffixRichText(FMythicStat Attribute, float Value, float Min,
                                                     float Max, float LevelScaling, int32 ItemLevel,
                                                     bool bIsPercentage) {
     if (!Attribute.IsValid()) {
@@ -80,6 +80,6 @@ FText UMythicStatTextLibrary::FormatStackCount(int32 Quantity) {
     return FText::FromString(FString::FromInt(Quantity));
 }
 
-FText UMythicStatTextLibrary::DescribeEffect(TSubclassOf<UGameplayEffect> EffectClass) {
+FText UMythicStatTextLibrary::DescribeEffect(TSubclassOf<UMythicEffect> EffectClass) {
     return MythicEffectDescriber::SummariseEffect(EffectClass);
 }

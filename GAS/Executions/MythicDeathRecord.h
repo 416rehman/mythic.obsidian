@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "Mass/EntityHandle.h"
 #include "World/Hunting/MythicSkinningRules.h"

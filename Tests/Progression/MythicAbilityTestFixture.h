@@ -38,9 +38,6 @@ inline void InitializeAbilityTestPlayer(AMythicPlayerState* Player,bool bResetCa
     Player->SetPersistentCharacterId(FGuid::NewGuid().ToString(EGuidFormats::Digits));
     auto* ASC=Player->GetCombatComponent();
     if (!ASC->IsRegistered()) ASC->RegisterComponent();
-    TArray<UObject*> Subobjects;
-    Player->GetDefaultSubobjects(Subobjects);
-    for (UObject* Subobject:Subobjects) if (auto* Set=Cast<UMythicAttributeSet>(Subobject)) ASC->AddSet(*Set);
     ASC->SetAvatar(Player);
     auto* Skills=Player->GetSkillComponent();
     if (bResetCatalogue) FMythicAbilityCatalogTestAccess::Reset(Skills->GetCatalog());
@@ -66,7 +63,7 @@ inline AMythicCharacter_Player* InitializeAbilityTestAvatar(AMythicPlayerState* 
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto* Controller=World->SpawnActor<ControllerType>();
     if (!Controller) return nullptr;
-    // Standalone GAS still requires a real local player for LocalPredicted abilities.
+    // A standalone world still requires a real local player for LocalPredicted abilities.
     Controller->SetPlayer(NewObject<ULocalPlayer>(GEngine));
     Controller->PlayerState=Player; Player->SetOwner(Controller);
     auto* Avatar=World->SpawnActor<AMythicCharacter_Player>(AvatarClass);

@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -44,7 +46,7 @@ struct FSubjectRow {
     float ShieldLeft;
     bool bOrdered = true;
 
-    void Receive(FGuid Id, float Amount, const FGameplayEffectContextHandle &) {
+    void Receive(FGuid Id, float Amount, const FMythicEffectContextHandle &) {
         const int32 Index = Id == Native[Short] ? Short : Long;
         bOrdered &= Id == Native[Index] && Amount > 0 && !Gas.Paid[Index] && (Index != Short || !Gas.Paid[Long]);
         Gas.Paid[Index] = Amount;
@@ -59,8 +61,8 @@ struct FComparison {
     TArray<FModifierValue> Values;
     TArray<FModifierInput> Inputs;
     TArray<FEffectSpend> Paid;
-    TStrongObjectPtr<UGameplayEffect> Fixed;
-    float Health = GetDefault<FLife>()->GetMaxHealth();
+    TStrongObjectPtr<UMythicEffect> Fixed;
+    float Health = FMythicStatRules::GetDefault(STAT_MAX_HEALTH);
     float Reserve = Health / 8.f;
     float Duration = 1.f;
 
@@ -79,11 +81,11 @@ struct FComparison {
         if (!FMath::IsFinite(Duration) || Duration <= 0.f) return false;
         const auto &Settings = UMythicCombatSettings::Get();
         const auto *Effect = Settings.FallDamageEffect.LoadSynchronous();
-        const auto *Stat = Registry.FindStat(FDefense::GetMaxShieldAttribute());
+        const auto *Stat = Registry.FindStat(STAT_MAX_SHIELD);
         TArray<FMassAbilityStat> Layout;
         TArray<FMassEffectSpec> Rules;
         if (!Effect || !Stat || !FImpactExecution::Describe(Registry, Layout, Rules, Error)) return false;
-        Fixed.Reset(Effect->GetDefaultObject<UGameplayEffect>());
+        Fixed.Reset(Effect->GetDefaultObject<UMythicEffect>());
         Shield = Layout[FBalance::Shield].Key;
         Layout[FBalance::Health].Base = Health;
         Layout[FBalance::Shield].Base = Reserve;
@@ -111,9 +113,9 @@ struct FComparison {
             Row.Target = Participant(Group, I);
             auto *ASC = Reference(Group, I);
             Row.ASC = ASC;
-            ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Reserve);
-            ASC->SetNumericAttributeBase(FDefense::GetArmorAttribute(), 0.f);
-            ASC->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), 1.f);
+            ASC->SetStatBase(STAT_MAX_SHIELD, Reserve);
+            ASC->SetStatBase(STAT_ARMOR, 0.f);
+            ASC->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f);
             Row.Listener = ASC->OnOwnedShieldAbsorbed.AddRaw(&Row, &FSubjectRow::Receive);
         }
         return true;
@@ -134,8 +136,8 @@ struct FComparison {
         auto *ASC = Row.ASC;
         auto Rows = State(I);
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
-        UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
-        UMythicAttributeSet_Defense::SeedShield(*ASC, Reserve);
+        UMythicCombatComponent::SeedHealth(*ASC, Health);
+        UMythicCombatComponent::SeedShield(*ASC, Reserve);
         const int64 Index = int64(I) + Pass;
         Row.Strength[Short] = Reserve * (1 + Index % 3);
         Row.Strength[Long] = Reserve * (1 + Index % 2);
@@ -154,22 +156,22 @@ struct FComparison {
                 || !ConsumeEvent(Impact.Effects.GetTime(), EEffectChange::Applied, Row.Target, Rows, Row.Groups[J])) return false;
         }
         const float Total = GrantsTotal + Reserve;
-        return ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) == Total && Rows.Values[Capacity].Current == Total
-            && ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() == Total && Rows.Values[FBalance::Shield].Current == Total;
+        return ASC->GetStat(STAT_MAX_SHIELD) == Total && Rows.Values[Capacity].Current == Total
+            && ASC->GetShield() == Total && Rows.Values[FBalance::Shield].Current == Total;
     }
 
     bool NativeHit(int32 I) {
         auto &Row = Subjects[I];
         auto *Attacker = Subjects[(I + 1) % Subjects.Num()].ASC;
         auto Context = Attacker->MakeEffectContext();
-        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        auto *Hit = Context.Get();
         if (!Hit) return false;
         Hit->DamageOrigin = GAS_HIT_SKILL;
-        FGameplayEffectSpec Spec(Fixed.Get(), Context, 1.f);
-        Spec.SetSetByCallerMagnitude(GAS_SETBYCALLER_GENERIC, Row.Gas.Amount);
-        if (!UMythicDamageApplication::ExecuteTargetDamage(Spec, Row.ASC, GAS_SETBYCALLER_GENERIC) || !Hit->ResolvedDamage.bAccepted) return false;
-        Row.Gas.Health = Row.ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-        Row.Gas.Shield = Row.ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield();
+        FMythicEffectSpec Spec(*Fixed, Context, 1.f);
+        Spec.Supplied.Add(GAS_SETBYCALLER_GENERIC, Row.Gas.Amount);
+        if (!FMythicDamageApplication::ExecuteTargetDamage(Spec, Row.ASC, GAS_SETBYCALLER_GENERIC) || !Hit->ResolvedDamage.bAccepted) return false;
+        Row.Gas.Health = Row.ASC->GetHealth();
+        Row.Gas.Shield = Row.ASC->GetShield();
         return Row.bOrdered && Hit->ResolvedDamage.HealthLost == Health - Row.Gas.Health
             && Hit->ResolvedDamage.ShieldAbsorbed == Row.Gas.Amount - Hit->ResolvedDamage.HealthLost;
     }
@@ -219,7 +221,7 @@ struct FComparison {
         const float Before = Reserve + Row.Strength[Short] + Row.Strength[Long];
         const float After = Row.ShieldLeft / (I % 4 < 2 ? 8.f : 2.f);
         auto *ASC = Row.ASC;
-        auto Native = FMythicTestBody::ChangeStat(*ASC, FDefense::GetMaxShieldAttribute(), After - Before);
+        auto Native = FMythicTestBody::ChangeStat(*ASC, STAT_MAX_SHIELD, After - Before);
         const FEffectRequest Request{Restrict, Row.Target, Row.Target, Grants + 1, 1, After - Before};
         auto &Effects = Impact.Effects;
         FEffectHandle Limit;
@@ -243,8 +245,8 @@ struct FComparison {
         LostBoth += Receipts == Grants;
         Row.ShieldLeft = After;
         const auto Matches = [&](float Expected) {
-            return ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) == Expected && Rows.Values[Capacity].Current == Expected
-                && ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() == After && Rows.Values[FBalance::Shield].Current == After;
+            return ASC->GetStat(STAT_MAX_SHIELD) == Expected && Rows.Values[Capacity].Current == Expected
+                && ASC->GetShield() == After && Rows.Values[FBalance::Shield].Current == After;
         };
         if (Receipts != Paid.Num() || !Matches(After)) return false;
         FMythicVitalSchedule::Drop(ASC->GetWorld(), Native);
@@ -258,8 +260,8 @@ struct FComparison {
         auto Rows = State(0);
         if (!Impact.Program.Initialize(Rows, {}, Work)) return false;
         auto *ASC = Target.ASC;
-        UMythicAttributeSet_Life::SeedHealth(*ASC, Health);
-        UMythicAttributeSet_Defense::SeedShield(*ASC, Reserve);
+        UMythicCombatComponent::SeedHealth(*ASC, Health);
+        UMythicCombatComponent::SeedShield(*ASC, Reserve);
         TArray<FGuid> Native;
         Native.Reserve(Count);
         for (const auto &Source : Subjects) {
@@ -268,7 +270,7 @@ struct FComparison {
         }
         if (Native.Num() != Count || ASC->GetTotalOwnedShield() != Count * Reserve) return false;
         for (const auto &Id : Native) if (!ASC->RemoveOwnedShield(Id)) return false;
-        if (ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != Reserve) return false;
+        if (ASC->GetShield() != Reserve) return false;
 
         auto &Effects = Impact.Effects;
         Effects.Reserve(Count, Count);
@@ -341,8 +343,8 @@ struct FComparison {
                 || !ConsumeEvent(Impact.Effects.GetTime(), EEffectChange::Removed, Row.Target, Rows, Row.Groups[J])) return false;
             Maximum -= Row.Strength[J];
             ShieldLeft -= Row.Remaining[J];
-            if (Row.ASC->GetNumericAttribute(FDefense::GetMaxShieldAttribute()) != Maximum || Rows.Values[Capacity].Current != Maximum
-                || Row.ASC->GetSet<UMythicAttributeSet_Defense>()->GetShield() != ShieldLeft
+            if (Row.ASC->GetStat(STAT_MAX_SHIELD) != Maximum || Rows.Values[Capacity].Current != Maximum
+                || Row.ASC->GetShield() != ShieldLeft
                 || Rows.Values[FBalance::Shield].Current != ShieldLeft) return false;
         }
         return true;

@@ -22,10 +22,10 @@ bool FSerializedProficiencyHelper::Serialize(
     TSet<const UProficiencyDefinition *> SeenDefinitions;
 
     for (const FProficiency &Prof : Component->Proficiencies) {
-        const FGameplayAttribute ProgressAttribute = Prof.GetProgressAttribute();
+        const FMythicStat ProgressAttribute = Prof.GetProgressAttribute();
         if (!Prof.Definition || SeenDefinitions.Contains(Prof.Definition)
             || !ProgressAttribute.IsValid()
-            || !ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
+            || !ASC->HasStat(ProgressAttribute)) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("SavedProficiency::Serialize - rejected track without a typed, installed Progress Stat: %s"),
                    *GetNameSafe(Prof.Definition));
@@ -35,7 +35,7 @@ bool FSerializedProficiencyHelper::Serialize(
 
         FSerializedProficiencyData Data;
         Data.ProficiencyDefinition = Prof.Definition;
-        Data.CurrentXP = ASC->GetNumericAttributeBase(ProgressAttribute);
+        Data.CurrentXP = ASC->GetStatBase(ProgressAttribute);
         if (!FMath::IsFinite(Data.CurrentXP) || Data.CurrentXP < 0.0f) {
             UE_LOG(MythSaveLoad, Error,
                    TEXT("SavedProficiency::Serialize - rejected non-finite or negative XP for %s."),

@@ -1,15 +1,14 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 #include "Algo/Reverse.h"
-#include "GameplayEffectAggregator.h"
 #include "GameModes/MythicCheatManager.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicCombatStats.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
@@ -45,9 +44,9 @@ using namespace UE::MassAbilities;
 using namespace MythicNpcPossessionTests;
 
 constexpr uint64 RollSeed = 173;
-enum EMethod { Gas, Compiled, Profile, Methods };
+enum EMethod { Compiled, Profile, Methods };
 
-bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, TMap<FGameplayAttribute, float> &Expected) {
+bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, TMap<FMythicStat, float> &Expected) {
     return FMythicActionAffixSnapshot::SelectActionRolls(Snapshot.Candidates, {}, {}, {}, Winners)
         && Snapshot.Compose(Winners, Expected);
 }
@@ -55,12 +54,12 @@ bool Resolve(const FMythicActionAffixSnapshot &Snapshot, TSet<FGuid> &Winners, T
 FMassAbilityModifier ProjectRoll(const FMythicAppliedAffixState &Roll) {
     FMassAbilityModifier Rule;
     Rule.Stat = Roll.TargetStatTag;
-    Rule.Operation = static_cast<EMassAbilityOperation>(Roll.ModifierOp.GetValue());
+    Rule.Operation = static_cast<EMassAbilityOperation>(Roll.ModifierOp);
     Rule.Magnitude = Roll.Magnitude;
     return Rule;
 }
 
-bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute, float> &Expected,
+bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FMythicStat, float> &Expected,
         FAutomationTestBase *Report = nullptr) {
     int32 Subjects = 1;
     int32 Repeats = 1;
@@ -73,7 +72,7 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
         || Expected.IsEmpty() || Subjects > MAX_int32 / Expected.Num()
         || Winners.IsEmpty() || Subjects > MAX_int32 / Winners.Num()) return false;
 
-    TArray<FGameplayAttribute> Attributes;
+    TArray<FMythicStat> Attributes;
     TArray<FMassAbilityStat> Parameters;
     TArray<FMassAbilityModifier> Modifiers;
     TArray<FMassAbilitySourceView> Sources;
@@ -84,8 +83,8 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
     for (const auto &Pair : Snapshot.Candidates) {
         const auto &Roll = Pair.Value;
         if (Roll.SourceItem.IsValid()) return false;
-        const int32 Slot = Attributes.AddUnique(Roll.TargetAttribute);
-        if (Slot == Parameters.Num()) Parameters.Add({Roll.TargetStatTag, Snapshot.NonEquipmentBases.FindChecked(Roll.TargetAttribute)});
+        const int32 Slot = Attributes.AddUnique(Roll.TargetStatTag);
+        if (Slot == Parameters.Num()) Parameters.Add({Roll.TargetStatTag, Snapshot.NonEquipmentBases.FindChecked(Roll.TargetStatTag)});
     }
     if (Parameters.Num() != Expected.Num()) return false;
     for (const auto &Id : Ordered) {
@@ -117,27 +116,13 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
         return {MakeArrayView(Values).Slice(Subject * Width, Width),
             MakeArrayView(Inputs).Slice(Subject * InputsPerSubject, InputsPerSubject)};
     };
-    const FGameplayTagRequirements Unconditional;
-    TArray<FAggregator> Aggregators;
-    Aggregators.SetNum(Values.Num());
     for (int32 Subject = 0; Subject < Subjects; ++Subject) {
         if (!Program.Initialize(Rows(Subject), {}, Work)) return false;
-        auto Native = MakeArrayView(Aggregators).Slice(Subject * Width, Width);
-        for (int32 I = 0; I < Width; ++I) Native[I].SetBaseValue(Parameters[I].Base, false);
-        for (const auto &Id : Ordered) {
-            const auto &Roll = Snapshot.Candidates.FindChecked(Id);
-            Native[Attributes.IndexOfByKey(Roll.TargetAttribute)].AddAggregatorMod(Roll.Magnitude, Roll.ModifierOp, EGameplayModEvaluationChannel::Channel0,
-                &Unconditional, &Unconditional, false);
-        }
     }
 
     MythicAbilityStudy::FTimings Samples[Methods];
     const FMassAbilityContext Conditions;
     const auto Run = [&](int32 Method) {
-        if (Method == Gas) {
-            for (int32 I = 0; I < Values.Num(); ++I) Values[I].Current = Aggregators[I].Evaluate(FAggregatorEvaluateParameters{});
-            return true;
-        }
         for (int32 Subject = 0; Subject < Subjects; ++Subject) {
             const auto Instance = Rows(Subject);
             if (Method == Profile) {
@@ -157,12 +142,10 @@ bool Compare(const FMythicActionAffixSnapshot &Snapshot, TMap<FGameplayAttribute
         }
     }
     if (Report) {
-        Samples[Gas].Report(*Report, TEXT("EquipmentNative"), Subjects);
         Samples[Compiled].Report(*Report, TEXT("EquipmentCompiled"), Subjects);
         Samples[Profile].Report(*Report, TEXT("EquipmentProfile"), Subjects);
-        Report->AddInfo(FString::Printf(TEXT("EquipmentStudy compile_ms=%.5f rules=%d stats=%d plan_bytes=%llu scratch_bytes=%llu input_value_bytes=%llu aggregator_inline_bytes=%llu"),
-            CompileMs, InputsPerSubject, Width, Plan.GetAllocatedSize(), ScratchBytes, Values.GetAllocatedSize() + Inputs.GetAllocatedSize(),
-            Aggregators.GetAllocatedSize()));
+        Report->AddInfo(FString::Printf(TEXT("EquipmentStudy compile_ms=%.5f rules=%d stats=%d plan_bytes=%llu scratch_bytes=%llu input_value_bytes=%llu"),
+            CompileMs, InputsPerSubject, Width, Plan.GetAllocatedSize(), ScratchBytes, Values.GetAllocatedSize() + Inputs.GetAllocatedSize()));
     }
     return Work.GetAllocatedSize() + Scratch.GetAllocatedSize() == ScratchBytes;
 }
@@ -226,16 +209,16 @@ struct FOutfit {
     FMassAbilityRows Rows() { return {Values, Inputs}; }
 
     bool Record(UMassAbilityProfile &Profile, const FMythicActionAffixSnapshot &With, const FMythicActionAffixSnapshot &Without) {
-        TMap<FGameplayAttribute, float> After, Before;
+        TMap<FMythicStat, float> After, Before;
         if (!Resolve(With, Worn, After) || !Resolve(Without, Stowed, Before)) return false;
         for (const auto &[Id, Roll] : Without.Candidates) {
             const auto *Previous = With.Candidates.Find(Id);
-            if (!Previous || Previous->Magnitude != Roll.Magnitude || Previous->TargetAttribute != Roll.TargetAttribute) return false;
+            if (!Previous || Previous->Magnitude != Roll.Magnitude || Previous->TargetStatTag != Roll.TargetStatTag) return false;
         }
         for (const auto &[Id, Roll] : With.Candidates) {
             const auto Key = Roll.TargetStatTag;
             if (Bases.Contains(Key)) continue;
-            const auto Attribute = Roll.TargetAttribute;
+            const auto Attribute = Roll.TargetStatTag;
             const float Base = With.NonEquipmentBases.FindChecked(Attribute);
             int32 Index = Profile.Stats.IndexOfByPredicate([&](const auto &P) { return P.Key == Key; });
             if (Index == INDEX_NONE) Index = Profile.Stats.Add({Key, Base});
@@ -326,7 +309,7 @@ struct FTalentTransfer {
         for (const auto &[Id, Roll] : With.Candidates) {
             if (const auto *Other = Candidates.Find(Id)) {
                 if ((*Other)->SourceItemGuid != Roll.SourceItemGuid || (*Other)->Magnitude != Roll.Magnitude
-                    || (*Other)->TargetAttribute != Roll.TargetAttribute || (*Other)->ModifierOp != Roll.ModifierOp) return false;
+                    || (*Other)->TargetStatTag != Roll.TargetStatTag || (*Other)->ModifierOp != Roll.ModifierOp) return false;
             } else Candidates.Add(Id, &Roll);
         }
         return true;
@@ -481,7 +464,7 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
     const int32 To = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Both profiles accept the same gear"), From != INDEX_NONE && To != INDEX_NONE)) return;
     FMythicActionAffixSnapshot First, Second, Removed, Stowed;
-    TMap<FGameplayAttribute, float> Initial, AfterTransfer, Replay;
+    TMap<FMythicStat, float> Initial, AfterTransfer, Replay;
     if (!Test.TestTrue(TEXT("Player equips both rolls through inventory"),
         Inventory->TryTransferToSlot(Gear, From) && PlayerAffixes->CaptureActionAffixState(First) && ContainsBoth(First))) return;
     if (!Test.TestTrue(TEXT("Player agrees with native aggregation"), Compare(First, Initial))) return;
@@ -502,7 +485,7 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
         auto *Commands = NewObject<UMythicCheatManager>(Player->GetPlayerController());
         Test.AddExpectedMessagePlain(Attribute.GetName() + TEXT(" is controlled by equipment or progression"), ELogVerbosity::Warning);
         Commands->MythSetAttribute(Attribute.GetName(), WithGear == 0.f ? 1.f : 0.f);
-        bCheckedBase = Test.TestEqual(TEXT("A console edit preserves the equipped stat"), PlayerASC.GetNumericAttributeBase(Attribute), WithGear);
+        bCheckedBase = Test.TestEqual(TEXT("A console edit preserves the equipped stat"), PlayerASC.GetStatBase(Attribute), WithGear);
         break;
     }
     if (!Test.TestTrue(TEXT("The transfer exercises a permanent bonus"), bCheckedBase)) return;
@@ -559,9 +542,6 @@ void ExerciseTransfer(FAutomationTestBase &Test, UGameInstance &Game) {
 }
 
 void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
-    using Defense = UMythicAttributeSet_Defense;
-    using Life = UMythicAttributeSet_Life;
-    using Offense = UMythicAttributeSet_Offense;
     auto *World = Game.GetWorld();
     auto *Player = CreateWearer(Test, World);
     if (!Player) return;
@@ -598,8 +578,8 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     const int32 Second = FindSlot(*Other, *Gear, EMythicInventorySlotDomain::Equipment);
     if (!Test.TestTrue(TEXT("Both can wield the item"), First != INDEX_NONE && Second != INDEX_NONE)) return;
     for (auto *ASC : {&Human, &Rival}) {
-        Defense::SeedShield(*ASC, 0.f);
-        UMythicAttributeSet_Life::SeedHealth(*ASC, ASC->GetNumericAttribute(Life::GetMaxHealthAttribute()));
+        UMythicCombatComponent::SeedShield(*ASC, 0.f);
+        UMythicCombatComponent::SeedHealth(*ASC, ASC->GetStat(STAT_MAX_HEALTH));
     }
     const auto Incident = Gear->GetItemInstanceGuid();
     uint32 Strikes = 0;
@@ -607,7 +587,7 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
     const auto Attack = [&](const TCHAR *Label, UMythicCombatComponent &Source, UMythicCombatComponent &Target,
             const FTransform &Victim, FGameplayTag Origin, const FVector &LocalTravel, bool bCritical, bool bVeto = false) {
         auto Handle = Source.MakeEffectContext();
-        auto *Hit = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+        auto *Hit = Handle.Get();
         if (!Test.TestNotNull(Label, Hit)) return 0.f;
         FMythicCombatQueryHit Contact;
         Contact.ImpactPoint = Victim.GetLocation();
@@ -619,7 +599,7 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         Handle.AddHitResult(Trace);
         Hit->DamageOrigin = Origin;
         // Choose a connecting hit without changing the gear or its tracked defenses.
-        const float Dodge = MythicCombat::ClampProbability(Target.GetNumericAttribute(Defense::GetDodgeChanceAttribute()),
+        const float Dodge = MythicCombat::ClampProbability(Target.GetStat(STAT_DODGE_CHANCE),
             UMythicCombatSettings::Get().MaxDodgeChance);
         if (!Test.TestTrue(TEXT("Target can be hit"), Dodge < 1.f)) return 0.f;
         do {
@@ -630,15 +610,15 @@ void ExerciseImpacts(FAutomationTestBase &Test, UGameInstance &Game) {
         if (bVeto) Hit->SetCriticalHit(false);
         auto Snapshot = MakeShared<FMythicAbilityActionSnapshot>();
         auto Stats = MakeShared<FMythicAbilityActionSource>();
-        Stats->Stats.Add(Offense::GetCriticalHitChanceAttribute(), 0.f);
-        Stats->Stats.Add(Offense::GetCriticalHitDamageAttribute(), MythicPaymentStudy::FImpactExecution::CriticalScale);
-        Stats->Stats.Add(Offense::GetOutgoingDamageMultiplierAttribute(), 1.f);
+        Stats->Stats.Add(STAT_CRITICAL_HIT_CHANCE, 0.f);
+        Stats->Stats.Add(STAT_CRITICAL_HIT_DAMAGE, MythicPaymentStudy::FImpactExecution::CriticalScale);
+        Stats->Stats.Add(STAT_OUTGOING_DAMAGE_MULTIPLIER, 1.f);
         Snapshot->Source = Stats;
         Snapshot->RolledDamage = 2.f;
         Hit->ActionSnapshot = Snapshot;
-        const float Before = Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
+        const float Before = Target.GetHealth();
         const bool bStruck = MythicMassHit::ActorHitsActor(Source, *Target.GetAvatarActor(), Handle);
-        const float Lost = Before - Target.GetSet<UMythicAttributeSet_Life>()->GetHealth();
+        const float Lost = Before - Target.GetHealth();
         Test.TestTrue(FString(Label) + TEXT(" takes health"), bStruck && Hit->ResolvedDamage.bAccepted && Lost > 0.f);
         Test.TestEqual(FString(Label) + TEXT(" matches the receipt"), Hit->ResolvedDamage.HealthLost, Lost, UE_KINDA_SMALL_NUMBER);
         Test.TestEqual(Label, Hit->IsCriticalHit(), bCritical);

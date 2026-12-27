@@ -1,10 +1,11 @@
 #pragma once
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "Misc/DataValidation.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "GameplayTagContainer.h"
+#include "MassAbilityProfile.h"
 #include "FragmentTypes.generated.h"
 
 struct FRolledTagSpec;
@@ -14,11 +15,6 @@ inline constexpr int32 MaxIdentityStringBytes = 4096;
 /** Serializes a bounded canonical UTF-8 field as a byte count followed by bytes without a terminator. */
 MYTHIC_API bool SerializeBoundedUtf8(FArchive &Ar, FString &Value, int32 MaxBytes,
                                      bool bRequired);
-
-/** Resolves an attribute only when its native AttributeSet and property belong to the supported item-stat domain. */
-MYTHIC_API bool ResolveAllowedAttribute(const FString &AttributeSetClassPath,
-                                        const FString &AttributePropertyName,
-                                        FGameplayAttribute &OutAttribute);
 }
 
 USTRUCT(Blueprintable, BlueprintType)
@@ -33,9 +29,9 @@ struct MYTHIC_API FRollDefinition {
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Itemization")
     float Max = 0;
 
-    /** GAS modifier operation used when this legacy non-affix roll definition is applied. */
+    /** How the rolled value changes its stat when this roll is not an affix, such as adding to it or multiplying it. */
     UPROPERTY(BlueprintReadOnly, EditAnywhere, Category="Itemization")
-    TEnumAsByte<EGameplayModOp::Type> Modifier = EGameplayModOp::Additive;
+    EMassAbilityOperation Modifier = EMassAbilityOperation::AddBase;
 
     // Level scaling modifier. The item level will be multiplied by this and added to the Min and Max values.
     // For example, if Min is 10 and Max is 20, and LevelScaling is 0.5, at level 10, the Min will be 15 and the Max will be 25.
@@ -96,15 +92,15 @@ struct MYTHIC_API FRollDefinition {
         }
         Ar << Min;
         Ar << Max;
-        uint8 ModifierByte = Ar.IsSaving() ? static_cast<uint8>(Modifier.GetValue()) : 0;
+        uint8 ModifierByte = Ar.IsSaving() ? static_cast<uint8>(Modifier) : 0;
         Ar << ModifierByte;
-        if (ModifierByte > static_cast<uint8>(EGameplayModOp::Override)
-            && ModifierByte != static_cast<uint8>(EGameplayModOp::MultiplyCompound)) {
+        if (ModifierByte > static_cast<uint8>(EMassAbilityOperation::Override)
+            && ModifierByte != static_cast<uint8>(EMassAbilityOperation::MultiplyCompound)) {
             Ar.SetError();
             return true;
         }
         if (Ar.IsLoading()) {
-            Modifier = static_cast<EGameplayModOp::Type>(ModifierByte);
+            Modifier = static_cast<EMassAbilityOperation>(ModifierByte);
         }
         Ar << LevelScaling;
         Ar << bLowerIsBetter;
@@ -150,45 +146,6 @@ struct MYTHIC_API FRollDefinition {
 
 template <>
 struct TStructOpsTypeTraits<FRollDefinition> : TStructOpsTypeTraitsBase2<FRollDefinition> {
-    enum {
-        WithSerializer = true
-    };
-};
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FRolledAttributeSpec {
-    GENERATED_BODY()
-
-    // The roll definition that was used to roll this attribute
-    UPROPERTY(BlueprintReadOnly)
-    FRollDefinition Definition;
-
-    // NOTE: FGameplayAttribute uses internal pointers that don't serialize properly.
-    // The Serialize method handles saving/loading via AttributeSetClassName + AttributePropertyName.
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
-    FGameplayAttribute Attribute;
-
-    FString AttributeSetClassName;
-
-    FString AttributePropertyName;
-
-    /** Numeric value rolled for this current serialized attribute specification. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
-    float Value = 0;
-
-    /** True while the owning gameplay system has this rolled attribute applied. */
-    UPROPERTY(BlueprintReadOnly)
-    bool bIsApplied = false;
-
-    bool Serialize(FArchive &Ar);
-
-    bool operator==(const FRolledAttributeSpec &Other) const {
-        return Attribute == Other.Attribute && Value == Other.Value;
-    }
-};
-
-template <>
-struct TStructOpsTypeTraits<FRolledAttributeSpec> : TStructOpsTypeTraitsBase2<FRolledAttributeSpec> {
     enum {
         WithSerializer = true
     };

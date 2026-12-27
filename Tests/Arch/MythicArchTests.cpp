@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Arch/MythicArchBaseline.h"
@@ -16,11 +17,11 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GameplayEffect.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/Effects/MythicEffect.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "Tests/Combat/MythicTestBody.h"
@@ -39,6 +40,7 @@
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldRecordSettings.h"
+#include "Stats/MythicStatRules.h"
 #include "Subsystems/EngineSubsystem.h"
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
@@ -831,7 +833,7 @@ bool FMythicSlowSourcesTest::RunTest(const FString &) {
         return false;
     }
     TestFalse(TEXT("Mortal Molt cannot consume Slow"), Slow->bAllowSourceGroupRemoval);
-    if (!TestFalse(TEXT("the combined rolls apply only once"), Slow->EffectToApply.GetDefaultObject()->bFactorInStackCount)) {
+    if (!TestFalse(TEXT("the combined rolls apply only once"), Slow->EffectToApply.GetDefaultObject()->bScaleWithStacks)) {
         return false;
     }
     auto *Target = Fixture.Combatant();
@@ -848,14 +850,14 @@ bool FMythicSlowSourcesTest::RunTest(const FString &) {
 
     const auto Stacks = [&](const UMythicCombatComponent *Source) {
         for (const auto &Active : FMythicTestBody::FindStatuses(*Target, *Slow)) {
-            const auto &Spec = *Active.Spec.Data;
-            if (FMythicGameplayEffectContext::FindSource(Spec.GetContext()) == Source) return Spec.GetStackCount();
+            const auto &Spec = *Active.Spec;
+            if (FMythicEffectContext::FindSource(Spec.Context) == Source) return Spec.Stacks;
         }
         return 0;
     };
     const auto Clear = [&](const UMythicCombatComponent *Source) {
-        UMythicStatusRegistry::RemoveMatching(*Target, [Source](const FGameplayEffectSpec &Spec) {
-            return FMythicGameplayEffectContext::FindSource(Spec.GetContext()) == Source;
+        UMythicStatusRegistry::RemoveMatching(*Target, [Source](const FMythicEffectSpec &Spec) {
+            return FMythicEffectContext::FindSource(Spec.Context) == Source;
         });
     };
     TestEqual(TEXT("the first applier owns both rolls"), Stacks(First), 2);
@@ -872,39 +874,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArchAttributeMetadataTest, "Mythic.Arch.
                                  EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicArchAttributeMetadataTest::RunTest(const FString &Parameters) {
-    const FGameplayAttribute &First = UMythicAttributeSet_Defense::GetBurnResistanceAttribute();
-    const FGameplayAttribute &Second = UMythicAttributeSet_Defense::GetBurnResistanceAttribute();
-    TestTrue(TEXT("native getters reuse a valid GAS descriptor"), First.IsValid() && &First == &Second);
-
-    const FName MythicPackage = MythicArchTests::MythicScriptPackage();
-    TArray<UClass *> Classes;
-    GetDerivedClasses(UMythicAttributeSet::StaticClass(), Classes, true);
-    int32 SetCount = 0;
+    const auto &Rules = FMythicStatRules::Get();
     int32 PairCount = 0;
-    for (UClass *Class : Classes) {
-        if (!MythicArchTests::IsLiveMythicNativeClass(Class, MythicPackage) || Class->HasAnyClassFlags(CLASS_Abstract)) {
-            continue;
-        }
-        ++SetCount;
-        const UMythicAttributeSet *Set = Class->GetDefaultObject<UMythicAttributeSet>();
-        TSet<const FProperty *> Seen;
-        for (const FMythicBoundedAttributePair &Pair : Set->GetBoundedAttributePairs()) {
-            ++PairCount;
-            for (const FGameplayAttribute *Attribute : {&Pair.CurrentAttribute, &Pair.MaximumAttribute}) {
-                const FProperty *Field = Attribute->GetUProperty();
-                if (!Field || !Class->IsChildOf(Field->GetOwnerClass())) {
-                    AddError(FString::Printf(TEXT("%s declares a bound outside its own set"), *Class->GetName()));
-                } else if (Seen.Contains(Field)) {
-                    AddError(FString::Printf(TEXT("%s uses %s more than once in its bounds"),
-                                             *Class->GetName(), *Field->GetName()));
-                } else {
-                    Seen.Add(Field);
-                }
-            }
-        }
+    for (const auto &Rule : Rules.GetAll()) {
+        const FString Name = Rule.Stat.GetName();
+        TestEqual(Name + TEXT(" starts inside its own limits"), Rule.Limit(Rule.Default, MAX_flt), Rule.Default);
+        if (!Rule.LimitedBy.IsValid()) continue;
+        ++PairCount;
+        const auto *Cap = Rules.Find(Rule.LimitedBy);
+        TestTrue(Name + TEXT(" is limited by a stat that nothing limits in turn"),
+            Cap && !Cap->LimitedBy.IsValid() && Cap->Limits.Contains(Rule.Stat));
     }
-    AddInfo(FString::Printf(TEXT("Checked %d current and maximum pairs across %d attribute sets."), PairCount, SetCount));
-    return TestTrue(TEXT("the shipped sets have bounded attributes"), PairCount > 0);
+    AddInfo(FString::Printf(TEXT("Checked %d stats, %d of them limited by another."), Rules.GetAll().Num(), PairCount));
+    return TestTrue(TEXT("some shipped stats are limited by another"), PairCount > 0);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsLawOwnerTest, "Mythic.Settings.OneSectionPerOwner.RelationsAndLaw",

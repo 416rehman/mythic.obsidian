@@ -84,7 +84,6 @@ public:
     const UMythicStatCategoryDefinition *FindStatCategory(FGameplayTag CategoryTag) const;
     const UMythicStatDefinition *FindStat(FPrimaryAssetId StatId) const;
     const UMythicStatDefinition *FindStat(FGameplayTag StatTag) const;
-    const UMythicStatDefinition *FindStat(const FGameplayAttribute &Attribute) const;
     const UMythicAffixDefinition *FindAffix(FGameplayTag AffixTag) const;
     const UMythicAffixDefinition *FindAffix(FPrimaryAssetId DefinitionId) const;
     const UMythicAffixPool *FindPool(FPrimaryAssetId PoolId) const;

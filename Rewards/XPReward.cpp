@@ -49,12 +49,12 @@ float UXPReward::CalculateXP(UMythicCombatComponent *AbilitySystemComponent, UPr
         return PreScaledXP;
     }
 
-    const FGameplayAttribute ProgressAttribute = Proficiency->GetProgressAttribute();
+    const FMythicStat ProgressAttribute = Proficiency->GetProgressAttribute();
     if (!ProgressAttribute.IsValid()
-        || !AbilitySystemComponent->HasAttributeSetForAttribute(ProgressAttribute)) {
+        || !AbilitySystemComponent->HasStat(ProgressAttribute)) {
         return 0.0f;
     }
-    float CurrentProgress = AbilitySystemComponent->GetNumericAttribute(ProgressAttribute);
+    float CurrentProgress = AbilitySystemComponent->GetStat(ProgressAttribute);
     int32 CurrentLevel = UProficiencyDefinition::CalcLevelAtXP(CurrentProgress, Proficiency);
 
     int32 LevelDifference = TargetLvl - CurrentLevel;

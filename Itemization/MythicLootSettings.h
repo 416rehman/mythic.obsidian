@@ -227,12 +227,12 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Claims", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MinimumContributionFraction;
 
-    /** Smallest positive GAS work multiplier, at least 0.0001 and at most the maximum. Raising it helps slow tools
+    /** Smallest positive work multiplier, at least 0.0001 and at most the maximum. Raising it helps slow tools
      * and limits penalties. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "0.0001"))
     float MinimumWorkMultiplier;
 
-    /** Largest GAS work multiplier, at least the minimum. Raise to allow faster harvesting from tools and perks or
+    /** Largest work multiplier, at least the minimum. Raise to allow faster harvesting from tools and perks or
      * lower to cap their combined benefit. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Harvest|Work", meta = (ClampMin = "0.0001"))
     float MaximumWorkMultiplier;

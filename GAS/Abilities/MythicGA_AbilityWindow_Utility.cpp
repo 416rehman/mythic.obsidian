@@ -6,7 +6,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "GameFramework/GameStateBase.h"
@@ -37,11 +37,11 @@ bool UMythicGA_AbilityWindow::TryGetUtilityActionParameter(FGuid ActionHandle,FN
         && ReadUtilityParameter(&(*Found)->Profile,Name,Value);
 }
 
-bool UMythicGA_AbilityWindow::TryReadUtilityActionSourceAttribute(FGuid ActionHandle,FGameplayAttribute Attribute,float& Value) const {
+bool UMythicGA_AbilityWindow::TryReadUtilityActionSourceAttribute(FGuid ActionHandle,FMythicStat Attribute,float& Value) const {
     Value=0; const auto* Found=ActionGroups.Find(ActionHandle);
     if (!IsWindowAuthority() || bEnding || !Found || (*Found)->Activation!=ActivationId
         || (*Found)->Profile.Work!=EMythicAbilityActionWork::Utility || !(*Found)->Profile.SourceAttributes.Contains(Attribute)) return false;
-    const auto* Context=FMythicGameplayEffectContext::ExtractEffectContext((*Found)->Context);
+    const auto* Context=((*Found)->Context).Get();
     const auto Source=Context && Context->ActionSnapshot ? Context->ActionSnapshot->Source : nullptr;
     if (!Source) return false;
     FGameplayTagContainer Tags=Source->StateTags; Tags.AppendTags((*Found)->Profile.Facets);
@@ -164,10 +164,9 @@ bool UMythicGA_AbilityWindow::PlayPreparedUtilityDepartureCue(FGuid Preparation,
     auto* Character=Cast<AMythicCharacter>(WindowAvatar.Get());
     if (!Prepared || Prepared->Activation!=ActivationId || Prepared->Avatar!=WindowAvatar || Prepared->bDeparturePresented || !Character) return false;
     TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth,UtilityCallbackDepth+1);
-    FGameplayCueParameters Params;
-    Params.Location=Prepared->Departure.GetLocation()-Prepared->Departure.GetUnitAxis(EAxis::Z)*Prepared->HalfHeight;
-    Params.Normal=Prepared->Direction; Params.Instigator=WindowAvatar.Get(); Params.EffectCauser=WindowAvatar.Get();
-    Params.SourceObject=GetSkillDefinition(); Params.EffectContext=MakeEffectContext();
+    const FVector Feet = Prepared->Departure.GetLocation() - Prepared->Departure.GetUnitAxis(EAxis::Z) * Prepared->HalfHeight;
+    FMythicCueParameters Params(Feet, WindowAvatar.Get());
+    Params.Normal = Prepared->Direction;
     Prepared->bDeparturePresented=true;
     Character->PublishAbilityCue(Cue,Params); return true;
 }

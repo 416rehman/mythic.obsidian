@@ -1,20 +1,19 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AI/MythicTags_AI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassEntityManager.h"
 #include "MassEntitySubsystem.h"
@@ -196,8 +195,8 @@ bool FMythicActionCategoryAndWitnessTest::RunTest(const FString &) {
 
     auto *Healer = Fixture.Combatant();
     auto *Patient = Fixture.Combatant();
-    Patient->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.f);
-    UMythicAttributeSet_Life::SeedHealth(*Patient, 50.f);
+    Patient->SetStatBase(STAT_MAX_HEALTH, 100.f);
+    UMythicCombatComponent::SeedHealth(*Patient, 50.f);
 
     FMythicTestBody::Join(*Patient);
     if (!TestTrue(TEXT("one player heals another"), FMythicVitalEffect::Give(*Patient, *GetDefault<UMythicRuneTestHealMetaEffect>(),

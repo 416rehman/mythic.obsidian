@@ -1,8 +1,8 @@
 #include "MythicVitalSchedule.h"
 
 #include "Algo/Compare.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicCondition.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicVitalEffect.h"
@@ -10,33 +10,35 @@
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 namespace {
 enum ECapture : int32 { Strength, Rank, CaptureCount };
 
-float Stacked(const UGameplayEffect &Effect, float Amount, int32 Count) {
-    return Effect.bFactorInStackCount ? Amount * Count : Amount;
+float Stacked(const UMythicEffect &Effect, float Amount, int32 Count) {
+    return Effect.bScaleWithStacks ? Amount * Count : Amount;
 }
 }
 
-FMythicHeldEffect::FMythicHeldEffect(const UGameplayEffect &Effect, FTimespan Lifetime) : Definition(&Effect), Duration(Lifetime) {
+FMythicHeldEffect::FMythicHeldEffect(const UMythicEffect &Effect, FTimespan Lifetime) : Definition(&Effect), Duration(Lifetime) {
     ensureMsgf(MythicEffectTranslation::ReadAmounts(Effect, Level, MythicEffectTranslation::NothingSupplied, Amounts),
         TEXT("%s has an amount that only its source can supply"), *Effect.GetName());
 }
 
-TOptional<FMythicHeldEffect> FMythicHeldEffect::Bind(const UGameplayEffect &Effect, float Level,
+TOptional<FMythicHeldEffect> FMythicHeldEffect::Bind(const UMythicEffect &Effect, float Level,
         TFunctionRef<const float *(FGameplayTag)> Supplied, bool bUntilDropped) {
     if (!FMath::IsFinite(Level) || Level <= 0.f) return {};
     FTimespan Duration = FTimespan::Zero();
-    if (!bUntilDropped && Effect.DurationPolicy == EGameplayEffectDurationType::HasDuration) {
+    if (!bUntilDropped && Effect.Lifetime == EMassEffectLifetime::Timed) {
         float Seconds = 0.f;
-        if (!MythicEffectTranslation::ReadAmount(Effect.DurationMagnitude, Level, Supplied, Seconds)) return {};
-        const bool bTimed = Seconds != FGameplayEffectConstants::INFINITE_DURATION;
-        if (bTimed && (Seconds <= 0.f || !FMassAbilityAmount::ReadTime(Seconds, Duration) || Duration.IsZero())) return {};
+        if (!MythicEffectTranslation::ReadAmount(Effect.Duration, Level, Supplied, Seconds)) return {};
+        // A caller asks for -1 second to keep the effect until it is dropped.
+        if (Seconds != -1.f && (!FMassAbilityAmount::ReadTime(Seconds, Duration) || Duration.IsZero())) return {};
     }
     FMythicHeldEffect Held;
     if (!MythicEffectTranslation::UnsupportedHold(Effect, Duration.IsZero()).IsEmpty()
@@ -50,7 +52,7 @@ TOptional<FMythicHeldEffect> FMythicHeldEffect::Bind(const UGameplayEffect &Effe
 FMythicStatusKey::FMythicStatusKey(const FMythicEntityId &Id, const AActor *Actor, const UObject *Status)
     : Entity(Id), Local(Id.IsValid() ? nullptr : Actor), Definition(Status) {}
 
-int32 FMythicVitalSchedule::Define(const UGameplayEffect &Definition, int32 Captures, bool bUntilDropped) {
+int32 FMythicVitalSchedule::Define(const UMythicEffect &Definition, int32 Captures, bool bUntilDropped) {
     if (const auto *Index = Indices.Find({&Definition, bUntilDropped})) return *Index;
     auto Policy = bUntilDropped ? UE::MassAbilities::FEffectPolicy{}
         : MythicEffectTranslation::LifetimeOf(Definition);
@@ -65,7 +67,7 @@ int32 FMythicVitalSchedule::Define(const UGameplayEffect &Definition, int32 Capt
 }
 
 bool FMythicVitalSchedule::Apply(UMythicLifeComponent &Life, UMythicCombatComponent &System,
-        const FMythicVitalEffect &Grant, const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags) {
+        const FMythicVitalEffect &Grant, const FMythicEffectContextHandle &Context, const FGameplayTagContainer &SourceTags) {
     using namespace UE::MassAbilities;
     const auto Entity = Life.PlayerValuesEntity;
     if (!Entity.IsSet()) return false;
@@ -128,10 +130,10 @@ FMythicStatusKey FMythicVitalSchedule::CharacterKey(const UMythicCombatComponent
 }
 
 namespace {
-FMythicStatusKey StatusKey(const FGameplayEffectSpec &Spec) {
-    const auto &Handle = Spec.GetContext();
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
-    return {Context ? Context->StatusSource : FMythicEntityId{}, Handle.GetOriginalInstigator(), Handle.GetSourceObject()};
+FMythicStatusKey StatusKey(const FMythicEffectSpec &Spec) {
+    const auto &Handle = Spec.Context;
+    const auto *Context = Handle.Get();
+    return {Context ? Context->StatusSource : FMythicEntityId{}, Handle.GetInstigator(), Handle.GetSourceObject()};
 }
 }
 
@@ -160,19 +162,19 @@ UE::MassAbilities::FParticipant FMythicVitalSchedule::FindSource(const FMythicSt
     return {MAX_uint32 - uint32(Id.AsInteger()), Sources.Get(Id).Value.Generation};
 }
 
-FGameplayEffectSpecHandle FMythicVitalSchedule::FindStack(const UMythicCombatComponent &System, const FGameplayEffectSpec &Spec) const {
+TSharedPtr<FMythicEffectSpec> FMythicVitalSchedule::FindStack(const UMythicCombatComponent &System, const FMythicEffectSpec &Spec) const {
     const auto *Life = StatusBody(System);
-    const auto *Index = Indices.Find({Spec.Def.Get(), false});
+    const auto *Index = Indices.Find({Spec.Def, false});
     if (!Life || !Index) return {};
     const auto Target = MythicMassCombat::Participant(Life->PlayerValuesEntity);
     auto Source = Target;
-    if (Spec.Def->GetStackingType() == EGameplayEffectStackingType::AggregateBySource) {
+    if (Spec.Def->Stacking == EMassEffectGrouping::Source) {
         Source = FindSource(StatusKey(Spec));
         if (!Source.IsValid()) return {};
     }
     const auto Handle = Effects.FindGroup({*Index, Source, Target});
     const auto *Delivery = Deliveries.Find(Handle);
-    return Delivery ? Delivery->Status : FGameplayEffectSpecHandle{};
+    return Delivery ? Delivery->Status : TSharedPtr<FMythicEffectSpec>{};
 }
 
 bool FMythicVitalSchedule::Describe(FHandle Handle, FMythicTimedStatus &Out) const {
@@ -219,19 +221,19 @@ bool FMythicVitalSchedule::HasDueEffect(const UMythicCombatComponent &System, FT
     return bDue;
 }
 
-bool FMythicVitalSchedule::ApplyStatus(UMythicCombatComponent &System, const FGameplayEffectSpecHandle &Payload,
+bool FMythicVitalSchedule::ApplyStatus(UMythicCombatComponent &System, const TSharedPtr<FMythicEffectSpec> &Payload,
         FTimespan Duration, FTimespan Period, TOptional<FTimespan> UntilPulse) {
     using namespace UE::MassAbilities;
-    if (bStopped || !Payload.IsValid() || !Payload.Data->Def || Period.GetTicks() < 0) return false;
-    const auto Stacking = Payload.Data->Def->GetStackingType();
-    if (Stacking != EGameplayEffectStackingType::AggregateBySource
-        && (Stacking != EGameplayEffectStackingType::AggregateByTarget || Period.GetTicks())) return false;
+    if (bStopped || !Payload.IsValid() || !Payload->Def || Period.GetTicks() < 0) return false;
+    const auto Stacking = Payload->Def->Stacking;
+    if (Stacking != EMassEffectGrouping::Source
+        && (Stacking != EMassEffectGrouping::Target || Period.GetTicks())) return false;
     auto *Life = StatusBody(System);
     if (!Life || Life->IsDead()) return false;
-    auto &Spec = *Payload.Data;
+    auto &Spec = *Payload;
     TArray<float, TInlineAllocator<4>> Amounts;
-    if (!MythicEffectTranslation::ReadAmounts(*Spec.Def, Spec.GetLevel(),
-            [&](FGameplayTag Tag) { return Spec.SetByCallerTagMagnitudes.Find(Tag); }, Amounts)) return false;
+    if (!MythicEffectTranslation::ReadAmounts(*Spec.Def, Spec.Level,
+            [&](FGameplayTag Tag) { return Spec.Supplied.Find(Tag); }, Amounts)) return false;
     const int32 Index = Define(*Spec.Def, Amounts.Num());
     if (Index == INDEX_NONE) return false;
     const auto Target = MythicMassCombat::Participant(Life->PlayerValuesEntity);
@@ -239,10 +241,10 @@ bool FMythicVitalSchedule::ApplyStatus(UMythicCombatComponent &System, const FGa
     if (bStopped || !IsValid(&System) || StatusBody(System) != Life || Life->IsDead() || !Life->FindPlayerValues()
         || MythicMassCombat::Participant(Life->PlayerValuesEntity) != Target) return false;
     // A target-wide stack keeps its latest attacker in the payload without allocating a source slot.
-    const bool bBySource = Stacking == EGameplayEffectStackingType::AggregateBySource;
+    const bool bBySource = Stacking == EMassEffectGrouping::Source;
     const auto Source = bBySource ? AcquireSource(StatusKey(Spec)) : Target;
-    const auto Lifetime = UntilPulse ? FTimespan::FromSeconds(Spec.GetDuration()) : Duration;
-    const FEffectSpec Request{Index, Source, Target, 0, Lifetime, Period, Spec.GetStackCount()};
+    const auto Lifetime = UntilPulse ? FTimespan::FromSeconds(Spec.Duration) : Duration;
+    const FEffectSpec Request{Index, Source, Target, 0, Lifetime, Period, Spec.Stacks};
     FHandle Handle;
     bool bNew = true;
     if (UntilPulse) {
@@ -254,7 +256,7 @@ bool FMythicVitalSchedule::ApplyStatus(UMythicCombatComponent &System, const FGa
         if (Result == EApplyResult::Accepted) {
             Handle = Event.Effect.Handle;
             bNew = Event.Change == EEffectChange::Applied;
-            Spec.SetStackCount(Event.Effect.Spec.Stacks);
+            Spec.Stacks = Event.Effect.Spec.Stacks;
         }
     }
     if (bBySource && (!Handle.IsValid() || !bNew)) ReleaseSource(Source);
@@ -262,7 +264,7 @@ bool FMythicVitalSchedule::ApplyStatus(UMythicCombatComponent &System, const FGa
         Schedule();
         return false;
     }
-    Deliveries.Add(Handle, FDelivery{Life, {}, {}, &System, Payload, Spec.GetLevel()});
+    Deliveries.Add(Handle, FDelivery{Life, {}, {}, &System, Payload, Spec.Level});
     ChangeTags(System, *Spec.Def, bNew ? 1 : 0, &Spec);
     PublishModifiers(Handle);
     if (!bNew && IsValid(Life) && Life->GetOwner()) {
@@ -368,7 +370,7 @@ void FMythicVitalSchedule::VisitEffects(const UMythicCombatComponent &System,
         const auto &Delivery = Deliveries.FindChecked(Active.Handle);
         const auto &Status = Delivery.Status;
         Visit({Active.Handle, Definitions[Active.Spec.Definition].Get(),
-            Status.IsValid() ? Status.Data->GetContext() : Delivery.Context, Delivery.Level, Active.Spec.Stacks,
+            Status.IsValid() ? Status->Context : Delivery.Context, Delivery.Level, Active.Spec.Stacks,
             Active.Spec.Duration.IsZero() ? -1. : FMath::Max(0., EndsAt(Active.Handle) - Now)});
     };
     Effects.Visit(MythicMassCombat::Participant(Life->PlayerValuesEntity), Describe);
@@ -392,7 +394,7 @@ bool FMythicVitalSchedule::CaptureRunning(const UMythicCombatComponent &System, 
         auto &Saved = Out.AddDefaulted_GetRef();
         Saved.Definition = FSoftObjectPath(Effect->GetClass());
         Saved.Effect.Reset(Effect);
-        if (const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Delivery.Context)) {
+        if (const auto *Context = Delivery.Context.Get()) {
             const auto *Source = Context->GetSourceObject();
             if (Source && Source->IsAsset()) {
                 Saved.Origin = FSoftObjectPath(Source);
@@ -421,7 +423,7 @@ void FMythicVitalSchedule::ClearRunning(const UMythicCombatComponent &System) {
 
 bool FMythicVitalSchedule::CanContinue(const FMythicRunningEffect &Saved) {
     const auto *Effect = Saved.Effect.Get();
-    if (!Effect || (Effect->GetStackLimitCount() > 0 && Saved.Stacks > Effect->GetStackLimitCount())) return false;
+    if (!Effect || (Effect->StackLimit > 0 && Saved.Stacks > Effect->StackLimit)) return false;
     if (Saved.Period.IsZero()) {
         return Saved.Amounts.Num() == Effect->Modifiers.Num() && MythicEffectTranslation::UnsupportedHold(*Effect, false).IsEmpty();
     }
@@ -440,7 +442,7 @@ bool FMythicVitalSchedule::Continue(UMythicCombatComponent &System, const FMythi
 
     auto Context = System.MakeEffectContext();
     Context.AddSourceObject(Saved.Source.Get());
-    if (auto *Details = FMythicGameplayEffectContext::ExtractEffectContext(Context)) {
+    if (auto *Details = Context.Get()) {
         Details->DamageOrigin = Saved.DamageOrigin;
         Details->SetReactions(Saved.Reactions);
     }
@@ -465,7 +467,7 @@ bool FMythicVitalSchedule::Continue(UMythicCombatComponent &System, const FMythi
 }
 
 UE::MassAbilities::FEffectHandle FMythicVitalSchedule::FindTimed(const UMythicCombatComponent &System,
-        const UGameplayEffect &Effect, const UObject &From) const {
+        const UMythicEffect &Effect, const UObject &From) const {
     FHandle Found;
     if (const auto *Life = StatusBody(System)) {
         Effects.Visit(MythicMassCombat::Participant(Life->PlayerValuesEntity), [&](const auto &Active) {
@@ -488,7 +490,7 @@ void FMythicVitalSchedule::Pay(const UE::MassAbilities::FEffectSpec &Spec, TCons
         const FDelivery &Delivery, int64 Pulses) {
     FMythicVitalEffect Pulse;
     Pulse.Definition = Definitions[Spec.Definition].Get();
-    Pulse.bHeal = Pulse.Definition->Modifiers[0].Attribute == UMythicAttributeSet_Life::GetHealingAttribute();
+    Pulse.bHeal = Pulse.Definition->Modifiers[0].Stat == STAT_HEALING;
     Pulse.Amount = Stacked(*Pulse.Definition, Amounts[Strength], Spec.Stacks) * Pulses;
     Pulse.Level = Amounts[Rank];
     Pulse.Deliver(Delivery.Recipient.Get(), Delivery.Body.Get(), Delivery.Context, Delivery.SourceTags);
@@ -507,17 +509,17 @@ void FMythicVitalSchedule::Execute(const UE::MassAbilities::FActiveEffect &Activ
 
     // An event can consume another item, cancel this group or detach the player. Copy captures before dispatch.
     if (const auto Payload = Delivery.Status; Payload.IsValid()) {
-        UMythicStatusRegistry::RefreshSource(*Payload.Data, *System->GetWorld());
-        System->PayStatusDamage(*Payload.Data);
+        UMythicStatusRegistry::RefreshSource(*Payload, *System->GetWorld());
+        System->PayStatusDamage(*Payload);
         return;
     }
     const float Amounts[CaptureCount] = {Effects.Captures(Active.Handle)[Strength], Effects.Captures(Active.Handle)[Rank]};
     Pay(Active.Spec, Amounts, FDelivery(Delivery));
 }
 
-void FMythicVitalSchedule::ChangeTags(const UMythicCombatComponent &System, const UGameplayEffect &Effect, int32 Delta,
-        const FGameplayEffectSpec *Spec) const {
-    if (auto *Tags = UMythicTagComponent::Find(&System)) Tags->ChangeStatus(Effect.GetGrantedTags(), Delta, *this, Spec);
+void FMythicVitalSchedule::ChangeTags(const UMythicCombatComponent &System, const UMythicEffect &Effect, int32 Delta,
+        const FMythicEffectSpec *Spec) const {
+    if (auto *Tags = UMythicTagComponent::Find(&System)) Tags->ChangeStatus(Effect.GrantedTags, Delta, *this, Spec);
 }
 
 void FMythicVitalSchedule::PublishModifiers(FHandle Handle) {
@@ -542,14 +544,14 @@ void FMythicVitalSchedule::Hide(const UE::MassAbilities::FActiveEffect &Active, 
     if (!System) return;
     const auto &Effect = *Definitions[Active.Spec.Definition];
     if (Active.Spec.Period.IsZero()) System->SetEffectModifiers(Active.Handle, Effect, {}, 0);
-    ChangeTags(*System, Effect, -1, Delivery.Status.Data.Get());
+    ChangeTags(*System, Effect, -1, Delivery.Status.Get());
 }
 
 void FMythicVitalSchedule::Release(const UE::MassAbilities::FActiveEffect &Active) {
     const auto Delivery = Deliveries.FindAndRemoveChecked(Active.Handle);
     const auto &Effect = *Definitions[Active.Spec.Definition];
     if (Delivery.Status.IsValid()) {
-        if (Effect.GetStackingType() == EGameplayEffectStackingType::AggregateBySource) ReleaseSource(Active.Spec.Source);
+        if (Effect.Stacking == EMassEffectGrouping::Source) ReleaseSource(Active.Spec.Source);
     } else if (Delivery.bKept) {
         ReleaseSource(Active.Spec.Target);
     }

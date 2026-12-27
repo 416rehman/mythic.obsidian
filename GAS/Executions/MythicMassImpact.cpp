@@ -1,17 +1,17 @@
 #include "GAS/Executions/MythicMassImpact.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityExecution.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace MythicMassCombat {
 bool FImpactExecution::Describe(const UMythicItemizationDataRegistrySubsystem &Registry, TArray<FMassAbilityStat> &Profile,
         TArray<FMassEffectSpec> &Specs, FText &Error) {
     const UMythicStatDefinition *Balances[] = {
-        Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Defense::GetMaxShieldAttribute()),
-        Registry.GetStatRegistry().FindBalance(UMythicAttributeSet_Life::GetMaxHealthAttribute())
+        Registry.GetStatRegistry().FindBalance(STAT_MAX_SHIELD),
+        Registry.GetStatRegistry().FindBalance(STAT_MAX_HEALTH)
     };
     static_assert(UE_ARRAY_COUNT(Balances) == FBalance::Count);
     Profile.SetNum(FBalance::Count);

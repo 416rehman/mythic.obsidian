@@ -9,7 +9,7 @@
 class UMythicCombatComponent;
 class UMythicLifeComponent;
 class UMythicClockSubsystem;
-struct FGameplayEventData;
+struct FMythicEventData;
 
 UCLASS()
 class MYTHIC_API UMythicPacingDirectorSubsystem : public UMythicAuthorityWorldSubsystem {
@@ -49,7 +49,7 @@ private:
     FMythicDirectorInputs GatherInputs(double Now, float DeltaSeconds);
     void ClearParty();
     void HandlePlayerDowned(AActor *DownedActor);
-    void HandleKillEvent(const FGameplayEventData *Payload);
+    void HandleKillEvent(const FMythicEventData *Payload);
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicClockSubsystem> Clock;

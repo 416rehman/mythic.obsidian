@@ -8,7 +8,7 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicShieldGrants.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Stats/MythicStatDefinition.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
@@ -18,6 +18,7 @@
 #include "Player/MythicCharacter_Player.h"
 #include "World/Harvesting/MythicHarvestToolTypeDefinition.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 UE::MassAbilities::FParticipant PlayerSource(const APawn &Avatar, uint32 Generation) {
@@ -200,7 +201,7 @@ TSharedPtr<MythicMassCombat::FShieldGrants> FMythicSkillActions::ShieldGrants(co
         const auto *Game = World.GetGameInstance();
         const auto *Registry = Game ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
         if (!Registry) return {};
-        const auto Maximum = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
+        const FMythicStat Maximum = STAT_MAX_SHIELD;
         const auto *Balance = Registry->GetStatRegistry().FindBalance(Maximum);
         const auto *Capacity = Registry->FindStat(Maximum);
         auto Grants = MakeShared<MythicMassCombat::FShieldGrants>();

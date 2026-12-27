@@ -12,7 +12,7 @@
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicMassCombat.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "Engine/Engine.h"

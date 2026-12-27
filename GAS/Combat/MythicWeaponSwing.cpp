@@ -7,12 +7,11 @@
 #include "GameFramework/Controller.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
 #include "GAS/Abilities/MythicSkillActions.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/MythicStatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/Combat/MythicStrikeTarget.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/MythicStatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Combat/MythicStrikeTarget.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicEventComponent.h"
@@ -32,6 +31,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Harvesting/MythicHarvestWorldSubsystem.h"
 #include "World/Harvesting/MythicHarvestableDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicWeaponSwing)
 
@@ -181,7 +181,7 @@ bool FMythicWeaponSwing::Start(AMythicCharacter_Player &Player, FGuid Item, bool
     Playback.Section = Stream.RandHelper(Playback.Montage->GetNumSections());
     Playback.Started = UMythicClockSubsystem::ServerSeconds(World);
     Playback.Rate = GetDefault<UMythicCombatSettings>()->AttackPlayRate(
-        UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetAttackSpeedAttribute()));
+        UMythicStatComponent::Read(System, STAT_ATTACK_SPEED));
     if (const auto *Heavy = Cast<UWeaponSecondaryAttackFragment>(Definition)) Playback.Rate *= Heavy->AttackRateMultiplier;
     if (!Actions->StartSwing(Player, *Definition, Playback)) return false;
 
@@ -338,7 +338,7 @@ bool FMythicWeaponSwing::Contact(AMythicCharacter_Player &Player, const UMythicA
     });
 
     const bool bApplied = Current != Handle || (Hits.IsEmpty() && MassHits.IsEmpty())
-        || MythicWeaponDamage::ApplyHits(*Source, *System, *Source, Hits, MassHits, bWearPaid);
+        || FMythicDamageAction::SwingWeapon(*Source, *System, *Source, Hits, MassHits, bWearPaid);
     // A reacting rune must see both wear and damage settled.
     for (const auto &Entry : Accepted) MythicWeaponAction::RaiseHarvestStruck(System, &Player, Entry.Key, Entry.Value);
     return bApplied;
@@ -346,11 +346,11 @@ bool FMythicWeaponSwing::Contact(AMythicCharacter_Player &Player, const UMythicA
 
 bool MythicWeaponAction::MakeHarvestStruckEvent(
     const FMythicHarvestResult &Result, AActor *Striker, AActor *ResourceActor,
-    FGameplayEventData &OutEvent) {
+    FMythicEventData &OutEvent) {
     if (!Result.WasAccepted()) {
         return false;
     }
-    OutEvent = FGameplayEventData();
+    OutEvent = FMythicEventData();
     OutEvent.EventTag = GAS_EVENT_HARVEST_STRUCK;
     OutEvent.Instigator = Striker;
     OutEvent.Target = ResourceActor;
@@ -365,7 +365,7 @@ bool MythicWeaponAction::MakeHarvestStruckEvent(
 bool MythicWeaponAction::RaiseHarvestStruck(
     UMythicCombatComponent *StrikerAbilitySystem, AActor *Striker,
     AActor *ResourceActor, const FMythicHarvestResult &Result) {
-    FGameplayEventData Event;
+    FMythicEventData Event;
     if (!StrikerAbilitySystem
         || !MakeHarvestStruckEvent(Result, Striker, ResourceActor, Event)) {
         return false;

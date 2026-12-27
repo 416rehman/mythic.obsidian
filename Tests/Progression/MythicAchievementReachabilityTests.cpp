@@ -14,6 +14,7 @@
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Settings/MythicWorldRecordSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace MythicTest {
 // Every .cpp in the module, concatenated. A counter with no RecordStat call site fails silently at runtime —
@@ -216,12 +217,8 @@ bool FMythicStatCounterReachabilityTest::RunTest(const FString &Parameters) {
     };
 
     // Stat sheet identities that exist only as native fixtures declared by Tests/Stats/MythicStatRegistryTests.cpp.
-    // That test builds its definitions as transient objects, so no asset ever claims these six.
+    // That test builds its definitions as transient objects, so no asset ever claims these.
     const TSet<FString> FixtureIdentities = {
-        TEXT("Stat.Attribute.RegistryTestArmor"),
-        TEXT("Stat.Attribute.RegistryTestCapacity"),
-        TEXT("Stat.Attribute.RegistryTestCurrent"),
-        TEXT("Stat.Attribute.RegistryTestDuplicate"),
         TEXT("Stat.Category.RegistryTest"),
         TEXT("Stat.Category.RegistryTestB"),
     };

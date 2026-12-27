@@ -7,13 +7,13 @@
 #include "Engine/World.h"
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
-#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Misc/DataValidation.h"
 #include "Stats/MythicStatDefinition.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
+#include "Stats/MythicStatRules.h"
 
 bool UAttributeReward::Give(FRewardContext &Context) const {
     APlayerController *PlayerController = Context.PlayerController;
@@ -25,7 +25,7 @@ bool UAttributeReward::Give(FRewardContext &Context) const {
     UMythicCombatComponent *ASC =
         UMythicCombatComponent::Find(PlayerController);
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
-        UE_LOG(Myth, Error, TEXT("Attribute reward could not resolve an authoritative Ability System Component."));
+        UE_LOG(Myth, Error, TEXT("Attribute reward could not resolve an authoritative combat component."));
         return false;
     }
 
@@ -39,8 +39,8 @@ bool UAttributeReward::Give(FRewardContext &Context) const {
         Registry && Registry->IsCoreSemanticReady() && StatId.IsValid()
             ? Registry->FindStat(StatId) : nullptr;
     if (!RegisteredDefinition || RegisteredDefinition != AuthoredDefinition
-        || !RegisteredDefinition->Attribute.IsValid()
-        || !ASC->HasAttributeSetForAttribute(RegisteredDefinition->Attribute)) {
+        || !RegisteredDefinition->StatTag.IsValid()
+        || !ASC->HasStat(RegisteredDefinition->StatTag)) {
         UE_LOG(Myth, Error,
                TEXT("Attribute reward '%s' rejected an unavailable, unregistered, replaced, or uninstalled Stat Definition."),
                *GetName());
@@ -77,16 +77,16 @@ FText UAttributeReward::GetPreviewText() const {
         MythicStatDisplay::ResolveModifierPresentation(*Definition, Modifier);
 
     switch (Modifier) {
-        case EGameplayModOp::Additive: {
+        case EMassAbilityOperation::AddBase: {
             const FText Bonus = MythicStatDisplay::FormatBonus(Magnitude, Presentation);
             return Bonus.IsEmpty()
                        ? FText::GetEmpty()
                        : FText::Format(NSLOCTEXT("Mythic", "AttrRewardAdd", "{0} {1}"), Label, Bonus);
         }
-        case EGameplayModOp::Multiplicitive:
+        case EMassAbilityOperation::MultiplyAdditive:
             return FText::Format(NSLOCTEXT("Mythic", "AttrRewardMul", "{0} {1}"), Label,
                                  MythicStatDisplay::FormatValue(Magnitude, Presentation));
-        case EGameplayModOp::Override:
+        case EMassAbilityOperation::Override:
             return FText::Format(NSLOCTEXT("Mythic", "AttrRewardSet", "{0} set to {1}"), Label,
                                  MythicStatDisplay::FormatValue(Magnitude, Presentation));
         default: {
@@ -112,12 +112,12 @@ EDataValidationResult UAttributeReward::IsDataValid(FDataValidationContext &Cont
     }
 
     const UMythicStatDefinition *Definition = TargetStat.Asset.LoadSynchronous();
-    if (!Definition || !TargetStat.IsValid() || !Definition->Attribute.IsValid()) {
+    if (!Definition || !TargetStat.IsValid() || !Definition->StatTag.IsValid()) {
         Error(NSLOCTEXT("MythicAttributeReward", "InvalidTargetStat",
-                        "Target Stat must directly reference a registered Stat Definition with a valid GAS attribute."));
+                        "Target Stat must directly reference a registered Stat Definition with a valid stat tag."));
     }
 
-    const EGameplayModOp::Type Operation = Modifier.GetValue();
+    const EMassAbilityOperation Operation = Modifier;
     if (!MythicAffix::IsSupportedModifierOp(Operation)) {
         Error(NSLOCTEXT("MythicAttributeReward", "InvalidModifier",
                         "Modifier must be an operation supported by the permanent-stat ledger."));
@@ -131,13 +131,13 @@ EDataValidationResult UAttributeReward::IsDataValid(FDataValidationContext &Cont
         Error(NSLOCTEXT("MythicAttributeReward", "ZeroMultiplicativeMagnitude",
                         "Multiplicative and divisive permanent rewards require a non-zero magnitude."));
     }
-    else if (Definition && Operation == EGameplayModOp::AddBase
-             && Magnitude > UMythicAttributeSet::GetHighestValue(Definition->Attribute)) {
+    else if (Definition && Operation == EMassAbilityOperation::AddBase
+             && Magnitude > FMythicStatRules::GetHighest(Definition->StatTag)) {
         Error(FText::Format(
             NSLOCTEXT("MythicAttributeReward", "MagnitudeTooHigh",
                       "Magnitude adds {0} to {1}, which goes no higher than {2}. Enter a fraction, such as 0.5 for 50%."),
             FText::AsNumber(Magnitude), Definition->DisplayName,
-            FText::AsNumber(UMythicAttributeSet::GetHighestValue(Definition->Attribute))));
+            FText::AsNumber(FMythicStatRules::GetHighest(Definition->StatTag))));
     }
 
     return Result;

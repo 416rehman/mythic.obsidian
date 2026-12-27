@@ -123,19 +123,19 @@ void UMythicPOIDiscoverySubsystem::ServerFastTravelToPOI(APawn *TravelingPawn, i
     }
 
     if (TravelerASC) {
-        FGameplayCueParameters DepartParams;
+        FMythicCueParameters DepartParams;
         DepartParams.Location = TravelingPawn->GetActorLocation();
         DepartParams.Instigator = TravelingPawn;
-        TravelerASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_World_FastTravel_Depart, DepartParams);
+        TravelerASC->ExecuteCue(TAG_GameplayCue_World_FastTravel_Depart, DepartParams);
     }
 
     Anchor.Z += 100.0f;
     TravelingPawn->TeleportTo(Anchor, TravelingPawn->GetActorRotation());
 
     if (TravelerASC) {
-        FGameplayCueParameters ArriveParams;
+        FMythicCueParameters ArriveParams;
         ArriveParams.Location = Anchor;
         ArriveParams.Instigator = TravelingPawn;
-        TravelerASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_World_FastTravel_Arrive, ArriveParams);
+        TravelerASC->ExecuteCue(TAG_GameplayCue_World_FastTravel_Arrive, ArriveParams);
     }
 }

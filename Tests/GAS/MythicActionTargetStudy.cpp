@@ -6,7 +6,7 @@
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/Abilities/MythicAbilityCost_Stamina.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/GameModeBase.h"

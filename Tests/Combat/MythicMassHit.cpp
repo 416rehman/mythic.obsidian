@@ -1,16 +1,15 @@
 #include "Tests/Combat/MythicMassHit.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/Abilities/MythicDamageContainer.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -29,9 +28,9 @@ FMassEntityManager &Entities(const UMythicLivingWorldSubsystem &Living) {
 template <typename TUse>
 auto WithHit(const FMythicStrikeTarget &Attacker, float Damage, FGameplayTag Origin, TUse Use) {
     const auto &None = FGameplayTagContainer::EmptyContainer;
-    const auto Read = [Damage](const FGameplayAttribute &Stat, const FGameplayTagContainer &) {
-        if (Stat == UMythicAttributeSet_Offense::GetDamagePerHitAttribute()) return Damage;
-        return Stat == UMythicAttributeSet_Offense::GetOutgoingDamageMultiplierAttribute() ? 1.f : 0.f;
+    const auto Read = [Damage](const FMythicStat &Stat, const FGameplayTagContainer &) {
+        if (Stat == STAT_DAMAGE_PER_HIT) return Damage;
+        return Stat == STAT_OUTGOING_DAMAGE_MULTIPLIER ? 1.f : 0.f;
     };
     return Use(MythicMassCombat::FAttack{Attacker.Id, FVector::ZeroVector, None, None, None,
         Origin.IsValid() ? Origin : FGameplayTag(GAS_HIT_DIRECTWEAPON), Read});
@@ -41,7 +40,7 @@ template <typename TUse>
 auto WithStatus(const FMythicStrikeTarget &Attacker, TUse Use) {
     const auto &None = FGameplayTagContainer::EmptyContainer;
     // Damage, power and duration stats all scale a status.
-    const auto Read = [](const FGameplayAttribute &, const FGameplayTagContainer &) { return 1.f; };
+    const auto Read = [](const FMythicStat &, const FGameplayTagContainer &) { return 1.f; };
     MythicMassCombat::FAttack Attack{Attacker.Id, FVector::ZeroVector, None, None, None, GAS_HIT_TALENT, Read};
     return Use(Attack);
 }
@@ -68,35 +67,35 @@ MythicMassCombat::FReceipt NpcHitsPlayer(UMythicLivingWorldSubsystem &Living, FM
     auto &Incidents = Living.GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()->GetCombatIncidents();
     From.Key = Incidents.Reserve(nullptr, Player, Source.Id);
     WithHit(Source, Damage, Origin, [&](const MythicMassCombat::FAttack &Attack) {
-        UMythicDamageApplication::ApplyFromMass(Player, Attack, FHitResult(), From, Receipt);
+        FMythicDamageApplication::ApplyFromMass(Player, Attack, FHitResult(), From, Receipt);
     });
     return Receipt;
 }
 
 FMythicAbilityDamageResult PlayerHitsNpc(UMythicLivingWorldSubsystem &Living, UMythicCombatComponent &Attacker,
         FMassEntityHandle Victim, float Damage, bool bCritical, const UAttackFragment *Weapon, const FHitResult &Contact) {
-    Attacker.SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Damage);
+    Attacker.SetStatBase(STAT_DAMAGE_PER_HIT, Damage);
     auto Context = Attacker.MakeEffectContext();
     Context.AddSourceObject(Weapon);
-    FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-    if (bCritical) UMythicGameplayEffectContextLibrary::SetCriticalHit(Context, true);
+    Context.Get()->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    if (bCritical) UMythicEffectContextLibrary::SetCriticalHit(Context, true);
     FMythicAbilityDamageResult Outcome;
     FMythicMassDamageSource Source;
     FGameplayTagContainer WeaponTags;
     if (Weapon) Weapon->GetOwningItemInstance()->AppendTypeTags(WeaponTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
-    if (!Source.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Attacker, WeaponTags)) return Outcome;
+    Source.Capture(Attacker, WeaponTags);
     MythicCombat::ApplyMassContact(Living.MassCombat(), Entities(Living), {Subject(Living, Victim), Contact},
         UMythicCombatRelationshipLibrary::ResolveEntityId(Attacker.GetAvatarActor()), {}, Attacker, Context, Source, &Outcome);
     return Outcome;
 }
 
-FGameplayEffectContextHandle MakeWeaponContext(const UMythicCombatComponent &Attacker) {
+FMythicEffectContextHandle MakeWeaponContext(const UMythicCombatComponent &Attacker) {
     auto Handle = Attacker.MakeEffectContext();
-    FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+    Handle.Get()->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     return Handle;
 }
 
-bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FGameplayEffectContextHandle Handle) {
+bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FMythicEffectContextHandle Handle) {
     if (!Handle.IsValid()) Handle = MakeWeaponContext(Attacker);
     if (!Handle.GetHitResult()) {
         FHitResult Contact;
@@ -105,12 +104,12 @@ bool ActorHitsActor(UMythicCombatComponent &Attacker, AActor &Target, FGameplayE
         Handle.AddHitResult(Contact);
     }
     // A real cast reserves its rolls before the contact.
-    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle); Context->ActionSnapshot && !Context->SourceRolls.IsValid()) {
+    if (auto *Context = Handle.Get(); Context->ActionSnapshot && !Context->SourceRolls.IsValid()) {
         Context->SourceRolls = MythicCombat::ReserveHit(Attacker.GetAvatarActor(), &Target);
     }
     FMythicMassDamageSource Damage;
-    return Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), Attacker, {})
-        && MythicCombat::ApplyActorContact(Attacker, Target, Handle, Damage);
+    Damage.Capture(Attacker, {});
+    return MythicCombat::ApplyActorContact(Attacker, Target, Handle, Damage);
 }
 
 bool NpcGivesNpcStatus(UMythicLivingWorldSubsystem &Living, FMassEntityHandle Attacker, FMassEntityHandle Victim,

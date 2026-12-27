@@ -1,4 +1,6 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -161,24 +163,23 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     const auto *Disease = Registry ? Registry->FindStatus(Settings->DiseaseStatus) : nullptr;
     const auto *Effect = Disease ? Disease->EffectToApply.GetDefaultObject() : nullptr;
     if (!TestTrue(TEXT("an exposure uses a finite, single target stack"), Effect && Disease->bWorldExposure
-        && Effect->DurationPolicy == EGameplayEffectDurationType::HasDuration
-        && Effect->GetStackingType() == EGameplayEffectStackingType::AggregateByTarget && Effect->StackLimitCount == 1
-        && Effect->DurationMagnitude.GetSetByCallerFloat().DataTag == GAS_SETBYCALLER_STATUS_DURATION)) return false;
+        && Effect->Lifetime == EMassEffectLifetime::Timed
+        && Effect->Stacking == EMassEffectGrouping::Target && Effect->StackLimit == 1
+        && Effect->Duration.GetSuppliedTag() == GAS_SETBYCALLER_STATUS_DURATION)) return false;
 
     const auto &Config = Settings->CorpseHazards;
     const float Early = FMythicCorpseHazardRules::DiseaseSeverity(static_cast<int32>(Config.DiseaseStartStage), Config);
     const float Late = FMythicCorpseHazardRules::DiseaseSeverity(FMythicCorpseHazardRules::MaxStageInt, Config);
-    const auto &Power = UMythicAttributeSet_Offense::GetPowerAttribute();
-    const auto &Regen = UMythicAttributeSet_Defense::GetHealthRegenRateAttribute();
     auto *Target = Fixture.Combatant();
     FMythicTestBody::Join(*Target);
+    const FMythicStat Power = STAT_POWER, Regen = STAT_HEALTH_REGEN_RATE;
     for (const auto &Attribute : {Power, Regen}) {
-        const auto *Mod = Effect->Modifiers.FindByPredicate([&](const auto &Row) { return Row.Attribute == Attribute; });
+        const auto *Mod = Effect->Modifiers.FindByPredicate([&](const auto &Row) { return Row.Stat == Attribute; });
         float Initial = 0.f, Severe = 0.f;
-        if (!TestTrue(TEXT("each channel scales independently from severity"), Mod && Mod->ModifierOp == EGameplayModOp::Additive
-            && Mod->ModifierMagnitude.GetStaticMagnitudeIfPossible(Early, Initial)
-            && Mod->ModifierMagnitude.GetStaticMagnitudeIfPossible(Late, Severe) && Severe < Initial && Initial < 0.f)) return false;
-        Target->SetNumericAttributeBase(Attribute, -Severe - Initial);
+        if (!TestTrue(TEXT("each channel scales independently from severity"), Mod && Mod->Operation == EMassAbilityOperation::AddBase
+            && Mod->Amount.ReadNumber(Early, Initial)
+            && Mod->Amount.ReadNumber(Late, Severe) && Severe < Initial && Initial < 0.f)) return false;
+        Target->SetStatBase(Attribute, -Severe - Initial);
     }
     const auto *Time = GetDefault<UMythicClockSettings>();
     const int32 Index = Time->FindCadence(Settings->CorpseHazardCadenceId);
@@ -192,19 +193,19 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     };
     if (!TestTrue(TEXT("the registry admits first exposure"),
                   Expose(Early))) return false;
-    const float EarlyPower = Target->GetNumericAttribute(Power);
-    const float EarlyRegen = Target->GetNumericAttribute(Regen);
+    const float EarlyPower = Target->GetStat(Power);
+    const float EarlyRegen = Target->GetStat(Regen);
     if (!TestTrue(TEXT("resampling refreshes the existing stack at the new severity"),
                   Expose(Late)
-                  && Target->GetNumericAttribute(Power) < EarlyPower && Target->GetNumericAttribute(Regen) < EarlyRegen)) return false;
+                  && Target->GetStat(Power) < EarlyPower && Target->GetStat(Regen) < EarlyRegen)) return false;
     const auto Active = FMythicTestBody::FindStatuses(*Target, *Disease);
     if (!TestEqual(TEXT("exactly one penalty"), Active.Num(), 1)) return false;
-    const auto &Context = Active[0].Spec.Data->GetContext();
+    const auto &Context = Active[0].Spec->Context;
     if (!TestTrue(TEXT("the world applied it and no actor caused it"),
-        Context.GetOriginalInstigator() == State && !Context.GetEffectCauser())) return false;
+        Context.GetInstigator() == State && !Context.GetEffectCauser())) return false;
 
-    const float LatePower = Target->GetNumericAttribute(Power);
-    const float LateRegen = Target->GetNumericAttribute(Regen);
+    const float LatePower = Target->GetStat(Power);
+    const float LateRegen = Target->GetStat(Regen);
     TArray<FMythicStatusSpill> Groups;
     if (!TestTrue(TEXT("body handoff stores severity and the world owner"), Registry->CaptureGroups(
         *Target, UMythicClockSubsystem::Now(*Fixture.World), Groups) && Groups.Num() == 1
@@ -213,8 +214,8 @@ bool FMythicWorldExposureTest::RunTest(const FString &) {
     const auto &Group = Groups[0];
     if (!TestTrue(TEXT("the next body takes the penalty over"),
                   Registry->ResumeGroup(*Target, Group, Group.Remaining, Group.FirstPulse))) return false;
-    TestEqual(TEXT("Power survives handoff"), Target->GetNumericAttribute(Power), LatePower);
-    TestEqual(TEXT("regeneration survives handoff"), Target->GetNumericAttribute(Regen), LateRegen);
+    TestEqual(TEXT("Power survives handoff"), Target->GetStat(Power), LatePower);
+    TestEqual(TEXT("regeneration survives handoff"), Target->GetStat(Regen), LateRegen);
     return true;
 }
 

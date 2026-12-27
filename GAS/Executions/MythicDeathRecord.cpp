@@ -1,5 +1,5 @@
 #include "GAS/Executions/MythicDeathRecord.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "MassEntitySubsystem.h"
@@ -59,7 +59,7 @@
 #include "AI/MythicTags_AI.h"
 #include "Knowledge/MythicCodexTypes.h"
 #include "Knowledge/MythicCodexComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
 #include "World/LivingWorld/EmergentQuests/MythicApexHuntRules.h"
@@ -375,7 +375,7 @@ bool FMythicDeathRecord::Settle(UWorld *World, const FVictim &Victim, AActor *Ki
     APawn *KillerPawn = nullptr;
     AController *KillerController = nullptr;
     APlayerState *KillerBasePS = nullptr;
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(Killer, KillerPawn, KillerController, KillerBasePS);
+    UMythicEffectContextLibrary::ResolveInstigator(Killer, KillerPawn, KillerController, KillerBasePS);
     auto *KillerPS = Cast<AMythicPlayerState>(KillerBasePS);
     const bool bKilledByOther = SourceId.IsValid() ? SourceId != VictimId
         : UMythicLifeComponent::IsKillCreditedToOther(Owner, Killer, KillerPawn);

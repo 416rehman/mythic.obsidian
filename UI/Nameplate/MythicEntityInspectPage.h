@@ -30,7 +30,7 @@ public:
 
     /**
      * Replaces the current sanitized dossier and notifies Blueprint to rebuild its bounded visual rows. The page must
-     * not query actors, PlayerState, LivingWorld, factions, GAS, or social graphs from the callback.
+     * not query actors, PlayerState, LivingWorld, factions, stats or social graphs from the callback.
      */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Entity Inspect")
     void ApplyInspectProjection(

@@ -2,14 +2,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "Engine/DeveloperSettings.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameplayTagContainer.h"
+#include "MassAbilityProfile.h"
 #include "Stats/MythicStatTypes.h"
 #include "MythicStatDisplay.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicStatDefinition;
 class UMythicStatSummaryLibrary;
 class UTexture2D;
@@ -33,7 +34,7 @@ struct MYTHIC_API FMythicStatLine {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FText Label;
 
-    /** Localized explanation of the stat's gameplay effect. */
+    /** Localized explanation of what the stat does. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FText Description;
 
@@ -55,7 +56,7 @@ struct MYTHIC_API FMythicStatLine {
 
     /** Gameplay Ability System attribute addressed by PairedStatTag. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FGameplayAttribute PairedAttribute;
+    FMythicStat PairedAttribute;
 
     /** Canonical formatting rules for the paired capacity value. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
@@ -65,15 +66,15 @@ struct MYTHIC_API FMythicStatLine {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FText PairedBonusText;
 
-    /** Unmodified base value of the row's primary Gameplay Ability System attribute. */
+    /** Unmodified base value of the row's primary stat. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float BaseValue = 0.0f;
 
-    /** GAS base after permanent equipment affixes are composed and before temporary Gameplay Effects. */
+    /** Base after permanent equipment affixes and before temporary effects. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float EquipmentBaseValue = 0.0f;
 
-    /** Live final value of the row's primary Gameplay Ability System attribute. */
+    /** Live final value of the row's primary stat. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float CurrentValue = 0.0f;
 
@@ -93,7 +94,7 @@ struct MYTHIC_API FMythicStatLine {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float PairedBaseValue = 0.0f;
 
-    /** Equipment-composed GAS base of the paired capacity stat, or zero when no pair is rendered. */
+    /** Base with equipment of the paired capacity stat, or zero when no pair is rendered. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float PairedEquipmentBaseValue = 0.0f;
 
@@ -113,11 +114,11 @@ struct MYTHIC_API FMythicStatLine {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float PairedTemporaryBonusValue = 0.0f;
 
-    /** True when permanent equipment changes either attribute represented by this row. */
+    /** True when permanent equipment changes either stat represented by this row. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bHasEquipmentBonus = false;
 
-    /** True when temporary Gameplay Effects change either attribute represented by this row. */
+    /** True when temporary effects change either stat represented by this row. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bHasTemporaryBonus = false;
 
@@ -159,7 +160,7 @@ struct MYTHIC_API FMythicStatLine {
 
     /** Gameplay Ability System attribute addressed by this row. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FGameplayAttribute Attribute;
+    FMythicStat Attribute;
 };
 
 /** One headline card computed by its authored summary calculation. */
@@ -263,11 +264,11 @@ namespace MythicStatDisplay {
     /** Derives modifier presentation from a canonical stat, never from an attribute-name heuristic. */
     MYTHIC_API FMythicStatNumberPresentation ResolveModifierPresentation(
         const UMythicStatDefinition& Definition,
-        TEnumAsByte<EGameplayModOp::Type> ModifierOp);
+        EMassAbilityOperation ModifierOp);
 
     /** Identity used when folding item-local modifier contributions; distinct from the final stat's baseline. */
     MYTHIC_API float GetModifierContributionIdentity(
-        TEnumAsByte<EGameplayModOp::Type> ModifierOp,
+        EMassAbilityOperation ModifierOp,
         float FinalStatNeutralValue);
 
     /** Exact visibility rule for WhenModifiedOrNonNeutral. */
@@ -277,25 +278,25 @@ namespace MythicStatDisplay {
      * Finds the one already-resident Stat Definition for an attribute without loading or inventing semantics.
      * Systems that own a game-instance registry should query that registry directly.
      */
-    MYTHIC_API const UMythicStatDefinition* FindResidentDefinition(const FGameplayAttribute& Attribute);
+    MYTHIC_API const UMythicStatDefinition* FindResidentDefinition(const FMythicStat& Attribute);
 
     /** Non-shipping diagnostic only. Shipping presentation defers instead of inventing a stat identity. */
     MYTHIC_API FText GetUnknownStatDiagnostic();
 
     /** The stat's player-facing name, or the attribute's property name when no Stat Definition is resident. */
-    MYTHIC_API FString GetAttributeName(const FGameplayAttribute& Attribute);
+    MYTHIC_API FString GetAttributeName(const FMythicStat& Attribute);
 
     /** An effect's short name: its Blueprint class without the _C suffix, or the object's own name. */
-    MYTHIC_API FString DescribeEffectName(const UGameplayEffect* Definition);
+    MYTHIC_API FString DescribeEffectName(const UMythicEffect* Definition);
 
     /**
      * Who applied an effect, most specific first: a talent and the item carrying it, an ability and its item, an
      * item, an ability and its source object, then the source object. Empty when the context names none of them.
      */
-    MYTHIC_API FString DescribeEffectSource(const FGameplayEffectContextHandle& Context);
+    MYTHIC_API FString DescribeEffectSource(const FMythicEffectContextHandle& Context);
 
     /** What a modifier reads its magnitude from: a SetByCaller tag leaf or name, or a calculation class. */
-    MYTHIC_API FString DescribeModifierFactor(const UGameplayEffect* Definition, int32 ModifierIndex);
+    MYTHIC_API FString DescribeModifierFactor(const UMythicEffect* Definition, int32 ModifierIndex);
 
     /** "permanent" when the shortest time is infinite, otherwise the seconds left as one value or a range. */
     MYTHIC_API FString DescribeTimeRemaining(float MinSeconds, float MaxSeconds);

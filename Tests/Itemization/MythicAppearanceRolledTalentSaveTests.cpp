@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
@@ -92,7 +93,6 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
 
 
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
@@ -137,15 +137,14 @@ bool FMythicSavedEquippedSocketReadyTest::RunTest(const FString&) {
     Category->DisplayName=Text(TEXT("Defense"),TEXT("Defense"));
     auto* Stat=NewObject<UMythicStatDefinition>(Game);
     Stat->DeveloperName=TEXT("Armor"); Stat->DesignerPurpose=TEXT("Saved socket fixture.");
-    Stat->StatTag=FGameplayTag::RequestGameplayTag(TEXT("Stat.Attribute.Armor"));
-    Stat->Attribute=UMythicAttributeSet_Defense::GetArmorAttribute();
+    Stat->StatTag=STAT_ARMOR;
     Stat->DisplayName=Text(TEXT("Armor"),TEXT("Armor")); Stat->Category.SetAsset(Category);
     Stat->bCanBeAffixTarget=true;
     auto* Affix=NewObject<UMythicAffixDefinition>(Game);
     Affix->DeveloperName=TEXT("Armor"); Affix->DesignerPurpose=TEXT("Saved socket fixture.");
     Affix->AffixTag=FGameplayTag::RequestGameplayTag(TEXT("Itemization.Affix.Armor"));
     Affix->DisplayNameTemplate=Text(TEXT("ArmorAffix"),TEXT("Armor"));
-    Affix->TargetStat.SetAsset(Stat); Affix->ModifierOp=EGameplayModOp::AddBase;
+    Affix->TargetStat.SetAsset(Stat); Affix->ModifierOp=EMassAbilityOperation::AddBase;
     Affix->StackingRule=EMythicAffixStackingRule::StackAll;
     auto& Progression=Affix->TierProgressions.AddDefaulted_GetRef();
     Progression.DeveloperName=TEXT("Fallback"); Progression.TuningContext=TEXT("Core");

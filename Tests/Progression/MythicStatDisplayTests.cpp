@@ -40,24 +40,24 @@ bool FMythicStatDisplayFormatsTest::RunTest(const FString& Parameters) {
     UMythicStatDefinition* Definition = NewObject<UMythicStatDefinition>(GetTransientPackage());
     Definition->NumberPresentation = Multiplier;
     const FMythicStatNumberPresentation Additive = MythicStatDisplay::ResolveModifierPresentation(
-        *Definition, EGameplayModOp::Additive);
+        *Definition, EMassAbilityOperation::AddBase);
     TestEqual(TEXT("additive modifiers on multiplier stats use percent presentation"),
               Additive.Format, EMythicStatFormat::Percent);
 
     const FMythicStatNumberPresentation Compound = MythicStatDisplay::ResolveModifierPresentation(
-        *Definition, EGameplayModOp::MultiplyCompound);
+        *Definition, EMassAbilityOperation::MultiplyCompound);
     TestEqual(TEXT("compound multipliers retain one-based multiplier presentation"),
               Compound.Format, EMythicStatFormat::Multiplier);
     TestEqual(TEXT("an additive contribution has zero identity even when the final stat is one-neutral"),
-              MythicStatDisplay::GetModifierContributionIdentity(EGameplayModOp::AddBase, 1.0f), 0.0f);
+              MythicStatDisplay::GetModifierContributionIdentity(EMassAbilityOperation::AddBase, 1.0f), 0.0f);
     TestEqual(TEXT("a compound contribution has one identity even when the final stat is zero-neutral"),
-              MythicStatDisplay::GetModifierContributionIdentity(EGameplayModOp::MultiplyCompound, 0.0f), 1.0f);
+              MythicStatDisplay::GetModifierContributionIdentity(EMassAbilityOperation::MultiplyCompound, 0.0f), 1.0f);
 
     Definition->NeutralValue = 1.0f;
     Definition->SheetVisibility = EMythicStatSheetVisibility::WhenModifiedOrNonNeutral;
     TestFalse(TEXT("a neutral unmodified stat stays hidden"),
               MythicStatDisplay::ShouldRender(*Definition, 1.0f, 1.0f));
-    TestTrue(TEXT("a GAS base/final difference makes the row visible"),
+    TestTrue(TEXT("a difference between base and final makes the row visible"),
              MythicStatDisplay::ShouldRender(*Definition, 1.0f, 0.97f));
     Definition->SheetVisibility = EMythicStatSheetVisibility::Hidden;
     TestFalse(TEXT("Hidden is absolute even for a modified stat"),

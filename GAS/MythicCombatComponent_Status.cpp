@@ -1,7 +1,7 @@
 #include "GAS/MythicCombatComponent.h"
 
 #include "Engine/World.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/Executions/MythicDamageApplication.h"
@@ -26,9 +26,9 @@ bool UMythicCombatComponent::ExecuteDueStatusPulses() {
     return true;
 }
 
-void UMythicCombatComponent::PayStatusDamage(FGameplayEffectSpec &Spec) {
+void UMythicCombatComponent::PayStatusDamage(FMythicEffectSpec &Spec) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_DirectStatusPayment);
     TGuardValue<bool> Applying(bApplyingCondition, true);
-    Spec.CapturedTargetTags.GetActorTags() = UMythicTagComponent::Read(this);
-    UMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE);
+    Spec.TargetTags = UMythicTagComponent::Read(this);
+    FMythicDamageApplication::ExecuteTargetDamage(Spec, this, GAS_SETBYCALLER_STATUS_DAMAGE);
 }

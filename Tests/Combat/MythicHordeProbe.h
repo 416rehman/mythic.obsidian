@@ -8,7 +8,7 @@
 #include "World/Entity/MythicEntityPresentationTypes.h"
 
 class AMythicCharacter;
-struct FGameplayEventData;
+struct FMythicEventData;
 class UMythicLivingWorldSubsystem;
 
 struct FMythicHordeProbe {
@@ -24,7 +24,7 @@ struct FMythicHordeProbe {
     bool Sample(bool bMeasuring);
     void Observe(UWorld& World);
     void Report() const;
-    void OnCounter(const FGameplayEventData* Event);
+    void OnCounter(const FMythicEventData* Event);
     bool Finish(double Now);
 
 private:

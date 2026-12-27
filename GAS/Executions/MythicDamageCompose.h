@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "Containers/ArrayView.h"
 #include "MythicDamageCompose.generated.h"
 
@@ -13,12 +13,12 @@ struct FMythicDamageComposeConfig {
     // Source attributes whose magnitudes are SUMMED into the additive "increased" bucket ((1 + Σ)). Each value is a
     // fraction (0.20 = +20% increased). Empty = no increased bucket.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage Compose")
-    TArray<FGameplayAttribute> IncreasedBucketAttributes;
+    TArray<FMythicStat> IncreasedBucketAttributes;
 
     // Source attributes whose magnitudes each contribute a multiplicative "more" factor (Π(1 + value)). Each value is a
     // fraction (0.20 = +20% more). Empty = no more bucket.
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage Compose")
-    TArray<FGameplayAttribute> MoreBucketAttributes;
+    TArray<FMythicStat> MoreBucketAttributes;
 
     // Upper clamp on the total MULTIPLICATIVE "more" product (mirrors how armor mitigation clamps its fraction). <= 0
     // means UNCAPPED. e.g. 5.0 caps the stacked "more" multiplier at 5x no matter how many sources stack.

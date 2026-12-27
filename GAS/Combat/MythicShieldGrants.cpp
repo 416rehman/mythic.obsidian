@@ -1,4 +1,5 @@
 #include "MythicShieldGrants.h"
+#include "GAS/Effects/MythicEffect.h"
 
 namespace MythicMassCombat {
 

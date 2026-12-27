@@ -7,14 +7,11 @@
 #include "Debug/MythicDebugPopulation.h"
 #include "EngineUtils.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Executions/MythicDamageApplication.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/Pawn.h"
@@ -22,7 +19,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
 #include "GameModes/MythicCheatManager.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "HAL/FileManager.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"
@@ -51,6 +48,8 @@
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/MythicEventComponent.h"
+#include "Settings/MythicValuesSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace MythicCombatQA {
 
@@ -73,13 +72,11 @@ void RecordLife(const UMythicCombatComponent *ASC, const TCHAR *Event, const AAc
     const auto *World = ASC->GetWorld();
     if (!State || !Pawn || !World || World->IsNetMode(NM_Client)) return;
 
-    const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>();
-    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
-    const auto *Needs = ASC->GetSet<UMythicAttributeSet_Survival>();
-    const auto *Context = Input ? FMythicGameplayEffectContext::ExtractEffectContext(Input->Context) : nullptr;
+    const auto *Context = Input ? Input->Context.Get() : nullptr;
     const auto *Paid = Context ? &Context->ResolvedDamage : nullptr;
-    const float Health = Life ? Life->GetHealth() : 0.f;
-    const float Shield = Defense ? Defense->GetShield() : 0.f;
+    const float Health = ASC->GetHealth();
+    const float Shield = ASC->GetShield();
+    const auto Needs = ASC->GetLevels();
     const FVector Position = Pawn->GetActorLocation();
     UE_LOG(Myth, Display, TEXT("MythicCombatQA life player=%d pawn=%s event=%s owns=%d clock=%.6f game=%.6f ")
         TEXT("source=%s instigator=%s causer=%s effect=%s origin=%s status=%s periodic=%d accepted=%d ")
@@ -89,15 +86,15 @@ void RecordLife(const UMythicCombatComponent *ASC, const TCHAR *Event, const AAc
         State->GetPlayerId(), *Pawn->GetName(), Event,
         State->GetCombatComponent() == ASC && Pawn->GetPlayerState() == State,
         UMythicClockSubsystem::Now(*World), World->GetTimeSeconds(), *GetNameSafe(Source),
-        *GetNameSafe(Input ? Input->Context.GetOriginalInstigator() : nullptr),
+        *GetNameSafe(Input ? Input->Context.GetInstigator() : nullptr),
         *GetNameSafe(Input ? Input->Context.GetEffectCauser() : nullptr),
         *GetNameSafe(Input ? Input->Definition : nullptr),
         Paid ? *Paid->Origin.ToString() : TEXT("None"), Paid ? *Paid->Status.ToString() : TEXT("None"),
         Paid && Paid->bPeriodic, Paid && Paid->bAccepted, Paid ? Paid->Attempted : 0.f,
-        Input ? HealthBefore : Health, HealthPaid, Health, Life ? Life->GetMaxHealth() : 0.f, ShieldPaid, Shield,
+        Input ? HealthBefore : Health, HealthPaid, Health, ASC->GetStat(STAT_MAX_HEALTH), ShieldPaid, Shield,
         bOutOfHealth, UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED), UMythicTagComponent::Has(ASC, GAS_STATE_DEAD),
-        UMythicTagComponent::Has(ASC, GAS_BUFF_INVINCIBLE), Needs != nullptr, Needs ? Needs->GetNourishment() : 0.f,
-        Needs ? Needs->GetHydration() : 0.f, Needs ? Needs->GetWarmth() : 0.f, Needs ? Needs->GetWetness() : 0.f,
+        UMythicTagComponent::Has(ASC, GAS_BUFF_INVINCIBLE), UMythicValuesSettings::Get().bSurvivalNeedsEnabled,
+        Needs.Nourishment, Needs.Hydration, Needs.Warmth, Needs.Wetness,
         Position.X, Position.Y, Position.Z, Pawn->GetVelocity().Z);
 }
 
@@ -130,7 +127,7 @@ struct FPlacementProbe {
             return false;
         }
         if (*FirstBody == FObjectKey(&Pawn) || UMythicTagComponent::Has(&ASC, GAS_STATE_DEAD)
-            || ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth() <= 0.f) return false;
+            || ASC.GetHealth() <= 0.f) return false;
         UE_LOG(Myth, Display, TEXT("MythicPlacementQA owner player=%d alive"), State.GetPlayerId());
         FirstBody = FObjectKey(&Pawn);
         if (bRoseFromBoundary) return true;
@@ -142,20 +139,20 @@ struct FPlacementProbe {
         auto& State = *Player.GetPlayerState<AMythicPlayerState>();
         auto& Body = *CastChecked<AMythicCharacter>(Player.GetPawn());
         auto& ASC = *State.GetCombatComponent();
-        const float Health = ASC.GetSet<UMythicAttributeSet_Life>()->GetHealth();
+        const float Health = ASC.GetHealth();
         if (!FirstBody) {
             if (Health <= 0.f || UMythicTagComponent::Has(&ASC, GAS_BUFF_INVINCIBLE)) return false;
             FirstBody = FObjectKey(&Body);
             Origin = Body.GetActorLocation();
             if (!bRoseFromBoundary) {
                 Subject = State.GetPersistentEntityId();
-                UMythicDamageApplication::ApplyWorldBoundary(Body, Health);
+                FMythicDamageApplication::ApplyWorldBoundary(Body, Health);
             } else {
                 const auto& Curve = GetDefault<UMythicCombatSettings>()->FallCurve;
                 auto* Life = UMythicLifeComponent::FindHealthComponent(&Body);
                 if (!Life || Curve.IsEmpty() || Life->GetMaxHealth() <= 0.f) return true;
                 Life->ServerSetHealthFraction(1.f / Life->GetMaxHealth());
-                UMythicDamageApplication::ApplyLanding(Body, Curve.Last().Speed);
+                FMythicDamageApplication::ApplyLanding(Body, Curve.Last().Speed);
                 if (!Life->IsDowned()) return true;
             }
             return false;
@@ -216,9 +213,9 @@ struct FWorkload : TSharedFromThis<FWorkload> {
         }
     }
 
-    void OnDamage(const FGameplayEventData *Event, int32 PlayerId) {
+    void OnDamage(const FMythicEventData *Event, int32 PlayerId) {
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_QAReceipt);
-        const auto *Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+        const auto *Context = Event ? Event->ContextHandle.Get() : nullptr;
         if (bComplete || bEnding || !Context || !Context->ResolvedDamage.bAccepted || Context->ResolvedDamage.bDodged
             || (Context->DamageOrigin != GAS_HIT_NATURALATTACK && Context->DamageOrigin != GAS_HIT_DIRECTWEAPON)
             || Context->ResolvedDamage.HealthLost + Context->ResolvedDamage.ShieldAbsorbed <= 0.f) return;
@@ -294,7 +291,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                     return;
                 }
                 if (Horde) ObserverWorld = &World;
-                ASC->GetSet<UMythicAttributeSet_Life>()->OnHealthSampleChanged
+                ASC->OnHealthSampleChanged
                     .AddSP(AsShared(), &FWorkload::OnReplicatedHealth, State->GetPlayerId());
                 UE_LOG(Myth, Display, TEXT("MythicCombatQA ready player=%d"), State->GetPlayerId());
                 bComplete = true;
@@ -380,7 +377,7 @@ struct FWorkload : TSharedFromThis<FWorkload> {
                 .AddSP(AsShared(), &FWorkload::OnDamage, State->GetPlayerId());
             if (Horde && Horde->bCounter) {
                 UMythicEventComponent::On(*State->GetCombatComponent(), GAS_EVENT_DMG_DELIVERED)
-                    .AddSPLambda(this, [this](const FGameplayEventData* Event) { Horde->OnCounter(Event); });
+                    .AddSPLambda(this, [this](const FMythicEventData* Event) { Horde->OnCounter(Event); });
             }
         }
         if (!Horde) {

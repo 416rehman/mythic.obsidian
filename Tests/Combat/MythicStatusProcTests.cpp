@@ -7,8 +7,9 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStatusProcTest, "Mythic.Combat.Status.RegistryDriven",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -19,9 +20,7 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
     const auto *Registry = Fixture.Game->GetSubsystem<UMythicStatusRegistry>();
     if (!TestNotNull(TEXT("the shipped status registry"), Registry)) return false;
     const auto Procs = Registry->GetOnHit();
-    TArray<FGameplayEffectAttributeCaptureDefinition> Captures;
-    UMythicStatusRegistry::AppendCaptures(Captures, EGameplayEffectAttributeCaptureSource::Source);
-    UMythicStatusRegistry::AppendCaptures(Captures, EGameplayEffectAttributeCaptureSource::Target);
+    auto Stats = UMythicStatusRegistry::GetStats();
     const auto *Combat = GetDefault<UMythicCombatSettings>();
     const float Chance = Combat->ProbabilitySoftCap;
     if (!TestTrue(TEXT("authored source and resistance lanes can both qualify"),
@@ -32,14 +31,14 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
         const auto *Owner = Registry->FindStatus(Row.Type);
         if (!TestTrue(TEXT("each row owns a unique roll and a reachable gauge"),
                       Owner && !Seen.Contains(Row.RollId) && Registry->FindStatusByMeter(Row.Meter) == Owner
-                      && Captures.RemoveSingle(Row.Chance) == 1 && Captures.RemoveSingle(Row.Resistance) == 1)) return false;
+                      && Stats.Chances.RemoveSingle(Row.Chance) == 1 && Stats.Resistances.RemoveSingle(Row.Resistance) == 1)) return false;
         Seen.Add(Row.RollId);
         auto *Source = Fixture.Combatant();
         auto *Target = Fixture.Combatant();
-        Target->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), Combat->BasePoise);
-        UMythicAttributeSet_Life::SeedHealth(*Target, Combat->BasePoise);
-        Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), Combat->MinChipDamage);
-        Source->SetNumericAttributeBase(Row.Chance.AttributeToCapture, Chance);
+        Target->SetStatBase(STAT_MAX_HEALTH, Combat->BasePoise);
+        UMythicCombatComponent::SeedHealth(*Target, Combat->BasePoise);
+        Source->SetStatBase(STAT_DAMAGE_PER_HIT, Combat->MinChipDamage);
+        Source->SetStatBase(Row.Chance, Chance);
         auto Key = ReserveHit(Source->GetAvatarActor(), Target->GetAvatarActor());
         const auto Qualifies = [&] {
             const auto Rolls = FHitRolls(Key).Branch(Row.RollId);
@@ -49,23 +48,23 @@ bool FMythicStatusProcTest::RunTest(const FString &) {
         while (!Qualifies() && Key.HitIndex < MAX_uint8) ++Key.HitIndex;
         if (!TestTrue(TEXT("a source roll qualifies against open resistance"), Qualifies())) return false;
         const auto Strike = [&](float Resistance) {
-            Target->SetNumericAttributeBase(Row.Resistance.AttributeToCapture, Resistance);
+            Target->SetStatBase(Row.Resistance, Resistance);
             auto Handle = Source->MakeEffectContext();
-            auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+            auto *Context = Handle.Get();
             if (!Context) return false;
             Context->SourceRolls = Key;
             Context->HitRolls = Key;
             Context->DamageOrigin = GAS_HIT_DIRECTWEAPON;
-            UMythicDamageCalculation::ResolveLiveSource(*Source, *Context, {});
+            FMythicDamageCalculation::ResolveLiveSource(*Source, *Context, {});
             return Context->HasIntent(Row.Type) && MythicMassHit::ActorHitsActor(*Source, *Target->GetAvatarActor(), Handle)
                 && Context->ResolvedDamage.bAccepted;
         };
         if (!TestTrue(*FString::Printf(TEXT("%s can be resisted"), *Row.Type.ToString()), Strike(Combat->MaxStatusResistance)
-            && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) == 0.f)) return false;
+            && Target->ReadBuildup(Row.Meter) == 0.f)) return false;
         if (!TestTrue(*FString::Printf(TEXT("%s builds up"), *Row.Type.ToString()), Strike(0.f)
-            && Target->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Row.Meter) > 0.f)) return false;
+            && Target->ReadBuildup(Row.Meter) > 0.f)) return false;
     }
-    TestTrue(TEXT("every reflected capture is bound to a definition"), Captures.IsEmpty());
+    TestTrue(TEXT("every on-hit chance is rolled for its status"), Stats.Chances.IsEmpty());
     return true;
 }
 

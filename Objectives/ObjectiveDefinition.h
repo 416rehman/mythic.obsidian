@@ -58,7 +58,7 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "Objective")
     FString NarrativeTaskId;
 
-    /** GAS gameplay-event tag whose matching occurrences advance this objective. */
+    /** Combat event tag whose matching occurrences advance this objective. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective", meta = (Categories = "GAS.Event"))
     FGameplayTag TriggerEventTag = GAS_EVENT_KILL;
 
@@ -67,7 +67,7 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Objective", meta = (ClampMin = "1"))
     int32 RequiredCount = 1;
 
-    // When set, the triggering event's payload (FGameplayEventData::TargetTags) must contain this tag (hierarchical
+    // When set, the triggering event's payload (FMythicEventData::TargetTags) must contain this tag (hierarchical
     // HasTag) for the event to advance this objective. Empty = no filter (counts every TriggerEventTag occurrence,
     // the original behaviour). Lets one trigger family serve specific objectives — e.g. TriggerEventTag =
     // GAS.Event.Item.Acquired + RequiredPayloadTag = Itemization.Type.Resource.Wood = "collect N wood".

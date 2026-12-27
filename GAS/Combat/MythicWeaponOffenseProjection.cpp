@@ -3,7 +3,6 @@
 #include "GAS/Combat/MythicWeaponOffenseProjection.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatDiminishing.h"
@@ -13,13 +12,13 @@
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 bool ResolveWeaponClassBonusAttribute(
     const FGameplayTagContainer &SourceTags,
     FGameplayTag &OutWeaponClassTag,
-    const FGameplayAttribute *&OutBonusAttribute) {
-    using Offense = UMythicAttributeSet_Offense;
+    const FMythicStat *&OutBonusAttribute) {
     OutWeaponClassTag = FGameplayTag();
     OutBonusAttribute = nullptr;
 
@@ -29,15 +28,15 @@ bool ResolveWeaponClassBonusAttribute(
 
     struct FWeaponClassBinding {
         FGameplayTag Tag;
-        FGameplayAttribute BonusAttribute;
+        FMythicStat BonusAttribute;
     };
     static const FWeaponClassBinding Bindings[] = {
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD, Offense::GetBonusSwordDamageAttribute()},
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE, Offense::GetBonusAxeDamageAttribute()},
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_DAGGERS, Offense::GetBonusDaggerDamageAttribute()},
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SICKLE, Offense::GetBonusSickleDamageAttribute()},
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SPEAR, Offense::GetBonusSpearDamageAttribute()},
-        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_HAMMER, Offense::GetBonusHammerDamageAttribute()},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SWORD, STAT_BONUS_SWORD_DAMAGE},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_AXE, STAT_BONUS_AXE_DAMAGE},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_DAGGERS, STAT_BONUS_DAGGER_DAMAGE},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SICKLE, STAT_BONUS_SICKLE_DAMAGE},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_SPEAR, STAT_BONUS_SPEAR_DAMAGE},
+        {ITEMIZATION_TYPE_EQUIPMENT_WEAPON_HAMMER, STAT_BONUS_HAMMER_DAMAGE},
     };
 
     int32 MatchCount = 0;
@@ -62,7 +61,7 @@ namespace MythicCombat {
 bool ResolveWeaponDamageProjection(
     const float DamagePerHit,
     const FGameplayTagContainer &AttackSourceTags,
-    TFunctionRef<float(const FGameplayAttribute &)> ReadSourceStat,
+    TFunctionRef<float(const FMythicStat &)> ReadSourceStat,
     FMythicWeaponDamageProjection &OutProjection) {
     OutProjection = FMythicWeaponDamageProjection();
 
@@ -79,7 +78,7 @@ bool ResolveWeaponDamageProjection(
 
     bool bReadInvalidSourceStat = false;
     const auto ReadFiniteSourceStat =
-        [&ReadSourceStat, &bReadInvalidSourceStat](const FGameplayAttribute &Attribute) {
+        [&ReadSourceStat, &bReadInvalidSourceStat](const FMythicStat &Attribute) {
             const float Value = ReadSourceStat(Attribute);
             if (!FMath::IsFinite(Value)) {
                 bReadInvalidSourceStat = true;
@@ -90,7 +89,7 @@ bool ResolveWeaponDamageProjection(
 
     Candidate.PrimaryStatBonusFraction = FMythicStatContributionRules::ResolveTarget(
         Settings->StatContributions.Contributions,
-        UMythicAttributeSet_Offense::GetDamagePerHitAttribute(),
+        STAT_DAMAGE_PER_HIT,
         ReadFiniteSourceStat);
     const float PrimaryFactor = 1.0f + Candidate.PrimaryStatBonusFraction;
     if (bReadInvalidSourceStat || !FMath::IsFinite(PrimaryFactor) || PrimaryFactor < 0.0f) {
@@ -101,7 +100,7 @@ bool ResolveWeaponDamageProjection(
     Candidate.PrimaryAdjustedMaximumDamage = Candidate.BaseMaximumDamage * PrimaryFactor;
     Candidate.PrimaryAdjustedAverageDamage = Candidate.BaseAverageDamage * PrimaryFactor;
 
-    const FGameplayAttribute *WeaponBonusAttribute = nullptr;
+    const FMythicStat *WeaponBonusAttribute = nullptr;
     if (!ResolveWeaponClassBonusAttribute(
             AttackSourceTags,
             Candidate.WeaponClassTag,
@@ -151,7 +150,7 @@ bool ResolveWeaponTypeTags(
     Item->AppendTypeTags(OutWeaponTypeTags, ITEMIZATION_TYPE_EQUIPMENT_WEAPON);
 
     FGameplayTag WeaponClassTag;
-    const FGameplayAttribute *BonusAttribute = nullptr;
+    const FMythicStat *BonusAttribute = nullptr;
     if (!ResolveWeaponClassBonusAttribute(
             OutWeaponTypeTags,
             WeaponClassTag,
@@ -184,10 +183,10 @@ bool BuildWeaponDamageProjection(
     const UMythicCombatComponent *AbilitySystem,
     FMythicWeaponDamageProjection &OutProjection) {
     OutProjection = FMythicWeaponDamageProjection();
-    const FGameplayAttribute &DamageAttribute =
-        UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
+    const FMythicStat &DamageAttribute =
+        STAT_DAMAGE_PER_HIT;
     if (!AbilitySystem
-        || !AbilitySystem->HasAttributeSetForAttribute(DamageAttribute)) {
+        || !AbilitySystem->HasStat(DamageAttribute)) {
         return false;
     }
 
@@ -198,7 +197,7 @@ bool BuildWeaponDamageProjection(
     return ResolveWeaponDamageProjection(
         UMythicStatComponent::Read(AbilitySystem, DamageAttribute),
         WeaponTypeTags,
-        [AbilitySystem](const FGameplayAttribute &Attribute) { return UMythicStatComponent::Read(AbilitySystem, Attribute); },
+        [AbilitySystem](const FMythicStat &Attribute) { return UMythicStatComponent::Read(AbilitySystem, Attribute); },
         OutProjection);
 }
 }

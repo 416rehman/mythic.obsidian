@@ -1,14 +1,13 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GameplayEffect.h"
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/Effects/MythicEffect.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "Misc/DataValidation.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicStatRules.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatusEffectTest,
@@ -16,7 +15,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
-    using Def = UMythicAttributeSet_Defense;
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     UMythicStatusEffectLibrary *Library = Settings ? Settings->StatusEffectLibrary.LoadSynchronous() : nullptr;
@@ -32,7 +30,7 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
             continue;
         }
         const FString Label = Definition->GetName();
-        const UGameplayEffect *Effect = Definition->EffectToApply ? GetDefault<UGameplayEffect>(Definition->EffectToApply) : nullptr;
+        const UMythicEffect *Effect = Definition->EffectToApply ? GetDefault<UMythicEffect>(Definition->EffectToApply) : nullptr;
         if (!TestNotNull(*FString::Printf(TEXT("%s resolves its effect"), *Label), Effect)) {
             continue;
         }
@@ -47,37 +45,34 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
         if (!bRuneBuff) {
             // A status the player wears has to expire on its own. Instant cannot be "on" you, and Infinite never lifts.
             TestTrue(*FString::Printf(TEXT("%s lasts for a duration"), *Label),
-                     Effect->DurationPolicy == EGameplayEffectDurationType::HasDuration);
-            float DurationSeconds = 0.0f;
-            if (Effect->DurationMagnitude.GetStaticMagnitudeIfPossible(1.0f, DurationSeconds)) {
-                TestTrue(*FString::Printf(TEXT("%s lasts a non-zero time"), *Label), DurationSeconds > 0.0f);
+                     Effect->Lifetime == EMassEffectLifetime::Timed);
+            float Seconds = 0.0f;
+            if (Effect->Duration.ReadNumber(1.0f, Seconds)) {
+                TestTrue(*FString::Printf(TEXT("%s lasts a non-zero time"), *Label), Seconds > 0.0f);
             }
 
-            if (!Effect->Executions.IsEmpty()) {
+            if (Effect->Damage == EMythicEffectDamage::Status) {
                 TestTrue(*FString::Printf(TEXT("%s authors its tick period for the status registry"), *Label),
-                         Effect->Period.GetValueAtLevel(0.0f) > 0.0f);
+                         Effect->Period > 0.0f);
                 TestFalse(*FString::Printf(TEXT("%s does not tick on application, so the first tick is a beat later"), *Label),
-                          Effect->bExecutePeriodicEffectOnApplication);
+                          Effect->bPulseOnStart);
             }
         }
         else {
             // A rune buff never expires on a timer, so an Instant one would apply and vanish with nothing worn.
             TestTrue(*FString::Printf(TEXT("%s is worn rather than applied once"), *Label),
-                     Effect->DurationPolicy != EGameplayEffectDurationType::Instant);
+                     Effect->Lifetime != EMassEffectLifetime::Instant);
         }
 
-        // Whatever it modifies, it has to be a real attribute: a stale one silently modifies nothing.
-        for (const FGameplayModifierInfo &Mod : Effect->Modifiers) {
-            TestTrue(*FString::Printf(TEXT("%s modifies an attribute that exists"), *Label), Mod.Attribute.IsValid());
+        // A stat that no longer exists would silently change nothing.
+        for (const FMythicEffectModifier &Mod : Effect->Modifiers) {
+            TestTrue(*FString::Printf(TEXT("%s changes a stat that exists"), *Label), FMythicStatRules::Get().Find(Mod.Stat) != nullptr);
         }
 
         // What the definition claims it grants has to be what the effect really grants, or every reader of the tag
         // silently stops matching.
-        const UTargetTagsGameplayEffectComponent *TagComponent = Effect->FindComponent<UTargetTagsGameplayEffectComponent>();
-        if (TestNotNull(*FString::Printf(TEXT("%s grants target tags"), *Label), TagComponent)) {
-            TestTrue(*FString::Printf(TEXT("%s grants %s"), *Label, *Definition->GrantedStateTag.ToString()),
-                     TagComponent->GetConfiguredTargetTagChanges().CombinedTags.HasTagExact(Definition->GrantedStateTag));
-        }
+        TestTrue(*FString::Printf(TEXT("%s grants %s"), *Label, *Definition->GrantedStateTag.ToString()),
+                 Effect->GrantedTags.HasTagExact(Definition->GrantedStateTag));
 #if WITH_EDITOR
         FDataValidationContext Context;
         TestNotEqual(*FString::Printf(TEXT("%s passes Validate Assets"), *Label), Definition->IsDataValid(Context), EDataValidationResult::Invalid);
@@ -94,21 +89,21 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
         const float Base = CombatSettings->StatusBuildupThreshold;
         const float MaxCut = CombatSettings->MaxStatusThresholdReduction;
 
-        TestEqual(TEXT("no attacker reduction leaves the authored base"), Def::ComputeBuildupThreshold(0.0f), Base);
+        TestEqual(TEXT("no attacker reduction leaves the authored base"), UMythicCombatComponent::ComputeBuildupThreshold(0.0f), Base);
         TestTrue(TEXT("the base is a designer-reachable number, not a literal"), Base >= 1.0f);
 
         // The whole point of the stat: an attacker who specialises makes statuses land sooner.
-        TestTrue(TEXT("reduction lowers the threshold"), Def::ComputeBuildupThreshold(0.25f) < Base);
+        TestTrue(TEXT("reduction lowers the threshold"), UMythicCombatComponent::ComputeBuildupThreshold(0.25f) < Base);
         TestEqual(TEXT("reduction is the authored fraction of the base"),
-                  Def::ComputeBuildupThreshold(0.25f), Base * 0.75f);
+                  UMythicCombatComponent::ComputeBuildupThreshold(0.25f), Base * 0.75f);
 
         // Without the ceiling a stacked build reaches zero and every status lands on the first proc.
         TestEqual(TEXT("reduction past the ceiling clamps to the ceiling"),
-                  Def::ComputeBuildupThreshold(1.0f), Def::ComputeBuildupThreshold(MaxCut));
+                  UMythicCombatComponent::ComputeBuildupThreshold(1.0f), UMythicCombatComponent::ComputeBuildupThreshold(MaxCut));
         TestTrue(TEXT("even a fully stacked attacker leaves a threshold to cross"),
-                 Def::ComputeBuildupThreshold(1.0f) >= 1.0f);
+                 UMythicCombatComponent::ComputeBuildupThreshold(1.0f) >= 1.0f);
         TestEqual(TEXT("a negative reduction cannot raise the threshold"),
-                  Def::ComputeBuildupThreshold(-3.0f), Base);
+                  UMythicCombatComponent::ComputeBuildupThreshold(-3.0f), Base);
 
         using EResult = FMythicStatusMeters::EResult;
         float Points = 0.f;
@@ -119,16 +114,16 @@ bool FMythicStatusEffectTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("the excess stays for the next hit"), Points, Base * 1.5f);
         Points = 0.f;
         TestEqual(TEXT("an attacker can lower the threshold"), FMythicStatusMeters::Accumulate(
-            Points, Base * 0.8f, 1.f, Def::ComputeBuildupThreshold(0.25f), false), EResult::Triggered);
+            Points, Base * 0.8f, 1.f, UMythicCombatComponent::ComputeBuildupThreshold(0.25f), false), EResult::Triggered);
 
         // The parameter changed meaning from resistance to attacker reduction, and both are floats, so a caller
         // left passing a resistance compiles and silently shrinks the threshold. That shipped: the status bar
         // read Buildup/Threshold with resistance in this slot, so a resistant target's bar showed full at 40%.
         // Resistance is a [0,1] fraction, so if any caller still passes one, this is what it does.
         TestTrue(TEXT("a resistance-shaped value in the reduction slot visibly shrinks the threshold"),
-                 Def::ComputeBuildupThreshold(0.8f) < Base * 0.5f);
+                 UMythicCombatComponent::ComputeBuildupThreshold(0.8f) < Base * 0.5f);
         TestEqual(TEXT("so a defender readout with no attacker must ask for zero reduction"),
-                  Def::ComputeBuildupThreshold(0.0f), Base);
+                  UMythicCombatComponent::ComputeBuildupThreshold(0.0f), Base);
     }
 
     return true;

@@ -1,9 +1,10 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
 #include "GAS/Abilities/MythicAbilityCost_Health.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "MassAbilityRuntime.h"
 #include "Misc/CommandLine.h"
@@ -51,9 +52,9 @@ struct FPayments {
     bool Compile(const UMythicItemizationDataRegistrySubsystem &Registry, float Fraction, FText &Error) {
         FMassAbilityStat Layout[Width];
         const UMythicStatDefinition *Stats[]{
-            Registry.GetStatRegistry().FindBalance(FLife::GetMaxHealthAttribute()),
-            Registry.GetStatRegistry().FindBalance(FDefense::GetMaxShieldAttribute()),
-            Registry.FindStat(FLife::GetMaxHealthAttribute())
+            Registry.GetStatRegistry().FindBalance(STAT_MAX_HEALTH),
+            Registry.GetStatRegistry().FindBalance(STAT_MAX_SHIELD),
+            Registry.FindStat(STAT_MAX_HEALTH)
         };
         static_assert(UE_ARRAY_COUNT(Stats) == Price);
         for (int32 I = 0; I < Price; ++I) {
@@ -147,10 +148,10 @@ struct FNative {
 
     void Reset(int32 Index, const FAccount &Account) const {
         auto *ASC = Owners[Index];
-        ASC->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Account.Max);
-        UMythicAttributeSet_Life::SeedHealth(*ASC, Account.Start);
-        ASC->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Account.Max);
-        UMythicAttributeSet_Defense::SeedShield(*ASC, Account.Max);
+        ASC->SetStatBase(STAT_MAX_HEALTH, Account.Max);
+        UMythicCombatComponent::SeedHealth(*ASC, Account.Start);
+        ASC->SetStatBase(STAT_MAX_SHIELD, Account.Max);
+        UMythicCombatComponent::SeedShield(*ASC, Account.Max);
     }
 
     void Spend(int32 Index, FRecord &Out) const {
@@ -161,7 +162,7 @@ struct FNative {
         for (bool &Admitted : Out.Admitted) Admitted = Price.CanPay();
         for (int32 I = 0; I < Attempts; ++I) {
             if (Out.Admitted[I]) Price.Pay(Paid);
-            Out.Remaining[I] = ASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+            Out.Remaining[I] = ASC->GetHealth();
         }
     }
 };
@@ -195,7 +196,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
     int64 Paid = 0;
     int64 Unaffordable = 0;
     int64 RefusedAtCommit = 0;
-    const float BaseMax = GetDefault<FLife>()->GetMaxHealth();
+    const float BaseMax = FMythicStatRules::GetDefault(STAT_MAX_HEALTH);
     SIZE_T Bytes = 0;
     for (int32 Pass = 0; Pass < Repeats; ++Pass) {
         for (int32 I = 0; I < Count; ++I) {
@@ -234,7 +235,7 @@ bool Compare(FAutomationTestBase &Test, FCohort &Group, const UMythicItemization
                 })) return false;
             for (int32 I = 0; I < Count; ++I) {
                 const auto &Account = Accounts[I];
-                const float Left = bNative ? Player.Owners[I]->GetSet<UMythicAttributeSet_Defense>()->GetShield()
+                const float Left = bNative ? Player.Owners[I]->GetShield()
                     : Batch.Rows(I).Values[Shield].Current;
                 if (!Group.Matches(I)
                     || Results[I] != Account.Expected || Left != Account.Max) {

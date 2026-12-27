@@ -6,8 +6,8 @@
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "MythicPlayerController.h"
 #include "MythicAbilityIntentComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -21,7 +21,6 @@
 #include "WorldPartition/WorldPartitionSubsystem.h"
 #include "Input/MythicInputComponent.h"
 #include "Input/MythicInputConfig.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
@@ -431,7 +430,7 @@ void AMythicCharacter::Landed(const FHitResult &Hit) {
     const auto *Movement = GetCharacterMovement();
     const float Speed = Movement ? FMath::Max(0.f, static_cast<float>(-Movement->Velocity.Z)) : 0.f;
     if (auto *Life = UMythicLifeComponent::FindHealthComponent(this)) Life->RememberGround(GetActorLocation());
-    UMythicDamageApplication::ApplyLanding(*this, Speed);
+    FMythicDamageApplication::ApplyLanding(*this, Speed);
 }
 
 void AMythicCharacter::FellOutOfWorld(const UDamageType &) {

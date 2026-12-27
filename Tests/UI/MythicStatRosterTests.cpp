@@ -1,36 +1,18 @@
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "Engine/AssetManager.h"
 #include "Misc/AutomationTest.h"
-#include "UObject/UObjectIterator.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
+#include "Stats/MythicStatRules.h"
 #include "System/MythicAssetManager.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 namespace {
-void CollectMythicAttributes(TArray<FGameplayAttribute>& Out) {
-    for (TObjectIterator<UClass> It; It; ++It) {
-        UClass* Class = *It;
-        if (!Class->IsChildOf(UAttributeSet::StaticClass()) || Class->HasAnyClassFlags(CLASS_Abstract)
-            || !Class->GetName().StartsWith(TEXT("MythicAttributeSet"))) {
-            continue;
-        }
-        for (TFieldIterator<FProperty> Prop(Class, EFieldIteratorFlags::ExcludeSuper); Prop; ++Prop) {
-            const FStructProperty* Struct = CastField<FStructProperty>(*Prop);
-            if (Struct && Struct->Struct == FGameplayAttributeData::StaticStruct()) {
-                Out.Add(FGameplayAttribute(*Prop));
-            }
-        }
-    }
-}
-
 template <typename AssetType>
 void LoadPrimaryAssetsForTest(FPrimaryAssetType Type, TArray<AssetType*>& Out) {
     UAssetManager& AssetManager = UAssetManager::Get();
@@ -96,20 +78,19 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
         }
     }
 
-    TArray<FGameplayAttribute> Attributes;
-    CollectMythicAttributes(Attributes);
-    if (!TestTrue(TEXT("the GAS sweep found the real roster"), Attributes.Num() > 50)) {
+    const auto Rules = FMythicStatRules::Get().GetAll();
+    if (!TestTrue(TEXT("the real roster is loaded"), Rules.Num() > 50)) {
         return false;
     }
 
-    const FGameplayAttribute Capacities[]{
-        UMythicAttributeSet_Utility::GetMaxStaminaAttribute(),
-        UMythicAttributeSet_Defense::GetMaxShieldAttribute(),
-        UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(),
-        UMythicAttributeSet_Survival::GetMaxHydrationAttribute(),
-        UMythicAttributeSet_Survival::GetMaxWarmthAttribute(),
-        UMythicAttributeSet_Survival::GetMaxWetnessAttribute(),
-        UMythicAttributeSet_Life::GetMaxHealthAttribute()
+    const FMythicStat Capacities[]{
+        STAT_MAX_STAMINA,
+        STAT_MAX_SHIELD,
+        STAT_MAX_NOURISHMENT,
+        STAT_MAX_HYDRATION,
+        STAT_MAX_WARMTH,
+        STAT_MAX_WETNESS,
+        STAT_MAX_HEALTH
     };
     for (const auto &Capacity : Capacities) {
         const auto *Balance = Registry.FindBalance(Capacity);
@@ -117,16 +98,8 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                       Balance && Balance->IsResourceBalance() && !Balance->bCanBeAffixTarget
                           && Registry.FindStat(Balance->StatTag) == Balance)) return false;
     }
-    for (const auto &Adjustment : {UMythicAttributeSet_Life::GetHealingAttribute(),
-                                   UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()}) {
-        const auto *Field = Adjustment.GetUProperty();
-        TestTrue(TEXT("a direct adjustment cannot become a second saved balance"),
-                 Field && Field->HasAnyPropertyFlags(CPF_Transient) && !Field->HasAnyPropertyFlags(CPF_Net));
-        TestNull(TEXT("a direct adjustment is not a gear stat"), Registry.FindStat(Adjustment));
-        TestEqual(TEXT("the adjustment has a single input"), Attributes.RemoveSingle(Adjustment), 1);
-    }
-    TestEqual(TEXT("each stored attribute and each Mass balance has one stat"), Stats.Num(), Attributes.Num() + int32(UE_ARRAY_COUNT(Capacities)));
-    const auto CheckInternalStat = [&](const FGameplayAttribute& Attribute) {
+    TestEqual(TEXT("each stat has a rule and each balance has a definition"), Stats.Num(), Rules.Num() + int32(UE_ARRAY_COUNT(Capacities)));
+    const auto CheckInternalStat = [&](const FMythicStat& Attribute) {
         const auto* Stat = Registry.FindStat(Attribute);
         if (TestNotNull(*Attribute.GetName(), Stat)) {
             TestTrue(*FString::Printf(TEXT("%s stays off the sheet"), *Attribute.GetName()),
@@ -135,25 +108,15 @@ bool FMythicStatRosterTest::RunTest(const FString& Parameters) {
                       Stat->bCanBeAffixTarget);
         }
     };
-    CheckInternalStat(UMythicAttributeSet_Survival::GetNourishmentDecayRateAttribute());
-    CheckInternalStat(UMythicAttributeSet_Survival::GetHydrationDecayRateAttribute());
+    CheckInternalStat(STAT_NOURISHMENT_DECAY_RATE);
+    CheckInternalStat(STAT_HYDRATION_DECAY_RATE);
+    CheckInternalStat(STAT_HEALING);
+    CheckInternalStat(STAT_NOURISHMENT_CHANGE);
 
-    TArray<FString> Missing;
-    for (const FGameplayAttribute& Attribute : Attributes) {
-        if (!Registry.FindStat(Attribute)) {
-            Missing.Add(Attribute.GetName());
-        }
-    }
-    Missing.Sort();
-    if (!Missing.IsEmpty()) {
-        AddError(FString::Printf(TEXT("%d GAS attributes have no StatDefinition: %s"),
-                                 Missing.Num(), *FString::Join(Missing, TEXT(", "))));
-    }
+    for (const auto &Rule : Rules) TestNotNull(Rule.Stat.GetName() + TEXT(" has a definition"), Registry.FindStat(Rule.Stat));
 
-    TestNull(TEXT("an invalid attribute cannot acquire invented semantics"), Registry.FindStat(FGameplayAttribute()));
-    AddInfo(FString::Printf(TEXT("%d GAS attributes resolved through %d canonical StatDefinitions."),
-                            Attributes.Num(), Stats.Num()));
-    return Missing.IsEmpty();
+    TestNull(TEXT("an invalid attribute cannot acquire invented semantics"), Registry.FindStat(FMythicStat()));
+    return true;
 }
 
 #endif

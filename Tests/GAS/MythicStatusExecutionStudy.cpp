@@ -1,6 +1,8 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -26,7 +28,7 @@ struct FStatusReplay {
     UMythicCombatComponent *Target = nullptr;
     TArray<const UMythicStatusEffectDefinition *> Kinds;
     TArray<UMythicCombatComponent *> Sources;
-    TArray<FGameplayEffectSpec> Specs;
+    TArray<FMythicEffectSpec> Specs;
     FMythicCondition Expected;
     TArray<FPulse> Scheduled;
     int32 Delivered = 0;
@@ -45,11 +47,11 @@ struct FStatusReplay {
         Clock->SetPaused(true);
         for (const auto *Status : Registry->GetAllStatuses()) {
             const auto *GE = Status->EffectToApply.GetDefaultObject();
-            if (!GE || GE->Period.GetValueAtLevel(1.f) <= 0.f) continue;
-            if (GE->GetStackingType() != EGameplayEffectStackingType::AggregateBySource
-                || GE->StackPeriodResetPolicy != EGameplayEffectStackingPeriodPolicy::NeverReset
-                || GE->GetStackExpirationPolicy() != EGameplayEffectStackingExpirationPolicy::ClearEntireStack
-                || GE->bFactorInStackCount || GE->bExecutePeriodicEffectOnApplication) return false;
+            if (!GE || GE->Period <= 0.f) continue;
+            if (GE->Stacking != EMassEffectGrouping::Source
+                || GE->bRestartPeriod
+                || GE->Expiry != EMassEffectExpiry::Clear
+                || GE->bScaleWithStacks || GE->bPulseOnStart) return false;
             Kinds.Add(Status);
         }
         Kinds.Sort([](const auto &A, const auto &B) { return A.StatusType.ToString() < B.StatusType.ToString(); });
@@ -60,11 +62,11 @@ struct FStatusReplay {
         Expected.WrittenAt = Clock->GetWorldTime();
         Expected.MaxHealth = Expected.Health.Value = 10000.f;
         Expected.MaxShield = Expected.Shield.Value = 7.f;
-        Target->SetNumericAttributeBase(FLife::GetMaxHealthAttribute(), Expected.MaxHealth);
-        UMythicAttributeSet_Life::SeedHealth(*Target, Expected.Health.Value);
-        Target->SetNumericAttributeBase(FDefense::GetMaxShieldAttribute(), Expected.MaxShield);
-        UMythicAttributeSet_Defense::SeedShield(*Target, Expected.Shield.Value);
-        Target->SetNumericAttributeBase(FDefense::GetIncomingDamageMultiplierAttribute(), Incoming);
+        Target->SetStatBase(STAT_MAX_HEALTH, Expected.MaxHealth);
+        UMythicCombatComponent::SeedHealth(*Target, Expected.Health.Value);
+        Target->SetStatBase(STAT_MAX_SHIELD, Expected.MaxShield);
+        UMythicCombatComponent::SeedShield(*Target, Expected.Shield.Value);
+        Target->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, Incoming);
         return true;
     }
 
@@ -73,7 +75,7 @@ struct FStatusReplay {
                    const FMythicStatusReaction *Reaction) {
         auto *Actor = Sender.GetOwner();
         auto Input = Sender.MakeEffectContext();
-        auto *Origin = FMythicGameplayEffectContext::ExtractEffectContext(Input);
+        auto *Origin = Input.Get();
         if (!Origin) return false;
         Origin->SourceActivationId = Key.IncidentId;
         Origin->SourceRolls = Key;
@@ -82,7 +84,7 @@ struct FStatusReplay {
         const auto Observe = [&](FGameplayTag Tag) {
             if (!Tag.IsValid() || Listeners.Contains(Tag)) return;
             Listeners.Add(Tag, UMythicEventComponent::On(*Target, Tag).AddLambda(
-                [&](const FGameplayEventData *Event) { Received.Add(Event->EventTag); }));
+                [&](const FMythicEventData *Event) { Received.Add(Event->EventTag); }));
         };
         Observe(TAG_Event_ApplyStatus);
         for (const auto &Rule : Status.Reactions) Observe(Rule.ReactionEventTag);
@@ -109,7 +111,7 @@ struct FStatusReplay {
         if (!Reaction.bConsumeExistingStatus) return;
         for (int32 Slot = Expected.Statuses.Num() - 1; Slot >= 0; --Slot) {
             FGameplayTagContainer Tags;
-            Specs[Slot].GetAllGrantedTags(Tags);
+            Tags.AppendTags(Specs[Slot].Def->GrantedTags);
             if (Tags.HasTag(Reaction.RequiredTargetTag)) {
                 Expected.Statuses.RemoveAt(Slot);
                 Specs.RemoveAt(Slot);
@@ -141,10 +143,10 @@ struct FStatusReplay {
         const auto Action = FGuid(1, 2, 3, ++Grants);
         const MythicCombat::FHitRollKey Key{Action, static_cast<uint32>(SourceIndex)};
         const float Power = (SourceIndex + 1) * 12.f;
-        Sender->SetNumericAttributeBase(FOffense::GetPowerAttribute(), Power);
+        Sender->SetStatBase(STAT_POWER, Power);
         const auto Data = Capture(Sender);
         FGameplayTagContainer State;
-        for (const auto &Spec : Specs) Spec.GetAllGrantedTags(State);
+        for (const auto &Spec : Specs) State.AppendTags(Spec.Def->GrantedTags);
         const auto *Reaction = Status.SelectReaction(State);
         if (!ApplyLive(Test, *Sender, Status, Duration, Key, Reaction)) return false;
         if (Reaction && Reaction->bSuppressStatusApplication) ++Suppressed;
@@ -163,7 +165,7 @@ struct FStatusReplay {
             });
             if (!Test.TestNotNull(Row.Status.ToString(), Live)) return false;
             FGameplayTagContainer Granted;
-            Specs[Row.PulseOrder].GetAllGrantedTags(Granted);
+            Granted.AppendTags(Specs[Row.PulseOrder].Def->GrantedTags);
             if (!Test.TestTrue(TEXT("All status tags applied"), UMythicTagComponent::Read(Target).HasAll(Granted))) return false;
             if (Live->Stacks != Row.Stacks || Live->Activation != Row.Activation || Live->Rolls != Row.Rolls
                 || Live->Branch != Row.Branch || Live->PulseOrder != Row.PulseOrder || Live->bInhibited
@@ -181,13 +183,13 @@ struct FStatusReplay {
 
     bool Arm(FAutomationTestBase &Test) {
         const auto &Definition = *Kinds[0];
-        const float Period = Definition.EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+        const float Period = Definition.EffectToApply.GetDefaultObject()->Period;
         if (!Grant(Test, 0, Definition, 3.25f * Period, 0.) || !CheckGroups(Test, 0.)) return false;
         const auto &Row = Expected.Statuses[0];
         Expected.Health.Value = 1.5f * Row.Damage * Row.Incoming;
         Expected.Shield.Value = 0.f;
-        UMythicAttributeSet_Life::SeedHealth(*Target, Expected.Health.Value);
-        UMythicAttributeSet_Defense::SeedShield(*Target, Expected.Shield.Value);
+        UMythicCombatComponent::SeedHealth(*Target, Expected.Health.Value);
+        UMythicCombatComponent::SeedShield(*Target, Expected.Shield.Value);
         const auto Deadline = Expected.LethalDeadline();
         if (!Deadline || !Test.TestEqual(TEXT("Second pulse kills"), *Deadline, Expected.WrittenAt + 2. * Period)) return false;
         Clock->Restore(Expected.WrittenAt + Period, true);
@@ -207,7 +209,7 @@ struct FStatusReplay {
             ++Deaths;
         });
         auto &Events = UMythicEventComponent::On(*Sources[0], GAS_EVENT_KILL);
-        const auto Killed = Events.AddLambda([&](const FGameplayEventData *) { ++Kills; });
+        const auto Killed = Events.AddLambda([&](const FMythicEventData *) { ++Kills; });
         ON_SCOPE_EXIT {
             Life->OnDeathResolved.Remove(Died);
             if (IsValid(Sources[0])) UMythicEventComponent::On(*Sources[0], GAS_EVENT_KILL).Remove(Killed);
@@ -232,7 +234,7 @@ struct FStatusReplay {
         Clock->Restore(Expected.WrittenAt, true);
         double First = TNumericLimits<double>::Max();
         for (const auto *Definition : Kinds) {
-            const float Period = Definition->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f);
+            const float Period = Definition->EffectToApply.GetDefaultObject()->Period;
             First = FMath::Min(First, static_cast<double>(Period));
             for (int32 Index = 0; Index < Sources.Num(); ++Index) {
                 if (!Test.TestTrue(TEXT("Initial source"), Grant(Test, Index, *Definition, 3.25f * Period, 0.))) return false;
@@ -243,8 +245,8 @@ struct FStatusReplay {
         Clock->Restore(Expected.WrittenAt + Offset, true);
         for (const auto *Definition : Kinds) {
             const auto *Effect = Definition->EffectToApply.GetDefaultObject();
-            const float Duration = 4.25f * Effect->Period.GetValueAtLevel(1.f);
-            for (int32 Index = 0; Index < Effect->GetStackLimitCount(); ++Index) {
+            const float Duration = 4.25f * Effect->Period;
+            for (int32 Index = 0; Index < Effect->StackLimit; ++Index) {
                 if (!Test.TestTrue(TEXT("Refresh"), Grant(Test, 0, *Definition, Duration, Offset))) return false;
             }
         }
@@ -263,25 +265,25 @@ struct FStatusReplay {
         int32 Executed = 0;
         bool bOrdered = true;
         const auto Hook = UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda(
-            [&](const FGameplayEventData *Pulse) {
+            [&](const FMythicEventData *Pulse) {
                 if (!Scheduled.IsValidIndex(Delivered)) {
                     bOrdered = false;
                     return;
                 }
                 const auto &Row = Expected.Statuses[Scheduled[Delivered++].Slot];
-                const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Pulse->ContextHandle);
+                const auto *Context = Pulse->ContextHandle.Get();
                 bOrdered &= Context && Context->StatusSource == Row.Source && Context->SourceActivationId == Row.Activation
                     && Context->GetStatusDefinition() && Context->GetStatusDefinition()->StatusType == Row.Status
                     && Context->ResolvedDamage.bAccepted && Context->SourceRolls == Row.Rolls;
-                if (Context && Row.Source == Group.Subjects[0].Id && !Context->GetOriginalInstigator()) ++Detached;
+                if (Context && Row.Source == Group.Subjects[0].Id && !Context->GetInstigator()) ++Detached;
             });
         ON_SCOPE_EXIT { UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).Remove(Hook); };
         const auto Advance = [&](double Delta) {
             Clock->Restore(Expected.WrittenAt + Delta, false);
             Target->ExecuteDueStatusPulses();
             const FMythicStatusProjection Projected(Expected, Delta);
-            const float Life = Target->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-            const float Shield = Target->GetSet<UMythicAttributeSet_Defense>()->GetShield();
+            const float Life = Target->GetHealth();
+            const float Shield = Target->GetShield();
             const int32 Due = Algo::CountIf(Scheduled, [&](const auto &Item) { return Item.At <= Delta; });
             while (Executed < Due) {
                 const auto &Pulse = Scheduled[Executed++];
@@ -303,7 +305,7 @@ struct FStatusReplay {
         if (!Test.TestTrue(TEXT("Retire source"), Sources[0]->GetOwner()->Destroy())) return false;
         if (!Advance(First * 3.1) || !Advance(End + First) || !Advance(End + First * 2.)) return false;
         FGameplayTagContainer Expired;
-        for (const auto &Spec : Specs) Spec.GetAllGrantedTags(Expired);
+        for (const auto &Spec : Specs) Expired.AppendTags(Spec.Def->GrantedTags);
         if (!Test.TestFalse(TEXT("All status tags expired"), UMythicTagComponent::Read(Target).HasAny(Expired))) return false;
         Test.AddInfo(FString::Printf(TEXT("EffectStudy method=status kinds=%d grants=%d reactions=%d consumed=%d suppressed=%d groups=%d pulses=%d detached=%d"),
             Kinds.Num(), Grants, Reactions, Consumed, Suppressed, Expected.Statuses.Num(), Delivered, Detached));

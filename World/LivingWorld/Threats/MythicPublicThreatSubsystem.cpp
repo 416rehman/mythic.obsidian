@@ -6,7 +6,7 @@
 #include "MassCommonFragments.h"
 #include "MassEntityView.h"
 #include "Engine/World.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
@@ -64,7 +64,7 @@ const AMythicPlayerState *GetResponsiblePlayer(AActor *Actor) {
         APawn *Pawn = nullptr;
         AController *Controller = nullptr;
         APlayerState *PlayerState = nullptr;
-        UMythicGameplayEffectContextLibrary::ResolveInstigator(Actor, Pawn, Controller, PlayerState);
+        UMythicEffectContextLibrary::ResolveInstigator(Actor, Pawn, Controller, PlayerState);
         if (const auto *Player = Cast<AMythicPlayerState>(PlayerState)) {
             return Player;
         }

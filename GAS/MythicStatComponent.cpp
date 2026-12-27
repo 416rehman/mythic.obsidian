@@ -1,44 +1,9 @@
 #include "GAS/MythicStatComponent.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "Net/Core/PushModel/PushModel.h"
 #include "Net/UnrealNetwork.h"
-
-namespace {
-struct FStatOrder {
-    TArray<FGameplayAttribute> Stats;
-    TMap<FGameplayAttribute, int32> Slots;
-
-    FStatOrder() {
-        const TSubclassOf<UAttributeSet> Classes[] = {
-            UMythicAttributeSet_Life::StaticClass(), UMythicAttributeSet_Offense::StaticClass(),
-            UMythicAttributeSet_Defense::StaticClass(), UMythicAttributeSet_Utility::StaticClass(),
-            UMythicAttributeSet_Proficiencies::StaticClass(), UMythicAttributeSet_Survival::StaticClass()
-        };
-        TArray<FGameplayAttribute> Declared;
-        for (const auto &Class : Classes) {
-            Declared.Reset();
-            UAttributeSet::GetAttributesFromSetClass(Class, Declared);
-            for (const auto &Stat : Declared) {
-                // Incoming damage, healing and similar amounts are spent as they arrive.
-                if (Stat.GetUProperty()->HasAnyPropertyFlags(CPF_Transient)) continue;
-                Slots.Add(Stat, Stats.Add(Stat));
-            }
-        }
-    }
-};
-
-const FStatOrder &StatOrder() {
-    static const FStatOrder Order;
-    return Order;
-}
-}
+#include "Stats/MythicStatRules.h"
 
 UMythicStatComponent::UMythicStatComponent() {
     SetIsReplicatedByDefault(true);
@@ -49,26 +14,27 @@ UMythicStatComponent *UMythicStatComponent::Find(const UMythicCombatComponent *C
     return Owner ? Owner->FindComponentByClass<UMythicStatComponent>() : nullptr;
 }
 
-float UMythicStatComponent::Read(const UMythicCombatComponent *Character, const FGameplayAttribute &Stat, float Missing) {
+float UMythicStatComponent::Read(const UMythicCombatComponent *Character, const FMythicStat &Stat, float Missing) {
     const auto *Component = Find(Character);
     if (const auto *Found = Component ? Component->Find(Stat) : nullptr) return Found->Value;
-    return Character && Character->HasAttributeSetForAttribute(Stat) ? Character->GetNumericAttribute(Stat) : Missing;
+    return Character && Character->HasStat(Stat) ? Character->GetStat(Stat) : Missing;
 }
 
-float UMythicStatComponent::GetStat(const UMythicCombatComponent *Character, FGameplayAttribute Stat) {
+float UMythicStatComponent::GetStat(const UMythicCombatComponent *Character, FMythicStat Stat) {
     return Read(Character, Stat);
 }
 
-const FMythicStatValue *UMythicStatComponent::Find(const FGameplayAttribute &Stat) const {
-    const auto *Slot = StatOrder().Slots.Find(Stat);
-    return Slot && Stats.IsValidIndex(*Slot) ? &Stats[*Slot] : nullptr;
+const FMythicStatValue *UMythicStatComponent::Find(const FMythicStat &Stat) const {
+    const int32 Slot = FMythicStatRules::Get().FindSlot(Stat);
+    return Stats.IsValidIndex(Slot) ? &Stats[Slot] : nullptr;
 }
 
-void UMythicStatComponent::Publish(const FGameplayAttribute &Stat, const FMythicStatValue &Next) {
-    const auto *Slot = StatOrder().Slots.Find(Stat);
-    if (!Slot) return;
-    if (Stats.IsEmpty()) Stats.SetNum(StatOrder().Stats.Num());
-    auto &Current = Stats[*Slot];
+void UMythicStatComponent::Publish(const FMythicStat &Stat, const FMythicStatValue &Next) {
+    const auto &Rules = FMythicStatRules::Get();
+    const int32 Slot = Rules.FindSlot(Stat);
+    if (Slot == INDEX_NONE) return;
+    if (Stats.IsEmpty()) Stats.SetNum(Rules.GetAll().Num());
+    auto &Current = Stats[Slot];
     if (Current == Next) return;
     const float Before = Current.Value;
     Current = Next;
@@ -77,10 +43,10 @@ void UMythicStatComponent::Publish(const FGameplayAttribute &Stat, const FMythic
 }
 
 void UMythicStatComponent::OnRep_Stats(const TArray<FMythicStatValue> &Previous) {
-    const auto &Order = StatOrder().Stats;
-    for (int32 Slot = 0; Slot < Stats.Num() && Order.IsValidIndex(Slot); ++Slot) {
+    const auto Rules = FMythicStatRules::Get().GetAll();
+    for (int32 Slot = 0; Slot < Stats.Num() && Rules.IsValidIndex(Slot); ++Slot) {
         const auto Before = Previous.IsValidIndex(Slot) ? Previous[Slot] : FMythicStatValue();
-        if (Before != Stats[Slot]) OnStatChanged.Broadcast(Order[Slot], Before.Value, Stats[Slot].Value);
+        if (Before != Stats[Slot]) OnStatChanged.Broadcast(Rules[Slot].Stat, Before.Value, Stats[Slot].Value);
     }
 }
 

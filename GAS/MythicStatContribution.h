@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "Containers/ArrayView.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MythicStatContribution.generated.h"
@@ -19,11 +19,11 @@ struct MYTHIC_API FMythicStatContribution {
 
     /** Primary GAS stat read from the character, such as Power or Strength. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contribution")
-    FGameplayAttribute SourceStat;
+    FMythicStat SourceStat;
 
     /** Derived GAS attribute this row increases, such as Base Weapon Damage or Maximum Health. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Contribution")
-    FGameplayAttribute TargetAttribute;
+    FMythicStat TargetAttribute;
 
     /**
      * Fraction contributed per point of the source stat, before diminishing. 0.01 means each point is worth +1%.
@@ -79,8 +79,8 @@ struct FMythicStatContributionRules {
      * Everything feeding one derived value, summed. Rows sum before nothing else, so two stats feeding the same
      * target compose additively rather than multiplying - which is what keeps total growth from going quadratic.
      */
-    static float ResolveTarget(TConstArrayView<FMythicStatContribution> Rows, const FGameplayAttribute &Target,
-                               TFunctionRef<float(const FGameplayAttribute &)> ReadStat) {
+    static float ResolveTarget(TConstArrayView<FMythicStatContribution> Rows, const FMythicStat &Target,
+                               TFunctionRef<float(const FMythicStat &)> ReadStat) {
         float Total = 0.0f;
         for (const FMythicStatContribution &Row : Rows) {
             if (IsRowLive(Row) && Row.TargetAttribute == Target) {
@@ -97,13 +97,13 @@ struct FMythicStatContributionRules {
      * Additive-into-one-multiplier is the whole point: it is what stops weapon damage (which rises with item
      * level) and a primary stat (which rises with character level) multiplying into quadratic growth.
      */
-    static float ApplyToBase(TConstArrayView<FMythicStatContribution> Rows, const FGameplayAttribute &Target,
-                             float BaseValue, TFunctionRef<float(const FGameplayAttribute &)> ReadStat) {
+    static float ApplyToBase(TConstArrayView<FMythicStatContribution> Rows, const FMythicStat &Target,
+                             float BaseValue, TFunctionRef<float(const FMythicStat &)> ReadStat) {
         return BaseValue * (1.0f + ResolveTarget(Rows, Target, ReadStat));
     }
 
     // Every derived value any row feeds, for UI enumeration and for the recompute pass.
-    static void GatherTargets(TConstArrayView<FMythicStatContribution> Rows, TArray<FGameplayAttribute> &OutTargets) {
+    static void GatherTargets(TConstArrayView<FMythicStatContribution> Rows, TArray<FMythicStat> &OutTargets) {
         OutTargets.Reset();
         for (const FMythicStatContribution &Row : Rows) {
             if (IsRowLive(Row)) {

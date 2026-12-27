@@ -5,7 +5,7 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "World/LivingWorld/Crime/CrimeTypes.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "ActionEventSubsystem.generated.h"
 

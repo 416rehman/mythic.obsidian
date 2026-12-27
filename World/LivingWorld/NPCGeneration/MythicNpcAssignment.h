@@ -48,9 +48,9 @@ struct MYTHIC_API FMythicNpcAssignment {
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Identity", meta = (Categories = "Npc.Trait"))
     FGameplayTagContainer Traits;
 
-    /** Attributes applied before stat derivation. Raising a value increases this NPC's proficiency on each activation. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
-    TArray<FRolledAttributeSpec> Proficiencies;
+    /** XP the holder has in each proficiency, by its progress stat. Raising it lets them do harder work and strengthens stats that grow with level. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat", meta = (ClampMin = "0"))
+    TMap<FMythicStat, float> Proficiencies;
 
     /** Detection distance in centimetres. Set both radii to zero to inherit the kind's senses. Raise to notice more distant opponents. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Perception", meta = (ClampMin = "0", Units = "cm"))

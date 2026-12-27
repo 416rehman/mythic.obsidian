@@ -17,7 +17,7 @@ const UMythicItemInstance *StackCostSource(const UObject *Source) {
 }
 
 UMythicAbilityCost_ItemTagStack::UMythicAbilityCost_ItemTagStack() {
-    Quantity.SetValue(1.0f);
+    Quantity.Value = 1.0f;
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 

@@ -35,6 +35,17 @@ enum class EMythicStatComparisonDirection : uint8 {
     Neutral
 };
 
+/** Who decides a stat's value. */
+UENUM(BlueprintType)
+enum class EMythicStatSource : uint8 {
+    /** Starting value, rewards, gear and effects add up to it. */
+    Built UMETA(DisplayName = "Gear and effects"),
+    /** The game writes it as things happen, such as experience earned. */
+    Written UMETA(DisplayName = "Written by the game"),
+    /** Something the body spends and regains, such as current health. */
+    Balance UMETA(DisplayName = "Balance on the body")
+};
+
 /** Identifies a stat as standalone, a current resource, or the capacity paired with that resource. */
 UENUM(BlueprintType)
 enum class EMythicStatPairRole : uint8 {

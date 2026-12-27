@@ -3,10 +3,8 @@
 #include "Misc/AutomationTest.h"
 
 #include "Engine/GameInstance.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Combat/MythicWeaponOffenseProjection.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponSecondaryAttackFragment.h"
@@ -20,6 +18,7 @@
 #include "Tests/Itemization/MythicNpcEquipmentFixture.h"
 #include "Tests/UI/MythicStatSummaryTestTypes.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatSummaryComputeTest,
@@ -47,7 +46,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 namespace {
 void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
     using namespace MythicNpcPossessionTests;
-    using Offense = UMythicAttributeSet_Offense;
     auto *Player = CreateWearer(Test, Game.GetWorld());
     if (!Player) return;
     auto *ASC = Player->GetCombatComponent();
@@ -81,8 +79,8 @@ void CheckWeaponSummary(FAutomationTestBase &Test, UGameInstance &Game) {
 
     FMythicWeaponDamageProjection Expected;
     if (!Test.TestTrue(TEXT("Combat can calculate this axe's damage"),
-        MythicCombat::ResolveWeaponDamageProjection(ASC->GetNumericAttribute(Offense::GetDamagePerHitAttribute()),
-            Tags, [ASC](const FGameplayAttribute &Stat) { return ASC->GetNumericAttribute(Stat); }, Expected))) return;
+        MythicCombat::ResolveWeaponDamageProjection(ASC->GetStat(STAT_DAMAGE_PER_HIT),
+            Tags, [ASC](const FMythicStat &Stat) { return ASC->GetStat(Stat); }, Expected))) return;
     float Minimum = 0.f, Maximum = 0.f;
     Test.TestTrue(TEXT("Damage on the sheet includes the same Power and axe bonus as combat"),
         Summary->CalculateRange(ASC, Minimum, Maximum) && Minimum > 0.f && Maximum > Minimum
@@ -163,10 +161,10 @@ bool FMythicPrimaryAttributeRoundTripTest::RunTest(const FString &Parameters) {
     int32 PowerRows = 0;
     int32 StrengthRows = 0;
     for (const FMythicStatContribution &Row : Rows) {
-        if (Row.SourceStat == UMythicAttributeSet_Offense::GetPowerAttribute()) {
+        if (Row.SourceStat == STAT_POWER) {
             ++PowerRows;
         }
-        if (Row.SourceStat == UMythicAttributeSet_Defense::GetStrengthAttribute()) {
+        if (Row.SourceStat == STAT_STRENGTH) {
             ++StrengthRows;
         }
     }

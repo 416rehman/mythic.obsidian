@@ -2,12 +2,16 @@
 
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
+#include "GameplayTagContainer.h"
+#include "Player/Proficiency/MythicProficiencyTrack.h"
+#include "Stats/MythicStatRules.h"
 #include "MythicAssetManager.generated.h"
 
 namespace MythicNpcSpawner { struct FSpawnCatalog; struct FRoleCatalog; }
 class UCraftableFragment;
 class UItemDefinition;
 class UConversionRecipe;
+class UMythicCueDefinition;
 
 UCLASS()
 class MYTHIC_API UMythicAssetManager : public UAssetManager {
@@ -19,6 +23,23 @@ public:
 
     const MythicNpcSpawner::FSpawnCatalog& GetNpcKinds();
     const MythicNpcSpawner::FRoleCatalog& GetNpcRoles();
+    /** Every stat's starting value and limits. */
+    const class FMythicStatRules &GetStatRules();
+    /** Every proficiency with the stats that hold its XP, in the same order on every machine. */
+    TConstArrayView<FMythicProficiencyTrack> GetProficiencyTracks();
+    /** What plays for a cue tag. Null when no cue definition has it. */
+    const UMythicCueDefinition *FindCue(const FGameplayTag &Cue);
+    /** Lists every cue and streams what they play, so the first hit of a fight waits for nothing. */
+    void LoadCues();
+#if WITH_EDITOR
+    /** Read the stat definitions again the next time somebody needs one. */
+    void ForgetStatRules() {
+        StatRules.Reset();
+        ForgetProficiencyTracks();
+    }
+    void ForgetProficiencyTracks() { bTracksListed = false; }
+    void ForgetCues() { bCuesListed = false; }
+#endif
     static UMythicAssetManager &Get();
 
     /** Use the cooked index or finish discovering editor content before listing ability definitions. */
@@ -41,6 +62,7 @@ public:
 
     static const FPrimaryAssetType StatCategoryDefinitionType;
     static const FPrimaryAssetType StatDefinitionType;
+    static const FPrimaryAssetType CueDefinitionType;
     static const FPrimaryAssetType AffixDefinitionType;
     static const FPrimaryAssetType AffixPoolType;
     static const FPrimaryAssetType AffixRollPolicyType;
@@ -53,6 +75,13 @@ public:
 private:
     TSharedPtr<const MythicNpcSpawner::FSpawnCatalog> NpcKinds;
     TSharedPtr<const MythicNpcSpawner::FRoleCatalog> NpcRoles;
+    TSharedPtr<const FMythicStatRules> StatRules;
+    UPROPERTY(Transient)
+    TMap<FGameplayTag, TObjectPtr<const UMythicCueDefinition>> Cues;
+    bool bCuesListed = false;
+    UPROPERTY(Transient)
+    TArray<FMythicProficiencyTrack> ProficiencyTracks;
+    bool bTracksListed = false;
     TMap<FSoftObjectPath, TSharedPtr<FStreamableHandle>> ActiveHandles;
 
     void StoreHandle(const FSoftObjectPath &AssetPath, TSharedPtr<FStreamableHandle> Handle);

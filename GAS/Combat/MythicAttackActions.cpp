@@ -2,20 +2,21 @@
 
 #include "Animation/AnimMontage.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Mythic.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace MythicMassCombat {
 using namespace UE::MassAbilities;
 
 bool FAttackActions::Prepare(const UMythicItemizationDataRegistrySubsystem &Registry, FText &Error) {
     if (PlayRate.IsValid()) return true;
-    const auto *Speed = Registry.FindStat(UMythicAttributeSet_Offense::GetAttackSpeedAttribute());
+    const auto *Speed = Registry.FindStat(STAT_ATTACK_SPEED);
     if (!Speed) return false;
     const FMassAbilityStat Timing[]{{Speed->StatTag, 1.f}};
     if (!Program.Compile(Timing, {}, Error)) return false;

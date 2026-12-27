@@ -2,7 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagContainer.h"
 #include "NativeGameplayTags.h"
 #include "MythicCrowdControl.generated.h"
@@ -136,10 +136,9 @@ struct FMythicCrowdControlRules {
 };
 
 UCLASS()
-class MYTHIC_API UMythicGE_CCImmune : public UGameplayEffect {
+class MYTHIC_API UMythicGE_CCImmune : public UMythicEffect {
     GENERATED_BODY()
 
 public:
     UMythicGE_CCImmune();
-    virtual void PostInitProperties() override;
 };

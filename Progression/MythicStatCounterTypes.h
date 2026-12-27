@@ -7,7 +7,7 @@
 
 /**
  * Stat. is two namespaces sharing one root. Ledger counters are cumulative events this component accumulates and
- * replicates. The stat sheet's identities - Stat.Attribute.* (a live GAS attribute), Stat.Category.* (a sheet
+ * replicates. The stat sheet's identities - Stat.Attribute.* (a live stat), Stat.Category.* (a sheet
  * grouping) and Stat.Summary.* (a headline computed on read) - have no write path at all, so a ledger row carrying
  * one of those tags would be a stale shadow of a value the sheet computes elsewhere.
  */

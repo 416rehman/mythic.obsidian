@@ -8,7 +8,7 @@
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Mythic.h"
 #include "Net/UnrealNetwork.h"
 #include "Player/MythicPlayerState.h"

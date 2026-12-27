@@ -145,13 +145,13 @@ bool CurveRangeIsStrictlyPositive(const FRichCurve &Curve) {
         && Minimum > 0.0f && Maximum >= Minimum;
 }
 
-float ContributionNeutral(const EGameplayModOp::Type Op, const float StatNeutral) {
+float ContributionNeutral(const EMassAbilityOperation Op, const float StatNeutral) {
     switch (Op) {
-    case EGameplayModOp::MultiplyAdditive:
-    case EGameplayModOp::DivideAdditive:
-    case EGameplayModOp::MultiplyCompound:
+    case EMassAbilityOperation::MultiplyAdditive:
+    case EMassAbilityOperation::DivideAdditive:
+    case EMassAbilityOperation::MultiplyCompound:
         return 1.0f;
-    case EGameplayModOp::Override:
+    case EMassAbilityOperation::Override:
         return StatNeutral;
     default:
         return 0.0f;
@@ -202,7 +202,6 @@ bool CompileDefinitionInternal(const FMythicAffixDefinitionHandle &Handle,
     CompiledDefinition.TargetStatId = Stat->GetPrimaryAssetId();
     CompiledDefinition.TargetCategoryId = Category->GetPrimaryAssetId();
     CompiledDefinition.TargetStatTag = Stat->StatTag;
-    CompiledDefinition.TargetAttribute = Stat->Attribute;
     CompiledDefinition.TargetStatRevision = Stat->Revision;
     CompiledDefinition.TargetStatPresentationRevision = Stat->PresentationRevision;
     CompiledDefinition.TargetCategoryPresentationRevision = Category->PresentationRevision;
@@ -291,9 +290,6 @@ void AddDefinitionHash(FMythicAffixCanonicalWriter &Gameplay,
     Gameplay.AddInt32(Definition.Revision);
     Gameplay.AddPrimaryAssetId(Definition.TargetStatId);
     Gameplay.AddName(Definition.TargetStatTag.GetTagName());
-    Gameplay.AddString(Definition.TargetAttribute.GetAttributeSetClass()
-        ? Definition.TargetAttribute.GetAttributeSetClass()->GetPathName() : FString());
-    Gameplay.AddString(Definition.TargetAttribute.GetName());
     Gameplay.AddInt32(Definition.TargetStatRevision);
     Gameplay.AddUInt8(static_cast<uint8>(Definition.ModifierOp));
     Gameplay.AddUInt8(static_cast<uint8>(Definition.Quantization.Mode));
@@ -589,8 +585,8 @@ bool FMythicAffixCompiler::ValidateDefinitionAuthoring(
         && StackingRuleEnum->IsValidEnumValue(static_cast<int64>(Definition.StackingRule));
     const UMythicStatDefinition *Stat = StatRegistry.FindStat(
         Definition.TargetStat.GetPrimaryAssetId());
-    bValid &= Stat && Stat->bCanBeAffixTarget && Stat->Attribute.IsValid();
-    if (Stat && Definition.Application.Scope==EMythicAffixApplicationScope::Action) bValid &= FMythicAbilityActionSource::CanModifyHit(Stat->Attribute);
+    bValid &= Stat && Stat->bCanBeAffixTarget && Stat->StatTag.IsValid();
+    if (Stat && Definition.Application.Scope==EMythicAffixApplicationScope::Action) bValid &= FMythicAbilityActionSource::CanModifyHit(Stat->StatTag);
     bValid &= Definition.StackingRule == EMythicAffixStackingRule::StackAll
         || Definition.GetEffectiveStackingGroup().IsValid();
     if (Stat && (Definition.StackingRule == EMythicAffixStackingRule::HighestPerItem

@@ -26,6 +26,7 @@
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "Stats/MythicTags_Stats.h"
 
 UMythicQuestJournalComponent::UMythicQuestJournalComponent() {
     PrimaryComponentTick.bCanEverTick = false;

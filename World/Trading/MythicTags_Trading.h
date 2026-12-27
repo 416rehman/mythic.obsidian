@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeGameplayTags.h"
+#include "Stats/MythicTags_Stats.h"
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(STAT_TRADE_PROFIT);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(STAT_TRADE_CONTRABAND_SOLD);

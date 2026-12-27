@@ -60,7 +60,7 @@ EDataValidationResult UMythicPopulationSettings::IsDataValid(FDataValidationCont
         Result = EDataValidationResult::Invalid;
     }
     if (!HasValidAdmission()) {
-        Context.AddError(LOCTEXT("AdmissionLimits", "Check Population work per player, GAS capacity and Clock budgets for simulation and combat."));
+        Context.AddError(LOCTEXT("AdmissionLimits", "Check Population work per player, capacity and Clock budgets for simulation and combat."));
         Result = EDataValidationResult::Invalid;
     }
     return Result == EDataValidationResult::Invalid ? Result : EDataValidationResult::Valid;

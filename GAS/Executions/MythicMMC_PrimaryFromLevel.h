@@ -1,26 +1,21 @@
 // Copyright Stellar Games. All Rights Reserved.
 #pragma once
 
-#include "CoreMinimal.h"
-#include "GameplayModMagnitudeCalculation.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "MythicMMC_PrimaryFromLevel.generated.h"
 
-/** Live combat XP belongs to the recipient, even when someone else grants the effect. */
+/** A primary stat grows with the character's combat level. */
 UCLASS(Abstract)
-class MYTHIC_API UMythicMMC_PrimaryFromLevel : public UGameplayModMagnitudeCalculation {
+class MYTHIC_API UMythicMMC_PrimaryFromLevel : public UMythicStatCalculation {
     GENERATED_BODY()
 
 public:
-    UMythicMMC_PrimaryFromLevel();
     float GrowthAtLevel(int32 Level) const;
-
-    virtual float CalculateBaseMagnitude_Implementation(const FGameplayEffectSpec &Spec) const override;
+    virtual bool Bind(const FMythicEffectModifier &Mod, TArray<FMythicStat> &Keys, UE::MassAbilities::FModifierCalculation &Out) const override;
 
 protected:
     /** The authored growth curve this primary rides. Each subclass answers with its settings row. */
     virtual const struct FCurveTableRowHandle *GetGrowthCurve() const PURE_VIRTUAL(UMythicMMC_PrimaryFromLevel::GetGrowthCurve, return nullptr;);
-
-    FGameplayEffectAttributeCaptureDefinition XpDef;
 };
 
 UCLASS()

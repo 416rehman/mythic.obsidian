@@ -16,20 +16,20 @@ UMythicEventComponent &UMythicEventComponent::Get(const UMythicCombatComponent &
     return *Character.CharacterEvents;
 }
 
-void UMythicEventComponent::SendToActor(AActor *Actor, FGameplayTag EventTag, FGameplayEventData Payload) {
+void UMythicEventComponent::SendToActor(AActor *Actor, FGameplayTag EventTag, FMythicEventData Payload) {
     if (auto *Character = UMythicCombatComponent::Find(Actor)) {
         Payload.EventTag = EventTag;
         Send(*Character, Payload);
     }
 }
 
-FGameplayEventMulticastDelegate &UMythicEventComponent::On(UMythicCombatComponent &Character, const FGameplayTag &Event) {
+FMythicEventHeard &UMythicEventComponent::On(UMythicCombatComponent &Character, const FGameplayTag &Event) {
     auto &Entry = Get(Character).Listeners.FindOrAdd(Event);
-    if (!Entry) Entry = MakeShared<FGameplayEventMulticastDelegate>();
+    if (!Entry) Entry = MakeShared<FMythicEventHeard>();
     return *Entry;
 }
 
-void UMythicEventComponent::Send(UMythicCombatComponent &Character, const FGameplayEventData &Event) {
+void UMythicEventComponent::Send(UMythicCombatComponent &Character, const FMythicEventData &Event) {
     Get(Character).Tell(Event.EventTag, &Event);
 }
 
@@ -38,7 +38,7 @@ bool UMythicEventComponent::IsHeard(const UMythicCombatComponent &Character, con
     return Entry && (*Entry)->IsBound();
 }
 
-void UMythicEventComponent::Tell(const FGameplayTag &Event, const FGameplayEventData *Data) const {
+void UMythicEventComponent::Tell(const FGameplayTag &Event, const FMythicEventData *Data) const {
     const auto *Entry = Listeners.Find(Event);
     if (!Entry) return;
     const auto Kept = *Entry;

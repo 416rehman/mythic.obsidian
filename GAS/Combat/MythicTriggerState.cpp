@@ -6,7 +6,7 @@
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Feedback/MythicTags_FeedbackCues.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "MassEntitySubsystem.h"
@@ -14,7 +14,6 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
 #include "GAS/MythicHealthBands.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTagComponent.h"
@@ -62,9 +61,7 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     const auto *ASC = UMythicCombatComponent::Find(&Actor);
     if (!ASC) return;
     Tags = UMythicTagComponent::Read(ASC);
-    if (const auto *Life = ASC->GetSet<UMythicAttributeSet_Life>()) {
-        Health = FMythicHealthBandRules::FractionOf(Life->GetHealth(), Life->GetMaxHealth());
-    }
+    Health = FMythicHealthBandRules::FractionOf(ASC->GetHealth(), ASC->GetStat(STAT_MAX_HEALTH));
 }
 
 bool FMythicTriggerState::Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent) {
@@ -124,8 +121,8 @@ void FMythicTriggerParty::ReadSource(UWorld &World, const FMythicEntityId &Id) {
     }
 }
 
-void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
-    const auto *Incoming = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
+void FMythicTriggerParty::ReadOther(const FMythicEventData &Event) {
+    const auto *Incoming = Event.ContextHandle.Get();
     if (auto *Target = const_cast<AActor *>(Event.Target.Get())) {
         // A status event names its recipient as Target. The other participant is the one who applied it.
         if (Incoming && Event.OptionalObject && Event.OptionalObject.Get() == Incoming->GetStatusDefinition()) {
@@ -133,8 +130,8 @@ void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
             return;
         }
         // A player's damage event can name the player state. Aim at the body that made this hit.
-        if (Target == Event.ContextHandle.GetOriginalInstigator()) {
-            const auto *Source = FMythicGameplayEffectContext::FindSource(Event.ContextHandle);
+        if (Target == Event.ContextHandle.GetInstigator()) {
+            const auto *Source = FMythicEffectContext::FindSource(Event.ContextHandle);
             if (Source && Source->GetOwner() == Target) Target = Source->GetAvatarActor();
         }
         if (IsValid(Target)) ReadActor(*Target);
@@ -144,8 +141,8 @@ void FMythicTriggerParty::ReadOther(const FGameplayEventData &Event) {
 }
 
 void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UMythicCombatComponent &SourceASC,
-        const FGameplayEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound) {
-    const auto *Incoming = Payload ? FMythicGameplayEffectContext::ExtractEffectContext(Payload->ContextHandle) : nullptr;
+        const FMythicEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound) {
+    const auto *Incoming = Payload ? Payload->ContextHandle.Get() : nullptr;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
     const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
     const bool bPeriodic = Incoming && Incoming->DamageOrigin == GAS_HIT_PERIODIC;
@@ -159,9 +156,9 @@ void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UMythicComba
     if (Payload) Other.ReadOther(*Payload);
     const auto &Empty = FGameplayTagContainer::EmptyContainer;
     const auto &Tags = Payload ? Payload->InstigatorTags : Empty;
-    const auto Read = [&SourceASC](const FGameplayAttribute &Attribute, const FGameplayTagContainer &) {
-        return Attribute.IsValid() && SourceASC.HasAttributeSetForAttribute(Attribute)
-            ? SourceASC.GetNumericAttribute(Attribute) : 0.f;
+    const auto Read = [&SourceASC](const FMythicStat &Attribute, const FGameplayTagContainer &) {
+        return Attribute.IsValid() && SourceASC.HasStat(Attribute)
+            ? SourceASC.GetStat(Attribute) : 0.f;
     };
     MythicMassCombat::FAttack Source{Wearer.Contact.EntityId, Wearer.Contact.ImpactPoint, Wearer.Tags, Empty, Empty, GAS_HIT_TALENT, Read};
     Source.Activation = Activation;
@@ -205,7 +202,7 @@ bool FMythicTriggerState::Trigger(int32 Index, const UTalentDefinition &Talent, 
         auto Context = ASC->MakeEffectContext();
         Context.AddInstigator(Owner, Owner);
         Context.AddSourceObject(&Talent);
-        auto *Child = FMythicGameplayEffectContext::ExtractEffectContext(Context);
+        auto *Child = Context.Get();
         if (!Child) return false;
         Child->DamageOrigin = GAS_HIT_TALENT;
         Child->SetReactions(Path);

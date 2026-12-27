@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GAS/Effects/MythicVitalSchedule.h"
 #include "GAS/MythicCombatComponent.h"
+#include "MassAbilityProfile.h"
 
 class UMythicLifeComponent;
 class UMythicStatusEffectDefinition;
@@ -10,20 +11,14 @@ class UMythicStatusEffectDefinition;
 /** A bare test actor whose vitals live on Mass, as a possessed player's do. Statuses and buffs only run on such a body. */
 struct FMythicTestBody {
     /** Gives an actor everything a player state carries to fight with, and makes the actor its own body. */
-    template <typename... SetTypes>
-    static UMythicCombatComponent *Give(AActor &Actor) {
-        auto &Combat = AddComponents(Actor);
-        (Combat.AddSet(*NewObject<SetTypes>(&Actor)), ...);
-        Combat.SetAvatar(&Actor);
-        return &Combat;
-    }
+    static UMythicCombatComponent *Give(AActor &Actor);
 
-    /** The actor needs its life and defense stats first. Its current values move to Mass. */
+    /** Moves the actor's current vitals to Mass. */
     static UMythicLifeComponent *Join(UMythicCombatComponent &System);
 
     /** A stat change that lasts until it is dropped, as a buff makes one. The body has to be on Mass. */
-    static UE::MassAbilities::FEffectHandle ChangeStat(UMythicCombatComponent &System, const FGameplayAttribute &Attribute,
-        float Amount, EGameplayModOp::Type Op = EGameplayModOp::AddBase);
+    static UE::MassAbilities::FEffectHandle ChangeStat(UMythicCombatComponent &System, const FMythicStat &Stat,
+        float Amount, EMassAbilityOperation Op = EMassAbilityOperation::AddBase);
 
     static TArray<FMythicTimedStatus> FindStatuses(const UMythicCombatComponent &System, const UMythicStatusEffectDefinition &Status);
     /** Moves the world clock and settles every effect that was due. */
@@ -35,7 +30,7 @@ struct FMythicTestBody {
     /** Damage of a fixed size that a player deals to themselves. Armor and shield do not reduce it. */
     static bool Hurt(UMythicCombatComponent &System, float Amount);
 
-private:
-    static UMythicCombatComponent &AddComponents(AActor &Actor);
+    /** Every stat a character has, in the order they are sent. */
+    static TArray<FMythicStat> AllStats();
 };
 #endif

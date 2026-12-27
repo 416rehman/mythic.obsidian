@@ -7,9 +7,9 @@
 class UMythicCombatComponent;
 class FMythicStatusApplierStats;
 struct FMythicStrikeStats;
-struct FGameplayAttribute;
+struct FMythicStat;
 class UMythicStatusEffectDefinition;
-struct FGameplayEffectContextHandle;
+struct FMythicEffectContextHandle;
 enum class EMythicStatusControlOperation : uint8;
 
 struct FMythicSkillStatus {
@@ -18,7 +18,7 @@ struct FMythicSkillStatus {
     TOptional<float> Buildup;
 
     const UMythicStatusEffectDefinition *Resolve(const MythicCombat::FHitRollKey &Key, float Share,
-        TFunctionRef<float(const FGameplayAttribute &)> Source, TFunctionRef<float(const FGameplayAttribute &)> Target,
+        TFunctionRef<float(const FMythicStat &)> Source, TFunctionRef<float(const FMythicStat &)> Target,
         TOptional<float> &Gain) const;
 };
 
@@ -31,7 +31,7 @@ struct FMythicStatusAmounts {
 
 /** Share only between applications with the same captured source stats, target tags and duration override. */
 struct FMythicStatusRoll {
-    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
+    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicEffectContextHandle &SourceContext,
                       float DurationOverride, int32 StackLimit)
         : FMythicStatusRoll(Definition, SourceContext, DurationOverride, StackLimit, 0, nullptr, nullptr) {}
 
@@ -43,7 +43,7 @@ struct FMythicStatusRoll {
 
 private:
     friend class UMythicStatusRegistry;
-    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FGameplayEffectContextHandle &SourceContext,
+    FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicEffectContextHandle &SourceContext,
                       float DurationOverride, int32 StackLimit, int32 Stacks, const AActor *Instigator, const UMythicCombatComponent *Source);
 
     FMythicStatusRoll(const UMythicStatusEffectDefinition &Definition, const FMythicStatusApplierStats &Applier,

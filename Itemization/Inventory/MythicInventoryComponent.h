@@ -36,7 +36,7 @@ struct FMythicItemUse {
     UConsumableActionFragment *Action = nullptr;
 };
 
-/** Staged items stay alive through GAS callbacks without acquiring a replication owner before commit. */
+/** Staged items stay alive through stat callbacks without acquiring a replication owner before commit. */
 struct FMythicInventoryRestoreSlot {
     int32 TargetIndex = INDEX_NONE;
     TStrongObjectPtr<UMythicItemInstance> Item;
@@ -267,7 +267,7 @@ public:
 
     bool SetItemInSlotInternal(int32 SlotIndex, UMythicItemInstance *ItemInstance);
 
-    /** Applies a staged base-affix snapshot set to GAS while the equipped item's replicated data is still unchanged. */
+    /** Applies a staged base-affix snapshot set to the wearer while the equipped item's replicated data is still unchanged. */
     bool ReconcileEquippedAffixSnapshotMutationTransactional(
         UMythicItemInstance *ItemInstance,
         TConstArrayView<FRolledAffix> ProposedSnapshots) const;
@@ -307,7 +307,7 @@ public:
     /**
      * Moves, merges, or swaps one identity-checked player item into one identity-checked destination. The caller owns
      * inventory authorization; this seam revalidates slot permissions, item identities, whitelists, equip requirements,
-     * uniqueness, and the final GAS equipment transaction before publishing any pointer change.
+     * uniqueness, and the final stat change before publishing any pointer change.
      */
     EMythicInventoryActionResult TryPlayerMoveItem(
         const FMythicInventorySourceLocator &Source,

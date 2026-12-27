@@ -19,7 +19,7 @@
 #include "World/Clock/MythicClockSubsystem.h"
 #include "UObject/StrongObjectPtr.h"
 
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"

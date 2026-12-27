@@ -3,7 +3,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicAnimNotify_SphereOverlap.h"
-#include "GAS/Abilities/MythicDamageContainer.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"

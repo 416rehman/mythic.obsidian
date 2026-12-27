@@ -5,19 +5,18 @@
 #include "MassEntitySubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "Stats/MythicTags_Stats.h"
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
 #endif
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/Effects/MythicVitalSchedule.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicEffectProjection.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "GAS/Executions/MythicCombatRoll.h"
@@ -155,8 +154,8 @@ FMythicSkillShape UMythicGA_Skill::ResolveShape() const {
 
     const FMythicSkillModifierTotals Totals = GetModifierTotals();
     const auto *System = SourceSystem();
-    const float RadiusBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute());
-    const float CountBonus = UMythicStatComponent::Read(System, UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute());
+    const float RadiusBonus = UMythicStatComponent::Read(System, STAT_SKILL_RADIUS_BONUS);
+    const float CountBonus = UMythicStatComponent::Read(System, STAT_SKILL_TARGET_COUNT_BONUS);
 
     Resolved.Radius = ScaleRadius(Shape.Radius, RadiusBonus, Totals.RadiusDelta);
     // A single-target skill is one target by definition, whatever the asset typed in MaxTargets. Count gear and a
@@ -169,7 +168,7 @@ FMythicSkillShape UMythicGA_Skill::ResolveShape() const {
 
 float UMythicGA_Skill::ResolveSelfEffectDuration(float Authored) const {
     return ScaleDuration(Authored,
-        UMythicStatComponent::Read(SourceSystem(), UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute()),
+        UMythicStatComponent::Read(SourceSystem(), STAT_SKILL_DURATION_BONUS),
         GetModifierTotals().DurationDelta);
 }
 
@@ -235,10 +234,6 @@ EDataValidationResult UMythicGA_Skill::IsDataValid(FDataValidationContext &Conte
         Context.AddError(Problem);
         Result = EDataValidationResult::Invalid;
     };
-    if (HasDamage() && !MythicWeaponDamage::CanApplyToMass(Damage.DamageApplicationEffect.GetDefaultObject())) {
-        Report(FText::Format(NSLOCTEXT("Mythic", "SkillDamageEffect", "Damage: set Damage Application Effect to {0}. NPCs cannot take this one."),
-            FText::FromString(MythicWeaponDamage::GetApplicationEffectClass()->GetName())));
-    }
     if (!SelfEffect || FMythicVitalEffect::Bind(*SelfEffect.GetDefaultObject(), 1.f, MythicEffectTranslation::NothingSupplied)) return Result;
     const auto &Effect = *SelfEffect.GetDefaultObject();
     const auto Buff = FMythicHeldEffect::Bind(Effect, 1.f, MythicEffectTranslation::NothingSupplied);
@@ -276,21 +271,21 @@ void UMythicGA_Skill::ApplySelfEffect() {
 void UMythicGA_Skill::HitTargets() {
     auto *System = IsWindowAuthority() ? SourceSystem() : nullptr;
     const auto Source = MakeEffectContext();
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    auto *Context = Source.Get();
     if (!System || !Context) return;
     Context->ActionFacets = Classification;
     FGameplayTagContainer Tags = Classification;
     Tags.AddTag(GAS_ABILITY_TYPE_SKILL);
     const FMythicDamageAction Strike{*this, *System, Tags};
-    const FMythicAreaAction Area{ResolveShape(), HasDamage() ? &Damage : nullptr, ResolveStatusToApply(), ResolveStatusChance(),
+    const FMythicAreaAction Area{ResolveShape(), bDealsDamage, ResolveStatusToApply(), ResolveStatusChance(),
         0.f, AimedTarget.Id};
     Area.Apply(Strike, Source);
 }
 
-int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffectContextHandle Source) const {
+int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FMythicEffectContextHandle Source) const {
     auto *Owner = Strike.System.GetAvatarActor();
     auto *World = IsValid(Owner) ? Owner->GetWorld() : nullptr;
-    auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Source);
+    auto *Context = Source.Get();
     if (!World || !Owner->HasAuthority() || !Context || !(Scaled.Radius > 0.f) || !FMath::IsFinite(Scaled.Radius)) return 0;
     const FVector Forward = Owner->GetActorForwardVector();
     const FVector Origin = FMythicSkillTargeting::ResolveOrigin(Scaled, Owner->GetActorLocation(), Forward);
@@ -335,8 +330,8 @@ int32 FMythicAreaAction::Apply(const FMythicDamageAction &Strike, FGameplayEffec
     }
     const int32 Count = Hits.Num() + MassHits.Num();
     if (!Count) return 0;
-    if (Damage) {
-        if (!Strike.Apply(*Damage, Source, Hits, MassHits)) return 0;
+    if (bDealsDamage) {
+        if (!Strike.Apply(Source, Hits, MassHits)) return 0;
     } else if (!Status.IsValid() || !FMythicDamageAction::ResolveHitEquipment(*Context, Strike.System, Strike.AssetTags)) {
         return 0;
     }

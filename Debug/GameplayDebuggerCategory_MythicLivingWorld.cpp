@@ -91,7 +91,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicGameMode.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 
 #include "World/LivingWorld/Spawn/MythicSpawnPointComponent.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"

@@ -1,12 +1,12 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatContribution.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
-FMythicStatContribution Row(const FGameplayAttribute &Source, const FGameplayAttribute &Target, float PerPoint,
+FMythicStatContribution Row(const FMythicStat &Source, const FMythicStat &Target, float PerPoint,
                             float SoftCap = 1.0f, float Ceiling = 0.0f) {
     FMythicStatContribution R;
     R.SourceStat = Source;
@@ -26,14 +26,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicStatContributionTest::RunTest(const FString &Parameters) {
     using Rules = FMythicStatContributionRules;
 
-    const FGameplayAttribute Power = UMythicAttributeSet_Offense::GetPowerAttribute();
-    const FGameplayAttribute Weapon = UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
-    const FGameplayAttribute Health = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const FMythicStat Power = STAT_POWER;
+    const FMythicStat Weapon = STAT_DAMAGE_PER_HIT;
+    const FMythicStat Health = STAT_MAX_HEALTH;
 
     // A row missing either end, or worth nothing per point, is authored and inert. Returning a contribution for
     // it would make a half-authored row look like it works.
-    TestFalse(TEXT("a row with no source is dead"), Rules::IsRowLive(Row(FGameplayAttribute(), Weapon, 0.01f)));
-    TestFalse(TEXT("a row with no target is dead"), Rules::IsRowLive(Row(Power, FGameplayAttribute(), 0.01f)));
+    TestFalse(TEXT("a row with no source is dead"), Rules::IsRowLive(Row(FMythicStat(), Weapon, 0.01f)));
+    TestFalse(TEXT("a row with no target is dead"), Rules::IsRowLive(Row(Power, FMythicStat(), 0.01f)));
     TestFalse(TEXT("a row worth nothing per point is dead"), Rules::IsRowLive(Row(Power, Weapon, 0.0f)));
     TestTrue(TEXT("a complete row is live"), Rules::IsRowLive(Row(Power, Weapon, 0.01f)));
 
@@ -58,25 +58,25 @@ bool FMythicStatContributionTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("one point at level one is a small step"), (AtTwo - AtOne) < 0.02f);
 
     // Two stats feeding one target must SUM, not multiply. Multiplying is how growth goes quadratic.
-    const FGameplayAttribute Strength = UMythicAttributeSet_Offense::GetPowerAttribute();
+    const FMythicStat Strength = STAT_POWER;
     TArray<FMythicStatContribution> Rows;
     Rows.Add(Row(Power, Weapon, 0.01f));
     Rows.Add(Row(Strength, Weapon, 0.02f));
     Rows.Add(Row(Power, Health, 0.05f));
 
-    auto ReadFifty = [](const FGameplayAttribute &) { return 50.0f; };
+    auto ReadFifty = [](const FMythicStat &) { return 50.0f; };
     TestEqual(TEXT("rows feeding one target sum"), Rules::ResolveTarget(Rows, Weapon, ReadFifty), 1.5f);
     TestEqual(TEXT("a different target sums only its own rows"), Rules::ResolveTarget(Rows, Health, ReadFifty), 2.5f);
 
     // A target nothing feeds contributes nothing rather than defaulting to something.
     TestEqual(TEXT("an unfed target contributes nothing"),
-              Rules::ResolveTarget(Rows, UMythicAttributeSet_Offense::GetAttackSpeedAttribute(), ReadFifty), 0.0f);
+              Rules::ResolveTarget(Rows, STAT_ATTACK_SPEED, ReadFifty), 0.0f);
 
-    TArray<FGameplayAttribute> Targets;
+    TArray<FMythicStat> Targets;
     Rules::GatherTargets(Rows, Targets);
     TestEqual(TEXT("every fed target is enumerated once"), Targets.Num(), 2);
 
-    Rows.Add(Row(Power, FGameplayAttribute(), 0.5f));
+    Rows.Add(Row(Power, FMythicStat(), 0.5f));
     Rules::GatherTargets(Rows, Targets);
     TestEqual(TEXT("a dead row is not enumerated"), Targets.Num(), 2);
 

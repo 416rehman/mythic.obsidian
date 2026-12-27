@@ -8,7 +8,7 @@
 #include "Engine/AssetManager.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/StreamableManager.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"

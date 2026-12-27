@@ -20,7 +20,7 @@
 #include "Mythic/System/MythicAssetManager.h"
 #include "Mythic/Player/MythicPlayerState.h"
 #include "Mythic/Player/MythicPlayerController.h"
-#include "Mythic/GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Mythic/GameModes/GameState/MythicGameState.h"
 #include "Mythic/Settings/MythicCombatSettings.h"
 #include "Mythic/Settings/MythicSessionSettings.h"
@@ -45,12 +45,7 @@
 #include "Mythic/Progression/Runes/MythicRuneDefinition.h"
 #include "Mythic/Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "AssetRegistry/IAssetRegistry.h"
-#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "Mythic/GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GameplayEffect.h"
-#include "ScalableFloat.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Mythic/Mythic.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "Input/UIActionBinding.h"
@@ -90,10 +85,12 @@
 #include "MassCommandBuffer.h"
 #include "GameFramework/Pawn.h"
 #include "GAS/MythicTagComponent.h"
+#include "Stats/MythicStatRules.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/EmergentQuests/MythicEmergentQuestSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 UMythicClockSubsystem *AuthorityClock(APlayerController *Player) {
@@ -762,14 +759,8 @@ void UMythicCheatManager::MythListAttributes() {
 
     UE_LOG(Myth, Warning, TEXT(">>> Attributes:"));
 
-    for (const auto &AttrSet : ASC->GetAttributeSets()) {
-        UE_LOG(Myth, Warning, TEXT("  [%s]"), *AttrSet->GetClass()->GetName());
-
-        TArray<FGameplayAttribute> Attributes;
-        AttrSet->GetAttributes(Attributes);
-        for (const auto &Attribute : Attributes) {
-            UE_LOG(Myth, Warning, TEXT("    %s: %.2f"), *Attribute.GetName(), UMythicStatComponent::Read(ASC, Attribute));
-        }
+    for (const auto &Rule : FMythicStatRules::Get().GetAll()) {
+        UE_LOG(Myth, Warning, TEXT("    %s: %.2f"), *Rule.Stat.GetName(), UMythicStatComponent::Read(ASC, Rule.Stat));
     }
 }
 
@@ -779,13 +770,13 @@ UMythicCombatComponent *Cheat_PlayerASC(APlayerController *PC) {
     return PS ? PS->GetCombatComponent() : nullptr;
 }
 
-bool Cheat_ChangeStat(UMythicCombatComponent &ASC, const FGameplayAttribute &Attribute, float Value) {
+bool Cheat_ChangeStat(UMythicCombatComponent &ASC, const FMythicStat &Attribute, float Value) {
     const auto *Player = Cast<AMythicPlayerState>(ASC.GetOwner());
     if (!Player || !Player->HasAuthority() || !FMath::IsFinite(Value)) {
         UE_LOG(Myth, Warning, TEXT(">>> Set a finite value on the server or in standalone play."));
         return false;
     }
-    if (Attribute == UMythicAttributeSet_Life::GetHealingAttribute() || Attribute == UMythicAttributeSet_Survival::GetNourishmentChangeAttribute()) {
+    if (Attribute == STAT_HEALING || Attribute == STAT_NOURISHMENT_CHANGE) {
         UE_LOG(Myth, Warning, TEXT(">>> %s is an amount an effect gives, not a stat."), *Attribute.GetName());
         return false;
     }
@@ -887,9 +878,7 @@ void UMythicCheatManager::MythClearStatus() {
             UMythicTagComponent::Set(*ASC, Definition->GrantedStateTag, false);
         }
     }
-    if (auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>())) {
-        Defense->ClearBuildups();
-    }
+    ASC->ClearBuildups();
     UE_LOG(Myth, Warning, TEXT(">>> Cleared statuses and buildup."));
 }
 
@@ -909,12 +898,10 @@ void UMythicCheatManager::MythBuildup(const FString &StatusName, float Amount) {
         UE_LOG(Myth, Error, TEXT(">>> %s requires a regular meter, positive points and server authority"), *Cheat_StatusShortName(Definition));
         return;
     }
-    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
-    if (!Defense) return;
-    Defense->ReceiveBuildup(Definition->Meter, Amount, ASC->MakeEffectContext());
-    const float Now = Defense->ReadBuildup(Definition->Meter);
+    ASC->ReceiveBuildup(Definition->Meter, Amount, ASC->MakeEffectContext());
+    const float Now = ASC->ReadBuildup(Definition->Meter);
     UE_LOG(Myth, Warning, TEXT(">>> %s buildup +%.1f -> %.1f of %.1f"), *Cheat_StatusShortName(Definition), Amount, Now,
-           UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
+           UMythicCombatComponent::ComputeBuildupThreshold(0.0f));
 }
 
 void UMythicCheatManager::MythProcChance(const FString &StatusName, float Chance) {
@@ -928,14 +915,13 @@ void UMythicCheatManager::MythProcChance(const FString &StatusName, float Chance
     if (!Definition) {
         return;
     }
-    const FString PropertyName = FString::Printf(TEXT("Apply%sOnHitChance"), *Cheat_StatusShortName(Definition));
-    FProperty *Property = FindFProperty<FProperty>(UMythicAttributeSet_Offense::StaticClass(), FName(*PropertyName));
-    if (!Property) {
-        UE_LOG(Myth, Error, TEXT(">>> No attribute named %s"), *PropertyName);
+    const auto &Stat = Definition->OnHitChanceAttribute;
+    if (!Stat.IsValid()) {
+        UE_LOG(Myth, Error, TEXT(">>> No stat gives %s on a hit"), *Cheat_StatusShortName(Definition));
         return;
     }
-    if (!Cheat_ChangeStat(*ASC, FGameplayAttribute(Property), Chance)) return;
-    UE_LOG(Myth, Warning, TEXT(">>> %s = %.2f - hit something to roll it"), *PropertyName, Chance);
+    if (!Cheat_ChangeStat(*ASC, Stat, Chance)) return;
+    UE_LOG(Myth, Warning, TEXT(">>> %s = %.2f - hit something to roll it"), *Stat.GetName(), Chance);
 }
 
 void UMythicCheatManager::MythStatusList() {
@@ -946,18 +932,17 @@ void UMythicCheatManager::MythStatusList() {
         UE_LOG(Myth, Error, TEXT(">>> No ASC or status registry"));
         return;
     }
-    const auto *Defense = ASC->GetSet<UMythicAttributeSet_Defense>();
     UE_LOG(Myth, Warning, TEXT(">>> %-10s %-24s %8s %10s %7s %s"), TEXT("STATUS"), TEXT("GRANTED TAG"), TEXT("BUILDUP"),
            TEXT("THRESHOLD"), TEXT("RESIST"), TEXT("ACTIVE"));
     for (const UMythicStatusEffectDefinition *Definition : Registry->GetAllStatuses()) {
         if (!Definition) {
             continue;
         }
-        const float Buildup = Defense && Definition->Meter < EMythicStatusMeter::None ? Defense->ReadBuildup(Definition->Meter) : -1.0f;
+        const float Buildup = Definition->Meter < EMythicStatusMeter::None ? ASC->ReadBuildup(Definition->Meter) : -1.0f;
         const float Resist = UMythicStatComponent::Read(ASC, Definition->ResistanceAttribute);
         const bool bActive = Definition->GrantedStateTag.IsValid() && UMythicTagComponent::Has(ASC, Definition->GrantedStateTag);
         UE_LOG(Myth, Warning, TEXT("    %-10s %-24s %8.1f %10.1f %7.2f %s"), *Cheat_StatusShortName(Definition),
-               *Definition->GrantedStateTag.ToString(), Buildup, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f),
+               *Definition->GrantedStateTag.ToString(), Buildup, UMythicCombatComponent::ComputeBuildupThreshold(0.0f),
                Resist, bActive ? TEXT("yes") : TEXT("no"));
     }
 }
@@ -969,26 +954,17 @@ void UMythicCheatManager::MythSetAttribute(const FString &AttributeName, float V
         return;
     }
 
-    for (int32 Pass = 0; Pass < 2; ++Pass) {
-        for (const auto &AttrSet : ASC->GetAttributeSets()) {
-            for (TFieldIterator<FProperty> PropIt(AttrSet->GetClass()); PropIt; ++PropIt) {
-                FProperty *Property = *PropIt;
-                const bool bMatch = (Pass == 0) ? Property->GetName().Equals(AttributeName, ESearchCase::IgnoreCase)
-                                                : Property->GetName().Contains(AttributeName, ESearchCase::IgnoreCase);
-                if (bMatch) {
-                    if (FStructProperty *StructProp = CastField<FStructProperty>(Property)) {
-                        if (StructProp->Struct == FGameplayAttributeData::StaticStruct()) {
-                            if (!Cheat_ChangeStat(*ASC, FGameplayAttribute(Property), Value)) return;
-                            UE_LOG(Myth, Warning, TEXT(">>> Set %s to %.2f"), *Property->GetName(), Value);
-                            return;
-                        }
-                    }
-                }
-            }
+    auto Stat = FMythicStat::Find(AttributeName);
+    if (!ASC->HasStat(Stat)) {
+        const auto Rules = FMythicStatRules::Get().GetAll();
+        const auto *Match = Rules.FindByPredicate([&](const auto &Rule) { return Rule.Stat.GetName().Contains(AttributeName); });
+        if (!Match) {
+            UE_LOG(Myth, Error, TEXT(">>> Stat '%s' not found. Use MythListAttributes."), *AttributeName);
+            return;
         }
+        Stat = Match->Stat;
     }
-
-    UE_LOG(Myth, Error, TEXT(">>> Attribute '%s' not found. Use ListAttributes."), *AttributeName);
+    if (Cheat_ChangeStat(*ASC, Stat, Value)) UE_LOG(Myth, Warning, TEXT(">>> Set %s to %.2f"), *Stat.GetName(), Value);
 }
 
 
@@ -1049,14 +1025,14 @@ void UMythicCheatManager::MythGiveProficiency(const FString &ProficiencyName, fl
     for (FProficiency &Prof : ProfComp->Proficiencies) {
         FString Name = Prof.Definition ? Prof.Definition->GetName() : TEXT("");
         if (Name.Contains(ProficiencyName, ESearchCase::IgnoreCase)) {
-            const FGameplayAttribute ProgressAttribute = Prof.GetProgressAttribute();
+            const FMythicStat ProgressAttribute = Prof.GetProgressAttribute();
             if (!ProgressAttribute.IsValid()) {
-                UE_LOG(Myth, Error, TEXT(">>> Proficiency '%s' has no canonical Progress Stat"), *Name);
+                UE_LOG(Myth, Error, TEXT(">>> Proficiency '%s' has no Progress Stat"), *Name);
                 return;
             }
 
-            if (ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
-                const float Current = ASC->GetNumericAttribute(ProgressAttribute);
+            if (ASC->HasStat(ProgressAttribute)) {
+                const float Current = ASC->GetStat(ProgressAttribute);
                 float NewVal = Current + Amount;
                 if (!Cheat_ChangeStat(*ASC, ProgressAttribute, NewVal)) return;
                 UE_LOG(Myth, Warning, TEXT(">>> %s: %.0f -> %.0f (+%.0f)"), *Name, Current, NewVal, Amount);

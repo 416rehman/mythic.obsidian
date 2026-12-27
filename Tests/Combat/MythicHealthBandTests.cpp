@@ -6,14 +6,11 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicHealthBands.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -23,6 +20,7 @@
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicTestBody.h"
 #include "Tests/Combat/MythicTestTalent.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 FMythicHealthBand Band(const FGameplayTag &Tag, float Min, float Max) {
@@ -129,10 +127,10 @@ bool FMythicHealthBandTagTest::RunTest(const FString &Parameters) {
     };
 
     AActor *Actor = World->SpawnActor<AActor>();
-    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Actor);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Actor);
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 100.0f);
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
+    ASC->SetStatBase(STAT_MAX_HEALTH, 100.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 100.0f);
 
     UMythicLifeComponent *Life = NewObject<UMythicLifeComponent>(Actor);
     Life->RegisterComponent();
@@ -141,22 +139,22 @@ bool FMythicHealthBandTagTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("a full-health actor advertises unhurt"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_UNHURT));
     TestFalse(TEXT("and nothing worse"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_LOW));
 
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 30.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 30.0f);
     TestTrue(TEXT("a hurt actor advertises low"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_LOW));
     TestFalse(TEXT("30% is not critical"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_CRITICAL));
     TestFalse(TEXT("and is no longer unhurt"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_UNHURT));
 
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 10.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 10.0f);
     TestTrue(TEXT("a dying actor advertises critical"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_CRITICAL));
 
     // Healing has to retract the band, or an execute talent keeps firing on a target that recovered.
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 100.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 100.0f);
     TestFalse(TEXT("healing clears critical"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_CRITICAL));
     TestFalse(TEXT("healing clears low"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_LOW));
     TestTrue(TEXT("healing restores unhurt"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_UNHURT));
 
     // A raised maximum makes the same health a smaller fraction, so the bands must follow MaxHealth too.
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
+    ASC->SetStatBase(STAT_MAX_HEALTH, 1000.0f);
     TestTrue(TEXT("a raised maximum drops the actor into critical"), UMythicTagComponent::Has(ASC, GAS_STATE_HEALTH_CRITICAL));
 
     return true;
@@ -173,8 +171,8 @@ bool FMythicHealthBandGatesTalentTest::RunTest(const FString &) {
     auto &Attacker = *Fixture.Combatant();
     auto &Victim = *Fixture.Combatant();
     FMythicTestBody::Join(Victim);
-    Victim.SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.f);
-    Attacker.SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.f);
+    Victim.SetStatBase(STAT_MAX_HEALTH, 1000.f);
+    Attacker.SetStatBase(STAT_DAMAGE_PER_HIT, 10.f);
 
     const auto *Slow = Fixture.Game->GetSubsystem<UMythicStatusRegistry>()->FindStatus(
         FGameplayTag::RequestGameplayTag(TEXT("Status.Type.Slow")));
@@ -189,7 +187,7 @@ bool FMythicHealthBandGatesTalentTest::RunTest(const FString &) {
 
     const auto Slows = [&](float Health) {
         FMythicTestBody::ClearStatuses(Victim);
-        UMythicAttributeSet_Life::SeedHealth(Victim, Health);
+        UMythicCombatComponent::SeedHealth(Victim, Health);
         TestTrue(TEXT("the hit lands"), MythicMassHit::ActorHitsActor(Attacker, *Victim.GetAvatarActor()));
         return !FMythicTestBody::FindStatuses(Victim, *Slow).IsEmpty();
     };
@@ -222,7 +220,7 @@ bool FMythicDuplicateLifeComponentInitializationTest::RunTest(
     };
 
     AActor *Actor = World->SpawnActor<AActor>();
-    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Actor);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Actor);
 
     UMythicLifeComponent *Canonical =
         NewObject<UMythicLifeComponent>(Actor, TEXT("CanonicalLife"));

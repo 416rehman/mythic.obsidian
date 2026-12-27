@@ -2,30 +2,27 @@
 
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Executions/MythicMMC_StatContribution.h"
 #include "GAS/MythicStatContribution.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 /**
- * True when this effect derives Target from something else rather than setting it to a fixed number.
- *
- * A custom calculation cannot resolve to a static magnitude, so GetStaticMagnitudeIfPossible failing is
- * precisely what distinguishes "computed from a stat" from "authored constant".
+ * True when this effect works Target out from something else instead of setting a fixed number.
  */
-bool DerivationHasComputedModifier(const UGameplayEffect *Effect, const FGameplayAttribute &Target) {
+bool DerivationHasComputedModifier(const UMythicEffect *Effect, const FMythicStat &Target) {
     if (!Effect) {
         return false;
     }
-    for (const FGameplayModifierInfo &Mod : Effect->Modifiers) {
-        if (Mod.Attribute != Target || Mod.ModifierOp != EGameplayModOp::MultiplyAdditive) {
+    for (const FMythicEffectModifier &Mod : Effect->Modifiers) {
+        if (Mod.Stat != Target || Mod.Operation != EMassAbilityOperation::MultiplyAdditive) {
             continue;
         }
         float Unused = 0.0f;
-        if (!Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.0f, Unused)) {
+        if (!Mod.Amount.ReadNumber(1.0f, Unused)) {
             return true;
         }
     }
@@ -44,10 +41,10 @@ bool FMythicStrengthDerivesStatsTest::RunTest(const FString &Parameters) {
 
     bool bDerivesHealth = false;
     bool bDerivesArmor = false;
-    for (const TSubclassOf<UGameplayEffect> &EffectClass : Kind->Body.Effects) {
-        const UGameplayEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UGameplayEffect>() : nullptr;
-        bDerivesHealth |= DerivationHasComputedModifier(Effect, UMythicAttributeSet_Life::GetMaxHealthAttribute());
-        bDerivesArmor |= DerivationHasComputedModifier(Effect, UMythicAttributeSet_Defense::GetArmorAttribute());
+    for (const TSubclassOf<UMythicEffect> &EffectClass : Kind->Body.Effects) {
+        const UMythicEffect *Effect = EffectClass ? EffectClass->GetDefaultObject<UMythicEffect>() : nullptr;
+        bDerivesHealth |= DerivationHasComputedModifier(Effect, STAT_MAX_HEALTH);
+        bDerivesArmor |= DerivationHasComputedModifier(Effect, STAT_ARMOR);
     }
 
     TestTrue(TEXT("something actually derives MaxHealth, not just an authored row that could"), bDerivesHealth);
@@ -69,13 +66,13 @@ bool FMythicDerivedValuesMoveTest::RunTest(const FString &Parameters) {
     }
     const TArray<FMythicStatContribution> &Rows = Settings->StatContributions.Contributions;
 
-    auto WithStrength = [&Rows](const FGameplayAttribute &Target, float Base, float Strength) {
+    auto WithStrength = [&Rows](const FMythicStat &Target, float Base, float Strength) {
         return FMythicStatContributionRules::ApplyToBase(
-            Rows, Target, Base, [Strength](const FGameplayAttribute &) -> float { return Strength; });
+            Rows, Target, Base, [Strength](const FMythicStat &) -> float { return Strength; });
     };
 
-    const FGameplayAttribute Health = UMythicAttributeSet_Life::GetMaxHealthAttribute();
-    const FGameplayAttribute Armor = UMythicAttributeSet_Defense::GetArmorAttribute();
+    const FMythicStat Health = STAT_MAX_HEALTH;
+    const FMythicStat Armor = STAT_ARMOR;
 
     TestTrue(TEXT("10 Strength resolves the authored 500 health baseline to 650"),
              FMath::IsNearlyEqual(
@@ -86,11 +83,11 @@ bool FMythicDerivedValuesMoveTest::RunTest(const FString &Parameters) {
              FMath::IsNearlyEqual(
                  WithStrength(Armor, 10.0f, 10.0f), 11.5f, 0.001f));
 
-    TestTrue(TEXT("MMC sends GAS the complete 1 + contribution factor"),
+    TestTrue(TEXT("the calculation returns the complete 1 + contribution factor"),
              FMath::IsNearlyEqual(
                  UMythicMMC_StatContribution::MakeMultiplicativeFactor(0.30f),
                  1.30f));
-    TestEqual(TEXT("zero contribution is the neutral GAS multiplier"),
+    TestEqual(TEXT("zero contribution is the neutral multiplier"),
               UMythicMMC_StatContribution::MakeMultiplicativeFactor(0.0f),
               1.0f);
 

@@ -69,7 +69,7 @@
 #include "World/Sites/MythicWorldSites.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 
 namespace {
 struct FResidentViewWorld {

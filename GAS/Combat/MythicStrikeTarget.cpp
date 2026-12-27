@@ -1,7 +1,7 @@
 #include "GAS/Combat/MythicStrikeTarget.h"
 
 #include "GameFramework/Character.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/Tags/MythicMassTags.h"

@@ -9,6 +9,7 @@
 #include "Progression/MythicTags_MetaProgression.h"
 #include "World/POI/MythicPOIDiscoverySubsystem.h"
 #include "World/POI/MythicTags_POI.h"
+#include "Stats/MythicTags_Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicLandmarkComponent)
 
@@ -23,10 +24,10 @@ bool UMythicLandmarkComponent::Visit(AMythicPlayerController& Visitor, const FMy
     if (auto* Ledger = Player ? Player->GetStatLedgerComponent() : nullptr) Ledger->RecordStat(STAT_DISCOVERY);
     Report(Visitor, Kind);
     if (auto* Combat = UMythicCombatComponent::Find(&Visitor)) {
-        FGameplayCueParameters Cue;
+        FMythicCueParameters Cue;
         Cue.Location = Place.Center;
         Cue.Instigator = Visitor.GetPawn();
-        Combat->ExecuteGameplayCueMulticast(TAG_GameplayCue_World_POIDiscovered, Cue);
+        Combat->ExecuteCue(TAG_GameplayCue_World_POIDiscovered, Cue);
     }
     return true;
 }

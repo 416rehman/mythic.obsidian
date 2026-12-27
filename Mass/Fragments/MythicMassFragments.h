@@ -7,7 +7,7 @@
 #include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
 #include "AI/Cognition/CognitiveTypes.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/NPCGeneration/MythicKindId.h"

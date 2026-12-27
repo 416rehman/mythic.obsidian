@@ -4,7 +4,7 @@
 #include "MythicVitalSchedule.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Engine/World.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 
@@ -14,9 +14,9 @@ float SecondsLeft(const FMythicTimedStatus &Status, const UWorld &World) {
 }
 
 bool Eligible(const FMythicTimedStatus &Status, const UMythicStatusEffectDefinition *Definition, const UWorld &World) {
-    const auto &Spec = *Status.Spec.Data;
-    return Definition && Definition->bAllowSourceGroupRemoval && Spec.GetContext().GetSourceObject() == Definition
-        && Spec.Def->GetStackingType() == EGameplayEffectStackingType::AggregateBySource && SecondsLeft(Status, World) > 0.f;
+    const auto &Spec = *Status.Spec;
+    return Definition && Definition->bAllowSourceGroupRemoval && Spec.Context.GetSourceObject() == Definition
+        && Spec.Def->Stacking == EMassEffectGrouping::Source && SecondsLeft(Status, World) > 0.f;
 }
 }
 
@@ -36,7 +36,7 @@ TSharedPtr<FMythicStatusGroupReservation> FMythicStatusGroupReservation::Reserve
     float Longest = 0.f;
     // The oldest comes first, so it wins a tie.
     Clock->VisitStatuses(*InRecipient, [&](const FMythicTimedStatus &Status) {
-        const auto *Candidate = Cast<UMythicStatusEffectDefinition>(Status.Spec.Data->GetContext().GetSourceObject());
+        const auto *Candidate = Cast<UMythicStatusEffectDefinition>(Status.Spec->Context.GetSourceObject());
         if (!Eligible(Status, Candidate, World)) return;
         const float Remaining = SecondsLeft(Status, World);
         const int32 Rank = Priority.IndexOfByKey(Candidate);
@@ -54,7 +54,7 @@ TSharedPtr<FMythicStatusGroupReservation> FMythicStatusGroupReservation::Reserve
     Result->Instance = InInstance;
     Result->Definition = Priority[BestPriority];
     Result->Handle = Selected.Handle;
-    Result->Context = Selected.Spec.Data->GetContext();
+    Result->Context = Selected.Spec->Context;
     if (InPresentation) Result->IncarnationEnded = InPresentation->OnPresentationDeactivated.AddSP(
         Result, &FMythicStatusGroupReservation::OnIncarnationEnded);
     return Result;
@@ -73,9 +73,9 @@ bool FMythicStatusGroupReservation::ReadCurrent(FMythicTimedStatus &Out) const {
     const auto &World = *ASC->GetWorld();
     const auto Clock = FMythicVitalSchedule::ForStatus(*ASC);
     // Every refresh brings its own context, even when the group was already full.
-    if (!Clock || !Clock->ReadStatus(*ASC, Handle, Out) || Out.Spec.Data->GetContext().Get() != Context.Get()
+    if (!Clock || !Clock->ReadStatus(*ASC, Handle, Out) || Out.Spec->Context.Get() != Context.Get()
         || !Eligible(Out, Definition.Get(), World)) return false;
-    UMythicStatusRegistry::RefreshSource(*Out.Spec.Data, World);
+    UMythicStatusRegistry::RefreshSource(*Out.Spec, World);
     return true;
 }
 
@@ -85,11 +85,11 @@ FMythicStatusGroupRemoval FMythicStatusGroupReservation::Consume() {
     if (!ReadCurrent(Active)) { Release(); return Result; }
     auto* ASC=Recipient.Get();
     Result.Definition=const_cast<UMythicStatusEffectDefinition*>(Definition.Get());
-    const auto &Spec = *Active.Spec.Data;
-    Result.StackCount = Spec.GetStackCount();
+    const auto &Spec = *Active.Spec;
+    Result.StackCount = Spec.Stacks;
     Result.RemainingSeconds = SecondsLeft(Active, *ASC->GetWorld());
-    Result.DamagePerTick = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f);
-    Result.ControlMagnitude = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, 0.f);
+    Result.DamagePerTick = Spec.Read(GAS_SETBYCALLER_STATUS_DAMAGE);
+    Result.ControlMagnitude = Spec.Read(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
     Result.RemovedContext=Context;
     // Removal callbacks can immediately try to consume this reservation again.
     Release();

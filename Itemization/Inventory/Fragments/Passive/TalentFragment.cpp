@@ -137,7 +137,7 @@ void UTalentFragment::StopListening() {
     Events.Reset();
 }
 
-void UTalentFragment::OnTalentEvent(const FGameplayEventData *Payload, FGameplayTag Event, uint64 Version) {
+void UTalentFragment::OnTalentEvent(const FMythicEventData *Payload, FGameplayTag Event, uint64 Version) {
     auto *ASC = ListeningTo.Get();
     if (!ASC || Version != ListenerVersion) return;
     const auto IsBound = [&] { return ListenerVersion == Version && ListeningTo.Get() == ASC; };

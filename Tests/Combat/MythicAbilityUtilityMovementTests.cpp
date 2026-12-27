@@ -5,7 +5,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Tests/Combat/MythicAbilityTravelFixture.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
 
@@ -203,7 +203,7 @@ bool FAbilityUtilityMovementTest::RunTest(const FString&) {
         bMovementCallback=true; Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
         bNestedActivation=Skills->PressSkill(0);
     });
-    TestTrue(TEXT("callback cancellation fixture admits through GAS"),Skills->PressSkill(0) && Window->IsWindowAuthority());
+    TestTrue(TEXT("callback cancellation fixture is accepted"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const FGuid ReentryAction=Window->BeginAbilityAction(TEXT("Escape"));
     TestFalse(TEXT("a cancelled escape cannot continue moving"),Window->StartPreparedUtilityEscape(ReentryAction,Window->EscapePreparation));
     ASC->OnAbilityMovementStarted.Remove(Reentry);

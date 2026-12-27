@@ -1,5 +1,5 @@
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Mass/Processors/MythicNpcFightProcessor.h"
 #include "GameFramework/GameModeBase.h"
 #include "Player/MythicPlayerController.h"

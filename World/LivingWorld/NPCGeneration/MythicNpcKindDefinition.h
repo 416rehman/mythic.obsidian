@@ -11,7 +11,7 @@
 #include "Mass/MythicMassRowEvents.h"
 #include "MythicNpcKindDefinition.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class USkeletalMesh;
 struct FMythicNpcCombatSpec;
 struct FMythicNPCData;
@@ -134,7 +134,7 @@ struct MYTHIC_API FMythicNpcBody {
      * Raising a value here makes every NPC of this kind stronger in every fight, seen or not.
      */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")
-    TArray<TSubclassOf<UGameplayEffect>> Effects;
+    TArray<TSubclassOf<UMythicEffect>> Effects;
 
     /** Optional affix selection pool. Empty uses the shared default. */
     UPROPERTY(EditDefaultsOnly, Category = "Combat")

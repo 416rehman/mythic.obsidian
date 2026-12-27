@@ -1,6 +1,6 @@
 #include "Misc/AutomationTest.h"
 
-#include "Abilities/GameplayAbilityTypes.h"
+#include "GAS/MythicEventData.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -65,7 +65,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicHarvestStruckPayloadTest::RunTest(const FString &Parameters) {
     AActor *Striker = NewObject<AActor>(GetTransientPackage());
     AActor *Resource = NewObject<AActor>(GetTransientPackage());
-    FGameplayEventData Event;
+    FMythicEventData Event;
 
     TestFalse(TEXT("a rejected contact builds no event"),
               MythicWeaponAction::MakeHarvestStruckEvent(
@@ -111,9 +111,9 @@ bool FMythicHarvestStruckReachesStrikerTest::RunTest(const FString &Parameters) 
     UMythicCombatComponent *ASC = Fixture.ASC;
 
     int32 Raised = 0;
-    FGameplayEventData Seen;
+    FMythicEventData Seen;
     UMythicEventComponent::On(*ASC, GAS_EVENT_HARVEST_STRUCK).AddLambda(
-        [&Raised, &Seen](const FGameplayEventData *Payload) {
+        [&Raised, &Seen](const FMythicEventData *Payload) {
             ++Raised;
             if (Payload) {
                 Seen = *Payload;

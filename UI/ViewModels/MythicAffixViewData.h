@@ -2,10 +2,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "MassAbilityProfile.h"
 #include "Stats/MythicStatTypes.h"
 #include "MythicAffixViewData.generated.h"
 
@@ -34,7 +35,7 @@ struct MYTHIC_API FMythicAffixValueViewData {
 
     /** Permanent-stat operation currently authored by the live Affix Definition. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::AddBase;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
 
     /** Canonical modifier-aware number presentation derived from the live target Stat Definition. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
@@ -48,7 +49,7 @@ struct MYTHIC_API FMythicAffixValueViewData {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
     float ComparisonValue = 0.0f;
 
-    /** Baseline of the final GAS stat used by stat-sheet visibility and override presentation. */
+    /** Baseline of the final stat used by stat-sheet visibility and override presentation. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
     float FinalStatNeutralValue = 0.0f;
 

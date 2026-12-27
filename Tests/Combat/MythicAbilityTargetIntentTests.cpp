@@ -4,7 +4,7 @@
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GameModes/MythicTags_Session.h"
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
@@ -85,8 +85,8 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Far->SetActorLocation(FarPosition);
 
     auto *FarASC = Far->GetPlayerState<AMythicPlayerState>()->GetCombatComponent();
-    const float Before = FarASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
-    UMythicAttributeSet_Life::SeedHealth(*FarASC, Before * 0.5f);
+    const float Before = FarASC->GetHealth();
+    UMythicCombatComponent::SeedHealth(*FarASC, Before * 0.5f);
     Query.bLowestHealthFirst = true;
     Query.MaxTargets = 1;
     const auto Wounded = Select();
@@ -103,7 +103,7 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Query.bRequireLOS = true;
     const auto Visible = Select();
     TestTrue(TEXT("an occluded target cannot displace the visible recipient"), Visible.Num() == 1 && Visible[0] == Near);
-    UMythicAttributeSet_Life::SeedHealth(*FarASC, Before);
+    UMythicCombatComponent::SeedHealth(*FarASC, Before);
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);

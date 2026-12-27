@@ -1,16 +1,16 @@
 #include "Misc/AutomationTest.h"
 #include "Engine/AssetManager.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
-UMythicStatDefinition* LoadStatDefinition(const FGameplayAttribute& Attribute) {
+UMythicStatDefinition* LoadStatDefinition(const FMythicStat& Attribute) {
     if (!Attribute.IsValid()) {
         return nullptr;
     }
@@ -21,7 +21,7 @@ UMythicStatDefinition* LoadStatDefinition(const FGameplayAttribute& Attribute) {
     for (const FPrimaryAssetId& StatId : StatIds) {
         UMythicStatDefinition* Definition = Cast<UMythicStatDefinition>(
             AssetManager.GetPrimaryAssetPath(StatId).TryLoad());
-        if (Definition && Definition->Attribute == Attribute) {
+        if (Definition && Definition->StatTag == Attribute) {
             return Definition;
         }
     }
@@ -37,8 +37,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicPrimaryStatTierTest::RunTest(const FString &Parameters) {
     const FPrimaryAssetId PrimaryCategoryId(
         UMythicAssetManager::StatCategoryDefinitionType, FName(TEXT("Stat.Category.Primary")));
-    const UMythicStatDefinition* Power = LoadStatDefinition(UMythicAttributeSet_Offense::GetPowerAttribute());
-    const UMythicStatDefinition* Strength = LoadStatDefinition(UMythicAttributeSet_Defense::GetStrengthAttribute());
+    const UMythicStatDefinition* Power = LoadStatDefinition(STAT_POWER);
+    const UMythicStatDefinition* Strength = LoadStatDefinition(STAT_STRENGTH);
     if (!TestNotNull(TEXT("Power has a canonical StatDefinition"), Power)
         || !TestNotNull(TEXT("Strength has a canonical StatDefinition"), Strength)) {
         return false;
@@ -48,8 +48,8 @@ bool FMythicPrimaryStatTierTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("Strength is in the authored Primary category"), Strength->Category.GetPrimaryAssetId(), PrimaryCategoryId);
 
     // Things a primary derives must NOT themselves be primary, or the tier stops meaning anything.
-    const UMythicStatDefinition* Damage = LoadStatDefinition(UMythicAttributeSet_Offense::GetDamagePerHitAttribute());
-    const UMythicStatDefinition* Armor = LoadStatDefinition(UMythicAttributeSet_Defense::GetArmorAttribute());
+    const UMythicStatDefinition* Damage = LoadStatDefinition(STAT_DAMAGE_PER_HIT);
+    const UMythicStatDefinition* Armor = LoadStatDefinition(STAT_ARMOR);
     if (!TestNotNull(TEXT("DamagePerHit has a canonical StatDefinition"), Damage)
         || !TestNotNull(TEXT("Armor has a canonical StatDefinition"), Armor)) {
         return false;
@@ -81,7 +81,7 @@ bool FMythicTooltipMatchesGameplayTest::RunTest(const FString &Parameters) {
         return false;
     }
     const TArray<FMythicStatContribution> &Rows = Settings->StatContributions.Contributions;
-    const FGameplayAttribute Power = UMythicAttributeSet_Offense::GetPowerAttribute();
+    const FMythicStat Power = STAT_POWER;
 
     // Every row the tooltip would show for Power must resolve to what gameplay resolves for the same value.
     const float PowerValue = 42.0f;
@@ -95,7 +95,7 @@ bool FMythicTooltipMatchesGameplayTest::RunTest(const FString &Parameters) {
         const float TooltipFraction = FMythicStatContributionRules::ResolveRow(Row, PowerValue);
         const float GameplayFraction = FMythicStatContributionRules::ResolveTarget(
             Rows, Row.TargetAttribute,
-            [PowerValue, &Power](const FGameplayAttribute &Attr) -> float {
+            [PowerValue, &Power](const FMythicStat &Attr) -> float {
                 return Attr == Power ? PowerValue : 0.0f;
             });
         TestEqual(TEXT("the tooltip figure is the gameplay figure"), TooltipFraction, GameplayFraction);

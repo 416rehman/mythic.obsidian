@@ -1,6 +1,6 @@
 #pragma once
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GameplayTagContainer.h"
 #include "GAS/Combat/MythicReactionPath.h"
 #include "Mass/EntityHandle.h"
 #include "World/Entity/MythicEntityId.h"

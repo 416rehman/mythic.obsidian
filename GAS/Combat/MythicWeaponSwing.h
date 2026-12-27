@@ -9,7 +9,7 @@ class FMythicSkillActions;
 class UMythicCombatComponent;
 class UAnimMontage;
 class UMythicInventoryComponent;
-struct FGameplayEventData;
+struct FMythicEventData;
 
 /** A viewer joining mid-swing can start at the current frame without the attacker's inventory. */
 USTRUCT()
@@ -79,6 +79,6 @@ struct FMythicWeaponSwing {
 };
 
 namespace MythicWeaponAction {
-    bool MakeHarvestStruckEvent(const FMythicHarvestResult &Result, AActor *Striker, AActor *Resource, FGameplayEventData &Event);
+    bool MakeHarvestStruckEvent(const FMythicHarvestResult &Result, AActor *Striker, AActor *Resource, FMythicEventData &Event);
     bool RaiseHarvestStruck(UMythicCombatComponent *System, AActor *Striker, AActor *Resource, const FMythicHarvestResult &Result);
 }

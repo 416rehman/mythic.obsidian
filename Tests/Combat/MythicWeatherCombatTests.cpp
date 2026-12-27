@@ -1,7 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicWeatherCombatRules.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "GAS/MythicTags_GAS.h"
@@ -177,7 +177,7 @@ bool FMythicWeatherIntentParity::RunTest(const FString &) {
     const FGameplayTag Parent = Intents[0].Type.RequestDirectParent();
     const FMythicWeatherDamageMod Broad = MakeMod(Environment_Weather, Parent, Mods[0].Multiplier, Intents[0].Type);
     for (uint32 Mask = 0; Mask < (1u << IntentCount); ++Mask) {
-        FMythicGameplayEffectContext Hit;
+        FMythicEffectContext Hit;
         FGameplayTagContainer Combined = Facets;
         for (uint32 Index = 0; Index < IntentCount; ++Index) {
             if (!(Mask & (1u << Index))) continue;

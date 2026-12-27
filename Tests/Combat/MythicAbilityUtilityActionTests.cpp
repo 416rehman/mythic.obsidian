@@ -2,6 +2,7 @@
 #include "Tests/Combat/MythicTestBody.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "Stats/MythicTags_Stats.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Combat/MythicUtilityWindowTestProbe.h"
@@ -9,8 +10,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Misc/ScopeExit.h"
 
@@ -42,7 +42,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     TestFalse(TEXT("duplicate parameters cannot resolve by row order"),Invalid.Validate(Errors));
     Definition->Actions={Utility}; RegisterAbilityTestDefinition(Skills,Definition,true,false); Skills->ServerEquipSkill(0,Definition);
     auto *Window = Skills->GetWindow(0);
-    if (!TestNotNull(TEXT("utility uses the actual equipped GAS window"),Window)) return false;
+    if (!TestNotNull(TEXT("utility uses the actual equipped window"),Window)) return false;
     CastChecked<UMythicUtilityWindowTestProbe>(Window)->bPrepareEscape=false;
     Window->bRequiresCameraAim=false;
     auto *Vitals = FillAbilityTestStamina(*ASC, 100.f);
@@ -57,7 +57,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
         TestEqual(TEXT("quarantined utility grants no practice"),Skills->GetSkillUses(Definition),0);
     }
     int32 DamageEvents=0;
-    const auto Listener=UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).AddLambda([&](const FGameplayEventData*){++DamageEvents;});
+    const auto Listener=UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).AddLambda([&](const FMythicEventData*){++DamageEvents;});
     ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_PRE).Remove(Listener); };
     TestTrue(TEXT("solo self utility commits through the skill window"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     const auto FirstSource = Window->ActionSources.FindRef(TEXT("Escape"));
@@ -67,7 +67,7 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     const FGuid Handle=Window->BeginAbilityAction(TEXT("Escape"));
     TestTrue(TEXT("one utility group is admitted"),Handle.IsValid());
     const auto *Group = Window->ActionGroups.Find(Handle);
-    TestTrue(TEXT("Utility prepares no damage"), Group && !(*Group)->Damage.Effect);
+    TestTrue(TEXT("Utility prepares no damage"), Group && (*Group)->Damage.ActionTags.IsEmpty());
     float Value=0;
     Definition->Actions[0].Parameters[0].Value=500;
     TestTrue(TEXT("parameter remains frozen despite authoring object mutation"),Window->TryGetUtilityActionParameter(Handle,TEXT("Distance"),Value) && Value==320);
@@ -78,17 +78,17 @@ bool FAbilityUtilityActionTest::RunTest(const FString&) {
     TestFalse(TEXT("released utility handle cannot read or settle work"),Window->TryGetUtilityActionParameter(Handle,TEXT("Distance"),Value));
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     Definition->Actions[0]=Utility;
-    const auto Attribute=UMythicAttributeSet_Offense::GetStatusBuildupMultiplierAttribute();
+    const FMythicStat Attribute = STAT_STATUS_BUILDUP_MULTIPLIER;
     Definition->Actions[0].SourceAttributes={Attribute};
-    ASC->SetNumericAttributeBase(Attribute,2.0f);
+    ASC->SetStatBase(Attribute,2.0f);
     auto Bonus=FMythicTestBody::ChangeStat(*ASC,Attribute,3);
     TestTrue(TEXT("declared source-stat utility commits"),Skills->PressSkill(0) && Window->IsWindowAuthority());
     TestTrue(TEXT("reactivation captures a fresh source without changing the previous snapshot"),
         Window->ActionSources.FindRef(TEXT("Escape")) != FirstSource && FirstSource->Stats.IsEmpty());
     const FGuid Captured=Window->BeginAbilityAction(TEXT("Escape"));
-    FMythicVitalSchedule::Drop(Game->GetWorld(),Bonus); ASC->SetNumericAttributeBase(Attribute,20.0f);
+    FMythicVitalSchedule::Drop(Game->GetWorld(),Bonus); ASC->SetStatBase(Attribute,20.0f);
     TestTrue(TEXT("declared source stat survives effect removal and live base changes"),Window->TryReadUtilityActionSourceAttribute(Captured,Attribute,Value) && FMath::IsNearlyEqual(Value,5.0f));
-    TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,UMythicAttributeSet_Utility::GetStaminaRegenRateAttribute(),Value));
+    TestFalse(TEXT("undeclared source attribute cannot fall back to live stats"),Window->TryReadUtilityActionSourceAttribute(Captured,STAT_STAMINA_REGEN_RATE,Value));
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     {
         TGuardValue<int32> NativeCallbacks(Window->UtilityCallbackDepth,1);

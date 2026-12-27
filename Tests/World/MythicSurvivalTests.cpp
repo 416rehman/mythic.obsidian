@@ -2,10 +2,9 @@
 #include "Misc/AutomationTest.h"
 #include "Settings/MythicValuesSettings.h"
 #include "World/Survival/SurvivalCore.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Misc/ScopeExit.h"
@@ -13,7 +12,7 @@
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "World/Survival/SurvivalTags.h"
 #include <limits>
 
@@ -34,37 +33,35 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     InitializeAbilityTestPlayer(Player, false);
     if (!InitializeAbilityTestAvatar(Player)) return false;
     auto *ASC = Player->GetCombatComponent();
-    const auto *Set = ASC->GetSet<UMythicAttributeSet_Survival>();
-    const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
     const auto &Values = UMythicValuesSettings::Get();
     const FSurvivalThresholds Thresholds(Values);
-    if (!TestTrue(TEXT("the real player owns authored drain rates"), Set && Utility && Values.bSurvivalNeedsEnabled
+    if (!TestTrue(TEXT("the real player owns authored drain rates"), Values.bSurvivalNeedsEnabled
         && Values.NourishmentDecayPerSecond > 0.f && Values.HydrationDecayPerSecond > 0.f
-        && Set->GetNourishmentDecayRate() == Values.NourishmentDecayPerSecond && Set->GetHydrationDecayRate() == Values.HydrationDecayPerSecond)) return false;
+        && ASC->GetStat(STAT_NOURISHMENT_DECAY_RATE) == Values.NourishmentDecayPerSecond && ASC->GetStat(STAT_HYDRATION_DECAY_RATE) == Values.HydrationDecayPerSecond)) return false;
 
-    const auto Active = [&](const TSoftClassPtr<UGameplayEffect> &Effect) {
+    const auto Active = [&](const TSoftClassPtr<UMythicEffect> &Effect) {
         return CountHeldEffects(*ASC, Effect.Get()) == 1;
     };
     if (!TestTrue(TEXT("full nourishment applies the shipped Well Fed effect"), Active(Values.SurvivalWellFedEffect))) return false;
-    const float FedRegen = Utility->GetStaminaRegenRate();
-    const float Start = Set->GetNourishment();
-    const float Rate = Set->GetNourishmentDecayRate();
+    const float FedRegen = ASC->GetStat(STAT_STAMINA_REGEN_RATE);
+    const float Start = ASC->GetNourishment();
+    const float Rate = ASC->GetStat(STAT_NOURISHMENT_DECAY_RATE);
     const float Step = Values.SurvivalTickInterval;
     const auto Elapse = [Clock](double Delta) { Clock->Restore(Clock->GetWorldTime() + Delta, true); };
     Elapse(Step);
-    TestEqual(TEXT("a read integrates food without writing GAS"), Set->GetNourishment(), Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("a read integrates food without writing the balance"), ASC->GetNourishment(), Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
     auto *Body = UMythicLifeComponent::FindHealthComponent(ASC->GetAvatarActor());
     if (!Body) return false;
     TestEqual(TEXT("a read keeps the initial Mass sample intact"), Body->GetSurvivalValues().Nourishment.Value, Start);
-    ASC->SetNumericAttributeBase(Set->GetNourishmentDecayRateAttribute(), Rate / 2.f);
-    const float Mid = Set->GetNourishment();
+    ASC->SetStatBase(STAT_NOURISHMENT_DECAY_RATE, Rate / 2.f);
+    const float Mid = ASC->GetNourishment();
     Elapse(Step);
     TestEqual(TEXT("changing the rate settles only the old segment"), Mid, Start - Rate * Step, UE_KINDA_SMALL_NUMBER);
-    TestEqual(TEXT("halving the drain halves subsequent hunger"), Set->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("halving the drain halves subsequent hunger"), ASC->GetNourishment(), Mid - Rate * Step / 2.f, UE_KINDA_SMALL_NUMBER);
 
-    auto Meal = Set->GetLevels();
-    Meal.Nourishment = Thresholds.WellFedExit * Set->GetMaxNourishment() + Set->GetNourishmentDecayRate() * Step;
-    Meal.Hydration = Thresholds.DehydratedEnter * Set->GetMaxHydration() + Set->GetHydrationDecayRate() * Step;
+    auto Meal = ASC->GetLevels();
+    Meal.Nourishment = Thresholds.WellFedExit * ASC->GetStat(STAT_MAX_NOURISHMENT) + ASC->GetStat(STAT_NOURISHMENT_DECAY_RATE) * Step;
+    Meal.Hydration = Thresholds.DehydratedEnter * ASC->GetStat(STAT_MAX_HYDRATION) + ASC->GetStat(STAT_HYDRATION_DECAY_RATE) * Step;
     if (!Body->CommitNeeds(Meal)) return false;
     if (!TestTrue(TEXT("the effect survives inside its hysteresis band"), Active(Values.SurvivalWellFedEffect))) return false;
 
@@ -83,24 +80,24 @@ bool FMythicSurvivalRatesTest::RunTest(const FString &) {
     Clock->SetPaused(true);
     TestEqual(TEXT("coincident crossings publish once"), Settlements, 1);
     TestTrue(TEXT("the authored thresholds change the active combat modifiers"),
-        !Active(Values.SurvivalWellFedEffect) && Active(Values.SurvivalDehydratedEffect) && Utility->GetStaminaRegenRate() < FedRegen);
+        !Active(Values.SurvivalWellFedEffect) && Active(Values.SurvivalDehydratedEffect) && ASC->GetStat(STAT_STAMINA_REGEN_RATE) < FedRegen);
     Elapse(Step);
-    const float BeforeDrink = Set->GetHydration();
-    const float Drink = Set->GetMaxHydration() * Thresholds.DehydratedExit;
+    const float BeforeDrink = ASC->GetHydration();
+    const float Drink = ASC->GetStat(STAT_MAX_HYDRATION) * Thresholds.DehydratedExit;
     if (!Body->AdjustNeeds({0.f, Drink})) return false;
-    TestEqual(TEXT("a drink adds to the projected water value"), Set->GetHydration(), BeforeDrink + Drink, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("a drink adds to the projected water value"), ASC->GetHydration(), BeforeDrink + Drink, UE_KINDA_SMALL_NUMBER);
     TestFalse(TEXT("rehydration clears the actual Dehydrated effect"), Active(Values.SurvivalDehydratedEffect));
     const auto BeforeInvalid = Body->GetSurvivalValues();
     TestFalse(TEXT("a bad wetness change rejects the entire drink"),
               Body->AdjustNeeds({0.f, Drink, 0.f, std::numeric_limits<float>::quiet_NaN()}));
     TestTrue(TEXT("failed drinking cannot grant water"), Body->GetSurvivalValues() == BeforeInvalid);
     UMythicTagComponent::Add(*ASC, FGameplayTagContainer(TAG_Status_Warm));
-    const float Warmth = Set->GetWarmth();
+    const float Warmth = ASC->GetLevels().Warmth;
     Elapse(Step);
-    const float Heated = FMath::Min(Warmth + Step * Values.WarmSourceWarmthPerSecond, Set->GetMaxWarmth());
-    TestEqual(TEXT("the real heat tag changes the exposure segment"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
+    const float Heated = FMath::Min(Warmth + Step * Values.WarmSourceWarmthPerSecond, ASC->GetStat(STAT_MAX_WARMTH));
+    TestEqual(TEXT("the real heat tag changes the exposure segment"), ASC->GetLevels().Warmth, Heated, UE_KINDA_SMALL_NUMBER);
     UMythicTagComponent::Remove(*ASC, FGameplayTagContainer(TAG_Status_Warm));
-    TestEqual(TEXT("leaving a warm source keeps accrued heat"), Set->GetWarmth(), Heated, UE_KINDA_SMALL_NUMBER);
+    TestEqual(TEXT("leaving a warm source keeps accrued heat"), ASC->GetLevels().Warmth, Heated, UE_KINDA_SMALL_NUMBER);
     return true;
 }
 #endif

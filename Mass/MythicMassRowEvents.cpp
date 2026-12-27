@@ -3,7 +3,7 @@
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSequenceTransformProviderData.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Settings/MythicPopulationSettings.h"
 

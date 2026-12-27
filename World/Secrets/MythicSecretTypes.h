@@ -49,8 +49,8 @@ struct FMythicSecretDef {
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
     FGameplayTag AchievementStoryTag;
 
-    // OPTIONAL override for the reveal cue. UNSET = the default GameplayCue.World.SecretRevealed. Firing it is a safe
-    // no-op until content authors a matching GameplayCueNotify (VFX/SFX/camera-shake).
+    // OPTIONAL override for the reveal cue. UNSET = the default GameplayCue.World.SecretRevealed. A tag without
+    // a cue definition plays nothing.
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Secret")
     FGameplayTag RevealCueTag;
 };

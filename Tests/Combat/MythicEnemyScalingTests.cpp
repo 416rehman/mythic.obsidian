@@ -1,12 +1,11 @@
 
 #include "Misc/AutomationTest.h"
-#include "GameplayEffect.h"
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "AI/MythicTags_AI.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEnemyScalingTest,
@@ -120,40 +119,32 @@ bool FMythicEnemyScalingTest::RunTest(const FString &Parameters) {
         const UMythicGE_CombatScaling *CDO = GetDefault<UMythicGE_CombatScaling>();
         TestNotNull(TEXT("CombatScaling CDO resolves"), CDO);
         if (CDO) {
-            TestTrue(TEXT("DurationPolicy == Infinite"),
-                     CDO->DurationPolicy == EGameplayEffectDurationType::Infinite);
+            TestTrue(TEXT("Lifetime == Infinite"),
+                     CDO->Lifetime == EMassEffectLifetime::Infinite);
             TestEqual(TEXT("exactly 2 modifiers"), CDO->Modifiers.Num(), 2);
             if (CDO->Modifiers.Num() == 2) {
-                for (const FGameplayModifierInfo &Mod : CDO->Modifiers) {
+                for (const FMythicEffectModifier &Mod : CDO->Modifiers) {
                     TestTrue(TEXT("independent scaling uses Multiply(Compound)"),
-                             Mod.ModifierOp == EGameplayModOp::MultiplyCompound);
-                    TestTrue(TEXT("modifier magnitude is SetByCaller"),
-                             Mod.ModifierMagnitude.GetMagnitudeCalculationType() ==
-                                 EGameplayEffectMagnitudeCalculation::SetByCaller);
+                             Mod.Operation == EMassAbilityOperation::MultiplyCompound);
+                    TestTrue(TEXT("whoever applies it supplies the amount"), Mod.Amount.GetSuppliedTag().IsValid());
                 }
-                const FGameplayAttribute HealthAttr = UMythicAttributeSet_Life::GetMaxHealthAttribute();
-                const FGameplayAttribute DamageAttr = UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
+                const FMythicStat HealthAttr = STAT_MAX_HEALTH;
+                const FMythicStat DamageAttr = STAT_DAMAGE_PER_HIT;
                 bool bHasHealth = false, bHasDamage = false;
-                for (const FGameplayModifierInfo &Mod : CDO->Modifiers) {
-                    if (Mod.Attribute == HealthAttr &&
-                        Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == GAS_SETBYCALLER_SCALING_HEALTH) {
+                for (const FMythicEffectModifier &Mod : CDO->Modifiers) {
+                    if (Mod.Stat == HealthAttr &&
+                        Mod.Amount.GetSuppliedTag() == GAS_SETBYCALLER_SCALING_HEALTH) {
                         bHasHealth = true;
                     }
-                    if (Mod.Attribute == DamageAttr &&
-                        Mod.ModifierMagnitude.GetSetByCallerFloat().DataTag == GAS_SETBYCALLER_SCALING_DAMAGE) {
+                    if (Mod.Stat == DamageAttr &&
+                        Mod.Amount.GetSuppliedTag() == GAS_SETBYCALLER_SCALING_DAMAGE) {
                         bHasDamage = true;
                     }
                 }
                 TestTrue(TEXT("MaxHealth modifier keyed by health SetByCaller tag"), bHasHealth);
                 TestTrue(TEXT("DamagePerHit modifier keyed by damage SetByCaller tag"), bHasDamage);
             }
-            const UTargetTagsGameplayEffectComponent *TagComp =
-                CDO->FindComponent<UTargetTagsGameplayEffectComponent>();
-            TestNotNull(TEXT("has a TargetTags component"), TagComp);
-            if (TagComp) {
-                TestTrue(TEXT("grants GAS.State.CombatScaling cleanup tag"),
-                         TagComp->GetConfiguredTargetTagChanges().Added.HasTagExact(GAS_STATE_COMBATSCALING));
-            }
+            TestTrue(TEXT("grants GAS.State.CombatScaling cleanup tag"), CDO->GrantedTags.HasTagExact(GAS_STATE_COMBATSCALING));
         }
     }
 

@@ -6,7 +6,7 @@
 
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Settings/MythicValuesSettings.h"
@@ -49,7 +49,7 @@ bool FMythicSurvivalStatusRootingTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the Values registry initialized"), Registry)) return false;
 
     const auto& Values = UMythicValuesSettings::Get();
-    const TSoftClassPtr<UGameplayEffect> Authored[] = {
+    const TSoftClassPtr<UMythicEffect> Authored[] = {
         Values.SurvivalStarvingEffect, Values.SurvivalWellFedEffect,
         Values.SurvivalDehydratedEffect, Values.SurvivalColdEffect
     };

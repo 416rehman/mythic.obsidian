@@ -4,10 +4,11 @@
 
 #include "GAS/MythicEffectProjection.h"
 #include "GAS/MythicTags_GAS.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "MassAbilityEffectRuntime.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicStatRules.h"
 #include "Tests/GAS/MythicEffectStudy.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -49,22 +50,26 @@ public:
     }
 };
 
-inline bool HasSharedModifier(const UGameplayEffect& Effect) {
-    return FMythicEffectProjection::Unsupported(Effect).IsEmpty();
+/** A timed effect whose whole stack adds an amount its source gives. */
+inline bool HasSharedModifier(const UMythicEffect& Effect) {
+    return MythicEffectTranslation::UnsupportedBehavior(Effect).IsEmpty()
+        && Effect.Lifetime == EMassEffectLifetime::Timed && Effect.Period == 0.f
+        && Effect.Stacking == EMassEffectGrouping::Target && Effect.StackLimit > 0
+        && Effect.Duration.GetSuppliedTag() == GAS_SETBYCALLER_DURATION && Effect.Modifiers.Num() == 1
+        && Effect.Modifiers[0].Operation == EMassAbilityOperation::AddBase
+        && Effect.Modifiers[0].Amount.GetSuppliedTag() == GAS_SETBYCALLER_GENERIC;
 }
 
 struct FModifierTrial {
-    const UGameplayEffect& Effect;
-    const FGameplayModifierInfo& Modifier;
+    const UMythicEffect& Effect;
     float Magnitude;
     float Duration;
-    bool bEventMagnitude = false;
 };
 
 struct FSustainedTrial {
-    static constexpr int32 Recipient = FMythicEffectProjection::Recipient;
+    enum { Recipient, Amount, Lifetime, Slots };
     struct FRow {
-        UE::MassAbilities::FModifierValue Values[FMythicEffectProjection::Slots];
+        UE::MassAbilities::FModifierValue Values[Slots];
         UE::MassAbilities::FModifierInput Input;
         UE::MassAbilities::FEffectHandle Handle;
         int32 Stacks = 0;
@@ -77,7 +82,6 @@ struct FSustainedTrial {
     TArray<FRow> Rows;
     FRow Source;
     FGameplayTag Caller;
-    FGameplayTag Maximum;
     FMassAbilityWorkspace Work;
 
     SIZE_T GetWorkingSize() const {
@@ -88,16 +92,31 @@ struct FSustainedTrial {
         return {MakeArrayView(Row.Values, Program.NumValues()), MakeArrayView(&Row.Input, Program.NumInputs())};
     }
 
-    bool Initialize(FText& Error, const UMythicItemizationDataRegistrySubsystem& Registry,
-                    const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base,
-                    FGameplayTag ApplicationTag = {}) {
-        FMythicEffectProjection Projection;
-        if (!Projection.CompareValues(Trial.Effect, Registry.GetStatRegistry(), Trial.Magnitude, Trial.Duration,
-                                      Error, ApplicationTag, Trial.bEventMagnitude)) return false;
-        Caller = Projection.Values[FMythicEffectProjection::Amount].Key;
-        Maximum = Projection.Values[FMythicEffectProjection::Capacity].Key;
-        const auto Layout = Projection.Layout();
-        const auto Specs = MakeArrayView(&Projection.Buff, 1);
+    bool Initialize(FText& Error, const FModifierTrial& Trial, int32 Count, int32 Grants, TFunctionRef<float(int32)> Base) {
+        const auto& Effect = Trial.Effect;
+        const auto* Rule = HasSharedModifier(Effect) ? FMythicStatRules::Get().Find(Effect.Modifiers[0].Stat) : nullptr;
+        if (!Rule || Rule->LimitedBy.IsValid()) {
+            Error = FText::FromString(TEXT("The effect needs one shared change to a stat that no other stat limits."));
+            return false;
+        }
+        Caller = Effect.Modifiers[0].Amount.GetSuppliedTag();
+        FMassAbilityStat Layout[Slots];
+        Layout[Recipient] = {Rule->Stat, Rule->Default};
+        if (Rule->Minimum > -MAX_flt) Layout[Recipient].Minimum = {EMassAbilityLimitMode::Fixed, Rule->Minimum};
+        if (Rule->Maximum < MAX_flt) Layout[Recipient].Maximum = {EMassAbilityLimitMode::Fixed, Rule->Maximum};
+        Layout[Amount] = {Caller, Trial.Magnitude};
+        Layout[Lifetime] = {Effect.Duration.GetSuppliedTag(), Trial.Duration};
+        FMassEffectSpec Buff;
+        Buff.Lifetime = Effect.Lifetime;
+        Buff.Duration.Value = Layout[Lifetime].Key;
+        Buff.Group = Effect.Stacking;
+        Buff.Limit = Effect.StackLimit;
+        Buff.Overflow = Effect.Overflow;
+        Buff.Reapply = Effect.Reapply;
+        Buff.Expiry = Effect.Expiry;
+        Buff.bScaleWithStacks = Effect.bScaleWithStacks;
+        Buff.Modifiers.Add({Rule->Stat, EMassAbilityOperation::AddBase, 1.f, Caller});
+        const auto Specs = MakeArrayView(&Buff, 1);
         if (!Program.CompileViews(Layout, {}, Error, Specs) || Program.NumInputs() > 1 || !Runtime.Compile(Specs, Error)) return false;
         Runtime.Reserve(Grants, 1);
         Runtime.ReserveCaptures(0, Grants);

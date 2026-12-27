@@ -49,15 +49,15 @@ void UMythicTagComponent::Set(UMythicCombatComponent &Character, const FGameplay
     if (Tag.IsValid()) Get(Character).SetHeld(Tag, bHeld);
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
+FMythicTagCountChanged &UMythicTagComponent::OnHeld(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
     return Get(Character).Watch(Tag).Held;
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
+FMythicTagCountChanged &UMythicTagComponent::OnSources(UMythicCombatComponent &Character, const FGameplayTag &Tag) {
     return Get(Character).Watch(Tag).Sources;
 }
 
-FOnGameplayEffectTagCountChanged &UMythicTagComponent::OnAny(UMythicCombatComponent &Character) {
+FMythicTagCountChanged &UMythicTagComponent::OnAny(UMythicCombatComponent &Character) {
     return Get(Character).AnyHeld;
 }
 
@@ -107,8 +107,8 @@ void UMythicTagComponent::ChangeAll(const FGameplayTagContainer &Changed, int32 
 }
 
 void UMythicTagComponent::ChangeStatus(const FGameplayTagContainer &Granted, int32 Delta, const FMythicVitalSchedule &Schedule,
-        const FGameplayEffectSpec *Spec) {
-    const auto *Amount = Spec ? Spec->SetByCallerTagMagnitudes.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE) : nullptr;
+        const FMythicEffectSpec *Spec) {
+    const auto *Amount = Spec ? Spec->Supplied.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE) : nullptr;
     const auto &Settings = *GetDefault<UMythicCombatSettings>();
     TArray<FChange, TInlineAllocator<4>> Changes;
     for (const auto &Tag : Granted) {
@@ -127,9 +127,9 @@ void UMythicTagComponent::ChangeStatus(const FGameplayTagContainer &Granted, int
         } else {
             // A zero factor cannot be divided out. Fold the remaining groups in application order.
             Schedule.VisitStatuses(*System, [&](const FMythicTimedStatus &Group) {
-                const auto &Active = *Group.Spec.Data;
-                if (!Active.Def->GetGrantedTags().HasTagExact(Tag)) return;
-                const float Strength = Active.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, false, -1.f);
+                if (!Group.Spec->Def->GrantedTags.HasTagExact(Tag)) return;
+                const auto *Supplied = Group.Spec->Supplied.Find(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
+                const float Strength = Supplied ? *Supplied : -1.f;
                 Reduction.Add(Strength);
                 Bonus.Add(Strength);
             });

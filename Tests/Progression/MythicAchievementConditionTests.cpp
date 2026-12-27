@@ -3,6 +3,7 @@
 #include "Containers/Map.h"
 #include "Progression/MythicAchievementCondition.h"
 #include "Progression/MythicTags_MetaProgression.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicAchievementConditionTest,

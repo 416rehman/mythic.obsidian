@@ -10,7 +10,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicChipFloorTest::RunTest(const FString &Parameters) {
     auto Chip = [](float Damage, float MinChip) {
-        return UMythicDamageApplication::ApplyChipFloor(Damage, MinChip);
+        return FMythicDamageApplication::ApplyChipFloor(Damage, MinChip);
     };
 
     TestEqual(TEXT("armour cannot grind a hit below the floor"), Chip(0.2f, 1.0f), 1.0f);

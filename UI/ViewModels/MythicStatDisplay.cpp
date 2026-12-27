@@ -3,8 +3,7 @@
 #include "UI/ViewModels/MythicStatDisplay.h"
 
 #include "Engine/AssetManager.h"
-#include "GameplayEffect.h"
-#include "GameplayModMagnitudeCalculation.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/MythicAttributeProvenance.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
@@ -15,23 +14,23 @@
 
 namespace {
 struct FBreakdownOpLabel {
-    EGameplayModOp::Type Op;
+    EMassAbilityOperation Op;
     const TCHAR* Label;
 };
 
 constexpr FBreakdownOpLabel BreakdownEngineOrder[] = {
-    {EGameplayModOp::AddBase, TEXT("add")},
-    {EGameplayModOp::MultiplyAdditive, TEXT("increased")},
-    {EGameplayModOp::DivideAdditive, TEXT("divide")},
-    {EGameplayModOp::MultiplyCompound, TEXT("more")},
-    {EGameplayModOp::AddFinal, TEXT("add final")},
-    {EGameplayModOp::Override, TEXT("override")},
+    {EMassAbilityOperation::AddBase, TEXT("add")},
+    {EMassAbilityOperation::MultiplyAdditive, TEXT("increased")},
+    {EMassAbilityOperation::DivideAdditive, TEXT("divide")},
+    {EMassAbilityOperation::MultiplyCompound, TEXT("more")},
+    {EMassAbilityOperation::AddFinal, TEXT("add final")},
+    {EMassAbilityOperation::Override, TEXT("override")},
 };
 
-bool IsStatDisplayMultiplyOperation(const TEnumAsByte<EGameplayModOp::Type> ModifierOp) {
-    return ModifierOp == EGameplayModOp::MultiplyAdditive
-        || ModifierOp == EGameplayModOp::MultiplyCompound
-        || ModifierOp == EGameplayModOp::DivideAdditive;
+bool IsStatDisplayMultiplyOperation(const EMassAbilityOperation ModifierOp) {
+    return ModifierOp == EMassAbilityOperation::MultiplyAdditive
+        || ModifierOp == EMassAbilityOperation::MultiplyCompound
+        || ModifierOp == EMassAbilityOperation::DivideAdditive;
 }
 
 int32 EffectiveDecimalPlaces(const FMythicStatNumberPresentation& Presentation) {
@@ -126,14 +125,14 @@ FString BreakdownNumber(const float Value) {
     return FString::Printf(TEXT("%.3f"), Value);
 }
 
-FString BreakdownMagnitude(const EGameplayModOp::Type Op, const float Magnitude) {
+FString BreakdownMagnitude(const EMassAbilityOperation Op, const float Magnitude) {
     switch (Op) {
-    case EGameplayModOp::AddBase:
-    case EGameplayModOp::AddFinal:
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::AddFinal:
         return (Magnitude < 0.0f ? FString() : FString(TEXT("+"))) + BreakdownNumber(Magnitude);
-    case EGameplayModOp::DivideAdditive:
+    case EMassAbilityOperation::DivideAdditive:
         return TEXT("/") + BreakdownNumber(Magnitude);
-    case EGameplayModOp::Override:
+    case EMassAbilityOperation::Override:
         return TEXT("=") + BreakdownNumber(Magnitude);
     default:
         return TEXT("x") + BreakdownNumber(Magnitude);
@@ -202,7 +201,7 @@ FString BreakdownGroupLine(const TCHAR* Label, const FMythicAttributeTerm& Term,
     return Line;
 }
 
-FString BreakdownAttributeLabel(const FGameplayAttribute& Attribute) {
+FString BreakdownAttributeLabel(const FMythicStat& Attribute) {
     const FString PropertyName = Attribute.GetName();
     const FString StatName = MythicStatDisplay::GetAttributeName(Attribute);
     return StatName == PropertyName ? PropertyName : FString::Printf(TEXT("%s [%s]"), *StatName, *PropertyName);
@@ -266,7 +265,7 @@ FText FormatBonus(float Delta, EMythicStatFormat Format) {
 
 FMythicStatNumberPresentation ResolveModifierPresentation(
     const UMythicStatDefinition& Definition,
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp) {
+    EMassAbilityOperation ModifierOp) {
     FMythicStatNumberPresentation Presentation = Definition.NumberPresentation;
     if (IsStatDisplayMultiplyOperation(ModifierOp)) {
         Presentation.Format = EMythicStatFormat::Multiplier;
@@ -279,17 +278,17 @@ FMythicStatNumberPresentation ResolveModifierPresentation(
 }
 
 float GetModifierContributionIdentity(
-    const TEnumAsByte<EGameplayModOp::Type> ModifierOp,
+    const EMassAbilityOperation ModifierOp,
     const float FinalStatNeutralValue) {
-    switch (ModifierOp.GetValue()) {
-    case EGameplayModOp::AddBase:
-    case EGameplayModOp::AddFinal:
+    switch (ModifierOp) {
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::AddFinal:
         return 0.0f;
-    case EGameplayModOp::MultiplyAdditive:
-    case EGameplayModOp::MultiplyCompound:
-    case EGameplayModOp::DivideAdditive:
+    case EMassAbilityOperation::MultiplyAdditive:
+    case EMassAbilityOperation::MultiplyCompound:
+    case EMassAbilityOperation::DivideAdditive:
         return 1.0f;
-    case EGameplayModOp::Override:
+    case EMassAbilityOperation::Override:
     default:
         return FinalStatNeutralValue;
     }
@@ -315,7 +314,7 @@ bool ShouldRender(const UMythicStatDefinition& Definition, float BaseValue, floa
     }
 }
 
-const UMythicStatDefinition* FindResidentDefinition(const FGameplayAttribute& Attribute) {
+const UMythicStatDefinition* FindResidentDefinition(const FMythicStat& Attribute) {
     if (!Attribute.IsValid() || !IsInGameThread()) {
         return nullptr;
     }
@@ -332,13 +331,13 @@ const UMythicStatDefinition* FindResidentDefinition(const FGameplayAttribute& At
     for (const FPrimaryAssetId& StatId : StatIds) {
         const UMythicStatDefinition* Candidate =
             Cast<UMythicStatDefinition>(AssetManager->GetPrimaryAssetObject(StatId));
-        if (!Candidate || Candidate->Attribute != Attribute) {
+        if (!Candidate || Candidate->StatTag != Attribute) {
             continue;
         }
         if (Match && Match != Candidate) {
 #if !UE_BUILD_SHIPPING
             UE_LOG(LogTemp, Error,
-                   TEXT("Duplicate loaded StatDefinitions map GAS attribute '%s': %s and %s."),
+                   TEXT("Two loaded stat definitions share the stat '%s': %s and %s."),
                    *Attribute.GetName(), *GetNameSafe(Match), *GetNameSafe(Candidate));
 #endif
             return nullptr;
@@ -356,16 +355,16 @@ FText GetUnknownStatDiagnostic() {
 #endif
 }
 
-FString GetAttributeName(const FGameplayAttribute& Attribute) {
+FString GetAttributeName(const FMythicStat& Attribute) {
     const UMythicStatDefinition* Definition = FindResidentDefinition(Attribute);
     return Definition && !Definition->DisplayName.IsEmpty() ? Definition->DisplayName.ToString() : Attribute.GetName();
 }
 
-FString DescribeEffectName(const UGameplayEffect* Definition) {
+FString DescribeEffectName(const UMythicEffect* Definition) {
     return BreakdownObjectName(Definition);
 }
 
-FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
+FString DescribeEffectSource(const FMythicEffectContextHandle& Context) {
     const UObject* Source = Context.GetSourceObject();
     const UItemFragment* Fragment = Cast<UItemFragment>(Source);
     const UMythicItemInstance* Item = Fragment ? Fragment->GetOwningItemInstance() : Cast<UMythicItemInstance>(Source);
@@ -377,19 +376,16 @@ FString DescribeEffectSource(const FGameplayEffectContextHandle& Context) {
     return Item ? BreakdownItemName(Item) : BreakdownObjectName(Source);
 }
 
-FString DescribeModifierFactor(const UGameplayEffect* Definition, const int32 ModifierIndex) {
+FString DescribeModifierFactor(const UMythicEffect* Definition, const int32 ModifierIndex) {
     if (!Definition || !Definition->Modifiers.IsValidIndex(ModifierIndex)) {
         return FString();
     }
-    const FGameplayEffectModifierMagnitude& Magnitude = Definition->Modifiers[ModifierIndex].ModifierMagnitude;
-    switch (Magnitude.GetMagnitudeCalculationType()) {
-    case EGameplayEffectMagnitudeCalculation::SetByCaller: {
-        const FSetByCallerFloat& SetByCaller = Magnitude.GetSetByCallerFloat();
-        return SetByCaller.DataTag.IsValid() ? SetByCaller.DataTag.GetTagLeafName().ToString()
-                                             : SetByCaller.DataName.ToString();
-    }
-    case EGameplayEffectMagnitudeCalculation::CustomCalculationClass:
-        return BreakdownClassName(Magnitude.GetCustomMagnitudeCalculationClass().Get());
+    const auto& Amount = Definition->Modifiers[ModifierIndex].Amount;
+    switch (Amount.Source) {
+    case EMythicEffectAmountSource::Supplied:
+        return Amount.Tag.GetTagLeafName().ToString();
+    case EMythicEffectAmountSource::Calculated:
+        return BreakdownClassName(Amount.Calculation.Get());
     default:
         return FString();
     }

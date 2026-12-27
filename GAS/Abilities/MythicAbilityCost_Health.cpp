@@ -1,6 +1,6 @@
 #include "MythicAbilityCost_Health.h"
 #include "MythicGA_AbilityWindow.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include <cmath>

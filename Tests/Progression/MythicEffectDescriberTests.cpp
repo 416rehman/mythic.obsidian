@@ -1,11 +1,11 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "System/MythicAssetManager.h"
 #include "UI/ViewModels/MythicEffectDescriber.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicEffectDescriberTest,
@@ -27,8 +27,8 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the authored stats are resident for presentation"), Stats.IsValid() && !Stats->HasError())) {
         return false;
     }
-    const FGameplayAttribute Armor = UMythicAttributeSet_Defense::GetArmorAttribute();
-    const FGameplayAttribute Crit = UMythicAttributeSet_Offense::GetCriticalHitChanceAttribute();
+    const FMythicStat Armor = STAT_ARMOR;
+    const FMythicStat Crit = STAT_CRITICAL_HIT_CHANCE;
 
     {
         const FMythicEffectLine Line = MythicEffectDescriber::DescribeModifier(Armor, 12.0f);
@@ -52,7 +52,7 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
         Roll.Min = 0.10f;
         Roll.Max = 0.25f;
         Roll.bIsPercentage = true;
-        Roll.Modifier = EGameplayModOp::Additive;
+        Roll.Modifier = EMassAbilityOperation::AddBase;
 
         const FMythicEffectLine Line = MythicEffectDescriber::DescribeRolledModifier(Crit, 0.15f, Roll);
         TestFalse(TEXT("a rolled affix shows its range"), Line.Range.IsEmpty());
@@ -80,7 +80,7 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const FGameplayAttribute Power = UMythicAttributeSet_Offense::GetPowerAttribute();
+        const FMythicStat Power = STAT_POWER;
         FRollDefinition Roll;
         Roll.Min = 4.0f;
         Roll.Max = 9.0f;
@@ -92,11 +92,11 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const FGameplayAttribute Dur = UMythicAttributeSet_Offense::GetBurnDurationMultiplierAttribute();
+        const FMythicStat Dur = STAT_BURN_DURATION_MULTIPLIER;
         FRollDefinition Roll;
         Roll.Min = 0.06f;
         Roll.Max = 0.16f;
-        Roll.Modifier = EGameplayModOp::Additive;
+        Roll.Modifier = EMassAbilityOperation::AddBase;
 
         const FMythicEffectLine Line = MythicEffectDescriber::DescribeRolledModifier(Dur, 0.10f, Roll);
         TestEqual(TEXT("an additive roll on a multiplier stat reads as percentage points"),
@@ -107,7 +107,7 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const FGameplayAttribute Dmg = UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
+        const FMythicStat Dmg = STAT_DAMAGE_PER_HIT;
         FRollDefinition Roll;
         Roll.Min = 6.0f;
         Roll.Max = 11.0f;
@@ -124,7 +124,7 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
     }
 
     {
-        const FMythicEffectLine Line = MythicEffectDescriber::DescribeModifier(FGameplayAttribute(), 5.0f);
+        const FMythicEffectLine Line = MythicEffectDescriber::DescribeModifier(FMythicStat(), 5.0f);
         TestTrue(TEXT("an invalid attribute has no label"), Line.Label.IsEmpty());
         TestTrue(TEXT("an invalid attribute has no markup"), Line.RichText.IsEmpty());
     }

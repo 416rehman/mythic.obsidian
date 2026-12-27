@@ -1,23 +1,9 @@
 #include "ConsumableEffectFragment.h"
 
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicEffectProjection.h"
-#include "GAS/MythicStatComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "UObject/UnrealType.h"
-
-static const FAttributeBasedFloat *GetAttributeBasedFloat(const FGameplayEffectModifierMagnitude &Magnitude) {
-    static FStructProperty *Prop = nullptr;
-    if (!Prop) {
-        Prop = CastField<FStructProperty>(FGameplayEffectModifierMagnitude::StaticStruct()->FindPropertyByName(TEXT("AttributeBasedMagnitude")));
-    }
-    if (Prop) {
-        return Prop->ContainerPtrToValuePtr<FAttributeBasedFloat>(&Magnitude);
-    }
-    return nullptr;
-}
-
+#include "GAS/Effects/MythicEffect.h"
 
 FText FMythicEffectModifierDisplayData::GetAttributeDisplayName() const {
     if (!Attribute.IsValid()) {
@@ -27,42 +13,12 @@ FText FMythicEffectModifierDisplayData::GetAttributeDisplayName() const {
 }
 
 FText FMythicEffectModifierDisplayData::GetMagnitudeText() const {
-    FString Sign = bIsPositive ? TEXT("+") : TEXT("");
-
-    switch (MagnitudeSource) {
-    case EMythicMagnitudeSource::AttributeBased: {
-        if (FMath::IsNearlyEqual(BackingCoefficient, 1.0f)) {
-            return FText::Format(NSLOCTEXT("Mythic", "PerAttr", "{0}1 per {1}"),
-                                 FText::FromString(Sign), FText::FromString(BackingAttribute.GetName()));
-        }
-        if (BackingCoefficient > 1.0f) {
-            return FText::Format(NSLOCTEXT("Mythic", "PerAttrMult", "{0}{1} per {2}"),
-                                 FText::FromString(Sign), FText::AsNumber(static_cast<int32>(BackingCoefficient)),
-                                 FText::FromString(BackingAttribute.GetName()));
-        }
-        int32 Divisor = FMath::RoundToInt(1.0f / BackingCoefficient);
-        return FText::Format(NSLOCTEXT("Mythic", "PerAttrDiv", "{0}1 per {1} {2}"),
-                             FText::FromString(Sign), FText::AsNumber(Divisor),
-                             FText::FromString(BackingAttribute.GetName()));
+    if (MagnitudeSource == EMythicEffectAmountSource::Calculated) return FText::FromString(TEXT("?"));
+    if (!bIsPercentage) {
+        return FText::FromString(FString::Printf(TEXT("%s%.0f"), bIsPositive ? TEXT("+") : TEXT(""), Magnitude));
     }
-    case EMythicMagnitudeSource::Custom:
-        return FText::FromString(TEXT("?"));
-    default:
-        if (bIsPercentage) {
-            float DisplayValue = Magnitude;
-            if (ModifierOp == EGameplayModOp::Multiplicitive ||
-                ModifierOp == EGameplayModOp::MultiplyAdditive ||
-                ModifierOp == EGameplayModOp::MultiplyCompound) {
-                DisplayValue = (Magnitude - 1.0f) * 100.0f;
-                Sign = DisplayValue >= 0 ? TEXT("+") : TEXT("");
-            }
-            else {
-                DisplayValue = Magnitude * 100.0f;
-            }
-            return FText::FromString(FString::Printf(TEXT("%s%.0f%%"), *Sign, DisplayValue));
-        }
-        return FText::FromString(FString::Printf(TEXT("%s%.0f"), *Sign, Magnitude));
-    }
+    const float Percent = (ModifierOp == EMassAbilityOperation::DivideAdditive ? Magnitude : Magnitude - 1.f) * 100.f;
+    return FText::FromString(FString::Printf(TEXT("%s%.0f%%"), Percent >= 0.f ? TEXT("+") : TEXT(""), Percent));
 }
 
 FText FMythicEffectModifierDisplayData::GetFormattedText() const {
@@ -76,55 +32,13 @@ FText FMythicEffectModifierDisplayData::GetRichText() const {
                                              *Tag, *GetMagnitudeText().ToString(), *GetAttributeDisplayName().ToString()));
 }
 
-FText FMythicEffectModifierDisplayData::GetMagnitudeText(UMythicCombatComponent *ASC, bool bShowContext) const {
-    if (MagnitudeSource != EMythicMagnitudeSource::AttributeBased || !ASC) {
-        return GetMagnitudeText();
-    }
-
-    if (!ASC->HasAttributeSetForAttribute(BackingAttribute)) {
-        return GetMagnitudeText();
-    }
-
-    float CalculatedMag = BackingCoefficient * UMythicStatComponent::Read(ASC, BackingAttribute);
-    FString Sign = CalculatedMag >= 0 ? TEXT("+") : TEXT("");
-
-    FText ContextText = FText::GetEmpty();
-    if (bShowContext) {
-        ContextText = FText::Format(NSLOCTEXT("Mythic", "ScalingContext", " <Context>({0} * {1})</>"),
-                                    FText::AsNumber(BackingCoefficient),
-                                    FText::FromString(BackingAttribute.GetName()));
-    }
-
-    if (bIsPercentage) {
-        return FText::Format(NSLOCTEXT("Mythic", "CalcPercent", "{0}{1}%{2}"),
-                             FText::FromString(Sign),
-                             FText::AsNumber(static_cast<int32>(CalculatedMag * 100.0f)),
-                             ContextText);
-    }
-    return FText::Format(NSLOCTEXT("Mythic", "CalcFlat", "{0}{1}{2}"),
-                         FText::FromString(Sign),
-                         FText::AsNumber(static_cast<int32>(CalculatedMag)),
-                         ContextText);
-}
-
-FText FMythicEffectModifierDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
-    FString Tag = bIsPositive ? TEXT("Pos") : TEXT("Neg");
-    return FText::FromString(FString::Printf(TEXT("<%s>%s %s</>"),
-                                             *Tag, *GetMagnitudeText(ASC, bShowContext).ToString(), *GetAttributeDisplayName().ToString()));
-}
-
-
 FText FMythicEffectDurationDisplayData::GetFormattedText() const {
     switch (DurationType) {
-    case EGameplayEffectDurationType::Instant:
+    case EMassEffectLifetime::Instant:
         return FText::GetEmpty();
-    case EGameplayEffectDurationType::Infinite:
+    case EMassEffectLifetime::Infinite:
         return NSLOCTEXT("Mythic", "Perm", "permanent");
-    case EGameplayEffectDurationType::HasDuration:
-        if (DurationSource == EMythicMagnitudeSource::AttributeBased) {
-            return FText::Format(NSLOCTEXT("Mythic", "DurAttr", "duration scales with {0}"),
-                                 FText::FromString(DurationBackingAttribute.GetName()));
-        }
+    case EMassEffectLifetime::Timed:
         if (IsPeriodic()) {
             return FText::Format(NSLOCTEXT("Mythic", "Periodic", "every <Val>{0}s</> for <Val>{1}s</>"),
                                  FText::AsNumber(Period), FText::AsNumber(Duration));
@@ -135,62 +49,14 @@ FText FMythicEffectDurationDisplayData::GetFormattedText() const {
     }
 }
 
-FText FMythicEffectDurationDisplayData::GetRichText() const {
-    FText Dur = GetFormattedText();
-    if (Dur.IsEmpty()) {
-        return Dur;
-    }
-    return Dur;
-}
-
-FText FMythicEffectDurationDisplayData::GetFormattedText(UMythicCombatComponent *ASC, bool bShowContext) const {
-    if (DurationType != EGameplayEffectDurationType::HasDuration) {
-        return GetFormattedText();
-    }
-    if (DurationSource != EMythicMagnitudeSource::AttributeBased || !ASC) {
-        return GetFormattedText();
-    }
-
-    if (!ASC->HasAttributeSetForAttribute(DurationBackingAttribute)) {
-        return GetFormattedText();
-    }
-
-    float CalcDuration = DurationBackingCoefficient * UMythicStatComponent::Read(ASC, DurationBackingAttribute);
-
-    FText ContextText = FText::GetEmpty();
-    if (bShowContext) {
-        ContextText = FText::Format(NSLOCTEXT("Mythic", "ScalingContext", " <Context>({0} * {1})</>"),
-                                    FText::AsNumber(DurationBackingCoefficient),
-                                    FText::FromString(DurationBackingAttribute.GetName()));
-    }
-
-    if (IsPeriodic()) {
-        return FText::Format(NSLOCTEXT("Mythic", "PeriodicCalc", "every <Val>{0}s</> for <Val>{1}s</>{2}"),
-                             FText::AsNumber(Period), FText::AsNumber(static_cast<int32>(CalcDuration)),
-                             ContextText);
-    }
-    return FText::Format(NSLOCTEXT("Mythic", "TimedCalc", "for <Val>{0}s</>{1}"),
-                         FText::AsNumber(static_cast<int32>(CalcDuration)),
-                         ContextText);
-}
-
-FText FMythicEffectDurationDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
-    FText Dur = GetFormattedText(ASC, bShowContext);
-    if (Dur.IsEmpty()) {
-        return Dur;
-    }
-    return Dur;
-}
-
-
 FText FMythicEffectStackingDisplayData::GetFormattedText() const {
     if (!CanStack()) {
         return FText::GetEmpty();
     }
-    if (StackLimitCount <= 0) {
+    if (StackLimit <= 0) {
         return NSLOCTEXT("Mythic", "StacksUnlim", "stacks infinitely");
     }
-    return FText::Format(NSLOCTEXT("Mythic", "Stacks", "stacks {0}x"), FText::AsNumber(StackLimitCount));
+    return FText::Format(NSLOCTEXT("Mythic", "Stacks", "stacks {0}x"), FText::AsNumber(StackLimit));
 }
 
 FText FMythicEffectStackingDisplayData::GetRichText() const {
@@ -211,29 +77,7 @@ FText FMythicEffectDisplayData::GetRichText() const {
 
     FString Result = FString::Join(Parts, TEXT(", "));
 
-    FText Dur = Duration.GetRichText();
-    if (!Dur.IsEmpty()) {
-        Result += TEXT(" ") + Dur.ToString();
-    }
-
-    FText St = Stacking.GetRichText();
-    if (!St.IsEmpty()) {
-        Result += TEXT(" ") + St.ToString();
-    }
-
-    return FText::FromString(Result);
-}
-
-FText FMythicEffectDisplayData::GetRichText(UMythicCombatComponent *ASC, bool bShowContext) const {
-    TArray<FString> Parts;
-
-    for (const auto &Mod : Modifiers) {
-        Parts.Add(Mod.GetRichText(ASC, bShowContext).ToString());
-    }
-
-    FString Result = FString::Join(Parts, TEXT(", "));
-
-    FText Dur = Duration.GetRichText(ASC, bShowContext);
+    FText Dur = Duration.GetFormattedText();
     if (!Dur.IsEmpty()) {
         Result += TEXT(" ") + Dur.ToString();
     }
@@ -311,104 +155,40 @@ struct FConsumableEffectView {
     const FConsumableEffectEntry &Entry;
     TConstArrayView<FMythicConsumableRoll> Rolls;
 
-    float GetMagnitude(FGameplayTag Tag) const {
-        const auto *Value = Entry.FindMagnitude(Tag, Rolls);
-        return Value ? *Value : 0.f;
+    float Read(const FMythicEffectAmount &Amount) const {
+        float Value = 0.f;
+        if (Amount.ReadNumber(Entry.EffectLevel, Value)) return Value;
+        const auto *Supplied = Entry.FindMagnitude(Amount.GetSuppliedTag(), Rolls);
+        return Supplied ? *Supplied : 0.f;
     }
 };
 
-FMythicEffectModifierDisplayData ParseModifier(
-    const FGameplayModifierInfo &Modifier,
-    const FConsumableEffectView &View) {
+FMythicEffectModifierDisplayData ParseModifier(const FMythicEffectModifier &Modifier, const FConsumableEffectView &View) {
     FMythicEffectModifierDisplayData Data;
-    Data.Attribute = Modifier.Attribute;
-    Data.ModifierOp = Modifier.ModifierOp;
-
-    Data.bIsPercentage = (Modifier.ModifierOp == EGameplayModOp::Multiplicitive ||
-        Modifier.ModifierOp == EGameplayModOp::MultiplyAdditive ||
-        Modifier.ModifierOp == EGameplayModOp::MultiplyCompound ||
-        Modifier.ModifierOp == EGameplayModOp::Division);
-
-    EGameplayEffectMagnitudeCalculation CalcType = Modifier.ModifierMagnitude.GetMagnitudeCalculationType();
-
-    switch (CalcType) {
-    case EGameplayEffectMagnitudeCalculation::ScalableFloat:
-        Data.MagnitudeSource = EMythicMagnitudeSource::Static;
-        Modifier.ModifierMagnitude.GetStaticMagnitudeIfPossible(View.Entry.EffectLevel, Data.Magnitude);
-        break;
-
-    case EGameplayEffectMagnitudeCalculation::SetByCaller: {
-        Data.MagnitudeSource = EMythicMagnitudeSource::SetByCaller;
-        const FSetByCallerFloat &SBC = Modifier.ModifierMagnitude.GetSetByCallerFloat();
-        Data.SetByCallerTag = SBC.DataTag;
-        Data.Magnitude = View.GetMagnitude(SBC.DataTag);
-        break;
-    }
-    case EGameplayEffectMagnitudeCalculation::AttributeBased: {
-        Data.MagnitudeSource = EMythicMagnitudeSource::AttributeBased;
-        if (const FAttributeBasedFloat *ABF = GetAttributeBasedFloat(Modifier.ModifierMagnitude)) {
-            Data.BackingAttribute = ABF->BackingAttribute.AttributeToCapture;
-            Data.BackingCoefficient = ABF->Coefficient.GetValueAtLevel(View.Entry.EffectLevel);
-        }
-        break;
-    }
-    case EGameplayEffectMagnitudeCalculation::CustomCalculationClass:
-        Data.MagnitudeSource = EMythicMagnitudeSource::Custom;
-        break;
-    }
-
-    Data.bIsPositive = Data.bIsPercentage ? (Data.Magnitude >= 1.0f) : (Data.Magnitude >= 0.0f);
-    if (Data.MagnitudeSource == EMythicMagnitudeSource::AttributeBased) {
-        Data.bIsPositive = Data.BackingCoefficient >= 0.0f;
-    }
-
+    Data.Attribute = Modifier.Stat;
+    Data.ModifierOp = Modifier.Operation;
+    Data.MagnitudeSource = Modifier.Amount.Source;
+    Data.Magnitude = View.Read(Modifier.Amount);
+    Data.bIsPercentage = Modifier.Operation == EMassAbilityOperation::MultiplyAdditive
+        || Modifier.Operation == EMassAbilityOperation::MultiplyCompound
+        || Modifier.Operation == EMassAbilityOperation::DivideAdditive;
+    Data.bIsPositive = Data.Magnitude >= (Data.bIsPercentage ? 1.f : 0.f);
     return Data;
 }
 
-FMythicEffectDurationDisplayData ParseDuration(const UGameplayEffect *GE, const FConsumableEffectView &View) {
+FMythicEffectDurationDisplayData ParseDuration(const UMythicEffect *GE, const FConsumableEffectView &View) {
     FMythicEffectDurationDisplayData Data;
-    Data.DurationType = GE->DurationPolicy;
-    Data.Period = GE->Period.GetValueAtLevel(View.Entry.EffectLevel);
-
-    if (GE->DurationPolicy == EGameplayEffectDurationType::HasDuration) {
-        EGameplayEffectMagnitudeCalculation CalcType = GE->DurationMagnitude.GetMagnitudeCalculationType();
-
-        switch (CalcType) {
-        case EGameplayEffectMagnitudeCalculation::ScalableFloat:
-            Data.DurationSource = EMythicMagnitudeSource::Static;
-            GE->DurationMagnitude.GetStaticMagnitudeIfPossible(View.Entry.EffectLevel, Data.Duration);
-            break;
-        case EGameplayEffectMagnitudeCalculation::SetByCaller: {
-            Data.DurationSource = EMythicMagnitudeSource::SetByCaller;
-            const FSetByCallerFloat &SBC = GE->DurationMagnitude.GetSetByCallerFloat();
-            Data.Duration = View.GetMagnitude(SBC.DataTag);
-            break;
-        }
-        case EGameplayEffectMagnitudeCalculation::AttributeBased: {
-            Data.DurationSource = EMythicMagnitudeSource::AttributeBased;
-            TArray<FGameplayEffectAttributeCaptureDefinition> CaptureDefs;
-            GE->DurationMagnitude.GetAttributeCaptureDefinitions(CaptureDefs);
-            if (CaptureDefs.Num() > 0) {
-                Data.DurationBackingAttribute = CaptureDefs[0].AttributeToCapture;
-            }
-            break;
-        }
-        default:
-            Data.DurationSource = EMythicMagnitudeSource::Custom;
-            break;
-        }
-    }
-    else if (GE->DurationPolicy == EGameplayEffectDurationType::Infinite) {
-        Data.Duration = -1.0f;
-    }
-
+    Data.DurationType = GE->Lifetime;
+    Data.Period = GE->Period;
+    if (GE->Lifetime == EMassEffectLifetime::Timed) Data.Duration = View.Read(GE->Duration);
+    else if (GE->Lifetime == EMassEffectLifetime::Infinite) Data.Duration = -1.f;
     return Data;
 }
 
-FMythicEffectStackingDisplayData ParseStacking(const UGameplayEffect *GE) {
+FMythicEffectStackingDisplayData ParseStacking(const UMythicEffect *GE) {
     FMythicEffectStackingDisplayData Data;
-    Data.StackingType = GE->GetStackingType();
-    Data.StackLimitCount = GE->StackLimitCount;
+    Data.StackingType = GE->Stacking;
+    Data.StackLimit = GE->StackLimit;
     return Data;
 }
 
@@ -419,13 +199,13 @@ FMythicEffectDisplayData DescribeConsumableEffect(const FConsumableEffectView &V
         return Result;
     }
 
-    const UGameplayEffect *GE = Entry.GameplayEffectClass.GetDefaultObject();
+    const UMythicEffect *GE = Entry.GameplayEffectClass.GetDefaultObject();
 
     if (!Entry.DisplayTextOverride.IsEmpty()) {
         return Result;
     }
 
-    for (const FGameplayModifierInfo &Mod : GE->Modifiers) {
+    for (const FMythicEffectModifier &Mod : GE->Modifiers) {
         Result.Modifiers.Add(ParseModifier(Mod, View));
     }
 
@@ -440,7 +220,7 @@ FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayDataFromEntr
     return DescribeConsumableEffect({Entry, {}});
 }
 
-FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayData(TSubclassOf<UGameplayEffect> EffectClass) {
+FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayData(TSubclassOf<UMythicEffect> EffectClass) {
     FConsumableEffectEntry Entry;
     Entry.GameplayEffectClass = EffectClass;
     return GetEffectDisplayDataFromEntry(Entry);
@@ -464,13 +244,11 @@ TArray<FMythicEffectDisplayData> UConsumableEffectFragment::GetAllEffectDisplayD
 FText UConsumableEffectFragment::GetCombinedRichText() const {
     const auto *Config = GetDefinitionConfig();
     if (!Config) return FText::GetEmpty();
-    auto *Owner = ParentItemInstance ? ParentItemInstance->GetInventoryOwner() : nullptr;
-    auto *ASC = Owner ? UMythicCombatComponent::Find(Owner) : nullptr;
     TArray<FText> Lines;
     Lines.Reserve(Config->Effects.Num());
     for (const auto &Entry : Config->Effects) {
         Lines.Add(Entry.DisplayTextOverride.IsEmpty()
-            ? DescribeConsumableEffect({Entry, Rolls}).GetRichText(ASC)
+            ? DescribeConsumableEffect({Entry, Rolls}).GetRichText()
             : Entry.DisplayTextOverride);
     }
     return FText::Join(FText::FromString(TEXT("\n")), Lines);
@@ -488,7 +266,7 @@ bool UConsumableEffectFragment::IsValidFragment(FText &OutErrorMessage) const {
         const auto &Entry = ConsumableEffectConfig.Effects[I];
         const auto &Effect = *Entry.GameplayEffectClass.GetDefaultObject();
         if (FMythicVitalEffect::Bind(Effect, Entry.EffectLevel, Supplied)) continue;
-        const auto Problem = Effect.DurationPolicy != EGameplayEffectDurationType::HasDuration
+        const auto Problem = Effect.Lifetime != EMassEffectLifetime::Timed
             ? NSLOCTEXT("Mythic", "ConsumableEffectTime", "Give it a duration. Only healing or food can be instant.")
             : MythicEffectTranslation::UnsupportedHold(Effect, false);
         if (Problem.IsEmpty()) continue;

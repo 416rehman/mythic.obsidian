@@ -1,37 +1,49 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GameplayEffectAggregator.h"
+#include "GAS/MythicCombatComponent.h"
 #include "MassAbilities/Execution.h"
 #include "Settings/MythicCombatSettings.h"
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
+#include "Stats/MythicStatRules.h"
 #include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "World/Clock/MythicClockSubsystem.h"
 
 namespace MythicExecutionStudy {
 using namespace UE::MassAbilities;
 
+/** What an instant change of this many stacks leaves, written out step by step. */
+float Calculate(EMassAbilityOperation Op, float Base, float Amount, int32 Stacks) {
+    const float Added = Amount * Stacks;
+    const float Factor = 1.f + (Amount - 1.f) * Stacks;
+    switch (Op) {
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::AddFinal: return Base + Added;
+    case EMassAbilityOperation::MultiplyAdditive: return Base * Factor;
+    case EMassAbilityOperation::DivideAdditive: return FMath::IsNearlyZero(Factor) ? Base : Base / Factor;
+    case EMassAbilityOperation::MultiplyCompound: return Base * FMath::Pow(Amount, Stacks);
+    default: return Amount;
+    }
+}
+
 bool CompareOperations(FAutomationTestBase &Test) {
-    constexpr EGameplayModOp::Type Ops[] = {
-        EGameplayModOp::AddBase, EGameplayModOp::MultiplyAdditive, EGameplayModOp::DivideAdditive,
-        EGameplayModOp::Override, EGameplayModOp::MultiplyCompound, EGameplayModOp::AddFinal
+    constexpr EMassAbilityOperation Ops[] = {
+        EMassAbilityOperation::AddBase, EMassAbilityOperation::MultiplyAdditive, EMassAbilityOperation::DivideAdditive,
+        EMassAbilityOperation::Override, EMassAbilityOperation::MultiplyCompound, EMassAbilityOperation::AddFinal
     };
-    static_assert(UE_ARRAY_COUNT(Ops) == EGameplayModOp::Max);
+    if (!Test.TestEqual(TEXT("Every operation is compared"), int32(UE_ARRAY_COUNT(Ops)), StaticEnum<EMassAbilityOperation>()->NumEnums() - 1)) return false;
     FModifierPlan Plan;
     FModifierWorkspace Work;
     FExecutionWorkspace Execution;
     FString Error;
     if (!Plan.Compile(1, {}, Error)) return false;
-    const float Base = GetDefault<UMythicAttributeSet_Life>()->GetMaxHealth();
+    const float Base = FMythicStatRules::GetDefault(STAT_MAX_HEALTH);
     for (const auto Op : Ops) {
         for (float Amount : {-1.f, 0.f, UE_SMALL_NUMBER, .5f, 1.f, 1.2f}) {
             for (int32 Stacks : {1, 2, 5}) {
-                const float Magnitude = Stacks == 1 ? Amount
-                    : GameplayEffectUtilities::ComputeStackedModifierMagnitude(Amount, Stacks, Op);
-                const float Expected = FAggregator::StaticExecModOnBaseValue(Base, Op, Magnitude);
+                const float Expected = Calculate(Op, Base, Amount, Stacks);
                 const FExecutedModifier Output{0, static_cast<EModifierOp>(Op), Amount};
                 FModifierValue Row[] = {{Base, Base}};
                 if (!Execution.Apply(Plan, Row, {}, Work, MakeArrayView(&Output, 1), Stacks,
@@ -45,7 +57,7 @@ bool CompareOperations(FAutomationTestBase &Test) {
 
 struct FCondition {
     bool Eat(FAutomationTestBase &Test, UMythicCombatComponent &ASC) {
-        const float Capacity = ASC.GetSet<UMythicAttributeSet_Survival>()->GetMaxNourishment();
+        const float Capacity = ASC.GetStat(STAT_MAX_NOURISHMENT);
         const float Portion = FMythicMetabolism::PredationMeal(Capacity);
         if (!(Portion > 0.f && Capacity > 0.f)) return false;
         FMythicSurvivalValues Needs;
@@ -69,7 +81,7 @@ struct FCondition {
             const float Points = PerProc * I;
             Meters.Write(Meter, Points, Start, Decay, Settings.StatusBuildupThreshold);
             for (float Delta : {0.f, PerProc / Decay, Points * 2.f / Decay}) {
-                const float Expected = UMythicAttributeSet_Defense::ComputeBuildupAfterDecay(Points, Decay, Delta);
+                const float Expected = UMythicCombatComponent::ComputeBuildupAfterDecay(Points, Decay, Delta);
                 if (!Test.TestEqual(TEXT("player sample matches NPC decay"), Meters.Read(Meter, Start + Delta),
                                     Expected, UE_KINDA_SMALL_NUMBER)) return false;
             }
@@ -89,10 +101,8 @@ bool FMythicExecutionStudy::RunTest(const FString &) {
     if (!Clock) return false;
     Clock->SetPaused(true);
     auto *ASC = Fixture.Combatant();
-    ASC->AddSet(*NewObject<UMythicAttributeSet_Utility>(ASC->GetOwner()));
-    ASC->AddSet(*NewObject<UMythicAttributeSet_Survival>(ASC->GetOwner()));
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(),
-        ASC->GetNumericAttribute(UMythicAttributeSet_Life::GetMaxHealthAttribute()));
+    ASC->SetStatBase(STAT_MAX_SHIELD,
+        ASC->GetStat(STAT_MAX_HEALTH));
 
     MythicExecutionStudy::FCondition Condition;
     return TestTrue(TEXT("Stack arithmetic"), MythicExecutionStudy::CompareOperations(*this))

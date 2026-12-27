@@ -9,8 +9,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
-#include "GAS/MythicGameplayEffectContextNetSerializer.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Iris/ReplicationState/PropertyNetSerializerInfoRegistry.h"
@@ -325,122 +324,6 @@ bool FMythicIrisNpcSnapshot::RunTest(const FString&) {
     FMythicNpcSnapshot Next;
     Next.Publish(Frame, 2);
     return TestTrue(TEXT("Two agents or connections never share a local stamp"), Next.Publication() != Published.Publication());
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicIrisEffectContextNetSerializerTest,
-    "Mythic.Replication.Iris.EffectContextNetSerializer",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicIrisEffectContextNetSerializerTest::RunTest(const FString&) {
-#if UE_WITH_IRIS
-    using namespace UE::Net;
-    FModuleManager::Get().LoadModuleChecked<IModuleInterface>(TEXT("IrisCore"));
-
-    const FPropertyNetSerializerInfo* Info =
-        FPropertyNetSerializerInfoRegistry::FindStructSerializerInfo(FMythicGameplayEffectContext::StaticStruct()->GetFName());
-    if (!TestNotNull(TEXT("MythicGameplayEffectContext has registered NetSerializerInfo"), Info)) {
-        return false;
-    }
-    TestTrue(TEXT("MythicGameplayEffectContext uses custom NetSerializer instead of LastResort"),
-        Info->GetNetSerializer(nullptr) == &UE_NET_GET_SERIALIZER(FMythicGameplayEffectContextNetSerializer));
-
-    const TRefCountPtr<const FReplicationStateDescriptor> Descriptor =
-        FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(FMythicGameplayEffectContext::StaticStruct());
-    if (!TestNotNull(TEXT("Descriptor created for FMythicGameplayEffectContext"), Descriptor.GetReference())) {
-        return false;
-    }
-    TestTrue(TEXT("Descriptor marks FMythicGameplayEffectContext as custom serializer struct"),
-        EnumHasAnyFlags(Descriptor->Traits, EReplicationStateTraits::IsStructWithCustomSerializer));
-    TestTrue(TEXT("Descriptor keeps object references visible for Iris"), Descriptor->HasObjectReference());
-    TestEqual(TEXT("Descriptor owns single forwarding serializer member"), Descriptor->MemberCount, uint16(1));
-    if (Descriptor->MemberCount == 1) {
-        TestTrue(TEXT("Descriptor dispatches directly to FMythicGameplayEffectContextNetSerializer"),
-            Descriptor->MemberSerializerDescriptors[0].Serializer == &UE_NET_GET_SERIALIZER(FMythicGameplayEffectContextNetSerializer));
-    }
-
-    const TRefCountPtr<const FReplicationStateDescriptor> WireDescriptor =
-        FReplicationStateDescriptorBuilder::CreateDescriptorForStruct(FMythicGameplayEffectContextIrisWire::StaticStruct());
-    if (!TestNotNull(TEXT("Descriptor created for FMythicGameplayEffectContextIrisWire"), WireDescriptor.GetReference())) {
-        return false;
-    }
-    TestTrue(TEXT("Wire descriptor exposes object references"), WireDescriptor->HasObjectReference());
-#endif
-
-    const UMythicStatusEffectDefinition* StatusCDO = GetDefault<UMythicStatusEffectDefinition>();
-    UObject* TransientObj = NewObject<UMythicHarvestCellNetObjectFilterConfig>(GetTransientPackage());
-
-    FMythicGameplayEffectContext Source;
-    Source.SetCriticalHit(true);
-    Source.SetDodged(true);
-    Source.SetShieldAbsorbed(42.5f);
-    Source.SetBonusDamageMultiplier(1.35f);
-    Source.AddHitTag(GAS_HIT_CRITICAL);
-    Source.DamageOrigin = GAS_HIT_SKILL;
-    Source.ReactionGeneration = 9;
-    Source.SourceActivationId = FGuid::NewGuid();
-    Source.SetStatusDefinition(StatusCDO);
-    Source.ActionId = FName(TEXT("TestAction"));
-    Source.ActionGroupId = FGuid::NewGuid();
-    Source.ActionOccurrenceId = FGuid::NewGuid();
-    Source.ActionFacets.AddTag(GAS_HIT_SKILL);
-
-    FGameplayEffectContext Cause;
-    Cause.AddSourceObject(TransientObj);
-    Source.SetCause(Cause, 3);
-
-    Source.SourceRolls.IncidentId = FGuid::NewGuid();
-    Source.SourceRolls.HitIndex = 2;
-    Source.HitRolls.IncidentId = FGuid::NewGuid();
-    Source.HitRolls.HitIndex = 5;
-    Source.RollBranch = 7;
-    Source.ActionShare = 0.25f;
-    Source.HarmSequence = 99ull;
-    Source.bDamagePreDispatched = true;
-    Source.StatusSource = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::Runtime, FGuid::NewGuid());
-
-    FMythicGameplayEffectContextIrisWire Wire;
-    FMythicGameplayEffectContextIrisWire::CaptureFrom(Source, Wire);
-
-    FMythicGameplayEffectContext Target;
-    Target.ActionId = FName(TEXT("StaleAction"));
-    Target.HarmSequence = 777ull;
-    Target.bDamagePreDispatched = true;
-    FMythicGameplayEffectContextIrisWire::ApplyTo(Wire, Target);
-
-    TestTrue(TEXT("HitIntents survive"), Target.HasIntent(GAS_HIT_CRITICAL));
-    TestTrue(TEXT("IntentOverrides remain empty on receiver"), Target.IntentOverrides.IsEmpty());
-    TestTrue(TEXT("Dodged survives"), Target.IsDodged());
-    TestEqual(TEXT("ShieldAbsorbed survives"), Target.GetShieldAbsorbed(), 42.5f);
-    TestEqual(TEXT("BonusDamageMultiplier survives"), Target.GetBonusDamageMultiplier(), 1.35f);
-    TestTrue(TEXT("HitTags survive"), Target.GetHitTags().HasTagExact(GAS_HIT_CRITICAL));
-    TestTrue(TEXT("DamageOrigin survives"), Target.DamageOrigin == GAS_HIT_SKILL);
-    TestEqual(TEXT("Reaction depth survives replication"), Target.ReactionGeneration, Source.ReactionGeneration);
-    TestTrue(TEXT("SourceActivationId survives"), Target.SourceActivationId == Source.SourceActivationId);
-    TestTrue(TEXT("Networkable StatusDefinition survives"), Target.GetStatusDefinition() == StatusCDO);
-    TestEqual(TEXT("ActionId survives"), Target.ActionId, Source.ActionId);
-    TestTrue(TEXT("ActionGroupId survives"), Target.ActionGroupId == Source.ActionGroupId);
-    TestTrue(TEXT("ActionOccurrenceId survives"), Target.ActionOccurrenceId == Source.ActionOccurrenceId);
-    TestTrue(TEXT("ActionFacets survive"), Target.ActionFacets == Source.ActionFacets);
-    TestTrue(TEXT("Cause fields survive"), Target.HasCause() && !Target.IsCauseSameSource() && Target.GetTriggerClause() == 3);
-    TestNull(TEXT("Non-networkable CauseSourceObject is stripped"), Target.GetCauseSourceObject());
-    TestFalse(TEXT("Authority StatusSource resets"), Target.StatusSource.IsValid());
-    TestFalse(TEXT("Authority SourceRolls reset"), Target.SourceRolls.IsValid());
-    TestFalse(TEXT("Authority HitRolls reset"), Target.HitRolls.IsValid());
-    TestEqual(TEXT("Authority RollBranch resets"), Target.RollBranch, uint32(0));
-    TestEqual(TEXT("Authority ActionShare resets"), Target.ActionShare, 1.0f);
-    TestEqual(TEXT("Authority HarmSequence resets"), Target.HarmSequence, uint64(0));
-    TestFalse(TEXT("Authority bDamagePreDispatched resets"), Target.bDamagePreDispatched);
-
-    FMythicGameplayEffectContext NonFinite;
-    NonFinite.SetShieldAbsorbed(std::numeric_limits<float>::quiet_NaN());
-    NonFinite.SetBonusDamageMultiplier(std::numeric_limits<float>::infinity());
-    FMythicGameplayEffectContextIrisWire SanitizedWire;
-    FMythicGameplayEffectContextIrisWire::CaptureFrom(NonFinite, SanitizedWire);
-    FMythicGameplayEffectContext SanitizedTarget;
-    FMythicGameplayEffectContextIrisWire::ApplyTo(SanitizedWire, SanitizedTarget);
-    TestEqual(TEXT("Non-finite ShieldAbsorbed sanitizes to 0"), SanitizedTarget.GetShieldAbsorbed(), 0.0f);
-    TestEqual(TEXT("Non-finite BonusDamageMultiplier sanitizes to 1"), SanitizedTarget.GetBonusDamageMultiplier(), 1.0f);
-    return true;
 }
 
 #endif

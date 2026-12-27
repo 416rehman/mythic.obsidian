@@ -5,7 +5,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicCharacter_Player.h"

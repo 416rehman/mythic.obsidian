@@ -7,8 +7,8 @@
 #include "MythicHealthBands.generated.h"
 
 /**
- * A named slice of the health bar. While an actor sits inside one, it carries the band's tag, which is what lets a
- * gameplay effect gate a modifier on "the target is nearly dead" without any code knowing what nearly dead means.
+ * A named slice of the health bar. While an actor sits inside one, it carries the band's tag, which is what lets an
+ * affix or a talent ask for "the target is nearly dead" without any code knowing what nearly dead means.
  *
  * Bands may overlap: an actor at 10% is inside both a 0..0.5 band and a 0..0.2 one, and carries both tags.
  */

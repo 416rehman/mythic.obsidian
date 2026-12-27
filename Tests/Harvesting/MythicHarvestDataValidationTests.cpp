@@ -378,7 +378,7 @@ bool FMythicHarvestSettingsValidationTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("canonical work clamp applies the authored maximum"),
               ClampedWorkMultiplier,
               static_cast<double>(Settings->MaximumWorkMultiplier));
-    TestFalse(TEXT("canonical work clamp rejects nonfinite GAS values"),
+    TestFalse(TEXT("canonical work clamp rejects nonfinite values"),
               Settings->TryClampHarvestWorkMultiplier(
                   std::numeric_limits<double>::quiet_NaN(),
                   ClampedWorkMultiplier));

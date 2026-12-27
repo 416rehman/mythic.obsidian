@@ -1,4 +1,5 @@
 #include "World/Trading/MythicTags_Trading.h"
+#include "Stats/MythicTags_Stats.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_TRADE_PROFIT, "Stat.Trade.Profit",
                                "Lifetime coins earned from a stall of their own.");

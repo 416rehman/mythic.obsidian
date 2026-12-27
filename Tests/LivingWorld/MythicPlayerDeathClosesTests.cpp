@@ -4,15 +4,14 @@
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
 #include "GAS/MythicEventComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Mass/MythicNpcAgent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicTags_GAS.h"
 #include "MassCommonFragments.h"
@@ -207,13 +206,13 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     Test.TestTrue(TEXT("Decision finds the targeted sleeper even after another pawn leaves"),
              !Party[0].bKnownToHostiles && Party[1].bKnownToHostiles);
 
-    UMythicAttributeSet_Defense::SeedShield(*Target, 0.f);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.f);
-    Target->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute(), 1.f);
-    UMythicAttributeSet_Life::SeedHealth(*Target, 1.f);
+    UMythicCombatComponent::SeedShield(*Target, 0.f);
+    Target->SetStatBase(STAT_DODGE_CHANCE, 0.f);
+    Target->SetStatBase(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f);
+    UMythicCombatComponent::SeedHealth(*Target, 1.f);
 
     S.Before = UMythicEventComponent::On(*Target, GAS_EVENT_DEATH_PRE).AddLambda(
-        [&Test, &S](const FGameplayEventData*) {
+        [&Test, &S](const FMythicEventData*) {
             const auto& MassManager = S.Game->GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
             for (auto& Guard : S.Guards) {
                 Test.TestTrue(TEXT("the player is still targeted before terminal death"),

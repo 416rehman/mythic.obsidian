@@ -1,12 +1,12 @@
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Inventory/ViewModels/ItemComparisonVM.h"
 #include "Itemization/Inventory/ViewModels/ItemTooltipVM.h"
 #include "Itemization/Inventory/ViewModels/MythicTags_ItemMetrics.h"
 #include "Settings/MythicCombatSettings.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
+#include "Stats/MythicTags_Stats.h"
 
 #include <limits>
 
@@ -211,15 +211,15 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicWeaponAttackAttributeTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("DamagePerHit belongs to the dedicated weapon attack block"),
              UItemTooltipVM::IsWeaponAttackAttribute(
-                 UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
+                 STAT_DAMAGE_PER_HIT));
     TestTrue(TEXT("AttackSpeed belongs to the dedicated weapon attack block"),
              UItemTooltipVM::IsWeaponAttackAttribute(
-                 UMythicAttributeSet_Offense::GetAttackSpeedAttribute()));
+                 STAT_ATTACK_SPEED));
     TestFalse(TEXT("a normal defensive stat remains in the regular stat rows"),
               UItemTooltipVM::IsWeaponAttackAttribute(
-                  UMythicAttributeSet_Defense::GetArmorAttribute()));
-    TestFalse(TEXT("an invalid GAS attribute is never claimed by the attack block"),
-              UItemTooltipVM::IsWeaponAttackAttribute(FGameplayAttribute()));
+                  STAT_ARMOR));
+    TestFalse(TEXT("an invalid stat is never claimed by the attack block"),
+              UItemTooltipVM::IsWeaponAttackAttribute(FMythicStat()));
     return true;
 }
 

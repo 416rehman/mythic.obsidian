@@ -28,15 +28,15 @@ struct FMythicDecisionUtility {
     UPROPERTY(EditAnywhere, Category = "Commitment", meta = (ClampMin = "0", ClampMax = "1"))
     float DespairScale = 0;
 
-    /** Threat pressure above which GAS marks fear, zero or higher. Raise to tolerate more threats or lower to show fear earlier. */
+    /** Threat pressure above which fear shows, zero or higher. Raise to tolerate more threats or lower to show fear earlier. */
     UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
     float FearThreshold = 0;
 
-    /** Grief pressure above which GAS marks grief, zero or higher. Raise for rarer grief or lower for earlier grief. */
+    /** Grief pressure above which grief shows, zero or higher. Raise for rarer grief or lower for earlier grief. */
     UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
     float GriefThreshold = 0;
 
-    /** Total pressure below which rest and company bring joy in GAS, zero or higher. Raise for more joy or lower to require calmer conditions. */
+    /** Total pressure below which rest and company bring joy, zero or higher. Raise for more joy or lower to require calmer conditions. */
     UPROPERTY(EditAnywhere, Category = "Emotions", meta = (ClampMin = "0"))
     float JoyThreshold = 0;
 

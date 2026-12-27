@@ -9,10 +9,9 @@
 #include "GameFramework/Pawn.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
-#include "Abilities/GameplayAbility.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/Executions/MythicCombatIncident.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntityView.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -44,7 +43,7 @@ const AMythicPlayerState *ResolvePlayer(const AActor *Actor) {
     APawn *Pawn = nullptr;
     AController *Controller = nullptr;
     APlayerState *PlayerState = nullptr;
-    UMythicGameplayEffectContextLibrary::ResolveInstigator(const_cast<AActor *>(Actor), Pawn, Controller, PlayerState);
+    UMythicEffectContextLibrary::ResolveInstigator(const_cast<AActor *>(Actor), Pawn, Controller, PlayerState);
     const auto *Player = Cast<AMythicPlayerState>(PlayerState);
     return Player ? Player : ResolveAbilitySystemOwnerState(Actor);
 }
@@ -197,8 +196,8 @@ FMythicHarmScope *FMythicHarmScope::Pending(const UObject &Action) {
     return Scope && !Scope->bApplying ? Scope : nullptr;
 }
 
-void FMythicHarmScope::Bind(const UObject &Action, const FGameplayEffectContextHandle &Handle) {
-    if (auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle)) {
+void FMythicHarmScope::Bind(const UObject &Action, const FMythicEffectContextHandle &Handle) {
+    if (auto *Context = Handle.Get()) {
         const auto *Scope = Find(Action);
         Context->HarmSequence = Scope ? Scope->Sequence : 0;
     }
@@ -216,10 +215,10 @@ bool FMythicHarmScope::Admit(const UObject &Action, const UWorld *World,
         : UMythicCombatRelationshipLibrary::CanHarm(World, SourceEntityId, TargetEntityId);
 }
 
-bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const AActor *Source, const AActor *Target) {
+bool FMythicHarmScope::Allows(const FMythicEffectSpec &Spec, const AActor *Source, const AActor *Target) {
     // A disconnected player cannot turn a PvP effect into world damage against health or a shield.
     if (!Source) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+        const auto *Context = Spec.Context.Get();
         if (Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
             && UMythicCombatRelationshipLibrary::IsPlayerPawn(Target)) return false;
         if (Context && Context->StatusSource.IsValid() && Target) {
@@ -227,27 +226,27 @@ bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const AActor *Sou
             if (TargetId.IsValid()) return Allows(Spec, Target->GetWorld(), Context->StatusSource, TargetId);
         }
     }
-    if (!Spec.Def || Spec.Def->DurationPolicy != EGameplayEffectDurationType::Instant || Spec.GetPeriod() > 0.f) {
+    if (!Spec.Def || Spec.Def->Lifetime != EMassEffectLifetime::Instant || Spec.Def->Period > 0.f) {
         return UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
     }
-    return Allows(Spec.GetContext(), Source, Target);
+    return Allows(Spec.Context, Source, Target);
 }
 
-bool FMythicHarmScope::Allows(const FGameplayEffectSpec &Spec, const UWorld *World,
+bool FMythicHarmScope::Allows(const FMythicEffectSpec &Spec, const UWorld *World,
                               const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId) {
     if (!SourceEntityId.IsValid()) {
-        const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Spec.GetContext());
+        const auto *Context = Spec.Context.Get();
         if (Context && Context->StatusSource.GetDomain() == EMythicEntityDomain::PlayerCharacter
             && UMythicCombatRelationshipLibrary::IsPlayerEntity(World, TargetEntityId)) return false;
     }
-    if (!Spec.Def || Spec.Def->DurationPolicy != EGameplayEffectDurationType::Instant || Spec.GetPeriod() > 0.f) {
+    if (!Spec.Def || Spec.Def->Lifetime != EMassEffectLifetime::Instant || Spec.Def->Period > 0.f) {
         return UMythicCombatRelationshipLibrary::CanHarm(World, SourceEntityId, TargetEntityId);
     }
-    return Allows(Spec.GetContext(), World, SourceEntityId, TargetEntityId);
+    return Allows(Spec.Context, World, SourceEntityId, TargetEntityId);
 }
 
-FMythicHarmScope *FMythicHarmScope::Find(const FGameplayEffectContextHandle &Handle) {
-    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Handle);
+FMythicHarmScope *FMythicHarmScope::Find(const FMythicEffectContextHandle &Handle) {
+    const auto *Context = Handle.Get();
     if (!Context || !Context->HarmSequence) return nullptr;
     for (auto *Scope = CurrentHarm; Scope; Scope = Scope->Binding.GetOriginalValue()) {
         if (Scope->Sequence == Context->HarmSequence) return Scope;
@@ -255,19 +254,19 @@ FMythicHarmScope *FMythicHarmScope::Find(const FGameplayEffectContextHandle &Han
     return nullptr;
 }
 
-bool FMythicHarmScope::Allows(const FGameplayEffectContextHandle &Handle, const AActor *Source, const AActor *Target) {
+bool FMythicHarmScope::Allows(const FMythicEffectContextHandle &Handle, const AActor *Source, const AActor *Target) {
     auto *Scope = Find(Handle);
     return Scope ? Scope->Check(Source, Target) : UMythicCombatRelationshipLibrary::CanHarm(Source, Target);
 }
 
-bool FMythicHarmScope::Allows(const FGameplayEffectContextHandle &Handle, const UWorld *World,
+bool FMythicHarmScope::Allows(const FMythicEffectContextHandle &Handle, const UWorld *World,
                               const FMythicEntityId &SourceEntityId, const FMythicEntityId &TargetEntityId) {
     auto *Scope = Find(Handle);
     return Scope ? Scope->Check(World, SourceEntityId, TargetEntityId)
         : UMythicCombatRelationshipLibrary::CanHarm(World, SourceEntityId, TargetEntityId);
 }
 
-MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContextHandle &Handle, AActor *Source, AActor *Target) {
+MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FMythicEffectContextHandle &Handle, AActor *Source, AActor *Target) {
     auto *Scope = Find(Handle);
     if (!Scope) {
         return MythicCombat::ReserveHit(Source, Target);
@@ -276,7 +275,7 @@ MythicCombat::FHitRollKey FMythicHarmScope::ClaimHit(const FGameplayEffectContex
     MythicCombat::FHitRollKey Key;
     if (Target && Scope->PendingTarget == Target) {
         Scope->PendingTarget.Reset();
-        Key = FMythicGameplayEffectContext::ExtractEffectContext(Handle)->SourceRolls;
+        Key = Handle.Get()->SourceRolls;
     }
     if (!Key.IsValid()) {
         Key = MythicCombat::ReserveHit(Source, Target);

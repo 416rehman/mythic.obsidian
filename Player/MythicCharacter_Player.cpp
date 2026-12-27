@@ -22,7 +22,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Net/UnrealNetwork.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"

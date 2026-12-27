@@ -5,7 +5,7 @@
 #include "MassAbilities/Timeline.h"
 #include "MythicCamaraderieComponent.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnCamaraderieChanged, int32, Stacks);
 
@@ -45,5 +45,5 @@ private:
     int32 SampledAllies = 0;
 
     UPROPERTY()
-    TSubclassOf<UGameplayEffect> Effect;
+    TSubclassOf<UMythicEffect> Effect;
 };

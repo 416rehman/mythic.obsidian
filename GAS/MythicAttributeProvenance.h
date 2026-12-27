@@ -1,23 +1,24 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "Kismet/BlueprintFunctionLibrary.h"
+#include "MassAbilityProfile.h"
 #include "MythicAttributeProvenance.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 
 /** Where an attribute's base value comes from. */
 UENUM(BlueprintType)
 enum class EMythicAttributeBaseOrigin : uint8 {
-    /** The base still equals the attribute set's authored default. */
+    /** The base still equals the default in the stat definition. */
     SetDefault,
 
     /** The base is runtime state the game writes, such as a gauge, a buildup or progress. */
     State,
 
-    /** The base differs from the set default and nothing on record explains it. */
+    /** The base differs from the default and nothing on record explains it. */
     Unexplained,
 
     /** The server holds the base with the character: a starting value, then rewards, then worn gear. */
@@ -30,7 +31,7 @@ struct MYTHIC_API FMythicAttributeTerm {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    TEnumAsByte<EGameplayModOp::Type> Op = EGameplayModOp::AddBase;
+    EMassAbilityOperation Op = EMassAbilityOperation::AddBase;
 
     /** What the character's stat rule applies, stacks included. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
@@ -52,7 +53,7 @@ struct MYTHIC_API FMythicAttributeTerm {
     bool bOverrideWinner = false;
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    TObjectPtr<const UGameplayEffect> Definition;
+    TObjectPtr<const UMythicEffect> Definition;
 
     /** Index into Definition->Modifiers, or INDEX_NONE when no active effect owns the modifier. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
@@ -66,16 +67,16 @@ struct MYTHIC_API FMythicAttributeTerm {
     float TimeRemaining = -1.0f;
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FGameplayEffectContextHandle Context;
+    FMythicEffectContextHandle Context;
 };
 
-/** How one attribute reaches its live value: base, every active modifier, then the attribute set's clamp. */
+/** How one attribute reaches its live value: base, every active modifier, then the stat's limits. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicAttributeBreakdown {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
-    FGameplayAttribute Attribute;
+    FMythicStat Attribute;
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Base = 0.0f;
@@ -95,11 +96,11 @@ struct MYTHIC_API FMythicAttributeBreakdown {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Evaluated = 0.0f;
 
-    /** Evaluated after the attribute set's clamp. A client shows the number the server sent. */
+    /** Evaluated inside the stat's limits. A client shows the number the server sent. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     float Stored = 0.0f;
 
-    /** The clamp rule that changed Evaluated, or None. */
+    /** The limit that changed Evaluated, or None. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FName ClampReason;
 
@@ -113,7 +114,7 @@ class MYTHIC_API UMythicAttributeReadLibrary : public UBlueprintFunctionLibrary 
     GENERATED_BODY()
 
 public:
-    /** Reads one attribute of an actor. False when the actor has no Mythic ability system or no set for it. */
+    /** Reads one attribute of an actor. False when the actor has no combat component or the stat has no definition. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
-    static bool ReadAttribute(AActor *Actor, FGameplayAttribute Attribute, FMythicAttributeBreakdown &OutBreakdown);
+    static bool ReadAttribute(AActor *Actor, FMythicStat Attribute, FMythicAttributeBreakdown &OutBreakdown);
 };

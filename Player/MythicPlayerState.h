@@ -14,13 +14,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicPlayerEntityIdentityReady,
 /** Fires wherever the admin bit lands: on authority in the stamp, on the owning client in the rep notify. */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicSessionAdminChanged, bool /*bSessionAdmin*/);
 
-class UMythicAttributeSet_Life;
-class UMythicAttributeSet_Offense;
-class UMythicAttributeSet_Proficiencies;
 
-class UMythicAttributeSet_Utility;
-class UMythicAttributeSet_Defense;
-class UMythicAttributeSet_Survival;
 class UMythicSurvivalComponent;
 class UMythicReputationComponent;
 class UMythicNarrativeStateComponent;
@@ -75,32 +69,7 @@ protected:
      * Raising a value here raises it for every player, new and existing. Damage, survival and the stat sheet all read the result.
      */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Effects")
-    TArray<TSubclassOf<UGameplayEffect>> DefaultGameplayEffects;
-
-    // Life attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Life *LifeAttributes;
-
-    // Offense attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Offense *OffenseAttributes;
-
-    // Defense attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Defense *DefenseAttributes;
-
-    // Utility attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Utility *UtilityAttributes;
-
-
-    // Proficiency attributes
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Proficiencies *ProficiencyAttributes;
-
-    // Survival attributes (Nourishment/Hydration/Warmth/Wetness). Auto-registered on the ASC like the other sets.
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Ability System")
-    UMythicAttributeSet_Survival *SurvivalAttributes;
+    TArray<TSubclassOf<UMythicEffect>> DefaultGameplayEffects;
 
     // Per-player survival-needs driver (server-authoritative; ONE repeating timer, no Tick). Reads the existing weather/
     // hazard tags; applies threshold GEs. Whole tick early-outs when the master switch is off (default = today's behaviour).
@@ -257,7 +226,7 @@ public:
     UMythicQuestJournalComponent *GetQuestJournal() const { return QuestJournal; }
 
 
-    // Per-player survival-needs driver (server-authoritative). The survival attribute set it drives lives on the ASC.
+    // Per-player survival-needs driver (server-authoritative). The balances it drives live on Mass.
     UFUNCTION(BlueprintPure, Category = "Survival")
     UMythicSurvivalComponent *GetSurvivalComponent() const { return SurvivalComponent; }
 

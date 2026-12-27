@@ -3,8 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
-#include "AttributeSet.h"
+#include "GAS/Life/MythicStatusMeter.h"
+#include "Stats/MythicStat.h"
 #include "MVVMViewModelBase.h"
 #include "GameplayTagContainer.h"
 #include "Progression/Runes/MythicRuneComponent.h"

@@ -2,7 +2,7 @@
 
 #include "Engine/Level.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicClockSettings.h"

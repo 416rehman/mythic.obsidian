@@ -1,8 +1,9 @@
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatDiminishing.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicDamageBonusCurveTest,
@@ -10,7 +11,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicDamageBonusCurveTest::RunTest(const FString &Parameters) {
-    using Off = UMythicAttributeSet_Offense;
 
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
     if (!TestNotNull(TEXT("combat settings exist"), Settings)) {
@@ -20,20 +20,20 @@ bool FMythicDamageBonusCurveTest::RunTest(const FString &Parameters) {
     // Every fraction MythicDamageApplication multiplies as (1 + x) must ride a diminishing curve, or the narrowest,
     // most stackable damage stats ride uncapped forever. This list mirrors the (1+x) attribute consumptions in
     // MythicDamageApplication::Execute_Implementation: add one there and it must earn a curve here, or this fails.
-    const FGameplayAttribute BonusFractions[] = {
-        Off::GetCriticalHitDamageAttribute(),
-        Off::GetBonusSwordDamageAttribute(),
-        Off::GetBonusAxeDamageAttribute(),
-        Off::GetBonusDaggerDamageAttribute(),
-        Off::GetBonusSickleDamageAttribute(),
-        Off::GetBonusSpearDamageAttribute(),
-        Off::GetBonusHammerDamageAttribute(),
-        Off::GetBonusSkillDamageAttribute(),
-        Off::GetIncreasedDamageToEnemiesUnderStatusEffectsAttribute(),
-        Off::GetBonusDamageToSuperiorEnemiesAttribute(),
+    const FMythicStat BonusFractions[] = {
+        STAT_CRITICAL_HIT_DAMAGE,
+        STAT_BONUS_SWORD_DAMAGE,
+        STAT_BONUS_AXE_DAMAGE,
+        STAT_BONUS_DAGGER_DAMAGE,
+        STAT_BONUS_SICKLE_DAMAGE,
+        STAT_BONUS_SPEAR_DAMAGE,
+        STAT_BONUS_HAMMER_DAMAGE,
+        STAT_BONUS_SKILL_DAMAGE,
+        STAT_INCREASED_DAMAGE_TO_ENEMIES_UNDER_STATUS_EFFECTS,
+        STAT_BONUS_DAMAGE_TO_SUPERIOR_ENEMIES,
     };
 
-    for (const FGameplayAttribute &Attr : BonusFractions) {
+    for (const FMythicStat &Attr : BonusFractions) {
         float Soft = 0.0f;
         float Ceiling = 0.0f;
         FMythicStatDiminishingRules::FindCurve(Settings->StatDiminishing, Attr, Soft, Ceiling);

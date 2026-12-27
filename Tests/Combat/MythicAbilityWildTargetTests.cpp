@@ -1,16 +1,16 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicTriggerSpec.h"
 #include "GAS/Combat/MythicTriggerState.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GAS/MythicTags_GAS.h"
@@ -176,8 +176,8 @@ bool FMythicWildTargetsTest::RunTest(const FString &) {
         auto *Cleave = EquipAbilityTestWindow<UMythicGA_Skill>(*Player,
             *MakeAbilityWindowTestDefinition(Fixture.Game.Get(), FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.CinderLash"))), 1);
         if (!TestNotNull(TEXT("the area skill is equipped"), Cleave)) return false;
-        Player->GetCombatComponent()->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.f);
-        Cleave->Damage = MythicWeaponDamage::MakeDamageContainer();
+        Player->GetCombatComponent()->SetStatBase(STAT_DAMAGE_PER_HIT, 10.f);
+        Cleave->bDealsDamage = true;
         Cleave->Shape.Radius = Window->IntentRange;
         const auto HealthOf = [&](const FMythicAbilityRecipient &Who) { return Fixture.Read(Who.Entity).Health.Value; };
         FillAbilityTestStamina(*Player->GetCombatComponent(), 100.f);

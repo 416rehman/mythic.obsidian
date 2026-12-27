@@ -5,14 +5,12 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
@@ -20,8 +18,7 @@
 
 namespace {
 void PushBuildup(UMythicCombatComponent *ASC, EMythicStatusMeter Meter, float Amount) {
-    auto *Defense = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
-    Defense->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
+    ASC->ReceiveBuildup(Meter, Amount, ASC->MakeEffectContext());
 }
 }
 
@@ -66,31 +63,31 @@ bool FMythicStatusPipelineTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Target);
     FMythicTestBody::Join(*ASC);
 
     TestFalse(TEXT("target starts clean"), UMythicTagComponent::Has(ASC, GAS_DEBUFF_BURNING));
 
     // Below the threshold nothing should land, or the bar means nothing.
-    PushBuildup(ASC, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f) * 0.5f);
+    PushBuildup(ASC, Burn->Meter, UMythicCombatComponent::ComputeBuildupThreshold(0.0f) * 0.5f);
     TestFalse(TEXT("half a threshold does not apply the status"), UMythicTagComponent::Has(ASC, GAS_DEBUFF_BURNING));
 
     // Crossing it must actually apply the effect, which is the whole chain: threshold, reaction check,
     // Event.ApplyStatus, the effect itself and the granted tag.
-    PushBuildup(ASC, Burn->Meter, UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
+    PushBuildup(ASC, Burn->Meter, UMythicCombatComponent::ComputeBuildupThreshold(0.0f));
     TestTrue(TEXT("crossing the threshold applies the status"), UMythicTagComponent::Has(ASC, GAS_DEBUFF_BURNING));
 
     // Crossing consumes the threshold rather than leaving the meter full, or the status would re-apply forever.
     TestTrue(TEXT("crossing consumes the buildup it spent"),
-             ASC->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Burn->Meter) < UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f));
+             ASC->ReadBuildup(Burn->Meter) < UMythicCombatComponent::ComputeBuildupThreshold(0.0f));
 
     // The rolled magnitudes have to reach the effect. Without this the tag still lands and the status does
     // nothing at all, which every other assertion here would happily pass.
     const auto Active = FMythicTestBody::FindStatuses(*ASC, *Burn);
     if (TestEqual(TEXT("one burn is active"), Active.Num(), 1)) {
-        const auto &Spec = *Active[0].Spec.Data;
-        const float Damage = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, -1.0f);
-        const float Duration = Spec.GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, false, -1.0f);
+        const auto &Spec = *Active[0].Spec;
+        const float Damage = Spec.Read(GAS_SETBYCALLER_STATUS_DAMAGE);
+        const float Duration = Spec.Read(GAS_SETBYCALLER_STATUS_DURATION);
 
         TestTrue(*FString::Printf(TEXT("burn carries rolled damage inside its authored band, got %.2f"), Damage),
                  Damage >= Burn->DamagePerTick.Min && Damage <= Burn->DamagePerTick.Max);
@@ -137,7 +134,7 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
 
     auto MakeTarget = [World]() -> UMythicCombatComponent * {
         AActor *Actor = World->SpawnActor<AActor>();
-        UMythicCombatComponent *NewASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Actor);
+        UMythicCombatComponent *NewASC = FMythicTestBody::Give(*Actor);
         FMythicTestBody::Join(*NewASC);
         return NewASC;
     };
@@ -146,18 +143,18 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
     {
         UMythicCombatComponent *Immune = MakeTarget();
         UMythicTagComponent::Add(*Immune, FGameplayTagContainer(GAS_IMMUNE_HARDCC));
-        const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.0f);
+        const float Threshold = UMythicCombatComponent::ComputeBuildupThreshold(0.0f);
         PushBuildup(Immune, Stun->Meter, Threshold * 2.0f);
 
         TestFalse(TEXT("hard CC immunity blocks the stun"), UMythicTagComponent::Has(Immune, GAS_DEBUFF_STUNNED));
         TestTrue(TEXT("the blocked stun still consumes its buildup"),
-                 Immune->GetSet<UMythicAttributeSet_Defense>()->ReadBuildup(Stun->Meter) < Threshold * 2.0f);
+                 Immune->ReadBuildup(Stun->Meter) < Threshold * 2.0f);
     }
 
     auto *Poisoned = MakeTarget();
     const auto *Poison = Registry->FindStatusByMeter(EMythicStatusMeter::Poison);
     if (!TestNotNull(TEXT("Poison resolves"), Poison)) return false;
-    const float Threshold = UMythicAttributeSet_Defense::ComputeBuildupThreshold(0.f);
+    const float Threshold = UMythicCombatComponent::ComputeBuildupThreshold(0.f);
     PushBuildup(Poisoned, Poison->Meter, Threshold);
     const auto *Reaction = Burn->SelectReaction(UMythicTagComponent::Read(Poisoned));
     if (!TestTrue(TEXT("The shipped poison grants the tag that burn reacts with"),
@@ -165,7 +162,7 @@ bool FMythicStatusSuppressionTest::RunTest(const FString &Parameters) {
             && Reaction->bSuppressStatusApplication)) return false;
 
     TArray<FGameplayTag> Notices;
-    const auto Capture = [&](const FGameplayEventData *Event) {
+    const auto Capture = [&](const FMythicEventData *Event) {
         if (Event && Event->InstigatorTags.HasTagExact(Burn->StatusType)) Notices.Add(Event->EventTag);
     };
     const auto React = UMythicEventComponent::On(*Poisoned, Reaction->ReactionEventTag).AddLambda(Capture);

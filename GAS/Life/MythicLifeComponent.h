@@ -2,18 +2,18 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Abilities/GameplayAbilityTypes.h"
+#include "GAS/MythicEventData.h"
 #include "Engine/EngineTypes.h"
 #include "World/Survival/MythicSurvivalValues.h"
 #include "MassAbilityResourceSample.h"
 #include "MythicStatusMeter.h"
-#include "MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Components/GameFrameworkComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "Rewards/LootReward.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "World/Entity/MythicEntityId.h"
 #include "GAS/Abilities/MythicAbilityWindowTypes.h"
 #include "Player/MythicRegistryInterface.h"
@@ -27,7 +27,7 @@ class FMythicParticipant;
 struct FMythicDeathRecord;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicHealthChanged, float, New, float, Old,
-                                                const FGameplayEffectContextHandle&, ContextHandle);
+                                                const FMythicEffectContextHandle&, ContextHandle);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicOnDeath, AActor*, DeadActor);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicResolvedDeathEvent, const FMythicDeathRecord &);
@@ -55,7 +55,7 @@ public:
         return Actor->FindComponentByClass<UMythicLifeComponent>();
     }
 
-    // Initialize the component using an ability system component.
+    // Initialize the component using a combat component.
     UFUNCTION(BlueprintCallable, Category = "Mythic|Health")
     void InitializeWithAbilitySystem(UMythicCombatComponent *InASC);
 
@@ -75,7 +75,7 @@ public:
     const FMythicSurvivalValues &GetSurvivalValues() const;
     bool AdjustNeeds(const FMythicNeedLevels &Change);
     bool CommitNeeds(const FMythicNeedLevels &Levels);
-    bool ReceiveHealing(FGameplayEventData &Event);
+    bool ReceiveHealing(FMythicEventData &Event);
     bool TrySpendHealth(float Fraction, const UObject *Ability, bool bCommit);
 
     /** Accepted strikes against this life, used when grading its remains. */
@@ -133,21 +133,15 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Health")
     void BP_OnDeath();
 
-    // combat proficiency XP granted to the killer when this owner dies (0 = none)
+    /** Combat proficiency XP the killer earns when this character dies. Raising it speeds up combat levels. Zero pays nothing. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     float XPReward = 0.0f;
 
-    // CO-OP shared kill credit: when a PLAYER kills this owner, every OTHER player whose pawn is within this radius (cm)
-    // of the victim also receives the full XPReward — so a partner who fought the kill isn't denied credit by not landing
-    // the last hit. The killer is ALWAYS credited regardless of distance. 0 (default) = killer-only (byte-identical to the
-    // prior behaviour); set > 0 (e.g. 3000 = 30 m) to enable co-op sharing. Each eligible player gets the FULL reward (no
-    // split) — the co-op-friendly default; a proportional/by-contribution split is a logged follow-up.
+    /** Distance in centimetres from the victim within which other players also earn the full XP Reward. Raising it credits partners who stand farther away. Zero credits only the killer. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     float SharedKillCreditRange = 0.0f;
 
-    // SERVER: loot table(s) rolled when this owner dies, dropped as world items at its location. Designer-
-    // assigned per-owner (empty = no drop). Only drops when the killer resolves to a player, since the loot
-    // rarity curves are keyed to the killing player's level.
+    /** Loot tables rolled when a player kills this character. The items drop where it died, with rarity chosen for the killer's level. Empty drops nothing. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     FLootTableOverride LootDrop;
 
@@ -201,14 +195,11 @@ public:
     // SERVER: every sample while the owner is falling, carrying GetFallDepthMetres.
     FOnMythicFallDepthSampled OnFallDepthSampled;
 
-    // Proficiency XP paid to the teammate who revives this owner (co-op incentive). 0 (default) = no reward,
-    // byte-identical to the prior behaviour.
+    /** Proficiency XP a teammate earns for reviving this character. Raising it makes helping pay more. Zero pays nothing. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     float ReviveXPReward = 0.0f;
 
-    // Which proficiency the revive reward feeds. null (default) = COMBAT XP (the prior behaviour). Set a dedicated
-    // support/medic proficiency definition to credit reviving as its OWN skill (a revive is a support act, not combat) —
-    // closes the iter-28 logged domain choice without changing the default.
+    /** Proficiency that receives Revive XP Reward. Choose one to make reviving count as its own skill. Empty adds the XP to combat. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     TObjectPtr<class UProficiencyDefinition> ReviveRewardProficiency = nullptr;
 
@@ -230,12 +221,11 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
-    // Fraction of the owner's base walk speed while GAS.Debuff.Slowed is active (designer-tunable, 0..1).
+    /** Share of normal walking speed left while this character is slowed, from 0 to 1. Lowering it makes slows stronger. It stacks with Haste Multiplier. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float SlowMultiplier = 0.5f;
 
-    // Multiple of the owner's base walk speed while GAS.Buff.Haste is active (designer-tunable, >= 1 to speed up).
-    // Composes multiplicatively with SlowMultiplier in ReevaluateCrowdControl.
+    /** Multiple of normal walking speed while this character is hasted, 1 or more. Raising it makes haste stronger. It stacks with Slow Multiplier. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|CrowdControl", meta = (ClampMin = "1.0"))
     float HasteMultiplier = 1.5f;
 
@@ -252,8 +242,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Combat")
     void ClearInCombat();
 
-    // How long a single hit keeps you "in combat". Long enough that a pause between exchanges is not read as the
-    // fight ending, short enough that walking away from one clears promptly.
+    /** Seconds one hit keeps this character in combat, which blocks fast travel and mounts. Raising it survives longer pauses in a fight. Lowering it frees people sooner after they walk away. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Combat", meta = (ClampMin = "0.0"))
     float CombatTagDuration = 8.0f;
 
@@ -268,7 +257,7 @@ public:
         FScopedSkillPayment *Outer;
         FMassAbilityResourceSample StaminaBefore;
         FMassAbilityResourceSample HealthBefore;
-        TOptional<FGameplayEventData> HealthEvent;
+        TOptional<FMythicEventData> HealthEvent;
         float PaidFrom = 0.f;
         float HealthLost = 0.f;
     public:
@@ -303,7 +292,7 @@ protected:
 
     void HandleCrowdControlTagChanged(const FGameplayTag Tag, int32 NewCount);
 
-    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
+    void HandleStatChanged(const FMythicStat &Stat, float Before, float After);
 
     void ReevaluateCrowdControl();
 
@@ -330,7 +319,7 @@ protected:
 
     friend class UMythicPlayerRegistrySubsystem;
     friend class FMythicVitalSchedule;
-    friend class UMythicDamageApplication;
+    friend class FMythicDamageApplication;
     void CancelVitalEffects(bool bIncludeStatuses = true);
     FMythicStrainSample DetachedStrain;
     FMythicStrainSample &EditStrain();
@@ -339,9 +328,9 @@ protected:
     void SetPlayerStats(FMythicPlayerValuesFragment *Values);
     /** Put back what the character kept, once its new body is on Mass. */
     void ResumeEffects();
-    bool CommitHealth(float Value, const FGameplayEffectContextHandle &Context = {});
-    void PublishHealth(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
-    void NotifyHealth(const FMassAbilityResourceSample &Previous, const FGameplayEffectContextHandle &Context);
+    bool CommitHealth(float Value, const FMythicEffectContextHandle &Context = {});
+    void PublishHealth(const FMassAbilityResourceSample &Sample, const FMythicEffectContextHandle &Context = {});
+    void NotifyHealth(const FMassAbilityResourceSample &Previous, const FMythicEffectContextHandle &Context);
     void RefreshHealthBands(float Current) const;
 
     UPROPERTY(ReplicatedUsing=OnRep_HealthSample)
@@ -350,9 +339,9 @@ protected:
     UFUNCTION()
     void OnRep_HealthSample(const FMassAbilityResourceSample &Previous);
 
-    friend class UMythicAttributeSet_Defense;
-    bool CommitShield(float Value, const FGameplayEffectContextHandle &Context = {});
-    void PublishShield(const FMassAbilityResourceSample &Sample, const FGameplayEffectContextHandle &Context = {});
+    friend class UMythicCombatComponent;
+    bool CommitShield(float Value, const FMythicEffectContextHandle &Context = {});
+    void PublishShield(const FMassAbilityResourceSample &Sample, const FMythicEffectContextHandle &Context = {});
 
     UPROPERTY(ReplicatedUsing=OnRep_OwnerVitals)
     FMassAbilityResourceSample Shield;
@@ -407,9 +396,6 @@ protected:
     UPROPERTY()
     TObjectPtr<UMythicCombatComponent> AbilitySystemComponent;
 
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Life> LifeSet;
-
     float BaseWalkSpeed = 0.0f;
 
     uint64 CombatTagDeadlineHandle = 0;
@@ -429,7 +415,6 @@ protected:
 
     TWeakObjectPtr<AActor> DownedKillerActor;
 
-    friend class UMythicAttributeSet_Life;
 #if WITH_AUTOMATION_WORKER
     friend struct FMythicTestBody;
     friend class FMythicViolenceDamageTest;

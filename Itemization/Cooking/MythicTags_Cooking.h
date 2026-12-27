@@ -1,5 +1,6 @@
 #pragma once
 #include "NativeGameplayTags.h"
+#include "Stats/MythicTags_Stats.h"
 
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Station_Cooking);
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(TAG_Station_Cooking_Campfire);

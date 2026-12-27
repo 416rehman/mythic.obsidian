@@ -68,7 +68,6 @@
 #include "View/MVVMView.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "GAS/MythicStatComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Input/MythicControlsComponent.h"
@@ -79,6 +78,8 @@
 #include "UI/Inventory/MythicInventoryInteractionCoordinator.h"
 #include "UI/Inventory/MythicItemDetailsWidget.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
+#include "Stats/MythicTags_Stats.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
 
 namespace {
 const FName Char_Percent(TEXT("Percent"));
@@ -195,8 +196,8 @@ void UMythicCharacterPageWidget::UnbindProgression() {
     bProgressionBound = false;
 }
 
-void UMythicCharacterPageWidget::HandleStatChanged(const FGameplayAttribute &Stat, float, float) {
-    if (Stat.GetAttributeSetClass() == UMythicAttributeSet_Proficiencies::StaticClass()) RefreshHeader();
+void UMythicCharacterPageWidget::HandleStatChanged(const FMythicStat &Stat, float, float) {
+    if (Stat == STAT_OVERALL_XP || Stat == STAT_OVERALL_XP_MAX) RefreshHeader();
 }
 
 void UMythicCharacterPageWidget::RefreshHeader() {
@@ -234,8 +235,8 @@ void UMythicCharacterPageWidget::RefreshHeader() {
     if (const APlayerState *PS = PC->PlayerState) {
         if (const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(
                 const_cast<APlayerState *>(PS))) {
-            Current = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpAttribute());
-            Max = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute());
+            Current = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP);
+            Max = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP_MAX);
         }
     }
 
@@ -256,7 +257,7 @@ void UMythicCharacterPageWidget::RefreshHeader() {
             int32 WindowLevel = 1;
             float IntoLevel = 0.0f;
             float LevelSpan = 0.0f;
-            UMythicAttributeSet_Proficiencies::GetLevelXpWindow(Current, Max, WindowLevel, IntoLevel, LevelSpan);
+            MythicProficiencyLevels::GetLevelXpWindow(Current, Max, WindowLevel, IntoLevel, LevelSpan);
             Txt_XpValue->SetVisibility(ESlateVisibility::HitTestInvisible);
             Txt_XpValue->SetText(FText::Format(NSLOCTEXT("Mythic", "CharXp", "{0} / {1}"),
                                                FText::AsNumber(FMath::FloorToInt(LevelSpan > 0.0f ? IntoLevel : Current)),

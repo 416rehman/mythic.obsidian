@@ -2,15 +2,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
-#include "AttributeSet.h"
+#include "GAS/Life/MythicStatusMeter.h"
+#include "Stats/MythicStat.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Templates/SubclassOf.h"
 #include "MythicStatusEffectDefinition.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UTexture2D;
 
 /** How a control magnitude changes its consumer's baseline multiplier. */
@@ -39,7 +39,7 @@ enum class EMythicStatusWorldVisibility : uint8 {
     SafetyCritical,
 };
 
-/** Semantic bucket used to rank a bounded set of status badges without inspecting GameplayEffect classes. */
+/** Semantic bucket used to rank a bounded set of status badges without inspecting effect classes. */
 UENUM(BlueprintType)
 enum class EMythicStatusPresentationCategory : uint8 {
     /** Hard loss of control such as stun, freeze, or knockdown. */
@@ -104,7 +104,7 @@ public:
      * changes stats only for a player, so leave modifiers out of one that hits build up.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    TSubclassOf<UGameplayEffect> EffectToApply;
+    TSubclassOf<UMythicEffect> EffectToApply;
 
     /** Explicit permission to consume one entire finite AggregateBySource effect. Never permission to reconstruct an individual historical stack. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Removal")
@@ -112,7 +112,7 @@ public:
 
     /** GAS chance per paid hit, zero to one before diminishing returns. Higher values build this status more often. Leave unset for force, direct and trigger-only effects. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute OnHitChanceAttribute;
+    FMythicStat OnHitChanceAttribute;
 
     /** Which saved meter receives hits. Direct effects leave this unset. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
@@ -120,16 +120,16 @@ public:
 
     /** Optional armor stat for incoming points. A value of 1 leaves the hit unchanged. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute IncomingBuildupMultiplier;
+    FMythicStat IncomingBuildupMultiplier;
 
     /** GAS resistance from zero to one. Higher resistance rejects more rolls. Stagger uses Poise points here as the threshold for force. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute ResistanceAttribute;
+    FMythicStat ResistanceAttribute;
 
     /**
      * Damage each tick contributed by one application. Aggregate-by-source statuses snapshot and sum each roll into
      * one bounded per-source tick magnitude; a capped reapplication can refresh duration without rewriting prior
-     * rolls. The GameplayEffect must read SetByCaller.Status.Damage with stack-count factoring disabled.
+     * rolls. Set Damage to Status in the effect, so each pulse pays this amount.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
     FRollDefinition DamagePerTick;
@@ -156,18 +156,18 @@ public:
 
     /** Fraction added to Power-scaled damage. A value of 0.4 adds 40%. Leave unset on a status without damage. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute BonusDamageAttribute;
+    FMythicStat BonusDamageAttribute;
 
     /** Applier multiplier attribute that scales DurationSeconds; unset leaves the authored band unchanged. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute DurationMultiplierAttribute;
+    FMythicStat DurationMultiplierAttribute;
 
     /**
      * Applier bonus attribute that scales ControlMagnitude after diminishing rules; unset leaves the authored band
      * unchanged, and a status with no control band ignores it.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status|Effect")
-    FGameplayAttribute ControlMagnitudeAttribute;
+    FMythicStat ControlMagnitudeAttribute;
 
     /**
      * On for a status that a place inflicts, such as disease. The hazard's severity becomes the effect's level, so a

@@ -57,7 +57,7 @@ private:
     virtual void Read(const FText& Words, const FMythicBelief& Lesson) override;
     virtual void Hear(USoundBase& Sound, float Volume, float Pitch) override;
     virtual void Swing(float) override {}
-    virtual void Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) override;
+    virtual void Show(FGameplayTag Cue, const FMythicCueParameters& Parameters) override;
 
     /** The item behind a stack that VisitCarried reported. */
     UMythicItemInstance* FindItem(int32 Index) const;

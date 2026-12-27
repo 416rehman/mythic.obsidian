@@ -1,13 +1,14 @@
 #include "MythicAssetManager.h"
 
-#include "GAS/MythicCombatComponent.h"
-#include "AbilitySystemGlobals.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "GAS/Cues/MythicCue.h"
+#include "NiagaraSystem.h"
 #include "Mythic.h"
 #include "Engine/Engine.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Input/MythicControlsSettings.h"
 #include "Itemization/MythicLootSettings.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicCombatSettings.h"
@@ -16,11 +17,13 @@
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "Stats/MythicStatDefinition.h"
 
 const FPrimaryAssetType UMythicAssetManager::ItemDefinitionType = TEXT("ItemDefinition");
 const FPrimaryAssetType UMythicAssetManager::ConversionRecipeType = TEXT("ConversionRecipe");
 const FPrimaryAssetType UMythicAssetManager::StatCategoryDefinitionType = TEXT("StatCategoryDefinition");
 const FPrimaryAssetType UMythicAssetManager::StatDefinitionType = TEXT("StatDefinition");
+const FPrimaryAssetType UMythicAssetManager::CueDefinitionType = TEXT("CueDefinition");
 const FPrimaryAssetType UMythicAssetManager::AffixDefinitionType = TEXT("AffixDefinition");
 const FPrimaryAssetType UMythicAssetManager::AffixPoolType = TEXT("AffixPool");
 const FPrimaryAssetType UMythicAssetManager::AffixRollPolicyType = TEXT("AffixRollPolicy");
@@ -32,8 +35,6 @@ const FPrimaryAssetType UMythicAssetManager::ProficiencyDefinitionType = TEXT("P
 
 void UMythicAssetManager::StartInitialLoading() {
     Super::StartInitialLoading();
-
-    UAbilitySystemGlobals::Get().InitGlobalData();
 
     TArray<FSoftObjectPath> StartupPaths;
     if (const UMythicCombatSettings *Combat = GetDefault<UMythicCombatSettings>()) {
@@ -94,6 +95,77 @@ const MythicNpcSpawner::FRoleCatalog& UMythicAssetManager::GetNpcRoles() {
         NpcRoles = MakeShared<MythicNpcSpawner::FRoleCatalog>(MythicNpcSpawner::LoadRoles(Factions, GetNpcKinds().RoleKind, MythicNpcSpawner::EAudit::References));
     }
     return *NpcRoles;
+}
+
+const FMythicStatRules &UMythicAssetManager::GetStatRules() {
+    if (!StatRules) {
+        check(IsInGameThread());
+        TArray<FAssetData> Assets;
+        DefinitionRegistry().GetAssetsByClass(UMythicStatDefinition::StaticClass()->GetClassPathName(), Assets);
+        TArray<UMythicStatDefinition *> Definitions;
+        for (const auto &Asset : Assets) {
+            if (auto *Definition = Cast<UMythicStatDefinition>(Asset.GetAsset())) Definitions.Add(Definition);
+        }
+        StatRules = MakeShared<FMythicStatRules>(Definitions);
+    }
+    return *StatRules;
+}
+
+TConstArrayView<FMythicProficiencyTrack> UMythicAssetManager::GetProficiencyTracks() {
+    if (bTracksListed) return ProficiencyTracks;
+    check(IsInGameThread());
+    bTracksListed = true;
+    ProficiencyTracks.Reset();
+    TArray<FAssetData> Assets;
+    DefinitionRegistry().GetAssetsByClass(UProficiencyDefinition::StaticClass()->GetClassPathName(), Assets, true);
+    Assets.Sort([](const auto &Left, const auto &Right) { return Left.PackageName.LexicalLess(Right.PackageName); });
+    for (const auto &Asset : Assets) {
+        const auto *Definition = Cast<UProficiencyDefinition>(Asset.GetAsset());
+        if (!Definition) continue;
+        const auto Xp = Definition->GetProgressAttribute();
+        if (!Xp.IsValid() || ProficiencyTracks.ContainsByPredicate([&Xp](const auto &Row) { return Row.Xp == Xp; })) {
+            UE_LOG(Myth, Error, TEXT("%s needs a Progress Stat that no other proficiency uses."), *Definition->GetPathName());
+            continue;
+        }
+        auto &Track = ProficiencyTracks.AddDefaulted_GetRef();
+        Track.Definition = Definition;
+        Track.Xp = Xp;
+        Track.MaxXp = Definition->GetProgressCapacityAttribute();
+    }
+    return ProficiencyTracks;
+}
+
+void UMythicAssetManager::LoadCues() {
+    if (bCuesListed) return;
+    check(IsInGameThread());
+    bCuesListed = true;
+    Cues.Reset();
+    TArray<FAssetData> Assets;
+    DefinitionRegistry().GetAssetsByClass(UMythicCueDefinition::StaticClass()->GetClassPathName(), Assets);
+    // Two cues with one tag are an authoring error. The same one has to win on every machine.
+    Assets.Sort([](const auto &Left, const auto &Right) { return Left.PackageName.LexicalLess(Right.PackageName); });
+    TArray<FSoftObjectPath> Played;
+    for (const auto &Asset : Assets) {
+        const auto *Definition = Cast<UMythicCueDefinition>(Asset.GetAsset());
+        if (!Definition || !Definition->Cue.IsValid() || Cues.Contains(Definition->Cue)) continue;
+        Cues.Add(Definition->Cue, Definition);
+        Definition->AppendAssets(Played);
+    }
+    if (IsRunningDedicatedServer()) return;
+    LoadAssetsInternal(Played, [](const TArray<UObject *> &Loaded) {
+#if WITH_EDITOR
+        // Editor builds otherwise compile Niagara scripts on the first hit.
+        for (auto *Asset : Loaded) {
+            if (auto *System = Cast<UNiagaraSystem>(Asset); System && System->NeedsRequestCompile()) System->RequestCompile(false);
+        }
+#endif
+    }, FStreamableManager::DefaultAsyncLoadPriority, true);
+}
+
+const UMythicCueDefinition *UMythicAssetManager::FindCue(const FGameplayTag &Cue) {
+    LoadCues();
+    const auto *Found = Cues.Find(Cue);
+    return Found ? Found->Get() : nullptr;
 }
 
 IAssetRegistry &UMythicAssetManager::DefinitionRegistry() {

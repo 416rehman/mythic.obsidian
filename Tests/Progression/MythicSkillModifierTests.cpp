@@ -7,12 +7,12 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Progression/Skills/MythicSkillDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -202,9 +202,9 @@ bool FMythicSkillModifierResolvedShapeTest::RunTest(const FString &Parameters) {
 
     // No gear on: the fold must start from the authored numbers, or every assertion below would measure a stat
     // instead of a modifier.
-    Fixture.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute(), 0.0f);
-    Fixture.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute(), 0.0f);
-    Fixture.ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute(), 0.0f);
+    Fixture.ASC->SetStatBase(STAT_SKILL_RADIUS_BONUS, 0.0f);
+    Fixture.ASC->SetStatBase(STAT_SKILL_TARGET_COUNT_BONUS, 0.0f);
+    Fixture.ASC->SetStatBase(STAT_SKILL_DURATION_BONUS, 0.0f);
 
     if (!TestEqual(TEXT("a character with nothing switched on queries the authored radius"), Ability->ResolveShape().Radius, 400.0f)) {
         return false;
@@ -350,18 +350,18 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     UMythicGA_Skill *Ability = Fixture.Ability;
     UMythicCombatComponent *ASC = Fixture.ASC;
 
-    const FGameplayAttribute RadiusBonus = UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute();
-    const FGameplayAttribute CountBonus = UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute();
-    const FGameplayAttribute DurationBonus = UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute();
+    const FMythicStat RadiusBonus = STAT_SKILL_RADIUS_BONUS;
+    const FMythicStat CountBonus = STAT_SKILL_TARGET_COUNT_BONUS;
+    const FMythicStat DurationBonus = STAT_SKILL_DURATION_BONUS;
 
     Ability->Shape.Shape = EMythicSkillShape::Sphere;
     Ability->Shape.Radius = 400.0f;
     Ability->Shape.MaxTargets = 2;
     Ability->SelfEffectDuration = 6.0f;
 
-    ASC->SetNumericAttributeBase(RadiusBonus, 0.0f);
-    ASC->SetNumericAttributeBase(CountBonus, 0.0f);
-    ASC->SetNumericAttributeBase(DurationBonus, 0.0f);
+    ASC->SetStatBase(RadiusBonus, 0.0f);
+    ASC->SetStatBase(CountBonus, 0.0f);
+    ASC->SetStatBase(DurationBonus, 0.0f);
 
     const float BareRadius = Ability->ResolveShape().Radius;
     const int32 BareCount = Ability->ResolveShape().MaxTargets;
@@ -385,9 +385,9 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
 
     // The gear alone.
     TestTrue(TEXT("the modifier switches off"), ToggleModifier(Skills, Skill, 0, false));
-    ASC->SetNumericAttributeBase(RadiusBonus, 50.0f);
-    ASC->SetNumericAttributeBase(CountBonus, 3.0f);
-    ASC->SetNumericAttributeBase(DurationBonus, 2.0f);
+    ASC->SetStatBase(RadiusBonus, 50.0f);
+    ASC->SetStatBase(CountBonus, 3.0f);
+    ASC->SetStatBase(DurationBonus, 2.0f);
     const float GearRadius = Ability->ResolveShape().Radius;
     const int32 GearCount = Ability->ResolveShape().MaxTargets;
     const float GearDuration = Ability->ResolveSelfEffectDuration(Ability->SelfEffectDuration);
@@ -438,7 +438,7 @@ bool FMythicSkillModifierAttributeStackingTest::RunTest(const FString &Parameter
     if (TestTrue(TEXT("the taking modifier switches on"), ToggleModifier(Skills, Skill, 1, true))) {
         TestEqual(TEXT("a crushing modifier over positive gear floors at zero, not below it"),
                   Ability->ResolveShape().Radius, 0.0f);
-        ASC->SetNumericAttributeBase(RadiusBonus, 900.0f);
+        ASC->SetStatBase(RadiusBonus, 900.0f);
         TestEqual(TEXT("and enough gear pays the modifier back exactly"), Ability->ResolveShape().Radius, 300.0f);
     }
 

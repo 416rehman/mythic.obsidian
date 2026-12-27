@@ -5,6 +5,7 @@
 #include "Itemization/Inventory/InventoryProfile.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
+#include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicContainerComponent)

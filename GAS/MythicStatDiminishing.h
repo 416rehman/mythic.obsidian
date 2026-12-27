@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "Containers/ArrayView.h"
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "MythicStatDiminishing.generated.h"
@@ -18,7 +18,7 @@ struct MYTHIC_API FMythicStatDiminishing {
 
     /** GAS multiplier attribute whose high-end growth is controlled by this row. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diminishing")
-    FGameplayAttribute Attribute;
+    FMythicStat Attribute;
 
     /** Bonus fraction that retains full value before diminishing begins; 1.0 means +100%. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Diminishing", meta = (ClampMin = "0.0"))
@@ -52,7 +52,7 @@ struct MYTHIC_API FMythicStatDiminishingConfig {
 
 struct FMythicStatDiminishingRules {
     // The authored curve for a stat, or the default pair when it is not named.
-    static void FindCurve(const FMythicStatDiminishingConfig &Config, const FGameplayAttribute &Attribute,
+    static void FindCurve(const FMythicStatDiminishingConfig &Config, const FMythicStat &Attribute,
                           float &OutSoftCapBonus, float &OutCeilingBonus) {
         for (const FMythicStatDiminishing &Row : Config.Stats) {
             if (Row.Attribute.IsValid() && Row.Attribute == Attribute) {
@@ -69,7 +69,7 @@ struct FMythicStatDiminishingRules {
      * A raw 0.0-based bonus stat bent by its authored curve, returned as a ready-to-multiply scale. A stat named
      * Bonus* or Increased* is a fraction where 0 means no bonus, so 0.4 comes back as 1.4.
      */
-    static float ApplyToBonus(const FMythicStatDiminishingConfig &Config, const FGameplayAttribute &Attribute, float RawBonus) {
+    static float ApplyToBonus(const FMythicStatDiminishingConfig &Config, const FMythicStat &Attribute, float RawBonus) {
         float Soft = 0.0f;
         float Ceiling = 0.0f;
         FindCurve(Config, Attribute, Soft, Ceiling);
@@ -78,7 +78,7 @@ struct FMythicStatDiminishingRules {
     }
 
     // A raw 1.0-based stat bent by its authored curve. Ready to multiply.
-    static float Apply(const FMythicStatDiminishingConfig &Config, const FGameplayAttribute &Attribute, float RawMultiplier) {
+    static float Apply(const FMythicStatDiminishingConfig &Config, const FMythicStat &Attribute, float RawMultiplier) {
         float Soft = 0.0f;
         float Ceiling = 0.0f;
         FindCurve(Config, Attribute, Soft, Ceiling);

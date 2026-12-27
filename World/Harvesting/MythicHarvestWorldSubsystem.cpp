@@ -4,7 +4,6 @@
 #include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"
 #include "Replication/MythicMassViewers.h"
@@ -36,6 +35,7 @@
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Pressure/MythicRegionalPressureSubsystem.h"
+#include "Stats/MythicTags_Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicHarvestWorldSubsystem)
 
@@ -1770,8 +1770,8 @@ FMythicHarvestResult UMythicHarvestWorldSubsystem::TryApplyHarvest(
     if (!ASC || !Settings) {
         return Reject(EMythicHarvestRejectReason::WorldNotReady, Controller);
     }
-    const double RawMultiplier = ASC->GetNumericAttribute(
-        UMythicAttributeSet_Utility::GetHarvestWorkMultiplierAttribute());
+    const double RawMultiplier = ASC->GetStat(
+        STAT_HARVEST_WORK_MULTIPLIER);
     double WorkMultiplier = 0.0;
     if (!Settings->TryClampHarvestWorkMultiplier(RawMultiplier,
                                                   WorkMultiplier)) {
@@ -2257,13 +2257,13 @@ bool UMythicHarvestWorldSubsystem::TryCaptureParticipantSnapshot(
         return false;
     }
 
-    const FGameplayAttribute QuantityAttribute =
-        UMythicAttributeSet_Utility::GetItemQuantityFindAttribute();
+    const FMythicStat QuantityAttribute =
+        STAT_ITEM_QUANTITY_FIND;
     int32 QuantityMultiplierQuanta = 0;
     int32 ProficiencyLevel = 0;
-    if (!ASC->HasAttributeSetForAttribute(QuantityAttribute)
+    if (!ASC->HasStat(QuantityAttribute)
         || !FMythicHarvestRewardPlanner::TryQuantizeQuantityMultiplier(
-            static_cast<double>(ASC->GetNumericAttribute(QuantityAttribute)),
+            static_cast<double>(ASC->GetStat(QuantityAttribute)),
             QuantityMultiplierQuanta)
         || !Proficiencies->TryGetLevelForDefinition(
             Definition.ProficiencyDefinition, ProficiencyLevel)) {

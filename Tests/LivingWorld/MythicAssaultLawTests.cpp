@@ -1,21 +1,20 @@
 #include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "Misc/AutomationTest.h"
 #include "Engine/World.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/Abilities/MythicDamageContainer.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Combat/MythicStrikeTarget.h"
-#include "GAS/Effects/MythicWeaponDamageEffects.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicReputationComponent.h"
@@ -401,7 +400,7 @@ void KillPatrolTargets(FAutomationTestBase &Test, FAssaultLawFixture &Server) {
 
     // One hit must kill at any level and armor.
     constexpr float LethalDamage = 1e6f;
-    Source->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), LethalDamage);
+    Source->SetStatBase(STAT_DAMAGE_PER_HIT, LethalDamage);
     TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
     auto &Manager = Server.World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
     const auto Attacker = UMythicCombatRelationshipLibrary::ResolveEntityId(Server.Player->GetPawn());
@@ -412,9 +411,9 @@ void KillPatrolTargets(FAutomationTestBase &Test, FAssaultLawFixture &Server) {
         if (!Test.TestTrue(TEXT("target holds the requested assignment"),
             Row.IsSet() && Row.GetFragmentData<FMythicIdentityFragment>().GetRoleTag() == Role)) return false;
         auto Context = Source->MakeEffectContext();
-        FMythicGameplayEffectContext::ExtractEffectContext(Context)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+        Context.Get()->DamageOrigin = GAS_HIT_DIRECTWEAPON;
         FMythicMassDamageSource Damage;
-        if (!Damage.Capture(MythicWeaponDamage::GetApplicationEffectClass().GetDefaultObject(), *Source, {})) return false;
+        Damage.Capture(*Source, {});
         FMythicAbilityDamageResult Outcome;
         MythicCombat::ApplyMassContact(Server.Living->MassCombat(), Manager, {{Row.GetEntity(), Id}}, Attacker, {},
             *Source, Context, Damage, &Outcome);

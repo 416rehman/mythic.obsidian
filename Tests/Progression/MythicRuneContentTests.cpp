@@ -2,17 +2,13 @@
 #include "Misc/AutomationTest.h"
 
 #include "System/MythicAssetManager.h"
-#include "Abilities/GameplayAbility.h"
-#include "Abilities/Tasks/AbilityTask.h"
-#include "AbilitySystemBlueprintLibrary.h"
 #include "GAS/MythicCombatComponent.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/Blueprint.h"
 #include "Engine/DataTable.h"
 #include "Engine/Texture2D.h"
-#include "GameplayCueNotify_Burst.h"
-#include "GameplayCueNotifyTypes.h"
+#include "GAS/Cues/MythicCue.h"
 #include "GameplayTagsManager.h"
 #include "Internationalization/Regex.h"
 #include "Sound/SoundBase.h"
@@ -32,7 +28,6 @@ namespace {
 
 const TCHAR *RuneContent_DefinitionRoot = TEXT("/Game/Mythic/Progression/Runes");
 const TCHAR *RuneContent_AbilityRoot = TEXT("/Game/Mythic/Progression/Runes/Abilities");
-const TCHAR *RuneContent_CueRoot = TEXT("/Game/Mythic/GAS/Cues");
 const TCHAR *RuneContent_ImageTablePath = TEXT("/Game/Mythic/UI/DT_ImageRow.DT_ImageRow");
 
 // The set is fourteen runes with one ability each. A count off by one is a rune authored and never wired, or one
@@ -48,27 +43,6 @@ FString RuneContent_TagLeaf(const FGameplayTag &Tag) {
     const FString Full = Tag.ToString();
     int32 Dot = INDEX_NONE;
     return Full.FindLastChar(TEXT('.'), Dot) ? Full.RightChop(Dot + 1) : Full;
-}
-
-// BurstEffects and its BurstSounds array are both protected on the engine types; the structs are public, so
-// reflection hands them back.
-int32 RuneContent_BurstSoundCount(const UClass *CueClass) {
-    const FStructProperty *Property = CueClass ? FindFProperty<FStructProperty>(CueClass, TEXT("BurstEffects")) : nullptr;
-    if (!Property || Property->Struct != FGameplayCueNotify_BurstEffects::StaticStruct()) {
-        return INDEX_NONE;
-    }
-    const FArrayProperty *SoundsProperty =
-        FindFProperty<FArrayProperty>(FGameplayCueNotify_BurstEffects::StaticStruct(), TEXT("BurstSounds"));
-    if (!SoundsProperty) {
-        return INDEX_NONE;
-    }
-    void *Effects = Property->ContainerPtrToValuePtr<void>(CueClass->GetDefaultObject());
-    FScriptArrayHelper Sounds(SoundsProperty, SoundsProperty->ContainerPtrToValuePtr<void>(Effects));
-    int32 Count = 0;
-    for (int32 Index = 0; Index < Sounds.Num(); Index++) {
-        Count += reinterpret_cast<const FGameplayCueNotify_SoundInfo *>(Sounds.GetRawPtr(Index))->Sound ? 1 : 0;
-    }
-    return Count;
 }
 
 bool RuneContent_CheckUiTexture(FAutomationTestBase &Test, const FString &Name, const TCHAR *Role,
@@ -263,11 +237,7 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
                 const auto *Call = Cast<UFunction>(Reference.Get());
                 const auto *Class = Call ? Call->GetOwnerClass() : Cast<UClass>(Reference.Get());
                 if (!Class) continue;
-                if (Class->IsChildOf(UAbilityTask::StaticClass())) {
-                    AddError(FString::Printf(TEXT("%s depends on the GAS task %s"), *Ability->GetName(), *Class->GetName()));
-                }
-                if (Call && (Class->IsChildOf(UMythicCombatComponent::StaticClass()) || Class == UAbilitySystemBlueprintLibrary::StaticClass()
-                    || Class->IsChildOf(UGameplayAbility::StaticClass()))) {
+                if (Call && Class->IsChildOf(UMythicCombatComponent::StaticClass())) {
                     AddError(FString::Printf(TEXT("%s calls %s directly"), *Ability->GetName(), *Call->GetPathName()));
                 }
             }
@@ -285,19 +255,14 @@ bool FMythicRuneContentTest::RunTest(const FString &Parameters) {
     int32 CueAssets = 0;
     int32 CueSounds = 0;
     for (const FGameplayTag &CueTag : CueTags) {
-        const FString Leaf = RuneContent_TagLeaf(CueTag);
-        const FString AssetPath = FString::Printf(TEXT("%s/GC_Rune_%s.GC_Rune_%s_C"), RuneContent_CueRoot, *Leaf, *Leaf);
-        UClass *CueClass = LoadClass<UGameplayCueNotify_Burst>(nullptr, *AssetPath);
-        if (!TestNotNull(*FString::Printf(TEXT("%s has a burst cue at %s"), *CueTag.ToString(), *AssetPath), CueClass)) {
+        const auto *Cue = UMythicAssetManager::Get().FindCue(CueTag);
+        if (!TestNotNull(*FString::Printf(TEXT("%s has a cue definition"), *CueTag.ToString()), Cue)) {
             continue;
         }
         ++CueAssets;
-        const UGameplayCueNotify_Burst *Cue = CueClass->GetDefaultObject<UGameplayCueNotify_Burst>();
-        TestTrue(*FString::Printf(TEXT("GC_Rune_%s answers %s"), *Leaf, *CueTag.ToString()),
-                 Cue && Cue->GameplayCueTag == CueTag);
-        const int32 Sounds = RuneContent_BurstSoundCount(CueClass);
-        TestTrue(*FString::Printf(TEXT("GC_Rune_%s has a sound in BurstSounds"), *Leaf), Sounds > 0);
-        CueSounds += Sounds > 0 ? 1 : 0;
+        const bool bSounds = Cue->Sound.LoadSynchronous() != nullptr;
+        TestTrue(*FString::Printf(TEXT("%s has a sound"), *CueTag.ToString()), bSounds);
+        CueSounds += bSounds;
     }
 
     // A rune hit with no row of its own draws in the plain number colour and merges with ordinary hits.

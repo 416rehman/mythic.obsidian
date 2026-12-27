@@ -6,10 +6,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicStatContribution.h"
 #include "GAS/MythicStatSummary.h"
@@ -21,6 +18,7 @@
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
 #include "TimerManager.h"
+#include "Stats/MythicTags_Stats.h"
 
 void UMythicStatSheetViewModel::InitializeForASC(UMythicCombatComponent* InASC) {
     if (!InASC) {
@@ -114,7 +112,7 @@ void UMythicStatSheetViewModel::BeginDestroy() {
 
 void UMythicStatSheetViewModel::BindCharacter(UMythicCombatComponent &Character) {
     if (auto *Stats = UMythicStatComponent::Find(&Character)) {
-        Stats->OnStatChanged.AddWeakLambda(this, [this](const FGameplayAttribute &, float, float) { ScheduleRebuild(); });
+        Stats->OnStatChanged.AddWeakLambda(this, [this](const FMythicStat &, float, float) { ScheduleRebuild(); });
     }
     Character.OnVitalRateChanged.AddUObject(this, &ThisClass::ScheduleRebuild);
     if (auto *Inventory = IInventoryProviderInterface::FindEquipment(Character.GetOwner())) {
@@ -165,7 +163,7 @@ void UMythicStatSheetViewModel::Refresh() {
     Rebuild();
 }
 
-TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsFor(FGameplayAttribute Stat) const {
+TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsFor(FMythicStat Stat) const {
     TArray<FMythicStatContributionLine> Out;
 
     const UMythicCombatComponent* AbilitySystem = ASC.Get();
@@ -213,26 +211,20 @@ void UMythicStatSheetViewModel::Rebuild() {
         if (Stat.IsResourceBalance()) {
             const auto *Capacity = StatRegistry->FindStat(Stat.PairedStat.GetPrimaryAssetId());
             if (!Capacity) return false;
-            if (Capacity->Attribute == UMythicAttributeSet_Life::GetMaxHealthAttribute()) {
-                const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
-                if (!Life) return false;
-                Base = Equipment = Current = Life->GetHealth();
-            } else if (Capacity->Attribute == UMythicAttributeSet_Defense::GetMaxShieldAttribute()) {
-                const auto *Defense = AbilitySystem->GetSet<UMythicAttributeSet_Defense>();
-                if (!Defense) return false;
-                Base = Equipment = Current = Defense->GetShield();
-            } else if (Capacity->Attribute == UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) {
+            if (Capacity->StatTag == STAT_MAX_HEALTH) {
+                Base = Equipment = Current = AbilitySystem->GetHealth();
+            } else if (Capacity->StatTag == STAT_MAX_SHIELD) {
+                Base = Equipment = Current = AbilitySystem->GetShield();
+            } else if (Capacity->StatTag == STAT_MAX_STAMINA) {
                 const auto *Body = UMythicLifeComponent::FindHealthComponent(AbilitySystem->GetAvatarActor());
                 if (!Body) return false;
                 Base = Equipment = Current = Body->GetCurrentStamina();
-            } else if (const auto Field = UMythicAttributeSet_Survival::FindBalance(Capacity->Attribute)) {
-                const auto *Survival = AbilitySystem->GetSet<UMythicAttributeSet_Survival>();
-                if (!Survival) return false;
-                Base = Equipment = Current = Survival->GetLevels().*Field;
+            } else if (const auto Field = UMythicCombatComponent::FindBalance(Capacity->StatTag)) {
+                Base = Equipment = Current = AbilitySystem->GetLevels().*Field;
             } else return false;
             return true;
         }
-        const auto *Found = Stats ? Stats->Find(Stat.Attribute) : nullptr;
+        const auto *Found = Stats ? Stats->Find(Stat.StatTag) : nullptr;
         if (!Found) return false;
         Base = Found->BeforeGear;
         Equipment = Found->WithGear;
@@ -290,7 +282,7 @@ void UMythicStatSheetViewModel::Rebuild() {
             Line.CategoryTag = Category->CategoryTag;
             Line.Label = Definition->DisplayName;
             Line.Description = Definition->Description;
-            Line.Attribute = Definition->Attribute;
+            Line.Attribute = Definition->StatTag;
             Line.NumberPresentation = Definition->NumberPresentation;
             Line.ComparisonDirection = Definition->ComparisonDirection;
             Line.SortOrder = Definition->SheetOrder;
@@ -312,7 +304,7 @@ void UMythicStatSheetViewModel::Rebuild() {
             bool bRenderedPair = false;
             if (Capacity) {
                 Line.PairedStatTag = Capacity->StatTag;
-                Line.PairedAttribute = Capacity->Attribute;
+                Line.PairedAttribute = Capacity->StatTag;
                 Line.PairedNumberPresentation = Capacity->NumberPresentation;
                 Line.PairedBaseValue = CapacityBaseValue;
                 Line.PairedEquipmentBaseValue = CapacityEquipmentBaseValue;

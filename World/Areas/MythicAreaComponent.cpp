@@ -42,7 +42,7 @@ void UMythicAreaComponent::EndPlay(const EEndPlayReason::Type Reason) {
 void UMythicAreaComponent::Report(AMythicPlayerController& Visitor, FGameplayTag Place) {
     auto* Combat = UMythicCombatComponent::Find(&Visitor);
     if (!Combat) return;
-    FGameplayEventData Event;
+    FMythicEventData Event;
     Event.EventTag = GAS_EVENT_REACHED_LOCATION;
     Event.Instigator = Visitor.GetPawn();
     Event.Target = Combat->GetAvatarActor();

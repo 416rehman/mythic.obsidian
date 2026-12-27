@@ -4,7 +4,7 @@
 #include "GAS/MythicTags_GAS.h"
 
 UMythicAbilityCost_Stamina::UMythicAbilityCost_Stamina() {
-    Cost.SetValue(10.0f);
+    Cost.Value = 10.0f;
     FailureTag = NOTIFY_ABILITY_ACTIVATION_FAILED_COST;
 }
 

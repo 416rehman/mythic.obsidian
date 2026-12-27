@@ -26,7 +26,7 @@ bool FMythicAttackFragmentMontageRateScaleContractTest::RunTest(
     }
 
     Montage->RateScale = 1.0f;
-    TestTrue(TEXT("unit Rate Scale leaves cadence exclusively with GAS AttackSpeed"),
+    TestTrue(TEXT("unit Rate Scale leaves cadence exclusively with the AttackSpeed stat"),
              UAttackFragment::HasCanonicalMontageRateScale(Montage));
 
     Montage->RateScale = 0.0f;

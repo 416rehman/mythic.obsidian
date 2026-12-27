@@ -1,11 +1,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameplayTagContainer.h"
 #include "Net/Serialization/FastArraySerializer.h"
 #include "Stats/MythicStatTypes.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "MassAbilityProfile.h"
 #include "MythicAffixTypes.generated.h"
 
 class UMythicAffixDefinition;
@@ -198,15 +199,15 @@ enum class EMythicAffixScaleMode : uint8 {
 };
 
 namespace MythicAffix {
-/** Exact GAS operations supported by the permanent stat-source ledger. */
-FORCEINLINE bool IsSupportedModifierOp(const EGameplayModOp::Type ModifierOp) {
+/** The operations supported by the permanent stat-source ledger. */
+FORCEINLINE bool IsSupportedModifierOp(const EMassAbilityOperation ModifierOp) {
     switch (ModifierOp) {
-    case EGameplayModOp::AddBase:
-    case EGameplayModOp::MultiplyAdditive:
-    case EGameplayModOp::DivideAdditive:
-    case EGameplayModOp::Override:
-    case EGameplayModOp::MultiplyCompound:
-    case EGameplayModOp::AddFinal:
+    case EMassAbilityOperation::AddBase:
+    case EMassAbilityOperation::MultiplyAdditive:
+    case EMassAbilityOperation::DivideAdditive:
+    case EMassAbilityOperation::Override:
+    case EMassAbilityOperation::MultiplyCompound:
+    case EMassAbilityOperation::AddFinal:
         return true;
     default:
         return false;
@@ -214,10 +215,10 @@ FORCEINLINE bool IsSupportedModifierOp(const EGameplayModOp::Type ModifierOp) {
 }
 
 /** Multiplicative/divisive channels cannot materialize a zero magnitude. */
-FORCEINLINE bool ModifierRequiresNonZeroMagnitude(const EGameplayModOp::Type ModifierOp) {
-    return ModifierOp == EGameplayModOp::MultiplyAdditive
-        || ModifierOp == EGameplayModOp::DivideAdditive
-        || ModifierOp == EGameplayModOp::MultiplyCompound;
+FORCEINLINE bool ModifierRequiresNonZeroMagnitude(const EMassAbilityOperation ModifierOp) {
+    return ModifierOp == EMassAbilityOperation::MultiplyAdditive
+        || ModifierOp == EMassAbilityOperation::DivideAdditive
+        || ModifierOp == EMassAbilityOperation::MultiplyCompound;
 }
 }
 

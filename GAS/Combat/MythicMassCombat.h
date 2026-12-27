@@ -10,7 +10,7 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 
 struct FMassEntityManager;
-struct FGameplayAttribute;
+struct FMythicStat;
 struct FMythicStatusSpill;
 struct FMythicSkillStatus;
 struct FMythicConditionValues;
@@ -48,7 +48,7 @@ struct FAttack {
     const FGameplayTagContainer &Weapon;
     const FGameplayTagContainer &Facets;
     FGameplayTag Origin;
-    TFunctionRef<float(const FGameplayAttribute &, const FGameplayTagContainer &)> Read;
+    TFunctionRef<float(const FMythicStat &, const FGameplayTagContainer &)> Read;
     bool bSecondary = false;
     /** A developer cheat: any wound empties the target's shield and health. */
     bool bOneShot = false;

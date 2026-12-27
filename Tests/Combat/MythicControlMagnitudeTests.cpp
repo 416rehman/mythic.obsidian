@@ -4,16 +4,14 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/Combat/MythicTestBody.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 constexpr float StatusSeconds = 60.0f;
@@ -21,11 +19,11 @@ constexpr float StatusSeconds = 60.0f;
 // The shipped status effect with a chosen strength. Each application comes from its own source, so they all stay.
 bool ApplyControl(UMythicCombatComponent &Target, const UMythicStatusEffectDefinition &Status, TOptional<float> Magnitude) {
     auto Handle = Target.MakeEffectContext();
-    Handle.AddSourceObject(NewObject<UGameplayEffect>());
-    const FGameplayEffectSpecHandle Spec(new FGameplayEffectSpec(Status.EffectToApply.GetDefaultObject(), Handle));
-    Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DURATION, StatusSeconds);
-    Spec.Data->SetDuration(StatusSeconds, true);
-    if (Magnitude) Spec.Data->SetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, *Magnitude);
+    Handle.AddSourceObject(NewObject<UMythicEffect>());
+    const TSharedPtr<FMythicEffectSpec> Spec(new FMythicEffectSpec(*Status.EffectToApply.GetDefaultObject(), Handle, 1.f));
+    Spec->Supplied.Add(GAS_SETBYCALLER_STATUS_DURATION, StatusSeconds);
+    Spec->Duration = StatusSeconds;
+    if (Magnitude) Spec->Supplied.Add(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE, *Magnitude);
     return FMythicVitalSchedule::ForStatus(Target, true)->ApplyStatus(Target, Spec, FTimespan::FromSeconds(StatusSeconds), {});
 }
 }
@@ -54,7 +52,7 @@ bool FMythicControlMagnitudeTest::RunTest(const FString &Parameters) {
 
     const auto MakeBody = [World]() -> UMythicCombatComponent & {
         AActor *Actor = World->SpawnActor<AActor>();
-        auto *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Actor);
+        auto *ASC = FMythicTestBody::Give(*Actor);
         FMythicTestBody::Join(*ASC);
         return *ASC;
     };
@@ -123,18 +121,18 @@ bool FMythicControlPotencyTest::RunTest(const FString &Parameters) {
     ON_SCOPE_EXIT { GameInstance->Shutdown(); };
 
     AActor *Applier = World->SpawnActor<AActor>();
-    UMythicCombatComponent *ASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Applier);
+    UMythicCombatComponent *ASC = FMythicTestBody::Give(*Applier);
 
-    const FGameplayAttribute Potency = UMythicAttributeSet_Offense::GetControlPotencyAttribute();
+    const FMythicStat Potency = STAT_CONTROL_POTENCY;
 
     TestEqual(TEXT("no potency leaves the roll unscaled"),
               UMythicStatusRegistry::ResolveApplierBonus(Applier, Potency), 1.0f);
 
-    ASC->SetNumericAttributeBase(Potency, 0.3f);
+    ASC->SetStatBase(Potency, 0.3f);
     const float Low = UMythicStatusRegistry::ResolveApplierBonus(Applier, Potency);
     TestTrue(TEXT("gear-granted potency strengthens the roll"), Low > 1.0f);
 
-    ASC->SetNumericAttributeBase(Potency, 0.9f);
+    ASC->SetStatBase(Potency, 0.9f);
     const float High = UMythicStatusRegistry::ResolveApplierBonus(Applier, Potency);
     TestTrue(TEXT("more potency is more"), High > Low);
 

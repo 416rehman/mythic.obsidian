@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -6,14 +7,11 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "NativeGameplayTags.h"
-#include "ScalableFloat.h"
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
@@ -22,10 +20,6 @@
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCategory, "Stat.Category.RegistryTest");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCategoryB, "Stat.Category.RegistryTestB");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCurrent, "Stat.Attribute.RegistryTestCurrent");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCapacity, "Stat.Attribute.RegistryTestCapacity");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestDuplicate, "Stat.Attribute.RegistryTestDuplicate");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestArmor, "Stat.Attribute.RegistryTestArmor");
 
 namespace {
 const FName TestStringTableId(TEXT("MythicStatRegistryTests"));
@@ -61,13 +55,12 @@ UMythicStatCategoryDefinition* MakeCategory(const FScopedStatTestStringTable& Te
 }
 
 UMythicStatDefinition* MakeStat(const FScopedStatTestStringTable& Texts, const TCHAR* ObjectName,
-                                FGameplayTag StatTag, FGameplayAttribute Attribute, int32 SheetOrder,
+                                const FMythicStat& StatTag, int32 SheetOrder,
                                 UMythicStatCategoryDefinition* Category) {
     auto* Stat = NewObject<UMythicStatDefinition>();
     Stat->DeveloperName = FName(ObjectName);
     Stat->DesignerPurpose = TEXT("Focused registry automation fixture.");
     Stat->StatTag = StatTag;
-    Stat->Attribute = Attribute;
     Stat->DisplayName = Texts.Add(ObjectName, ObjectName);
     Stat->Category.SetAsset(Category);
     Stat->SheetOrder = SheetOrder;
@@ -86,11 +79,9 @@ bool FMythicStatRegistryResolutionTest::RunTest(const FString& Parameters) {
     FScopedStatTestStringTable Texts;
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* Current = MakeStat(
-        Texts, TEXT("Current"), TAG_StatRegistryTestCurrent,
-        {}, 10, Category);
+        Texts, TEXT("Current"), STAT_HEALTH, 10, Category);
     UMythicStatDefinition* Capacity = MakeStat(
-        Texts, TEXT("Capacity"), TAG_StatRegistryTestCapacity,
-        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 20, Category);
+        Texts, TEXT("Capacity"), STAT_MAX_HEALTH, 20, Category);
 
     Current->PairRole = EMythicStatPairRole::Current;
     Current->PairedStat.SetAsset(Capacity);
@@ -113,8 +104,8 @@ bool FMythicStatRegistryResolutionTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("category resolves by logical tag"), Registry.FindCategory(Category->CategoryTag) == Category);
     TestTrue(TEXT("stat resolves by primary ID"), Registry.FindStat(Current->GetPrimaryAssetId()) == Current);
     TestTrue(TEXT("stat resolves by logical tag"), Registry.FindStat(Current->StatTag) == Current);
-    TestTrue(TEXT("the capacity identifies its Mass balance"), Registry.FindBalance(Capacity->Attribute) == Current);
-    TestTrue(TEXT("the capacity resolves by GAS attribute"), Registry.FindStat(Capacity->Attribute) == Capacity);
+    TestTrue(TEXT("the capacity identifies its Mass balance"), Registry.FindBalance(Capacity->StatTag) == Current);
+    TestTrue(TEXT("the capacity resolves by its tag"), Registry.FindStat(Capacity->StatTag) == Capacity);
 
     TArray<const UMythicStatDefinition*> Ordered;
     Registry.GetAllStatDefinitions(Ordered);
@@ -134,18 +125,15 @@ bool FMythicStatRegistryCategoryIndexTest::RunTest(const FString& Parameters) {
         MakeCategory(Texts, TEXT("DA_TestStatCategoryB"), TAG_StatRegistryTestCategoryB, 20);
 
     UMythicStatDefinition* Shield = MakeStat(
-        Texts, TEXT("Shield"), TAG_StatRegistryTestCurrent,
-        {}, 20, First);
+        Texts, TEXT("Shield"), STAT_SHIELD, 20, First);
     UMythicStatDefinition* MaxShield = MakeStat(
-        Texts, TEXT("MaxShield"), TAG_StatRegistryTestCapacity,
-        UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 10, First);
+        Texts, TEXT("MaxShield"), STAT_MAX_SHIELD, 10, First);
     Shield->PairRole = EMythicStatPairRole::Current;
     Shield->PairedStat.SetAsset(MaxShield);
     MaxShield->PairRole = EMythicStatPairRole::Capacity;
     MaxShield->PairedStat.SetAsset(Shield);
     UMythicStatDefinition* Armor = MakeStat(
-        Texts, TEXT("Armor"), TAG_StatRegistryTestArmor,
-        UMythicAttributeSet_Defense::GetArmorAttribute(), 10, Second);
+        Texts, TEXT("Armor"), STAT_ARMOR, 10, Second);
 
     TArray<UMythicStatCategoryDefinition*> Categories{First, Second};
     TArray<UMythicStatDefinition*> Stats{Shield, Armor, MaxShield};
@@ -178,28 +166,26 @@ bool FMythicStatRegistryCategoryIndexTest::RunTest(const FString& Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicStatRegistryRejectsDuplicateAttributeTest,
-    "Mythic.Stats.Registry.RejectsDuplicateAttribute",
+    FMythicStatRegistryRejectsDuplicateStatTest,
+    "Mythic.Stats.Registry.RejectsDuplicateStat",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
-bool FMythicStatRegistryRejectsDuplicateAttributeTest::RunTest(const FString& Parameters) {
+bool FMythicStatRegistryRejectsDuplicateStatTest::RunTest(const FString& Parameters) {
     FScopedStatTestStringTable Texts;
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* First = MakeStat(
-        Texts, TEXT("First"), TAG_StatRegistryTestCurrent,
-        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 10, Category);
+        Texts, TEXT("First"), STAT_MAX_HEALTH, 10, Category);
     UMythicStatDefinition* Duplicate = MakeStat(
-        Texts, TEXT("Duplicate"), TAG_StatRegistryTestDuplicate,
-        UMythicAttributeSet_Life::GetMaxHealthAttribute(), 20, Category);
+        Texts, TEXT("Duplicate"), STAT_MAX_HEALTH, 20, Category);
 
     TArray<UMythicStatCategoryDefinition*> Categories{Category};
     TArray<UMythicStatDefinition*> Stats{First, Duplicate};
     TArray<FText> Errors;
     FMythicStatRegistry Registry;
-    TestFalse(TEXT("duplicate GAS attribute mappings fail transactionally"), Registry.Build(Categories, Stats, Errors));
+    TestFalse(TEXT("two rows for one stat fail together"), Registry.Build(Categories, Stats, Errors));
     TestFalse(TEXT("a failed build never publishes partial lookup state"), Registry.IsBuilt());
     TestTrue(TEXT("the failure is diagnostic"), Errors.ContainsByPredicate([](const FText& Error) {
-        return Error.ToString().Contains(TEXT("GAS attribute"));
+        return Error.ToString().Contains(TEXT("Duplicate stat tag"));
     }));
     return true;
 }
@@ -223,14 +209,14 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     }
 
     AActor* Owner = World->SpawnActor<AActor>();
-    UMythicCombatComponent* ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Owner);
+    UMythicCombatComponent* ASC = FMythicTestBody::Give(*Owner);
     FMythicTestBody::Join(*ASC);
 
-    const FGameplayAttribute MaxHealthAttribute = UMythicAttributeSet_Life::GetMaxHealthAttribute();
-    const FGameplayAttribute ArmorAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 75.0f);
-    ASC->SetNumericAttributeBase(MaxHealthAttribute, 100.0f);
-    ASC->SetNumericAttributeBase(ArmorAttribute, 10.0f);
+    const FMythicStat MaxHealthAttribute = STAT_MAX_HEALTH;
+    const FMythicStat ArmorAttribute = STAT_ARMOR;
+    UMythicCombatComponent::SeedHealth(*ASC, 75.0f);
+    ASC->SetStatBase(MaxHealthAttribute, 100.0f);
+    ASC->SetStatBase(ArmorAttribute, 10.0f);
 
     FMythicTestBody::ChangeStat(*ASC, ArmorAttribute, 5.0f);
     FMythicTestBody::ChangeStat(*ASC, MaxHealthAttribute, 25.0f);
@@ -238,11 +224,12 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     FScopedStatTestStringTable Texts;
     UMythicStatCategoryDefinition* Category = MakeCategory(Texts);
     UMythicStatDefinition* Health = MakeStat(
-        Texts, TEXT("SheetHealth"), TAG_StatRegistryTestCurrent, {}, 10, Category);
+        Texts, TEXT("SheetHealth"), STAT_HEALTH, 10, Category);
     UMythicStatDefinition* MaxHealth = MakeStat(
-        Texts, TEXT("SheetMaxHealth"), TAG_StatRegistryTestCapacity, MaxHealthAttribute, 20, Category);
+        Texts, TEXT("SheetMaxHealth"), STAT_MAX_HEALTH, 20, Category);
     UMythicStatDefinition* Armor = MakeStat(
-        Texts, TEXT("SheetArmor"), TAG_StatRegistryTestArmor, ArmorAttribute, 30, Category);
+        Texts, TEXT("SheetArmor"), STAT_ARMOR, 30, Category);
+    Health->Source = EMythicStatSource::Balance;
     Health->PairRole = EMythicStatPairRole::Current;
     Health->PairedStat.SetAsset(MaxHealth);
     MaxHealth->PairRole = EMythicStatPairRole::Capacity;
@@ -267,19 +254,19 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
             TestEqual(TEXT("the hidden capacity is folded into its current row"), Lines.Num(), 2);
 
             const FMythicStatLine* HealthLine = Lines.FindByPredicate([](const FMythicStatLine& Line) {
-                return Line.StatTag == TAG_StatRegistryTestCurrent;
+                return Line.StatTag == STAT_HEALTH;
             });
             const FMythicStatLine* ArmorLine = Lines.FindByPredicate([](const FMythicStatLine& Line) {
-                return Line.StatTag == TAG_StatRegistryTestArmor;
+                return Line.StatTag == STAT_ARMOR;
             });
             TestTrue(TEXT("the current/capacity row resolves by canonical stat identity"), HealthLine != nullptr);
             TestTrue(TEXT("the aggregated stat row resolves by canonical stat identity"), ArmorLine != nullptr);
             if (HealthLine) {
-                TestEqual(TEXT("the pair reads both authoritative GAS values"),
+                TestEqual(TEXT("the pair reads both live values"),
                           HealthLine->Value.ToString(), FString(TEXT("75 / 125")));
                 TestEqual(TEXT("the folded capacity retains its canonical identity"),
-                          HealthLine->PairedStatTag, TAG_StatRegistryTestCapacity.GetTag());
-                TestEqual(TEXT("the folded capacity base comes directly from GAS"),
+                          HealthLine->PairedStatTag, STAT_MAX_HEALTH.GetTag());
+                TestEqual(TEXT("the folded capacity base comes from the stat record"),
                           HealthLine->PairedBaseValue, 100.0f);
                 TestEqual(TEXT("the folded capacity final includes the live aggregate"),
                           HealthLine->PairedCurrentValue, 125.0f);
@@ -292,7 +279,7 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
             }
             if (ArmorLine) {
                 TestEqual(TEXT("base value comes directly from the ASC"), ArmorLine->BaseValue, 10.0f);
-                TestEqual(TEXT("final value includes the live GAS aggregate"), ArmorLine->CurrentValue, 15.0f);
+                TestEqual(TEXT("final value includes the live change"), ArmorLine->CurrentValue, 15.0f);
                 TestEqual(TEXT("the displayed bonus is final minus base"), ArmorLine->BonusValue, 5.0f);
                 TestEqual(TEXT("the live aggregate is formatted from the StatDefinition"),
                           ArmorLine->BonusText.ToString(), FString(TEXT("+5")));
@@ -310,7 +297,7 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
             TestEqual(TEXT("only the unrelated visible stat remains"), HiddenCurrentLines.Num(), 1);
             if (HiddenCurrentLines.Num() == 1) {
                 TestEqual(TEXT("the remaining row is the visible armor stat"),
-                          HiddenCurrentLines[0].StatTag, TAG_StatRegistryTestArmor.GetTag());
+                          HiddenCurrentLines[0].StatTag, STAT_ARMOR.GetTag());
             }
         }
     }

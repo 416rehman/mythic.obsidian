@@ -9,7 +9,7 @@
 #include "Mythic/AI/MythicTags_AI.h"
 
 #include "GAS/MythicCombatComponent.h"
-#include "Abilities/GameplayAbilityTypes.h"
+#include "GAS/MythicEventData.h"
 
 #include "Mythic/Itemization/InventoryProviderInterface.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
@@ -21,6 +21,7 @@
 #include "Net/UnrealNetwork.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 UMythicStatLedgerComponent::UMythicStatLedgerComponent() {
     PrimaryComponentTick.bCanEverTick = false;
@@ -187,7 +188,7 @@ int64 UMythicStatLedgerComponent::QuantityFromEvent(float EventMagnitude) {
     return FMath::Max<int64>(1, static_cast<int64>(FMath::RoundToInt(EventMagnitude)));
 }
 
-void UMythicStatLedgerComponent::HandleItemAcquiredEvent(const FGameplayEventData *Payload) {
+void UMythicStatLedgerComponent::HandleItemAcquiredEvent(const FMythicEventData *Payload) {
     if (!Payload) {
         return;
     }
@@ -198,7 +199,7 @@ void UMythicStatLedgerComponent::HandleItemAcquiredEvent(const FGameplayEventDat
     RecordStat(bGathered ? STAT_ITEM_GATHERED : STAT_ITEM_LOOTED, QuantityFromEvent(Payload->EventMagnitude));
 }
 
-void UMythicStatLedgerComponent::HandleKillEvent(const FGameplayEventData *Payload) {
+void UMythicStatLedgerComponent::HandleKillEvent(const FMythicEventData *Payload) {
     RecordStat(STAT_KILL_GENERIC, 1);
 
     if (!Payload) {
@@ -215,7 +216,7 @@ void UMythicStatLedgerComponent::HandleKillEvent(const FGameplayEventData *Paylo
     }
 }
 
-void UMythicStatLedgerComponent::HandleDeathEvent(const FGameplayEventData *) {
+void UMythicStatLedgerComponent::HandleDeathEvent(const FMythicEventData *) {
     RecordStat(STAT_DEATH, 1);
 }
 

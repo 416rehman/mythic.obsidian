@@ -1,14 +1,14 @@
 #pragma once
 
-#include "AttributeSet.h"
+#include "Stats/MythicStat.h"
 #include "MassAbilities/ModifierPlan.h"
 #include "Templates/SubclassOf.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 
 /** One modifier that keeps a stat in step with others, such as Max Health with Strength. */
 struct FMythicDerivedStat {
-    const UGameplayEffect *Effect;
+    const UMythicEffect *Effect;
     int32 Modifier;
     /** Index of the stat it changes. The calculation reads the same list. */
     int32 Slot;
@@ -18,9 +18,9 @@ struct FMythicDerivedStat {
 
 /** What a list of default effects gives a player or an NPC kind. */
 struct MYTHIC_API FMythicStartingStats {
-    TMap<FGameplayAttribute, float> Bases;
+    TMap<FMythicStat, float> Bases;
     TArray<FMythicDerivedStat> Derived;
 
     /** Read the effects in order and add the stats they use to Keys. Each error names the effect and modifier to fix. */
-    void Read(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects, TArray<FGameplayAttribute> &Keys, TArray<FText> &Errors);
+    void Read(TConstArrayView<TSubclassOf<UMythicEffect>> Effects, TArray<FMythicStat> &Keys, TArray<FText> &Errors);
 };

@@ -1,10 +1,11 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Internationalization/StringTableRegistry.h"
 #include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -144,7 +145,7 @@ FRefreshSemanticGraph BuildRefreshGraph(const FScopedRefreshStringTable &Texts) 
     Graph.Stat->DesignerPurpose = TEXT("Registry refresh fixture.");
     Graph.Stat->StatTag = RequireRefreshTag(
         TEXT("Stat.Attribute.IncomingDamageMultiplier"));
-    Graph.Stat->Attribute = UMythicAttributeSet_Defense::GetIncomingDamageMultiplierAttribute();
+    Graph.Stat->StatTag = STAT_INCOMING_DAMAGE_MULTIPLIER;
     Graph.Stat->DisplayName = Texts.Get(TEXT("IncomingDamage"));
     Graph.Stat->Category.SetAsset(Graph.Category);
     Graph.Stat->NumberPresentation.Format = EMythicStatFormat::Multiplier;
@@ -158,7 +159,7 @@ FRefreshSemanticGraph BuildRefreshGraph(const FScopedRefreshStringTable &Texts) 
         TEXT("Itemization.Affix.IncomingDamageMultiplier"));
     Graph.Definition->DisplayNameTemplate = Texts.Get(TEXT("Affix"));
     Graph.Definition->TargetStat.SetAsset(Graph.Stat);
-    Graph.Definition->ModifierOp = EGameplayModOp::MultiplyCompound;
+    Graph.Definition->ModifierOp = EMassAbilityOperation::MultiplyCompound;
     Graph.Definition->Quantization.Mode = EMythicAffixQuantizationMode::Step;
     Graph.Definition->Quantization.Step = 0.1f;
     Graph.Definition->StackingGroup = Graph.Definition->AffixTag;
@@ -261,7 +262,7 @@ bool FMythicAffixRegistryTransactionalRefreshTest::RunTest(const FString &Parame
         });
     const uint64 InitialRevision = Registry->GetSemanticDataRevision();
 
-    Graph.Definition->ModifierOp = EGameplayModOp::DivideAdditive;
+    Graph.Definition->ModifierOp = EMassAbilityOperation::DivideAdditive;
     ++Graph.Definition->Revision;
     Errors.Reset();
     if (!TestTrue(TEXT("valid resident tuning refreshes atomically"),
@@ -285,10 +286,10 @@ bool FMythicAffixRegistryTransactionalRefreshTest::RunTest(const FString &Parame
     }
     TestEqual(TEXT("the profile carries the current modifier operation"),
               RefreshedProfile->GuaranteedGrants[0].Affix.Definition.ModifierOp,
-              EGameplayModOp::DivideAdditive);
+              EMassAbilityOperation::DivideAdditive);
     TestEqual(TEXT("the grant carries the current modifier operation"),
               RefreshedGrant->Affix.Definition.ModifierOp,
-              EGameplayModOp::DivideAdditive);
+              EMassAbilityOperation::DivideAdditive);
     TestTrue(TEXT("profile gameplay hash changes with gameplay semantics"),
              RefreshedProfile->GameplayContentHash != InitialProfile->GameplayContentHash);
     TestTrue(TEXT("grant gameplay hash changes with gameplay semantics"),
@@ -384,7 +385,7 @@ bool FMythicAffixRegistryEditorQuarantineRecoveryTest::RunTest(
     TestNull(TEXT("stat lookup fails closed during the editor batch"),
              Registry->FindStat(Graph.Stat->GetPrimaryAssetId()));
     TestNull(TEXT("attribute lookup fails closed during the editor batch"),
-             Registry->FindStat(Graph.Stat->Attribute));
+             Registry->FindStat(Graph.Stat->StatTag));
     TestNull(TEXT("affix lookup fails closed during the editor batch"),
              Registry->FindAffix(Graph.Definition->GetPrimaryAssetId()));
     TestNull(TEXT("policy lookup fails closed during the editor batch"),
@@ -500,7 +501,7 @@ bool FMythicAffixRegistryResidentReplacementTest::RunTest(
     if (!TestNotNull(TEXT("a replacement Affix Definition is created"), Replacement)) {
         return false;
     }
-    Replacement->ModifierOp = EGameplayModOp::DivideAdditive;
+    Replacement->ModifierOp = EMassAbilityOperation::DivideAdditive;
     ++Replacement->Revision;
 
     int32 ChangeCount = 0;
@@ -569,7 +570,7 @@ bool FMythicAffixRegistryResidentReplacementTest::RunTest(
     if (RefreshedProfile.IsValid() && !RefreshedProfile->GuaranteedGrants.IsEmpty()) {
         TestEqual(TEXT("the profile closure contains replacement gameplay semantics"),
                   RefreshedProfile->GuaranteedGrants[0].Affix.Definition.ModifierOp,
-                  EGameplayModOp::DivideAdditive);
+                  EMassAbilityOperation::DivideAdditive);
         TestTrue(TEXT("the profile closure owns the replacement typed reference"),
                  RefreshedProfile->GuaranteedGrants[0]
                          .Affix.Definition.Definition.GetAsset() == Replacement);
@@ -577,7 +578,7 @@ bool FMythicAffixRegistryResidentReplacementTest::RunTest(
     if (RefreshedGrant.IsValid()) {
         TestEqual(TEXT("the grant closure contains replacement gameplay semantics"),
                   RefreshedGrant->Affix.Definition.ModifierOp,
-                  EGameplayModOp::DivideAdditive);
+                  EMassAbilityOperation::DivideAdditive);
         TestTrue(TEXT("the grant cache canonicalizes its non-UObject source spec"),
                  RefreshedGrant->Spec.AffixDefinition.GetAsset() == Replacement);
     }

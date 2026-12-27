@@ -4,7 +4,7 @@
 
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Misc/ScopeExit.h"
@@ -20,7 +20,7 @@ bool FMythicCharacterTagsTest::RunTest(const FString &) {
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { Game->Shutdown(); };
     auto &World = *Game->GetWorld();
-    auto &Player = *MythicStatTest::MakeAbilitySystemLike(World, *AMythicPlayerState::StaticClass());
+    auto &Player = *FMythicTestBody::Give(*World.SpawnActor<AActor>());
     const auto *Owned = FTags::Find(&Player);
     if (!TestNotNull(TEXT("a player's states live on the player state"), Owned)) return false;
 
@@ -79,8 +79,8 @@ bool FMythicCharacterTagsClientTest::RunTest(const FString &) {
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { Game->Shutdown(); };
     auto &World = *Game->GetWorld();
-    auto &Server = *MythicStatTest::MakeAbilitySystemLike(World, *AMythicPlayerState::StaticClass());
-    auto &Client = *MythicStatTest::MakeAbilitySystemLike(World, *AMythicPlayerState::StaticClass());
+    auto &Server = *FMythicTestBody::Give(*World.SpawnActor<AActor>());
+    auto &Client = *FMythicTestBody::Give(*World.SpawnActor<AActor>());
     Client.GetOwner()->SetRole(ROLE_AutonomousProxy);
 
     const auto *List = FindFProperty<FArrayProperty>(FTags::StaticClass(), TEXT("Held"));

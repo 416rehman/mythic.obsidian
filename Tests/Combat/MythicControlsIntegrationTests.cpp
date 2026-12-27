@@ -89,7 +89,7 @@ bool FMythicConsumableCompleteSaveRoundTrip::RunTest(const FString&) {
     auto* Authored=NewObject<UConsumableEffectFragment>(Definition); Definition->Fragments.Add(Authored);
     auto& Config=Authored->ConsumableEffectConfig; Config.bHealing=true; Config.bUtility=true; Config.QuickUseVariant=TEXT("PreservedVariant");
     for (int32 Index=0;Index<3;++Index) {
-        auto& Entry=Config.Effects.AddDefaulted_GetRef(); Entry.GameplayEffectClass=UGameplayEffect::StaticClass(); Entry.EffectLevel=2.f+Index;
+        auto& Entry=Config.Effects.AddDefaulted_GetRef(); Entry.GameplayEffectClass=UMythicEffect::StaticClass(); Entry.EffectLevel=2.f+Index;
         Entry.SetByCallerMagnitudes.Add(GAS_SETBYCALLER_GENERIC, 22.f + Index);
     }
     auto* Item=NewObject<UMythicItemInstance>(Owner); Item->SetOwner(Owner); Item->InitializeFixtureForTests(Definition,7,1);

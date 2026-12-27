@@ -26,7 +26,7 @@ bool UConsumableActionFragment::ExecuteReservedInventoryAction(UMythicItemInstan
         bAccepted = true;
     }
     if (Action.EventTag.IsValid() && UMythicEventComponent::IsHeard(*ASC, Action.EventTag)) {
-        FGameplayEventData Payload;
+        FMythicEventData Payload;
         Payload.EventTag = Action.EventTag;
         Payload.Instigator = Owner;
         Payload.OptionalObject = this;

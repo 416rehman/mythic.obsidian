@@ -8,7 +8,6 @@
 #include "Rewards/AttributeReward.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -20,6 +19,8 @@
 #include "Stats/MythicStatDefinition.h"
 #include "UObject/UObjectGlobals.h"
 #include "GAS/MythicEventComponent.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 enum class EProficiencyRewardSourceKind : uint8 {
@@ -185,50 +186,32 @@ void FProficiency::Instantiate() {
     GenerateTrack();
 }
 
-FGameplayAttribute FProficiency::GetProgressAttribute() const {
-    return Definition ? Definition->GetProgressAttribute() : FGameplayAttribute();
+FMythicStat FProficiency::GetProgressAttribute() const {
+    return Definition ? Definition->GetProgressAttribute() : FMythicStat();
 }
 
-FGameplayAttribute FProficiency::GetProgressCapacityAttribute() const {
-    return Definition ? Definition->GetProgressCapacityAttribute() : FGameplayAttribute();
+FMythicStat FProficiency::GetProgressCapacityAttribute() const {
+    return Definition ? Definition->GetProgressCapacityAttribute() : FMythicStat();
 }
 
-void UProficiencyComponent::OnAttributeChanged(const FOnAttributeChangeData &OnAttributeChangeData) {
+void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttributeChangeData) {
     auto NewValue = OnAttributeChangeData.NewValue;
     auto OldValue = OnAttributeChangeData.OldValue;
 
     auto Proficiency = this->Proficiencies.FindByPredicate([&OnAttributeChangeData](const FProficiency &Proficiency) {
-        return Proficiency.GetProgressAttribute() == OnAttributeChangeData.Attribute;
+        return Proficiency.GetProgressAttribute() == OnAttributeChangeData.Stat;
     });
     if (!Proficiency) {
         UE_LOG(Myth, Error, TEXT("Proficiency: Missing Proficiency"));
         return;
     }
 
-    bool bClampToMax = false;
-    if (Proficiency->MaxXP > 0.0f && NewValue > Proficiency->MaxXP) {
-        UE_LOG(Myth, Log, TEXT("Proficiency %s: XP %f exceeds MaxXP %f. Clamping (after granting crossed-level rewards)."),
-               *Proficiency->Definition->Name.ToString(), NewValue, Proficiency->MaxXP);
-        NewValue = Proficiency->MaxXP;
-        bClampToMax = true;
-    }
-
-    if (bIsRestoring) {
-        if (bClampToMax) {
-            ASC->SetNumericAttributeBase(Proficiency->GetProgressAttribute(), Proficiency->MaxXP);
-        }
-        return;
-    }
+    if (bIsRestoring) return;
 
     int32 OldLevel = UProficiencyDefinition::CalcLevelAtXP(OldValue, Proficiency->Definition);
     int32 NewLevel = UProficiencyDefinition::CalcLevelAtXP(NewValue, Proficiency->Definition);
 
-    if (NewLevel <= OldLevel) {
-        if (bClampToMax) {
-            ASC->SetNumericAttributeBase(Proficiency->GetProgressAttribute(), Proficiency->MaxXP);
-        }
-        return;
-    }
+    if (NewLevel <= OldLevel) return;
 
     APlayerController *Owner = Cast<APlayerController>(this->GetOwner());
     if (!Owner) {
@@ -262,10 +245,6 @@ void UProficiencyComponent::OnAttributeChanged(const FOnAttributeChangeData &OnA
             MythicPC->ClientNotifyProficiencyLevel(Proficiency->Definition->Name, NewLevel, MilestoneName);
         }
     }
-
-    if (bClampToMax) {
-        ASC->SetNumericAttributeBase(Proficiency->GetProgressAttribute(), Proficiency->MaxXP);
-    }
 }
 
 bool UProficiencyComponent::ConfigureProgressionAttribute(FProficiency &Proficiency) {
@@ -276,10 +255,10 @@ bool UProficiencyComponent::ConfigureProgressionAttribute(FProficiency &Proficie
     const UMythicStatDefinition *ProgressStat = Def ? Def->GetProgressStatDefinition() : nullptr;
     const UMythicStatDefinition *CapacityStat = ProgressStat
         ? ProgressStat->PairedStat.GetAsset() : nullptr;
-    const FGameplayAttribute ProgressAttribute = ProgressStat
-        ? ProgressStat->Attribute : FGameplayAttribute();
-    const FGameplayAttribute CapacityAttribute = CapacityStat
-        ? CapacityStat->Attribute : FGameplayAttribute();
+    const FMythicStat ProgressAttribute = ProgressStat
+        ? FMythicStat(ProgressStat->StatTag) : FMythicStat();
+    const FMythicStat CapacityAttribute = CapacityStat
+        ? FMythicStat(CapacityStat->StatTag) : FMythicStat();
     if (!Def || !Registry || !Registry->IsCoreSemanticReady() || !ProgressStat || !CapacityStat
         || Registry->FindStat(ProgressStat->GetPrimaryAssetId()) != ProgressStat
         || Registry->FindStat(CapacityStat->GetPrimaryAssetId()) != CapacityStat
@@ -287,22 +266,22 @@ bool UProficiencyComponent::ConfigureProgressionAttribute(FProficiency &Proficie
         || CapacityStat->PairRole != EMythicStatPairRole::Capacity
         || CapacityStat->PairedStat.GetAsset() != ProgressStat
         || !ProgressAttribute.IsValid() || !CapacityAttribute.IsValid()
-        || !ASC->HasAttributeSetForAttribute(ProgressAttribute)
-        || !ASC->HasAttributeSetForAttribute(CapacityAttribute)) {
+        || !ASC->HasStat(ProgressAttribute)
+        || !ASC->HasStat(CapacityAttribute)) {
         UE_LOG(Myth, Error,
                TEXT("Proficiency '%s' rejected an unavailable, unregistered, unpaired, or uninstalled Progress Stat."),
                *GetNameSafe(Def));
         return false;
     }
 
-    ASC->GetGameplayAttributeValueChangeDelegate(ProgressAttribute).RemoveAll(this);
-    ASC->GetGameplayAttributeValueChangeDelegate(ProgressAttribute).AddUObject(
+    ASC->OnStatChanged(ProgressAttribute).RemoveAll(this);
+    ASC->OnStatChanged(ProgressAttribute).AddUObject(
         this, &UProficiencyComponent::OnAttributeChanged);
 
     Proficiency.MaxXP = ceil(UProficiencyDefinition::CalcCumulativeXPForLevel(Def->MaxLevel, Def));
 
-    // Seed the explicitly paired capacity stat. Overall XP and primary growth consume this GAS value.
-    ASC->SetNumericAttributeBase(CapacityAttribute, Proficiency.MaxXP);
+    // The XP cannot rise above this, and overall XP reads it.
+    ASC->SetStatBase(CapacityAttribute, Proficiency.MaxXP);
 
     UE_LOG(Myth, Log, TEXT("Proficiency: Bound to %s / %s (MaxXP: %.1f)"),
            *ProgressAttribute.GetName(), *CapacityAttribute.GetName(), Proficiency.MaxXP);
@@ -384,7 +363,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
         return;
     }
 
-    // Reject the complete roster before binding delegates or writing any GAS base. The roster is a semantic graph,
+    // Reject the complete roster before binding delegates or writing any stat. The roster is a semantic graph,
     // so duplicate definitions/tags/progress stats are a whole-graph failure rather than partially usable content.
     TSet<const UProficiencyDefinition *> SeenDefinitions;
     TSet<FGameplayTag> SeenTrackTags;
@@ -395,10 +374,10 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
             ? Definition->GetProgressStatDefinition() : nullptr;
         const UMythicStatDefinition *CapacityStat = ProgressStat
             ? ProgressStat->PairedStat.GetAsset() : nullptr;
-        const FGameplayAttribute ProgressAttribute = ProgressStat
-            ? ProgressStat->Attribute : FGameplayAttribute();
-        const FGameplayAttribute CapacityAttribute = CapacityStat
-            ? CapacityStat->Attribute : FGameplayAttribute();
+        const FMythicStat ProgressAttribute = ProgressStat
+            ? FMythicStat(ProgressStat->StatTag) : FMythicStat();
+        const FMythicStat CapacityAttribute = CapacityStat
+            ? FMythicStat(CapacityStat->StatTag) : FMythicStat();
         if (!Definition || SeenDefinitions.Contains(Definition)
             || !Definition->TrackTag.IsValid() || SeenTrackTags.Contains(Definition->TrackTag)
             || !ProgressStat || SeenProgressStats.Contains(ProgressStat) || !CapacityStat
@@ -408,8 +387,8 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
             || CapacityStat->PairRole != EMythicStatPairRole::Capacity
             || CapacityStat->PairedStat.GetAsset() != ProgressStat
             || !ProgressAttribute.IsValid() || !CapacityAttribute.IsValid()
-            || !ASC->HasAttributeSetForAttribute(ProgressAttribute)
-            || !ASC->HasAttributeSetForAttribute(CapacityAttribute)
+            || !ASC->HasStat(ProgressAttribute)
+            || !ASC->HasStat(CapacityAttribute)
             || !FMath::IsFinite(Proficiency.SavedXP) || Proficiency.SavedXP < 0.0f) {
             UE_LOG(Myth, Error,
                    TEXT("Proficiency initialization rejected the complete roster at %s."),
@@ -447,7 +426,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
             Proficiency.SavedXP, Proficiency.Definition);
         UE_LOG(Myth, Log, TEXT("Proficiency %s: Restoring XP=%.1f, Level=%d"),
                *Proficiency.Definition->Name.ToString(), Proficiency.SavedXP, Level);
-        ASC->SetNumericAttributeBase(Proficiency.GetProgressAttribute(), Proficiency.SavedXP);
+        ASC->SetStatBase(Proficiency.GetProgressAttribute(), Proficiency.SavedXP);
 
         for (int32 TrackLevel = 0; TrackLevel < Proficiency.Track.Num(); ++TrackLevel) {
             for (const auto &Reward : Proficiency.Track[TrackLevel].Rewards) {
@@ -490,7 +469,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
 }
 
 FProficiency* UProficiencyComponent::FindCombatProficiency() {
-    const FGameplayAttribute CombatAttr = UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute();
+    const FMythicStat CombatAttr = STAT_COMBAT_PROFICIENCY;
     for (auto &Proficiency : Proficiencies) {
         if (Proficiency.GetProgressAttribute() == CombatAttr) {
             return &Proficiency;
@@ -535,27 +514,27 @@ bool UProficiencyComponent::TryGrantProficiencyXPWithContext(
             break;
         }
     }
-    const FGameplayAttribute ProgressAttribute = Prof
-        ? Prof->GetProgressAttribute() : FGameplayAttribute();
+    const FMythicStat ProgressAttribute = Prof
+        ? Prof->GetProgressAttribute() : FMythicStat();
     if (!Prof || !ProgressAttribute.IsValid()
-        || !ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
+        || !ASC->HasStat(ProgressAttribute)) {
         UE_LOG(Myth, Warning, TEXT("ProficiencyComponent: no proficiency configured for %s, cannot grant XP"),
                *GetNameSafe(Definition));
         return false;
     }
 
-    const float Current = ASC->GetNumericAttributeBase(ProgressAttribute);
-    const float Updated = Current + Amount;
+    const float Current = ASC->GetStatBase(ProgressAttribute);
+    const float Updated = Current + MythicProficiencyLevels::ScaleGain(*ASC, Amount);
     if (!FMath::IsFinite(Current) || !FMath::IsFinite(Updated)) {
         return false;
     }
-    ASC->SetNumericAttributeBase(ProgressAttribute, Updated);
+    ASC->SetStatBase(ProgressAttribute, Updated);
 
     UE_LOG(Myth, Log, TEXT("ProficiencyComponent: granted %.1f %s XP (%.1f -> %.1f)"),
            Amount, *GetNameSafe(Definition), Current, Updated);
 
     {
-        FGameplayEventData Payload;
+        FMythicEventData Payload;
         Payload.EventTag = GAS_EVENT_PROFICIENCY_GAINED;
         Payload.Instigator = ASC->GetAvatarActor();
         Payload.Target = ASC->GetAvatarActor();
@@ -587,18 +566,18 @@ void UProficiencyComponent::ApplyDeathPenalty(float PenaltyFraction) {
     }
 
     FProficiency *CombatProf = FindCombatProficiency();
-    const FGameplayAttribute ProgressAttribute = CombatProf
-        ? CombatProf->GetProgressAttribute() : FGameplayAttribute();
+    const FMythicStat ProgressAttribute = CombatProf
+        ? CombatProf->GetProgressAttribute() : FMythicStat();
     if (!CombatProf || !ProgressAttribute.IsValid()
-        || !ASC->HasAttributeSetForAttribute(ProgressAttribute)) {
+        || !ASC->HasStat(ProgressAttribute)) {
         return;
     }
 
-    const float OldXP = ASC->GetNumericAttributeBase(ProgressAttribute);
+    const float OldXP = ASC->GetStatBase(ProgressAttribute);
     const int32 OldLevel = UProficiencyDefinition::CalcLevelAtXP(OldXP, CombatProf->Definition);
     const float LevelFloorXP = UProficiencyDefinition::CalcCumulativeXPForLevel(OldLevel, CombatProf->Definition);
     const float NewXP = ComputeXpAfterDeathPenalty(OldXP, PenaltyFraction, LevelFloorXP);
-    ASC->SetNumericAttributeBase(ProgressAttribute, NewXP);
+    ASC->SetStatBase(ProgressAttribute, NewXP);
 
     UE_LOG(Myth, Log, TEXT("ProficiencyComponent: death penalty, combat XP %.1f -> %.1f (%.0f%% loss, level %d floor %.1f)"),
            OldXP, NewXP, PenaltyFraction * 100.0f, OldLevel, LevelFloorXP);

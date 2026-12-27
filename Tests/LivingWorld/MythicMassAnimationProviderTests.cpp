@@ -232,7 +232,7 @@ bool FMythicFittedMassAnimationTest::RunTest(const FString& Parameters) {
                 continue;
             }
             Swings[Index] = Clip;
-            TestTrue(Clip->GetName() + TEXT(" follows the montage cut used by GAS"), Segment
+            TestTrue(Clip->GetName() + TEXT(" follows the montage cut used in play"), Segment
                 && MatchesSwing(*this, *Segment, *Clip, Start, End));
         }
         TestTrue(Name + TEXT("has a whole pose for sitting on a mount"), Sequences.IsValidIndex(Seated) && Sequences[Seated].Sequence

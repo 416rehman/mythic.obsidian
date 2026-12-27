@@ -120,7 +120,7 @@ bool BuildWalletFixture(FAutomationTestBase &Test, FMythicWalletFixture &Out) {
     Out.Notices.Reset(NewObject<UMythicCurrencyWalletNoticeListener>(Out.GameInstance));
     Out.Notices->Bind(Out.Controller);
     UMythicEventComponent::On(*Out.ASC, GAS_EVENT_CURRENCY_SPENT).AddLambda(
-        [&Out](const FGameplayEventData *Payload) {
+        [&Out](const FMythicEventData *Payload) {
             Out.SpentEvents++;
             Out.LastSpentMagnitude = Payload ? Payload->EventMagnitude : 0.0f;
         });

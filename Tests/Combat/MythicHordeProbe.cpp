@@ -5,10 +5,10 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
@@ -445,8 +445,8 @@ bool FMythicHordeProbe::ResolveCounter() {
     return Weapon.IsValid() && AttackCycle > 0.f;
 }
 
-void FMythicHordeProbe::OnCounter(const FGameplayEventData* Event) {
-    const auto* Context = Event ? FMythicGameplayEffectContext::ExtractEffectContext(Event->ContextHandle) : nullptr;
+void FMythicHordeProbe::OnCounter(const FMythicEventData* Event) {
+    const auto* Context = Event ? Event->ContextHandle.Get() : nullptr;
     if (!Context || Context->DamageOrigin != GAS_HIT_DIRECTWEAPON || !Context->ResolvedDamage.bAccepted
         || Context->ResolvedDamage.bDodged || Event->EventMagnitude <= 0.f) return;
     const auto* Row = Context->MassParticipant;

@@ -9,7 +9,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "EngineUtils.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/Mounts/MythicTags_Mounts.h"

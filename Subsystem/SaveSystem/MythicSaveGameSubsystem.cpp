@@ -811,7 +811,7 @@ void UMythicSaveGameSubsystem::HandleAsyncLoadFinished(const FString &SlotName, 
         }
     }
 
-    // Character grants, gear and identity must exist before GAS can resume this world's stamped gauges and effects.
+    // Character grants, gear and identity must exist before the character can resume this world's stamped gauges and effects.
     if (Player) {
         auto *Living = UWorld::GetSubsystem<UMythicLivingWorldSubsystem>(Player->GetWorld());
         if (Living && !Living->RestorePlayerCondition(*Player)) {
@@ -1418,7 +1418,7 @@ void UMythicSaveGameSubsystem::SaveWorld(const FString &SlotName) {
         UE_LOG(MythSaveLoad, Error, TEXT("SaveWorld: missing authoritative Living World"));
         return;
     }
-    // Due GAS work can publish an incident or create a drop. Freeze all owners after those consequences.
+    // Due effects can publish an incident or create a drop. Freeze all owners after those consequences.
     LivingWorld->SettleCheckpointConditions();
     if (bShuttingDown || !IsValid(World) || World != GetWorld() || Sequence != RestoreSequence) return;
     FSerializedWorldData WorldData;
@@ -1547,7 +1547,7 @@ void UMythicSaveGameSubsystem::HandleAsyncWorldLoadFinished(
     UWorld *World = GetWorld();
     auto *HarvestWorld = UWorld::GetSubsystem<UMythicHarvestWorldSubsystem>(World);
     bool bInstalled = false;
-    // Restoring a rule or GAS effect can synchronously release a player. No callback may save a partial world
+    // Restoring a rule or an effect can synchronously release a player. No callback may save a partial world
     // or retire its receipts against the previous world's authority indexes.
     ON_SCOPE_EXIT {
         if (!bInstalled && IsCurrentRestore(Sequence) && HarvestWorld) HarvestWorld->AbortSaveRestore();

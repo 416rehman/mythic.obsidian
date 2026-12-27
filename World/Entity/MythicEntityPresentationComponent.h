@@ -2,7 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationState.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
@@ -10,7 +10,7 @@
 
 class UMythicCombatComponent;
 class USceneComponent;
-struct FOnAttributeChangeData;
+struct FMythicStatChange;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicEntityPresentationRevision, uint64);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicEntityPresentationLifecycle,
@@ -115,7 +115,7 @@ public:
 
     /**
      * Revokes and clears the current authority embodiment before pool mapping removal/hide. Client calls are ignored;
-     * public facts/statuses and all GAS delegates are cleared, and the old handle can never resolve again.
+     * public facts/statuses and all stat delegates are cleared, and the old handle can never resolve again.
      */
     void AuthorityDeactivateEmbodiment();
 
@@ -132,15 +132,15 @@ public:
     void ClearObservableFact(FGameplayTag FactSlotTag);
 
     /**
-     * Binds the canonical authority GAS status adapter and rebuilds public rows. Null unbinds safely. This never makes
+     * Binds the status adapter on the server and rebuilds public rows. Null unbinds safely. This never makes
      * private attributes, effect sources, or hidden status definitions public.
      */
     void AuthorityBindAbilitySystem(UMythicCombatComponent *InAbilitySystem);
 
-    /** Defers GAS-derived public status and vitality publication until the matching authority batch ends. */
+    /** Defers public status and vitality publication until the matching authority batch ends. */
     void AuthorityBeginAbilitySystemProjectionBatch();
 
-    /** Publishes at most one final GAS-derived status/vitality snapshot after a nested authority batch completes. */
+    /** Publishes at most one final status/vitality snapshot after a nested authority batch completes. */
     void AuthorityEndAbilitySystemProjectionBatch();
     void RequestAuthorityStatusRefresh();
 
@@ -182,7 +182,7 @@ private:
     void ClearPresentationState(bool bMarkReplicationDirty);
     void UnbindAbilitySystem();
     void HandleStatusTagChanged(FGameplayTag StateTag, int32 NewCount);
-    void HandleVitalityAttributeChanged(const FOnAttributeChangeData &ChangeData);
+    void HandleVitalityAttributeChanged(const FMythicStatChange &ChangeData);
     void FlushQueuedAuthorityStatusRefresh();
     void AuthorityRefreshPublicStatuses();
     void AuthorityRefreshPublicVitality();
@@ -201,11 +201,11 @@ private:
     UPROPERTY(Replicated)
     FMythicObservableFactArray ObservableFacts;
 
-    /** Late-join-safe bounded status rows derived authority-side from canonical status definitions and GAS. */
+    /** Late-join-safe bounded status rows derived authority-side from the status definitions and the active effects. */
     UPROPERTY(Replicated)
     FMythicPublicStatusPresentationArray PublicStatuses;
 
-    /** Late-join-safe normalized public health for this embodiment; exact GAS values never cross this boundary. */
+    /** Late-join-safe normalized public health for this embodiment; exact values never cross this boundary. */
     UPROPERTY(ReplicatedUsing = OnRep_PublicVitality)
     FMythicPublicVitalitySnapshot PublicVitality;
 

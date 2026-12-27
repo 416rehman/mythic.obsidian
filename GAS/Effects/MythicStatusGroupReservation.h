@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "MassAbilities/Timeline.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicStatusGroupReservation.generated.h"
@@ -27,7 +27,7 @@ struct MYTHIC_API FMythicStatusGroupRemoval {
     UPROPERTY(BlueprintReadOnly) float DamagePerTick = 0;
     UPROPERTY(BlueprintReadOnly) float ControlMagnitude = 0;
     // Private provenance. Do not expose a hidden applier or copy this into an offensive context.
-    FGameplayEffectContextHandle RemovedContext;
+    FMythicEffectContextHandle RemovedContext;
 };
 
 /** A cleanse must remove the same group that was selected before the skill committed. */
@@ -48,7 +48,7 @@ private:
     FMythicEntityPresentationInstance Instance;
     TWeakObjectPtr<const UMythicStatusEffectDefinition> Definition;
     UE::MassAbilities::FEffectHandle Handle;
-    FGameplayEffectContextHandle Context;
+    FMythicEffectContextHandle Context;
     bool bAvatarLeft = false;
     bool bReleased = false;
     bool bHadPresentation = false;

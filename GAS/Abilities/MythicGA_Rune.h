@@ -5,8 +5,8 @@
 #include "MassAbilities/Timeline.h"
 #include "GameplayTagContainer.h"
 #include "UObject/ObjectKey.h"
-#include "Abilities/GameplayAbilityTypes.h"
-#include "MythicDamageContainer.h"
+#include "GAS/MythicEventData.h"
+#include "GAS/Abilities/MythicDamageAction.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "MythicGA_Rune.generated.h"
@@ -14,7 +14,7 @@
 class AMythicCharacter;
 class AMythicPlayerController;
 class APlayerController;
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicCombatComponent;
 class UMythicLifeComponent;
 enum class EMythicMovementGrace : uint8;
@@ -60,21 +60,21 @@ public:
     // A lethal blow landed and the owner is at zero health for the length of this call. PreventDeath works here
     // and nowhere else. Payload: Instigator is the killer, EventMagnitude the damage, ContextHandle the hit.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRunePreDeath(const FGameplayEventData &Payload);
+    void OnRunePreDeath(const FMythicEventData &Payload);
 
     // Every event the rune listens to (PreDeath, Dmg.Pre, Dmg.Delivered, Dmg.Received, Kill, Moved, Item.Acquired,
     // Item.Used, Currency.Spent, Harvest.Struck), including the ones that also have a dedicated seam.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRuneEvent(FGameplayTag EventTag, const FGameplayEventData &Payload);
+    void OnRuneEvent(FGameplayTag EventTag, const FMythicEventData &Payload);
 
     // GAS.Event.Kill, and a Harvest.Struck that felled its node while the owner holds Rune.Rule.FelledIsKill.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRuneKill(const FGameplayEventData &Payload);
+    void OnRuneKill(const FMythicEventData &Payload);
 
     // Dmg.Pre: the owner's swing is about to land. Payload.ContextHandle is the live context every target of the
     // swing will be hit with, so SetOutgoingHitMultiplier on it empowers the whole swing.
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Rune")
-    void OnRuneOutgoingHit(const FGameplayEventData &Payload);
+    void OnRuneOutgoingHit(const FMythicEventData &Payload);
 
     // The avatar touched down and fall damage was decided. ImpactSpeed in cm/s; FallDamage is what the landing was
     // worth before the gate; bPrevented when an immunity or a zero roll kept it off the owner.
@@ -147,11 +147,11 @@ public:
      * combat text can tell the hit apart. Multiplies rather than overwrites, so two runes on one swing stack.
      */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
-    void SetOutgoingHitMultiplier(FGameplayEffectContextHandle Context, float Multiplier, FGameplayTag HitTag);
+    void SetOutgoingHitMultiplier(FMythicEffectContextHandle Context, float Multiplier, FGameplayTag HitTag);
 
     // True when this rune's own definition is the context's source object: its own container or self-wound.
     UFUNCTION(BlueprintPure, Category = "Mythic|Rune")
-    bool IsOwnHit(FGameplayEffectContextHandle Context) const;
+    bool IsOwnHit(FMythicEffectContextHandle Context) const;
 
     // The owner's roll for Parameter; the definition's range midpoint when nothing was rolled; Fallback when the
     // definition has no such parameter.
@@ -186,11 +186,11 @@ public:
      * Returns false when the effect cannot be held. Validate Assets names the setting to change.
      */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
-    bool SetRuneBonus(TSubclassOf<UGameplayEffect> Bonus, float Magnitude = 0.f, float DurationSeconds = -1.f);
+    bool SetRuneBonus(TSubclassOf<UMythicEffect> Bonus, float Magnitude = 0.f, float DurationSeconds = -1.f);
 
     /** Unequipping clears all bonuses automatically. Clear one early when its condition ends. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
-    void ClearRuneBonus(TSubclassOf<UGameplayEffect> Bonus);
+    void ClearRuneBonus(TSubclassOf<UMythicEffect> Bonus);
 
     // What the owner's HUD shows on this rune's cell. DurationSeconds > 0 draws a timer that ends then.
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
@@ -300,11 +300,11 @@ public:
 
     /** Hit enemies around the wearer. Radius is in metres before gear. An optional status uses its own duration at zero seconds. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
-    int32 StrikeRuneArea(const FMythicDamageContainer &Damage, float RadiusMetres, FGameplayTag Status, float DurationSeconds);
+    int32 StrikeRuneArea(float RadiusMetres, FGameplayTag Status, float DurationSeconds);
 
     /** During a combat event, strike the other participant while their identity is still valid. */
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "Mythic|Rune")
-    void StrikeRuneEventTarget(const FMythicDamageContainer &Damage);
+    void StrikeRuneEventTarget();
 
     // Runs Callback on the next server tick, for work that must not run inside the callback that asked for it.
     // Dropped if the rune leaves its socket first.
@@ -334,8 +334,8 @@ public:
 
 protected:
     // Native word before the Blueprint's on each seam. A C++ rune overrides these; the base raises the event.
-    virtual void NotifyRunePreDeath(const FGameplayEventData &Payload);
-    virtual void NotifyRuneKill(const FGameplayEventData &Payload);
+    virtual void NotifyRunePreDeath(const FMythicEventData &Payload);
+    virtual void NotifyRuneKill(const FMythicEventData &Payload);
     virtual void NotifyRuneLanded(float ImpactSpeed, float FallDamage, bool bPrevented);
     virtual void NotifyRuneFallBegan();
     virtual void NotifyRuneFallDepth(float Metres);
@@ -349,11 +349,11 @@ private:
     friend class FMythicSkillActions;
     friend class UMythicRuneComponent;
     AActor *Wearer() const;
-    FGameplayEffectContextHandle RuneContext() const;
-    const FGameplayEventData *CurrentEvent = nullptr;
+    FMythicEffectContextHandle RuneContext() const;
+    const FMythicEventData *CurrentEvent = nullptr;
     float RuneRadius(float Metres) const;
-    FGameplayEffectContextHandle MakeRuneStrike(const FMythicEntityId &Other) const;
-    void HandleRuneGameplayEvent(const FGameplayEventData *Payload, FGameplayTag EventTag);
+    FMythicEffectContextHandle MakeRuneStrike(const FMythicEntityId &Other) const;
+    void HandleRuneGameplayEvent(const FMythicEventData *Payload, FGameplayTag EventTag);
     void HandleMovingTagChanged(const FGameplayTag Tag, int32 NewCount);
     void HandleRuneState(FGameplayTag State, int32 Count);
     void HandleCooldownEnded();
@@ -414,9 +414,9 @@ private:
     APlayerController *PendingLootController = nullptr;
 
     FGameplayTagContainer HeldStateTags;
-    TMap<TSubclassOf<UGameplayEffect>, UE::MassAbilities::FEffectHandle> HeldBonuses;
+    TMap<TSubclassOf<UMythicEffect>, UE::MassAbilities::FEffectHandle> HeldBonuses;
     /** Take back a timed bonus that a save restored, so asking for it again replaces it. */
-    void ReclaimBonus(TSubclassOf<UGameplayEffect> Bonus);
+    void ReclaimBonus(TSubclassOf<UMythicEffect> Bonus);
 
     TWeakObjectPtr<UMythicSkillComponent> Skills;
     UE::MassAbilities::FEffectHandle Expiry;

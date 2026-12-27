@@ -1,4 +1,4 @@
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Engine/World.h"

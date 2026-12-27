@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -6,13 +7,11 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatStats.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "GAS/Abilities/MythicAbilityActionTypes.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Internationalization/StringTableRegistry.h"
@@ -79,7 +78,7 @@ FMythicAppliedAffixState MakeRankedState(
         FName(TEXT("Stat.Attribute.Armor")), true);
     State.StackingGroup = AFFIX_SOURCE_SIGNATURE;
     State.StackingRule = Rule;
-    State.ModifierOp = EGameplayModOp::AddBase;
+    State.ModifierOp = EMassAbilityOperation::AddBase;
     State.ComparisonDirection = Direction;
     State.NeutralValue = Direction == EMythicStatComparisonDirection::LowerIsBetter
         ? 1.0f : 0.0f;
@@ -183,8 +182,8 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
         DivideHigherWeak, ItemA, EMythicAffixStackingRule::HighestOverall, 2.0f);
     FMythicAppliedAffixState DivideDouble = MakeRankedState(
         DivideHigherStrong, ItemB, EMythicAffixStackingRule::HighestOverall, 0.5f);
-    DivideHalf.ModifierOp = EGameplayModOp::DivideAdditive;
-    DivideDouble.ModifierOp = EGameplayModOp::DivideAdditive;
+    DivideHalf.ModifierOp = EMassAbilityOperation::DivideAdditive;
+    DivideDouble.ModifierOp = EMassAbilityOperation::DivideAdditive;
     Candidates.Add(DivideHigherWeak, DivideHalf);
     Candidates.Add(DivideHigherStrong, DivideDouble);
     TestTrue(TEXT("DivideAdditive higher-is-better candidates normalize through the inverse"),
@@ -201,8 +200,8 @@ bool FMythicAffixStackingWinnerTest::RunTest(const FString &Parameters) {
     FMythicAppliedAffixState DivideByTwo = MakeRankedState(
         DivideLowerStrong, ItemB, EMythicAffixStackingRule::HighestOverall, 2.0f,
         EMythicStatComparisonDirection::LowerIsBetter);
-    DivideByOneQuarter.ModifierOp = EGameplayModOp::DivideAdditive;
-    DivideByTwo.ModifierOp = EGameplayModOp::DivideAdditive;
+    DivideByOneQuarter.ModifierOp = EMassAbilityOperation::DivideAdditive;
+    DivideByTwo.ModifierOp = EMassAbilityOperation::DivideAdditive;
     Candidates.Add(DivideLowerWeak, DivideByOneQuarter);
     Candidates.Add(DivideLowerStrong, DivideByTwo);
     TestTrue(TEXT("DivideAdditive lower-is-better candidates normalize through the inverse"),
@@ -263,7 +262,7 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
     Stat->DesignerPurpose = TEXT("Application fixture.");
     Stat->StatTag = FGameplayTag::RequestGameplayTag(
         FName(TEXT("Stat.Attribute.Armor")), true);
-    Stat->Attribute = UMythicAttributeSet_Defense::GetArmorAttribute();
+    Stat->StatTag = STAT_ARMOR;
     Stat->DisplayName = Texts.Add(TEXT("Armor"), TEXT("Armor"));
     Stat->Category.SetAsset(Category);
     Stat->bCanBeAffixTarget = true;
@@ -277,7 +276,7 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
     Definition->DisplayNameTemplate = Texts.Add(
         TEXT("ArmorAffix"), TEXT("Armor"));
     Definition->TargetStat.SetAsset(Stat);
-    Definition->ModifierOp = EGameplayModOp::AddBase;
+    Definition->ModifierOp = EMassAbilityOperation::AddBase;
     Definition->StackingRule = EMythicAffixStackingRule::StackAll;
     FMythicAffixTierProgressionDefinition &Progression =
         Definition->TierProgressions.AddDefaulted_GetRef();
@@ -297,8 +296,8 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
                   Registry->PublishCoreSemanticAssetsForTests(Assets, Errors))) return false;
 
     AActor *Owner = World->SpawnActor<AActor>();
-    UMythicCombatComponent *AbilitySystem = FMythicTestBody::Give<UMythicAttributeSet_Defense>(*Owner);
-    AbilitySystem->SetNumericAttributeBase(Stat->Attribute, 100.0f);
+    UMythicCombatComponent *AbilitySystem = FMythicTestBody::Give(*Owner);
+    AbilitySystem->SetStatBase(Stat->StatTag, 100.0f);
 
     UMythicAffixApplicationComponent *Application =
         NewObject<UMythicAffixApplicationComponent>(Owner);
@@ -318,7 +317,7 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
                  *Application, InitialLedger));
     TestTrue(TEXT("live stat base includes the applied affix"),
              FMath::IsNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Stat->Attribute), 105.0f));
+                 AbilitySystem->GetStatBase(Stat->StatTag), 105.0f));
 
     FMythicAppliedAffixState Replacement = Initial;
     Replacement.Snapshot.Magnitude = 9.0f;
@@ -333,14 +332,14 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
     TestTrue(TEXT("apply failure preserves the old snapshot and stat base"),
              AfterApplyFailure && AfterApplyFailure->Snapshot.Magnitude == 5.0f
              && FMath::IsNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Stat->Attribute), 105.0f));
+                 AbilitySystem->GetStatBase(Stat->StatTag), 105.0f));
 
     FMythicAffixApplicationTestAccessor::FailNextRemove(*Application);
     TestFalse(TEXT("injected removal failure rejects unequip"),
               FMythicAffixApplicationTestAccessor::Transition(*Application, {}));
     TestTrue(TEXT("remove failure preserves the composed base"),
              FMath::IsNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Stat->Attribute), 105.0f));
+                 AbilitySystem->GetStatBase(Stat->StatTag), 105.0f));
 
     AddExpectedErrorPlain(
         TEXT("quarantined 1 source item(s) because semantic revision 42 could not reconcile"),
@@ -353,13 +352,13 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
               Application->IsActive(RollGuid));
     TestTrue(TEXT("semantic quarantine removes the stale permanent stat contribution"),
              FMath::IsNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Stat->Attribute), 100.0f));
+                 AbilitySystem->GetStatBase(Stat->StatTag), 100.0f));
 
     TestTrue(TEXT("cleanup transition succeeds after one-shot failures"),
              FMythicAffixApplicationTestAccessor::Transition(*Application, {}));
     TestTrue(TEXT("cleanup restores the unmodified base"),
              FMath::IsNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(Stat->Attribute), 100.0f));
+                 AbilitySystem->GetStatBase(Stat->StatTag), 100.0f));
     return true;
 }
 
@@ -369,19 +368,19 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     const FGameplayTag Melee = ACTION_REACH_MELEE;
     const FGameplayTag Ranged = ACTION_REACH_RANGED;
     const auto Fire=FGameplayTag::RequestGameplayTag(TEXT("Ability.Action.Element.Fire"));
-    const auto Power=UMythicAttributeSet_Offense::GetPowerAttribute();
+    const FMythicStat Power = STAT_POWER;
     FMythicActionAffixSnapshot Snapshot; Snapshot.NonEquipmentBases.Add(Power,100);
     const FGuid Item(1,2,3,4);
     auto Add=[&](int32 Id,float Value,FGameplayTagQuery Query) {
         auto State=MakeRankedState(FGuid(Id,0,0,0),Item,EMythicAffixStackingRule::HighestOverall,Value);
-        State.TargetAttribute=Power;
+        State.TargetStatTag=Power;
         if (!Query.IsEmpty()) { State.Application.Scope=EMythicAffixApplicationScope::Action; State.Application.ActionQuery=Query; }
         Snapshot.Candidates.Add(State.RollGuid,State);
     };
     Add(1,3,{}); Add(2,5,FGameplayTagQuery::MakeQuery_MatchTag(Melee)); Add(3,9,FGameplayTagQuery::MakeQuery_MatchTag(Ranged));
     FGameplayTagContainer WholeAbility; WholeAbility.AddTag(Melee); WholeAbility.AddTag(Ranged);
     Add(4,99,FGameplayTagQuery::MakeQuery_MatchAllTags(WholeAbility));
-    TMap<FGameplayAttribute,float> MeleeBases,RangedBases;
+    TMap<FMythicStat,float> MeleeBases,RangedBases;
     auto *Weapon = NewObject<UAttackFragment>();
     FGameplayTagContainer Sweep;
     Weapon->AppendActionFacets(Sweep);
@@ -395,16 +394,16 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("source state is a separate query domain"),Snapshot.Resolve(Melee.GetSingleTagContainer(),WholeAbility,Fire.GetSingleTagContainer(),MeleeBases));
     TestEqual(TEXT("fire on the source cannot turn a contact action into fire"),MeleeBases.FindRef(Power),105.0f);
     auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone(); ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
-    auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Offense>(*Actor);
-    FMythicTestBody::Join(*ASC); ASC->SetNumericAttributeBase(Power,100);
+    auto* Actor=Game->GetWorld()->SpawnActor<AActor>(); auto* ASC = FMythicTestBody::Give(*Actor);
+    FMythicTestBody::Join(*ASC); ASC->SetStatBase(Power,100);
     const auto Equipment = MakeShared<FMythicEquippedAffixes>();
     Equipment->Conditional = Snapshot;
     ASC->SetWornGear(Equipment);
     FString Refusal;
     if (!TestTrue(TEXT("the character wears the item"), ASC->SetPermanentStats(
-            {{FGuid(1, 0, 0, 0), Power, EGameplayModOp::AddBase, 3.f}}, Refusal))) return false;
-    FMythicTestBody::ChangeStat(*ASC,Power,2,EGameplayModOp::Multiplicitive);
-    int32 Changes=0; const auto Listener=ASC->GetGameplayAttributeValueChangeDelegate(Power).AddLambda([&](const FOnAttributeChangeData&){++Changes;});
+            {{FGuid(1, 0, 0, 0), Power, EMassAbilityOperation::AddBase, 3.f}}, Refusal))) return false;
+    FMythicTestBody::ChangeStat(*ASC,Power,2,EMassAbilityOperation::MultiplyAdditive);
+    int32 Changes=0; const auto Listener=ASC->OnStatChanged(Power).AddLambda([&](const FMythicStatChange&){++Changes;});
     float MeleeValue=0,RangedValue=0;
     TestTrue(TEXT("The action evaluates its melee base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},MeleeBases,MeleeValue));
     TestTrue(TEXT("The action evaluates its ranged base without mutation"),FMythicAbilityActionSource::CaptureStat(ASC,Power,{},RangedBases,RangedValue));
@@ -413,7 +412,7 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     const auto Stats = ASC->GetStats();
     if (!TestTrue(TEXT("the worn item has a permanent winner"),
             FMythicActionAffixSnapshot::SelectPermanent(Snapshot.Candidates, Equipment->ActiveRollGuids))) return false;
-    TMap<FGameplayAttribute, float> Bases;
+    TMap<FMythicStat, float> Bases;
     const auto CheckAction = [&](const TCHAR *Label, const FGameplayTagContainer &Action, float Expected) {
         float Result = 0.f;
         TestTrue(Label, Stats->ResolveEquipment(Action, WholeAbility, {}, Bases)
@@ -432,10 +431,10 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("the permanent roll comes off"), ASC->SetPermanentStats({}, Refusal));
     CheckAction(TEXT("an action-only item uses the current base before the multiplier"), Ranged.GetSingleTagContainer(), RangedValue);
     TestTrue(TEXT("the permanent roll goes back on"), ASC->SetPermanentStats(
-        {{FGuid(1, 0, 0, 0), Power, EGameplayModOp::AddBase, 3.f}}, Refusal));
+        {{FGuid(1, 0, 0, 0), Power, EMassAbilityOperation::AddBase, 3.f}}, Refusal));
     Changes = Settled;
-    FMythicGameplayEffectContext Swing;
-    Swing.HitBases = MakeShared<TMap<FGameplayAttribute, float>>(MeleeBases);
+    FMythicEffectContext Swing;
+    Swing.HitBases = MakeShared<TMap<FMythicStat, float>>(MeleeBases);
     float Value = 0.f;
     TestTrue(TEXT("The sweep evaluates its conditional value"), Swing.ReadSource(*ASC, Power, Sweep, {}, Value));
     TestEqual(TEXT("The attack uses the same equipped base under the temporary multiplier"), Value, MeleeValue);
@@ -443,14 +442,14 @@ bool FMythicActionAffixEligibilityTest::RunTest(const FString&) {
     TestTrue(TEXT("The next attack can still read the live value"), Swing.ReadSource(*ASC, Power, Sweep, {}, Value));
     TestEqual(TEXT("No conditional roll carries into the next hit"), Value, 206.f);
     TestTrue(TEXT("Weapon affixes can affect the base weapon roll"),
-        FMythicAbilityActionSource::CanModifyHit(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
-    TestEqual(TEXT("live equipment base is untouched"),ASC->GetNumericAttributeBase(Power),103.0f);
-    TestEqual(TEXT("live aggregate is untouched"),ASC->GetNumericAttribute(Power),206.0f);
+        FMythicAbilityActionSource::CanModifyHit(STAT_DAMAGE_PER_HIT));
+    TestEqual(TEXT("live equipment base is untouched"),ASC->GetStatBase(Power),103.0f);
+    TestEqual(TEXT("live aggregate is untouched"),ASC->GetStat(Power),206.0f);
     TestEqual(TEXT("snapshot evaluation emitted no attribute change"),Changes,0);
-    ASC->GetGameplayAttributeValueChangeDelegate(Power).Remove(Listener);
+    ASC->OnStatChanged(Power).Remove(Listener);
     TestTrue(TEXT("power feeds authored action damage"),FMythicAbilityActionSource::IsSupportedStat(Power));
-    TestFalse(TEXT("health/armor-only strength is not an action source stat"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Defense::GetStrengthAttribute()));
-    TestFalse(TEXT("weapon rolls cannot replace ability action damage"),FMythicAbilityActionSource::IsSupportedStat(UMythicAttributeSet_Offense::GetDamagePerHitAttribute()));
+    TestFalse(TEXT("health/armor-only strength is not an action source stat"),FMythicAbilityActionSource::IsSupportedStat(STAT_STRENGTH));
+    TestFalse(TEXT("weapon rolls cannot replace ability action damage"),FMythicAbilityActionSource::IsSupportedStat(STAT_DAMAGE_PER_HIT));
     return true;
 }
 
@@ -547,9 +546,8 @@ bool FMythicAffixCanonicalPreEncodingParityTest::RunTest(const FString & /*Param
                 FMythicAffixRngFactory::EncodeCanonicalPrimaryAssetId(
                     Def.DefinitionId, Def.CanonicalDefinitionIdBytes);
             }
-            Def.TargetStatTag = FGameplayTag::RequestGameplayTag(FName(TEXT("Stat.Attribute.Armor")), true);
-            Def.TargetAttribute = UMythicAttributeSet_Defense::GetArmorAttribute();
-            Def.ModifierOp = EGameplayModOp::AddBase;
+            Def.TargetStatTag = STAT_ARMOR;
+            Def.ModifierOp = EMassAbilityOperation::AddBase;
             Def.Application.Scope = EMythicAffixApplicationScope::Permanent;
             Def.Quantization.Mode = EMythicAffixQuantizationMode::Step;
             Def.Quantization.Step = 0.01f;

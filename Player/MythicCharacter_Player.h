@@ -46,7 +46,7 @@ class AMythicCharacter_Player : public AMythicCharacter,
     UMythicCombatComponent *WeaponInputSystem() const;
 
     // Consumes death/health events, runs regen, and drives respawn for this pawn (owns no attributes; the
-    // player's ASC + attribute sets live on the PlayerState).
+    // player's combat component lives on the PlayerState).
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Mythic", meta = (AllowPrivateAccess = true))
     class UMythicLifeComponent *LifeComponent;
 

@@ -3,7 +3,7 @@
 #pragma once
 
 #include "MythicAbilityCost.h"
-#include "ScalableFloat.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 
@@ -21,7 +21,7 @@ public:
 protected:
     /** Whole carried items spent per activation at each level. A higher count requires more items of this type. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=AbilityCost)
-    FScalableFloat Quantity;
+    FMythicScaledValue Quantity;
 
     /** Which item to consume */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=AbilityCost)

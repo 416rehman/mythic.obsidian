@@ -1476,10 +1476,6 @@ const UMythicStatDefinition *UMythicItemizationDataRegistrySubsystem::FindStat(
     const FGameplayTag Tag) const {
     return bSemanticDataQuarantined ? nullptr : StatRegistry.FindStat(Tag);
 }
-const UMythicStatDefinition *UMythicItemizationDataRegistrySubsystem::FindStat(
-    const FGameplayAttribute &Attribute) const {
-    return bSemanticDataQuarantined ? nullptr : StatRegistry.FindStat(Attribute);
-}
 const UMythicAffixDefinition *UMythicItemizationDataRegistrySubsystem::FindAffix(
     const FGameplayTag Tag) const {
     if (bSemanticDataQuarantined) return nullptr;

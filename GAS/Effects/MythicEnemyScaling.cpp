@@ -1,10 +1,10 @@
 
 #include "MythicEnemyScaling.h"
 
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Settings/MythicCombatSettings.h"
+#include "Stats/MythicTags_Stats.h"
+#include "GAS/Effects/MythicEffect.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_SETBYCALLER_SCALING_HEALTH, "SetByCaller.Scaling.Health",
                                "Runtime health multiplier fed to the CombatScaling GE");
@@ -44,36 +44,12 @@ int32 FMythicEnemyScaling::ComputeDropItemLevel(float WorldItemLevelBase, const 
 }
 
 UMythicGE_CombatScaling::UMythicGE_CombatScaling() {
-    DurationPolicy = EGameplayEffectDurationType::Infinite;
+    Lifetime = EMassEffectLifetime::Infinite;
 
-    {
-        FGameplayModifierInfo HealthMod;
-        HealthMod.Attribute = UMythicAttributeSet_Life::GetMaxHealthAttribute();
-        // Encounter/world/tier scaling is independent from primary-stat derivation, so it compounds with the
-        // derived factor instead of joining GAS's additive multiplier bucket.
-        HealthMod.ModifierOp = EGameplayModOp::MultiplyCompound;
-        FSetByCallerFloat HealthSBC;
-        HealthSBC.DataTag = GAS_SETBYCALLER_SCALING_HEALTH;
-        HealthMod.ModifierMagnitude = FGameplayEffectModifierMagnitude(HealthSBC);
-        Modifiers.Add(HealthMod);
-    }
-
-    {
-        FGameplayModifierInfo DamageMod;
-        DamageMod.Attribute = UMythicAttributeSet_Offense::GetDamagePerHitAttribute();
-        DamageMod.ModifierOp = EGameplayModOp::MultiplyCompound;
-        FSetByCallerFloat DamageSBC;
-        DamageSBC.DataTag = GAS_SETBYCALLER_SCALING_DAMAGE;
-        DamageMod.ModifierMagnitude = FGameplayEffectModifierMagnitude(DamageSBC);
-        Modifiers.Add(DamageMod);
-    }
-}
-
-void UMythicGE_CombatScaling::PostInitProperties() {
-    Super::PostInitProperties();
-
-    UTargetTagsGameplayEffectComponent &TagComp = FindOrAddComponent<UTargetTagsGameplayEffectComponent>();
-    FInheritedTagContainer Container;
-    Container.AddTag(GAS_STATE_COMBATSCALING);
-    TagComp.SetAndApplyTargetTagChanges(Container);
+    // Party, world and tier scaling is separate from what the primary stats add, so it multiplies on top of that.
+    Modifiers = {
+        {STAT_MAX_HEALTH, EMassAbilityOperation::MultiplyCompound, FMythicEffectAmount::SuppliedBy(GAS_SETBYCALLER_SCALING_HEALTH)},
+        {STAT_DAMAGE_PER_HIT, EMassAbilityOperation::MultiplyCompound, FMythicEffectAmount::SuppliedBy(GAS_SETBYCALLER_SCALING_DAMAGE)}
+    };
+    GrantedTags.AddTag(GAS_STATE_COMBATSCALING);
 }

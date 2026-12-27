@@ -5,7 +5,7 @@
 #include "Engine/World.h"
 #include "GAS/Feedback/MythicFXChannelSubsystem.h"
 #include "GameFramework/GameStateBase.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/MythicResidentPack.h"
@@ -68,9 +68,8 @@ bool FMythicNpcParticipant::HasHands() const {
 int32 FMythicNpcParticipant::GetLevel(const UProficiencyDefinition* Skill) const {
     const auto* Post = Living.GetRoleCatalog().FindAssignment(GetRow().GetFragmentData<FMythicIdentityFragment>().GetAssignment());
     if (!Skill || !Post) return 0;
-    const auto Progress = Skill->GetProgressAttribute();
-    const auto* Learned = Post->Proficiencies.FindByPredicate([&Progress](const auto& Row) { return Row.Attribute == Progress; });
-    return Learned ? UProficiencyDefinition::CalcLevelAtXP(Learned->Value, Skill) : 0;
+    const auto* Xp = Post->Proficiencies.Find(Skill->GetProgressAttribute());
+    return Xp ? UProficiencyDefinition::CalcLevelAtXP(*Xp, Skill) : 0;
 }
 
 int32 FMythicNpcParticipant::GetCombatLevel() const {
@@ -267,6 +266,6 @@ void FMythicNpcParticipant::Swing(float Seconds) {
     MythicMassRowEvents::RecordForEntity(GetWorld(), GetRow().GetEntity(), EMythicMassRowEventKind::Swing, 0, Seconds);
 }
 
-void FMythicNpcParticipant::Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) {
+void FMythicNpcParticipant::Show(FGameplayTag Cue, const FMythicCueParameters& Parameters) {
     UMythicFXChannelSubsystem::SendBurst(GetWorld(), Cue, Parameters.Location, GetId(), GetId());
 }

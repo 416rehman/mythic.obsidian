@@ -1,14 +1,15 @@
 #pragma once
 #if WITH_DEV_AUTOMATION_TESTS
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
+#include "Stats/MythicTags_Stats.h"
 
 inline UMythicLifeComponent *FillAbilityTestStamina(UMythicCombatComponent &System, float Maximum) {
     auto *Life = UMythicLifeComponent::FindHealthComponent(System.GetAvatarActor());
     if (!Life) return nullptr;
-    System.SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), Maximum);
+    System.SetStatBase(STAT_MAX_STAMINA, Maximum);
     return Life->AdjustStamina(Maximum) && Life->GetCurrentStamina() == Maximum ? Life : nullptr;
 }
 
@@ -25,8 +26,6 @@ inline UMythicSkillDefinition* MakeAbilityWindowTestDefinition(UObject* Outer,FG
     Action.ActionId=TEXT("Probe"); Action.MinimumDamage=Action.MaximumDamage=10; Action.bScaleWithPrimaryStats=false;
     for (const auto* Tag:{TEXT("Ability.Action.Reach.Ranged"),TEXT("Ability.Action.Element.Physical"),TEXT("Ability.Action.Effect.Damage")})
         Action.Facets.AddTag(FGameplayTag::RequestGameplayTag(Tag));
-    Action.Damage.DamageCalculationEffect=LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Mythic/GAS/Damage/GE_CalculateDamage.GE_CalculateDamage_C"));
-    Action.Damage.DamageApplicationEffect=LoadClass<UGameplayEffect>(nullptr,TEXT("/Game/Mythic/GAS/Damage/GE_ApplyDamage.GE_ApplyDamage_C"));
     return Definition;
 }
 

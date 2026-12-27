@@ -1,12 +1,9 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffect.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GAS/MythicTagComponent.h"
@@ -15,6 +12,7 @@
 #include "Progression/MythicStatLedgerComponent.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Engine/World.h"
+#include "Stats/MythicTags_Stats.h"
 #include "MythicFallDamageTestTypes.generated.h"
 
 UCLASS(NotBlueprintable, Hidden)
@@ -41,9 +39,6 @@ class AMythicDamageTestPlayer final : public AMythicCharacter_Player {
 public:
     AMythicDamageTestPlayer() {
         AbilitySystem = CreateDefaultSubobject<UMythicCombatComponent>(TEXT("AbilitySystem"));
-        LifeAttributes = CreateDefaultSubobject<UMythicAttributeSet_Life>(TEXT("LifeAttributes"));
-        DefenseAttributes = CreateDefaultSubobject<UMythicAttributeSet_Defense>(TEXT("DefenseAttributes"));
-        UtilityAttributes = CreateDefaultSubobject<UMythicAttributeSet_Utility>(TEXT("UtilityAttributes"));
         CreateDefaultSubobject<UMythicTagComponent>(TEXT("Tags"));
         CreateDefaultSubobject<UMythicEventComponent>(TEXT("Events"));
         CreateDefaultSubobject<UMythicStatComponent>(TEXT("Stats"));
@@ -60,9 +55,9 @@ public:
         auto *ASC = Pawn->AbilitySystem.Get();
         if (!ASC->HasBeenInitialized()) ASC->InitializeComponent();
         ASC->SetAvatar(Pawn);
-        ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), MaxHealth);
-        UMythicAttributeSet_Life::SeedHealth(*ASC, MaxHealth);
-        Pawn->LifeAttributes->RefreshOutOfHealthLatch();
+        ASC->SetStatBase(STAT_MAX_HEALTH, MaxHealth);
+        UMythicCombatComponent::SeedHealth(*ASC, MaxHealth);
+        ASC->RefreshOutOfHealthLatch();
         Pawn->NotifyAvatarSet(ASC);
         return Pawn;
     }
@@ -72,15 +67,6 @@ public:
 
     UPROPERTY()
     TObjectPtr<UMythicCombatComponent> AbilitySystem;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Life> LifeAttributes;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Defense> DefenseAttributes;
-
-    UPROPERTY()
-    TObjectPtr<UMythicAttributeSet_Utility> UtilityAttributes;
 
     UPROPERTY()
     TObjectPtr<UMythicStatLedgerComponent> Ledger;

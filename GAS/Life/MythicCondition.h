@@ -7,13 +7,13 @@
 #include "GAS/Executions/MythicCombatRoll.h"
 #include "GAS/Combat/MythicReactionPath.h"
 #include "GAS/Effects/MythicCrowdControl.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/SoftObjectPath.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityId.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicCombatComponent;
 class UMythicStatusRegistry;
 struct FMythicMappedSurvivalStatus;
@@ -33,7 +33,7 @@ struct MYTHIC_API FMythicMetabolism {
 
     static float PredationMeal(float Capacity);
     static FMythicMetabolism Initial(const FMythicEntityId &Id, bool bHunter);
-    static FMythicMetabolism Capture(const class UMythicAttributeSet_Survival &Set);
+    static FMythicMetabolism Capture(const UMythicCombatComponent &System);
     float Hunger(double Elapsed) const;
     float Thirst(double Elapsed) const;
 };
@@ -121,7 +121,7 @@ struct FMythicRunningEffect {
     /** The skill or rune asset behind it. Empty for an item that was used up. */
     FSoftObjectPath Origin;
     /** Keeps both assets in memory while their player is away. */
-    TStrongObjectPtr<const UGameplayEffect> Effect;
+    TStrongObjectPtr<const UMythicEffect> Effect;
     TStrongObjectPtr<const UObject> Source;
     FGameplayTag DamageOrigin;
     FGameplayTagContainer SourceTags;

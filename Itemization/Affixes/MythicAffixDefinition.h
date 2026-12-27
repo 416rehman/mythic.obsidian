@@ -4,6 +4,7 @@
 #include "Curves/CurveFloat.h"
 #include "Itemization/MythicDataAsset.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
+#include "MassAbilityProfile.h"
 #include "MythicAffixDefinition.generated.h"
 
 /** Definition-owned numeric roll range and item-level scaling rule for one affix tier. */
@@ -127,11 +128,11 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (DisplayName = "Target Stat"))
     FMythicStatDefinitionHandle TargetStat;
 
-    /** Permanent-stat operation composed by the equipment stat-source ledger before temporary Gameplay Effects. */
+    /** Permanent-stat operation composed by the equipment stat-source ledger before temporary effects. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, meta = (DisplayName = "Operation"))
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::AddBase;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
 
-    /** Action bonuses are evaluated from equipped sources at cast commit without writing live GAS bases. */
+    /** Action bonuses are evaluated from equipped sources at cast commit without changing the live stats. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FMythicAffixApplicationRule Application;
 
     /** Rounding applied once when rolled so save, network, tooltip, stat sheet, and gameplay values stay identical. */

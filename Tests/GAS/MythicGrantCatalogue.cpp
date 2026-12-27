@@ -1,6 +1,7 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -195,7 +196,7 @@ struct FCatalogue {
             if (!GE) return false;
             const uint32 Seed = GetTypeHash(Talent.Definition->GetPathName());
             const FGuid Incident(1, 2, 3, Seed);
-            const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->GetStackLimitCount());
+            const FMythicStatusRoll Roll(*Status, Origin(Stats, {Incident, 0}, Seed), Rule.Duration, GE->StackLimit);
             TOptional<FStatusReaction> Active;
             FText Error;
             const auto Equip = [&] {
@@ -432,7 +433,7 @@ struct FCatalogue {
         auto *Sender = MakeReference(0);
         auto *Other = MakeReference(1);
         const auto SetHealth = [](UMythicCombatComponent &ASC, float Fraction) {
-            UMythicAttributeSet_Life::SeedHealth(ASC, ASC.GetNumericAttribute(FLife::GetMaxHealthAttribute()) * Fraction);
+            UMythicCombatComponent::SeedHealth(ASC, ASC.GetStat(STAT_MAX_HEALTH) * Fraction);
         };
         TArray<FMythicStatusSpill> Groups;
         TMap<EDelivery, int32> Results;
@@ -440,7 +441,7 @@ struct FCatalogue {
         int32 Applications = 0;
         int32 Rolled = 0, Checked = 0;
         const auto Listener = UMythicEventComponent::On(*Other, TAG_Event_ApplyStatus).AddLambda(
-            [&](const FGameplayEventData *) { ++Applications; });
+            [&](const FMythicEventData *) { ++Applications; });
         ON_SCOPE_EXIT { UMythicEventComponent::On(*Other, TAG_Event_ApplyStatus).Remove(Listener); };
 
         for (const auto &Row : Series) {
@@ -461,16 +462,16 @@ struct FCatalogue {
                 Clock->Restore(Attempt.Time, true);
                 SetHealth(*Sender, Attempt.SourceHealth);
                 SetHealth(*Other, Attempt.TargetHealth);
-                if (Resist.IsValid()) Other->SetNumericAttributeBase(Resist, Attempt.Resistance);
+                if (Resist.IsValid()) Other->SetStatBase(Resist, Attempt.Resistance);
                 if (Attempt.bTags) UMythicTagComponent::Add(*GateTarget, Row.Tags);
                 if (Attempt.bImmune) UMythicTagComponent::Add(*Other, FGameplayTagContainer(GAS_IMMUNE_HARDCC));
 
-                FGameplayEventData Event;
+                FMythicEventData Event;
                 Event.EventTag = Rule.TriggerEvent;
                 Event.Instigator = Sender->GetOwner();
                 Event.Target = Other->GetOwner();
                 Event.ContextHandle = Sender->MakeEffectContext();
-                auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Event.ContextHandle);
+                auto *Parent = Event.ContextHandle.Get();
                 if (!Parent) return false;
                 Parent->SourceActivationId = Attempt.Key.IncidentId;
                 Parent->SourceRolls = Attempt.Key;

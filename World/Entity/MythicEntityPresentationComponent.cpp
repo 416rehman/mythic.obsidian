@@ -3,9 +3,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
+#include "GAS/Life/MythicStatusMeter.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -13,12 +11,13 @@
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/GameStateBase.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Net/UnrealNetwork.h"
 #include "TimerManager.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationTags.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 struct FPublicStatus {
@@ -385,17 +384,15 @@ void UMythicEntityPresentationComponent::AuthorityBindAbilitySystem(
         return;
     }
 
-    if (const auto *Life = InAbilitySystem->GetSet<UMythicAttributeSet_Life>()) {
-        HealthSampleHandle = Life->OnHealthSampleChanged.AddWeakLambda(this, [this](float, float) {
-            AuthorityRefreshPublicVitality();
-        });
-    }
+    HealthSampleHandle = InAbilitySystem->OnHealthSampleChanged.AddWeakLambda(this, [this](float, float) {
+        AuthorityRefreshPublicVitality();
+    });
     HealthRateDelegateHandle = InAbilitySystem
-        ->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
+        ->OnStatChanged(STAT_HEALTH_REGEN_RATE)
         .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
     MaximumHealthAttributeDelegateHandle = InAbilitySystem
-        ->GetGameplayAttributeValueChangeDelegate(
-            UMythicAttributeSet_Life::GetMaxHealthAttribute())
+        ->OnStatChanged(
+            STAT_MAX_HEALTH)
         .AddUObject(this, &ThisClass::HandleVitalityAttributeChanged);
 
     UGameInstance *GameInstance = GetWorld() ? GetWorld()->GetGameInstance() : nullptr;
@@ -548,16 +545,14 @@ void UMythicEntityPresentationComponent::UnbindAbilitySystem() {
     bStatusProjectionDirty = false;
     bVitalityProjectionDirty = false;
     if (UMythicCombatComponent *AbilitySystem = BoundAbilitySystem.Get()) {
-        if (const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>()) {
-            Life->OnHealthSampleChanged.Remove(HealthSampleHandle);
-        }
+        AbilitySystem->OnHealthSampleChanged.Remove(HealthSampleHandle);
         if (HealthRateDelegateHandle.IsValid()) {
-            AbilitySystem->GetGameplayAttributeValueChangeDelegate(UMythicAttributeSet_Defense::GetHealthRegenRateAttribute())
+            AbilitySystem->OnStatChanged(STAT_HEALTH_REGEN_RATE)
                 .Remove(HealthRateDelegateHandle);
         }
         if (MaximumHealthAttributeDelegateHandle.IsValid()) {
-            AbilitySystem->GetGameplayAttributeValueChangeDelegate(
-                UMythicAttributeSet_Life::GetMaxHealthAttribute())
+            AbilitySystem->OnStatChanged(
+                STAT_MAX_HEALTH)
                 .Remove(MaximumHealthAttributeDelegateHandle);
         }
         for (const TPair<FGameplayTag, FDelegateHandle> &Pair :
@@ -578,7 +573,7 @@ void UMythicEntityPresentationComponent::HandleStatusTagChanged(
 }
 
 void UMythicEntityPresentationComponent::HandleVitalityAttributeChanged(
-    const FOnAttributeChangeData & /*ChangeData*/) {
+    const FMythicStatChange & /*ChangeData*/) {
     AuthorityRefreshPublicVitality();
 }
 
@@ -620,9 +615,8 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
     if (Owner && Owner->HasAuthority() && PublicIdentity.Instance.IsValid()) {
         if (const UMythicCombatComponent *AbilitySystem =
                 BoundAbilitySystem.Get()) {
-            const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
-            const float MaximumHealth = Life ? Life->GetMaxHealth() : 0.f;
-            const float CurrentHealth = Life ? Life->GetHealth() : 0.f;
+            const float MaximumHealth = AbilitySystem->GetStat(STAT_MAX_HEALTH);
+            const float CurrentHealth = AbilitySystem->GetHealth();
             if (FMath::IsFinite(MaximumHealth)
                 && MaximumHealth > UE_SMALL_NUMBER
                 && FMath::IsFinite(CurrentHealth)) {
@@ -630,7 +624,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicVitality() {
                 Next.bValid = true;
                 Next.HealthFractionQuantized = QuantizePublicHealthFraction(
                     CurrentHealth / MaximumHealth);
-                const float Rate = Life->GetHealthSample().PerSecond;
+                const float Rate = AbilitySystem->GetHealthSample().PerSecond;
                 if (Rate > 0.f && CurrentHealth < MaximumHealth) {
                     Next.RecoveryStartedAt = UMythicClockSubsystem::Now(*GetWorld());
                     const float Fraction = DequantizePublicHealthFraction(Next.HealthFractionQuantized);
@@ -716,7 +710,7 @@ void UMythicEntityPresentationComponent::AuthorityRefreshPublicStatuses() {
     if (const auto Clock = Selected.IsEmpty() ? nullptr : FMythicVitalSchedule::ForStatus(*AbilitySystem)) {
         Clock->VisitEffects(*AbilitySystem, [&](const FMythicPlayerEffect &Effect) {
             for (auto &Row : Selected) {
-                if (!Effect.Definition->GetGrantedTags().HasTag(Row.Definition->GrantedStateTag)) continue;
+                if (!Effect.Definition->GrantedTags.HasTag(Row.Definition->GrantedStateTag)) continue;
                 Row.Remaining = FMath::Max(Row.Remaining, Effect.Remaining);
                 Row.Stacks = FMath::Max(Row.Stacks, Effect.Stacks);
             }

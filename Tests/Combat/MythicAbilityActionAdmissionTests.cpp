@@ -26,7 +26,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     auto *Window = Skills->GetWindow(0);
     if (!TestNotNull(TEXT("native probe retains the production window implementation"),Window)) return false;
     int32 Begins=0;
-    const auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FGameplayEventData*) { ++Begins; });
+    const auto Begin=UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).AddLambda([&](const FMythicEventData*) { ++Begins; });
     ON_SCOPE_EXIT { UMythicEventComponent::On(*ASC, GAS_EVENT_SKILL_BEGIN).Remove(Begin); };
     for (const bool bQuarantined:{false,true}) {
         TGuardValue<bool> Reconcile(Affixes->Equipped->bReconciling,!bQuarantined);
@@ -83,7 +83,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     const float Expected = Vitals->GetHealth() - Vitals->GetMaxHealth() * HealthCost->MaxHealthFraction;
     if (!TestTrue(TEXT("the test price must leave the caster alive"), Expected > 0.f && Expected < Vitals->GetHealth())) return false;
     int32 Payments = 0;
-    const auto OnDamage = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Event) {
+    const auto OnDamage = UMythicEventComponent::On(*ASC, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FMythicEventData *Event) {
         if (!Event->InstigatorTags.HasTagExact(GAS_HIT_SELF)) return;
         ++Payments;
         TestTrue(TEXT("health cost names the equipped definition"), Event->ContextHandle.GetSourceObject() == Definition);

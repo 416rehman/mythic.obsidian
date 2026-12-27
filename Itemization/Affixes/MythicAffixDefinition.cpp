@@ -148,7 +148,7 @@ EDataValidationResult UMythicAffixDefinition::IsDataValid(FDataValidationContext
         Error(LOCTEXT("InvalidQuantization", "Step quantization requires a finite positive step."));
     }
     if (!MythicAffix::IsSupportedModifierOp(ModifierOp)) {
-        Error(LOCTEXT("InvalidModifierOp", "Operation must be one of the permanent stat ledger's supported GAS operations."));
+        Error(LOCTEXT("InvalidModifierOp", "Operation must be one of the permanent stat ledger's supported operations."));
     }
 
     if (TierProgressions.IsEmpty()) {

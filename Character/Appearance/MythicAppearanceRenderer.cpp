@@ -168,7 +168,7 @@ void UMythicAppearanceRenderer::TryGameplayAnimation() {
     GameplayLoad.Reset();
 }
 void UMythicAppearanceRenderer::OnGameplayMontageEnded(UAnimMontage* Montage,bool bInterrupted) {
-    // Never replace an AnimInstance while it is dispatching GAS montage delegates.
+    // Never replace an AnimInstance while it is dispatching montage delegates.
     if (GetWorld()) GameplayRetry=GetWorld()->GetTimerManager().SetTimerForNextTick(this,&ThisClass::TryGameplayAnimation);
 }
 USkeletalMeshComponent* UMythicAppearanceRenderer::Driver() const {

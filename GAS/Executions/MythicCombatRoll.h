@@ -55,11 +55,6 @@ FORCEINLINE bool RollSucceeds(float Probability, float Roll) {
 }
 
 /**
- * Bounds a probability read from a captured attribute. That magnitude is the raw aggregator sum — the 0..1 clamp
- * on the attribute only binds its current value, so a stacked chance reaches a roll far above 1 and succeeds every
- * time while the character sheet still reads 100%. MaxChance is itself bounded to 1.
- */
-/**
  * Bends a stacked value so it approaches a ceiling without ever arriving.
  *
  * Below SoftCap nothing happens, so ordinary values stay exactly what they were authored as. Above it each further

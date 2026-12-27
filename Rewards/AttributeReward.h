@@ -2,7 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
+#include "MassAbilityProfile.h"
 #include "RewardBase.h"
 #include "Stats/MythicStatTypes.h"
 #include "AttributeReward.generated.h"
@@ -22,13 +23,13 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")
     FGuid PermanentSourceGuid;
 
-    /** Canonical Stat Definition whose registered GAS attribute receives this permanent reward. */
+    /** Stat that receives this permanent reward. It keeps the bonus through death and saves, and gear multiplies it. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")
     FMythicStatDefinitionHandle TargetStat;
 
     /** Arithmetic operation applied to the unmodified permanent base. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")
-    TEnumAsByte<EGameplayModOp::Type> Modifier = EGameplayModOp::Additive;
+    EMassAbilityOperation Modifier = EMassAbilityOperation::AddBase;
 
     /** Amount this reward adds, in the stat's own unit: points for Armor or Max Health, a fraction for a chance or percentage. 0.03 on Critical Hit Chance adds 3%. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Reward")

@@ -56,7 +56,7 @@ private:
     virtual void Read(const FText& Words, const FMythicBelief& Lesson) override;
     virtual void Hear(USoundBase&, float, float) override {}
     virtual void Swing(float Seconds) override;
-    virtual void Show(FGameplayTag Cue, const FGameplayCueParameters& Parameters) override;
+    virtual void Show(FGameplayTag Cue, const FMythicCueParameters& Parameters) override;
 
     /** Mass moves rows, so each use finds the row again. */
     FMassEntityView GetRow() const;

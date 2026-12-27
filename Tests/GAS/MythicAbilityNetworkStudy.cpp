@@ -3,7 +3,7 @@
 #include "Async/ParallelFor.h"
 #include "Engine/NetConnection.h"
 #include "EngineUtils.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicImpactRules.h"
 #include "GAS/Executions/MythicDamageApplication.h"
 #include "Settings/MythicCombatSettings.h"
@@ -38,6 +38,7 @@
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "Stats/MythicTags_Stats.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogAbilityStudy, Log, All);
 
@@ -178,16 +179,16 @@ struct FScenario {
         if (bFollowPercent) FollowPower /= 100.f;
         bChain = FParse::Param(Args, TEXT("MythicStudyChain"));
         if (bChain && Region(false).Num() < 3) return false;
-        Buff.Reset(LoadClass<UGameplayEffect>(nullptr, PowerStack));
+        Buff.Reset(LoadClass<UMythicEffect>(nullptr, PowerStack));
         if (!Buff.IsValid() || !MythicEffectStudy::HasSharedModifier(Effect())) return false;
-        Limit = Effect().GetStackLimitCount();
-        const auto Expiry = Effect().GetStackExpirationPolicy();
-        bLoseStack = Expiry == EGameplayEffectStackingExpirationPolicy::RemoveSingleStackAndRefreshDuration;
+        Limit = Effect().StackLimit;
+        const auto Expiry = Effect().Expiry;
+        bLoseStack = Expiry == EMassEffectExpiry::LoseStack;
         if ((bSourceDeath || bTargetDeath) && !FParse::Param(Args, TEXT("MythicPopulationQA"))) return false;
         if (bSourceDeath && !bLoseStack) return false;
-        return (bLoseStack || Expiry == EGameplayEffectStackingExpirationPolicy::ClearEntireStack)
-            && Effect().StackDurationRefreshPolicy == EGameplayEffectStackingDurationPolicy::RefreshOnSuccessfulApplication
-            && Effect().bFactorInStackCount && Limit >= 3 && Count > 1 && Viewers > 0 && Magnitude > 0.f
+        return (bLoseStack || Expiry == EMassEffectExpiry::Clear)
+            && Effect().Reapply == EMassEffectReapply::Restart
+            && Effect().bScaleWithStacks && Limit >= 3 && Count > 1 && Viewers > 0 && Magnitude > 0.f
             && FMassAbilityAmount::ReadTime(Duration, Interval) && Interval > FTimespan::Zero()
             && Interval.GetTicks() < MAX_int64 / Limit;
     }
@@ -219,12 +220,9 @@ struct FScenario {
         return Seed ? FRandomStream(int32(HashCombineFast(Seed, uint32(Index)))).FRand() * Magnitude : Magnitude;
     }
 
-    const UGameplayEffect &Effect() const { return *Buff->GetDefaultObject<UGameplayEffect>(); }
+    const UMythicEffect &Effect() const { return *Buff->GetDefaultObject<UMythicEffect>(); }
 
-    MythicEffectStudy::FModifierTrial Trial() const {
-        const auto &BuffEffect = Effect();
-        return {BuffEffect, BuffEffect.Modifiers[0], Magnitude, Duration};
-    }
+    MythicEffectStudy::FModifierTrial Trial() const { return {Effect(), Magnitude, Duration}; }
 };
 
 struct FTraffic {
@@ -412,7 +410,7 @@ struct FCasts {
             Gain.To = GAS_SETBYCALLER_DAMAGE;
             Gain.Mode = EMassConversion::GainExtra;
             if (Setup.bFollowUps) {
-                const auto *Capacity = Stats ? Stats->FindStat(UMythicAttributeSet_Utility::GetMaxStaminaAttribute()) : nullptr;
+                const auto *Capacity = Stats ? Stats->FindStat(STAT_MAX_STAMINA) : nullptr;
                 const auto *Stat = Capacity ? Stats->FindStat(Capacity->PairedStat.GetPrimaryAssetId()) : nullptr;
                 if (!Stat) return false;
                 StaminaSlot = Profile->Stats.Add({Stat->StatTag, float(Setup.Stamina)});
@@ -1076,7 +1074,7 @@ struct FRun {
         const auto Memory = FResidentMemory::Read();
         const double Begin = FPlatformTime::Seconds();
         FText Error;
-        bool bReady = Stats && Effects.Initialize(Error, *Stats, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
+        bool bReady = Stats && Effects.Initialize(Error, Setup.Trial(), Setup.Count, Setup.Count, [](int32) { return 0.f; });
         if (bReady && Setup.bImpacts) {
             Contacts.Impacts = MakeUnique<FImpactBatch>();
             bReady = Contacts.Impacts->Initialize(Setup, *Stats, Error);

@@ -1,23 +1,25 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Camera/CameraShakeBase.h"
 #include "GameFramework/ForceFeedbackEffect.h"
 #include "NiagaraSystem.h"
 #include "Sound/SoundBase.h"
-#include "GameplayEffectComponents/TargetTagsGameplayEffectComponent.h"
 #include "GameplayTagsManager.h"
 #include "Misc/DataValidation.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicValuesSettings.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "GAS/Cues/MythicCue.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
+#include "System/MythicAssetManager.h"
 
 namespace MythicTest {
 // Every stat reached by a shipped Affix Definition that owns at least one embedded tier progression. Read from the
@@ -44,8 +46,8 @@ static TSet<FString> GatherRollableAttributes() {
     Registry.GetAssetsByClass(UMythicStatDefinition::StaticClass()->GetClassPathName(), StatAssets);
     for (const FAssetData &StatAsset : StatAssets) {
         const UMythicStatDefinition *Stat = Cast<UMythicStatDefinition>(StatAsset.GetAsset());
-        if (Stat && ReferencedStatIds.Contains(Stat->GetPrimaryAssetId()) && Stat->Attribute.IsValid()) {
-            Out.Add(Stat->Attribute.GetName());
+        if (Stat && ReferencedStatIds.Contains(Stat->GetPrimaryAssetId()) && Stat->StatTag.IsValid()) {
+            Out.Add(FMythicStat(Stat->StatTag).GetName());
         }
     }
     return Out;
@@ -120,19 +122,13 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
     const auto CheckCue = [&](FGameplayTag Tag) {
         if (!Tag.IsValid() || Referenced.Contains(Tag)) return;
         Referenced.Add(Tag);
-        const auto *Burst = Library->Bursts.Find(Tag);
+        const auto *Cue = UMythicAssetManager::Get().FindCue(Tag);
         const FString Name = Tag.ToString();
-        if (!TestNotNull(*FString::Printf(TEXT("%s resolves a status burst"), *Name), Burst)) return;
-        TestTrue(*FString::Printf(TEXT("%s has a presentation"), *Name),
-            !Burst->Particles.IsNull() || !Burst->Sound.IsNull() || !Burst->Shake.IsNull() || !Burst->Rumble.IsNull());
-        TestTrue(*FString::Printf(TEXT("%s assets load"), *Name),
-            (Burst->Particles.IsNull() || Burst->Particles.LoadSynchronous())
-            && (Burst->Sound.IsNull() || Burst->Sound.LoadSynchronous())
-            && (Burst->Shake.IsNull() || Burst->Shake.LoadSynchronous())
-            && (Burst->Rumble.IsNull() || Burst->Rumble.LoadSynchronous()));
-        TestTrue(*FString::Printf(TEXT("%s has valid falloff and distances"), *Name),
-            Burst->InnerRadius >= 0.f && Burst->OuterRadius >= Burst->InnerRadius
-            && Burst->ShakeScale >= 0.f && Burst->Falloff >= 0.f && Burst->ViewDistance >= 0.f);
+        if (!TestNotNull(*FString::Printf(TEXT("%s has a cue definition"), *Name), Cue)) return;
+        TArray<FSoftObjectPath> Parts;
+        Cue->AppendAssets(Parts);
+        TestFalse(*FString::Printf(TEXT("%s shows, sounds or shakes"), *Name), Parts.IsEmpty());
+        for (const auto &Part : Parts) TestNotNull(*FString::Printf(TEXT("%s loads %s"), *Name, *Part.ToString()), Part.TryLoad());
     };
     TSet<FGameplayTag> SeenTypes;
     TSet<EMythicStatusMeter> CoveredBuildups;
@@ -186,14 +182,10 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
         // GrantedStateTag drives UI and damage modifiers, but the tag is really granted by the effect.
         // If the two drift apart the status silently stops matching anything that reads it.
         if (Definition->EffectToApply && Definition->GrantedStateTag.IsValid()) {
-            const UGameplayEffect *EffectCDO = GetDefault<UGameplayEffect>(Definition->EffectToApply);
-            const UTargetTagsGameplayEffectComponent *TagComponent =
-                EffectCDO ? EffectCDO->FindComponent<UTargetTagsGameplayEffectComponent>() : nullptr;
-            if (TestNotNull(*FString::Printf(TEXT("%s effect grants target tags"), *Label), TagComponent)) {
-                TestTrue(*FString::Printf(TEXT("%s GrantedStateTag %s matches what the effect actually grants"), *Label,
-                                          *Definition->GrantedStateTag.ToString()),
-                         TagComponent->GetConfiguredTargetTagChanges().CombinedTags.HasTagExact(Definition->GrantedStateTag));
-            }
+            const UMythicEffect *EffectCDO = GetDefault<UMythicEffect>(Definition->EffectToApply);
+            TestTrue(*FString::Printf(TEXT("%s GrantedStateTag %s matches what the effect actually grants"), *Label,
+                                      *Definition->GrantedStateTag.ToString()),
+                     EffectCDO->GrantedTags.HasTagExact(Definition->GrantedStateTag));
         }
 
         CheckCue(Definition->OnsetCueTag);
@@ -208,7 +200,6 @@ bool FMythicStatusLibraryTest::RunTest(const FString &Parameters) {
         }
     }
     TestEqual(TEXT("every saved buildup meter has a definition"), CoveredBuildups.Num(), FMythicStatusMeters::Count);
-    TestEqual(TEXT("Every status burst can play from a shipped status"), Referenced.Num(), Library->Bursts.Num());
 
     // An exemption that swallowed the debuffs would report the same clean bill as one that matched nothing.
     AddInfo(FString::Printf(TEXT("%d debuffs checked, %d rune buffs exempt"), DebuffsChecked, RuneBuffsExempt));
@@ -256,7 +247,7 @@ bool FMythicStatusRollableTest::RunTest(const FString &Parameters) {
         }
         if (Definition->Meter == EMythicStatusMeter::Stagger) {
             TestTrue(TEXT("Poise opposes force"), !Definition->OnHitChanceAttribute.IsValid()
-                && Definition->ResistanceAttribute == UMythicAttributeSet_Defense::GetPoiseAttribute());
+                && Definition->ResistanceAttribute == STAT_POISE);
             continue;
         }
         ++DebuffsChecked;

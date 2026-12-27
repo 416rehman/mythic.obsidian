@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -10,12 +11,10 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
-#include "GameplayAbilitySpec.h"
 
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "Tests/Combat/MythicAbilityWindowTestFixture.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicCombatComponent.h"
 
 namespace {
@@ -265,7 +264,7 @@ bool FMythicSkillBonusScalingTest::RunTest(const FString &Parameters) {
 
     TestEqual(TEXT("duration gear adds seconds"), UMythicGA_Skill::ScaleDuration(6.0f, 2.0f), 8.0f);
     // Both ends of this stat used to invert. Crushing a stance returned 0, which the caller reads as "leave the
-    // effect alone" and GAS reads as "instant" - a heavy reduction handed back the FULL authored duration.
+    // effect alone" and an effect reads as "instant" - a heavy reduction handed back the FULL authored duration.
     TestEqual(TEXT("a crushing reduction leaves a sliver, never a zero that means instant"),
               UMythicGA_Skill::ScaleDuration(6.0f, -10.0f), UMythicGA_Skill::MinScaledDuration);
     TestTrue(TEXT("and that sliver is shorter than the stance it cut down"),
@@ -304,9 +303,9 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
     auto *Skill = EquipAbilityTestWindow<UMythicGA_Skill>(*Player, *MakeAbilityWindowTestDefinition(Player, {}));
     if (!TestNotNull(TEXT("the skill is equipped"), Skill)) return false;
 
-    const FGameplayAttribute RadiusBonus = UMythicAttributeSet_Offense::GetSkillRadiusBonusAttribute();
-    const FGameplayAttribute CountBonus = UMythicAttributeSet_Offense::GetSkillTargetCountBonusAttribute();
-    const FGameplayAttribute DurationBonus = UMythicAttributeSet_Offense::GetSkillDurationBonusAttribute();
+    const FMythicStat RadiusBonus = STAT_SKILL_RADIUS_BONUS;
+    const FMythicStat CountBonus = STAT_SKILL_TARGET_COUNT_BONUS;
+    const FMythicStat DurationBonus = STAT_SKILL_DURATION_BONUS;
 
     Skill->Shape = MakeShape(EMythicSkillShape::Sphere, 400.0f, 90.0f, 2);
     Skill->SelfEffectDuration = 6.0f;
@@ -317,17 +316,17 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("no gear queries the authored cap"), Skill->ResolveShape().MaxTargets, 2);
     TestEqual(TEXT("no gear keeps the authored duration"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 6.0f);
 
-    ASC->SetNumericAttributeBase(RadiusBonus, 50.0f);
+    ASC->SetStatBase(RadiusBonus, 50.0f);
     TestEqual(TEXT("radius gear widens the query"), Skill->ResolveShape().Radius, 450.0f);
     // Each bonus moves one quantifier. Crossed wiring would show up nowhere else.
     TestEqual(TEXT("and leaves the cap alone"), Skill->ResolveShape().MaxTargets, 2);
     TestEqual(TEXT("and the duration alone"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 6.0f);
 
-    ASC->SetNumericAttributeBase(RadiusBonus, -1000.0f);
+    ASC->SetStatBase(RadiusBonus, -1000.0f);
     TestEqual(TEXT("cursed radius gear shrinks the skill rather than inverting it"), Skill->ResolveShape().Radius, 0.0f);
-    ASC->SetNumericAttributeBase(RadiusBonus, 0.0f);
+    ASC->SetStatBase(RadiusBonus, 0.0f);
 
-    ASC->SetNumericAttributeBase(CountBonus, 3.0f);
+    ASC->SetStatBase(CountBonus, 3.0f);
     TestEqual(TEXT("target-count gear raises the queried cap"), Skill->ResolveShape().MaxTargets, 5);
     TestEqual(TEXT("and leaves the radius alone"), Skill->ResolveShape().Radius, 400.0f);
 
@@ -339,12 +338,12 @@ bool FMythicSkillResolvedShapeTest::RunTest(const FString &Parameters) {
     Skill->Shape.Shape = EMythicSkillShape::Single;
     Skill->Shape.MaxTargets = 0;
     TestEqual(TEXT("a single-target skill wearing +3 count pierces to four"), Skill->ResolveShape().MaxTargets, 4);
-    ASC->SetNumericAttributeBase(CountBonus, 0.0f);
+    ASC->SetStatBase(CountBonus, 0.0f);
     TestEqual(TEXT("and hits exactly one with no gear on"), Skill->ResolveShape().MaxTargets, 1);
 
-    ASC->SetNumericAttributeBase(DurationBonus, 2.0f);
+    ASC->SetStatBase(DurationBonus, 2.0f);
     TestEqual(TEXT("duration gear lengthens the stance"), Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration), 8.0f);
-    ASC->SetNumericAttributeBase(DurationBonus, -10.0f);
+    ASC->SetStatBase(DurationBonus, -10.0f);
     const float Cursed = Skill->ResolveSelfEffectDuration(Skill->SelfEffectDuration);
     TestTrue(TEXT("cursed duration gear cannot invert the stance"), Cursed > 0.0f);
     TestTrue(TEXT("but it does genuinely shorten it"), Cursed < 6.0f);

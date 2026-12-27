@@ -2,24 +2,24 @@
 
 #include "MythicEffectDescriber.h"
 
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Stats/MythicStatDefinition.h"
 
 namespace {
-bool IsEffectDescriberMultiplyOperation(const TEnumAsByte<EGameplayModOp::Type> Op) {
-    return Op == EGameplayModOp::MultiplyAdditive || Op == EGameplayModOp::MultiplyCompound;
+bool IsEffectDescriberMultiplyOperation(const EMassAbilityOperation Op) {
+    return Op == EMassAbilityOperation::MultiplyAdditive || Op == EMassAbilityOperation::MultiplyCompound;
 }
 
 bool IsBeneficial(const UMythicStatDefinition& Definition, float Magnitude,
-                  TEnumAsByte<EGameplayModOp::Type> Op) {
+                  EMassAbilityOperation Op) {
     if (Definition.ComparisonDirection == EMythicStatComparisonDirection::Neutral) {
         return false;
     }
 
     const float Change = IsEffectDescriberMultiplyOperation(Op)
         ? Magnitude - 1.0f
-        : Op == EGameplayModOp::Override
+        : Op == EMassAbilityOperation::Override
             ? Magnitude - Definition.NeutralValue
             : Magnitude;
     return Definition.ComparisonDirection == EMythicStatComparisonDirection::HigherIsBetter
@@ -45,8 +45,8 @@ FText MakeRollMarkup(const FText &FormattedValue, float Min, float Max, EMythicS
     return FText::FromString(FString::Printf(TEXT("%s<Context>[%s-%s]</>"), *Roll, *MinText.ToString(), *MaxText.ToString()));
 }
 
-FMythicEffectLine DescribeModifier(const FGameplayAttribute &Attribute, float Magnitude,
-                                   TEnumAsByte<EGameplayModOp::Type> Op) {
+FMythicEffectLine DescribeModifier(const FMythicStat &Attribute, float Magnitude,
+                                   EMassAbilityOperation Op) {
     FMythicEffectLine Line;
     if (!Attribute.IsValid()) {
         return Line;
@@ -68,7 +68,7 @@ FMythicEffectLine DescribeModifier(const FGameplayAttribute &Attribute, float Ma
     if (IsEffectDescriberMultiplyOperation(Op)) {
         Line.Value = MythicStatDisplay::FormatValue(Magnitude, Presentation);
     }
-    else if (Op == EGameplayModOp::Override) {
+    else if (Op == EMassAbilityOperation::Override) {
         Line.Value = MythicStatDisplay::FormatValue(Magnitude, Presentation);
     }
     else {
@@ -79,7 +79,7 @@ FMythicEffectLine DescribeModifier(const FGameplayAttribute &Attribute, float Ma
     return Line;
 }
 
-FMythicEffectLine DescribeRolledModifier(const FGameplayAttribute &Attribute, float Value, const FRollDefinition &Roll,
+FMythicEffectLine DescribeRolledModifier(const FMythicStat &Attribute, float Value, const FRollDefinition &Roll,
                                          int32 ItemLevel) {
     FMythicEffectLine Line = DescribeModifier(Attribute, Value, Roll.Modifier);
 
@@ -91,7 +91,7 @@ FMythicEffectLine DescribeRolledModifier(const FGameplayAttribute &Attribute, fl
         *Definition, Roll.Modifier);
     if (Presentation.Format != Line.Format) {
         Line.Format = Presentation.Format;
-        Line.Value = Roll.Modifier == EGameplayModOp::Override
+        Line.Value = Roll.Modifier == EMassAbilityOperation::Override
             ? MythicStatDisplay::FormatValue(Value, Presentation)
             : MythicStatDisplay::FormatBonus(Value, Presentation);
     }
@@ -107,9 +107,9 @@ FMythicEffectLine DescribeRolledModifier(const FGameplayAttribute &Attribute, fl
     // A roll may invert the stat's own polarity: a cooldown authored -10%..-2% is a reduction, and on a
     // lower-is-better roll the reduction is the good outcome the player wants to read as a gain.
     if (Roll.bLowerIsBetter) {
-        const bool bScalesAroundOne = Roll.Modifier == EGameplayModOp::Multiplicitive
-            || Roll.Modifier == EGameplayModOp::MultiplyAdditive
-            || Roll.Modifier == EGameplayModOp::MultiplyCompound;
+        const bool bScalesAroundOne = Roll.Modifier == EMassAbilityOperation::MultiplyAdditive
+            || Roll.Modifier == EMassAbilityOperation::MultiplyAdditive
+            || Roll.Modifier == EMassAbilityOperation::MultiplyCompound;
         Line.bPositive = bScalesAroundOne ? Value < 1.0f : Value < 0.0f;
     }
 
@@ -117,37 +117,37 @@ FMythicEffectLine DescribeRolledModifier(const FGameplayAttribute &Attribute, fl
     return Line;
 }
 
-TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UGameplayEffect> EffectClass) {
+TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UMythicEffect> EffectClass) {
     TArray<FMythicEffectLine> Lines;
     if (!EffectClass) {
         return Lines;
     }
 
-    const UGameplayEffect *Effect = EffectClass->GetDefaultObject<UGameplayEffect>();
+    const UMythicEffect *Effect = EffectClass->GetDefaultObject<UMythicEffect>();
     if (!Effect) {
         return Lines;
     }
 
-    for (const FGameplayModifierInfo &Mod : Effect->Modifiers) {
-        if (!Mod.Attribute.IsValid()) {
+    for (const FMythicEffectModifier &Mod : Effect->Modifiers) {
+        if (!Mod.Stat.IsValid()) {
             continue;
         }
 
         float Magnitude = 0.0f;
-        if (!Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.0f, Magnitude)) {
+        if (!Mod.Amount.ReadNumber(1.0f, Magnitude)) {
             continue;
         }
-        if (FMath::IsNearlyZero(Magnitude, 0.0001f) && Mod.ModifierOp != EGameplayModOp::Override) {
+        if (FMath::IsNearlyZero(Magnitude, 0.0001f) && Mod.Operation != EMassAbilityOperation::Override) {
             continue;
         }
 
-        Lines.Add(DescribeModifier(Mod.Attribute, Magnitude, Mod.ModifierOp));
+        Lines.Add(DescribeModifier(Mod.Stat, Magnitude, Mod.Operation));
     }
 
     return Lines;
 }
 
-FText SummariseEffect(TSubclassOf<UGameplayEffect> EffectClass) {
+FText SummariseEffect(TSubclassOf<UMythicEffect> EffectClass) {
     const TArray<FMythicEffectLine> Lines = DescribeEffect(EffectClass);
     if (Lines.Num() == 0) {
         return FText::GetEmpty();
@@ -161,7 +161,7 @@ FText SummariseEffect(TSubclassOf<UGameplayEffect> EffectClass) {
     return FText::FromString(FString::Join(Parts, TEXT("  ")));
 }
 
-FText SummariseEffectPlain(TSubclassOf<UGameplayEffect> EffectClass) {
+FText SummariseEffectPlain(TSubclassOf<UMythicEffect> EffectClass) {
     const TArray<FMythicEffectLine> Lines = DescribeEffect(EffectClass);
     if (Lines.Num() == 0) {
         return FText::GetEmpty();

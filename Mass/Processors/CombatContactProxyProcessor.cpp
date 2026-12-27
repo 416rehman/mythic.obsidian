@@ -1,7 +1,7 @@
 #include "Mass/Processors/CombatContactProxyProcessor.h"
 
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"

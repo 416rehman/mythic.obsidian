@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
@@ -7,9 +8,8 @@
 #include "Input/MythicTraversalComponent.h"
 #include "Input/MythicControlsSettings.h"
 #include "Input/MythicTags_Input.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
@@ -100,17 +100,16 @@ public:
         if (!bStarted) {
             Start=Previous=Avatar->GetActorLocation(); FacingYaw=Avatar->GetActorRotation().Yaw;
             const auto *Player = Avatar->GetPlayerState<AMythicPlayerState>();
-            const auto *Utility = ASC->GetSet<UMythicAttributeSet_Utility>();
-            if (!Player || !Utility) { Test->AddError(TEXT("Missing player resources")); return true; }
+            if (!Player) { Test->AddError(TEXT("Missing player resources")); return true; }
             auto *Skills = Player->GetSkillComponent();
             const auto *Rune = UMythicRuneTestSeamAbility::Equip(ASC);
             if (!Test->TestNotNull(TEXT("The player wears a rune that listens for movement"), Rune)) return true;
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetStaminaCostReductionAttribute(), 0.5f);
+            ASC->SetStatBase(STAT_STAMINA_COST_REDUCTION, 0.5f);
             const auto &Settings = *GetDefault<UMythicControlsSettings>();
-            ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetCooldownReductionAttribute(), 0.25f);
+            ASC->SetStatBase(STAT_COOLDOWN_REDUCTION, 0.25f);
             const float Reduction = UMythicLifeComponent::EffectiveCooldownReduction(ASC);
             const float Before = Avatar->GetCachedLife()->GetCurrentStamina();
-            const float Price = FMythicLifeRules::EffectiveStaminaCost(Settings.DashStaminaCost, Utility->GetStaminaCostReduction());
+            const float Price = FMythicLifeRules::EffectiveStaminaCost(Settings.DashStaminaCost, ASC->GetStat(STAT_STAMINA_COST_REDUCTION));
             const FGameplayTag Group = TAG_SystemDashCooldown;
             Test->TestTrue(TEXT("The player has cooldown reduction"), Reduction > 0.f);
             EndedHandle = ASC->OnAbilityMovementEnded.AddLambda([this](auto *, const FVector &Location) {

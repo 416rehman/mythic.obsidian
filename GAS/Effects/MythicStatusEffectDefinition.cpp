@@ -2,10 +2,9 @@
 
 #include "GAS/MythicTags_GAS.h"
 #if WITH_EDITOR
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/MythicEffectProjection.h"
 #include "Misc/DataValidation.h"
-
 #endif
 
 bool UMythicStatusEffectDefinition::IsHeldByRune() const {
@@ -20,14 +19,13 @@ EDataValidationResult UMythicStatusEffectDefinition::IsDataValid(FDataValidation
     const auto *Effect = EffectToApply.GetDefaultObject();
     FText Problem;
     if (!Effect) {
-        Problem = LOCTEXT("MissingEffect", "Choose the Gameplay Effect this status applies.");
+        Problem = LOCTEXT("MissingEffect", "Choose the effect this status applies.");
     } else if (bWorldExposure) {
         Problem = MythicEffectTranslation::UnsupportedExposure(*Effect);
     } else if (Meter != EMythicStatusMeter::None && !Effect->Modifiers.IsEmpty()) {
         Problem = LOCTEXT("StatChange", "Hits build this status up on NPCs, who would ignore its stat changes. Clear its modifiers, or set Meter to None and turn on World Exposure.");
     }
-    FGameplayTagQuery Recipients;
-    if (Problem.IsEmpty() && !IsHeldByRune()) Problem = MythicEffectTranslation::UnsupportedStatus(*Effect, Recipients);
+    if (Problem.IsEmpty() && !IsHeldByRune()) Problem = MythicEffectTranslation::UnsupportedStatus(*Effect);
     if (Problem.IsEmpty()) return CombineDataValidationResults(Result, EDataValidationResult::Valid);
     Context.AddError(FText::Format(LOCTEXT("EffectProblem", "Effect To Apply ({0}): {1}"), FText::FromString(GetNameSafe(Effect)), Problem));
     return EDataValidationResult::Invalid;

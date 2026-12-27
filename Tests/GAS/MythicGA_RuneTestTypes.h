@@ -2,13 +2,12 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
-#include "GameplayEffect.h"
-#include "ScalableFloat.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Stats/MythicTags_Stats.h"
 #include "MythicGA_RuneTestTypes.generated.h"
 
 UMythicRuneDefinition *FindRuneAbilityTestDefinition(FName Name);
@@ -20,25 +19,6 @@ inline int32 CountWornRunes(const UMythicRuneComponent &Runes, const UMythicRune
         if (Rune && Rune->IsWorn() && Rune->GetRuneDefinition() == Definition) ++Count;
     }
     return Count;
-}
-
-namespace MythicRuneTestEffects {
-inline void AddSetByCallerModifier(UGameplayEffect *Effect, const FGameplayAttribute &Attribute) {
-    FGameplayModifierInfo Mod;
-    Mod.Attribute = Attribute;
-    Mod.ModifierOp = EGameplayModOp::Additive;
-    FSetByCallerFloat SetByCaller;
-    SetByCaller.DataTag = GAS_SETBYCALLER_GENERIC;
-    Mod.ModifierMagnitude = FGameplayEffectModifierMagnitude(SetByCaller);
-    Effect->Modifiers.Add(Mod);
-}
-
-inline void SetSetByCallerDuration(UGameplayEffect *Effect) {
-    Effect->DurationPolicy = EGameplayEffectDurationType::HasDuration;
-    FSetByCallerFloat Duration;
-    Duration.DataTag = GAS_SETBYCALLER_DURATION;
-    Effect->DurationMagnitude = FGameplayEffectModifierMagnitude(Duration);
-}
 }
 
 /** A rune with no graph, so the base class's lifecycle, cooldown and tags can be measured on their own. Test-only. */
@@ -57,7 +37,7 @@ public:
     bool bLastPreventResult = false;
 
 protected:
-    virtual void NotifyRunePreDeath(const FGameplayEventData &Payload) override {
+    virtual void NotifyRunePreDeath(const FMythicEventData &Payload) override {
         PreDeathCount++;
         bLastPreventResult = PreventDeath(0.25f);
         Super::NotifyRunePreDeath(Payload);
@@ -115,7 +95,7 @@ public:
     int32 GuardEndedCount = 0;
 
 protected:
-    virtual void NotifyRuneKill(const FGameplayEventData &Payload) override {
+    virtual void NotifyRuneKill(const FMythicEventData &Payload) override {
         KillCount++;
         Super::NotifyRuneKill(Payload);
     }
@@ -164,15 +144,15 @@ protected:
     }
 };
 
-/** The shape of GE_InstantHeal: Instant, Life.Healing += SetByCaller.Generic. Test-only. */
+/** The shape of GE_InstantHeal: it restores the health its source gives, once. Test-only. */
 UCLASS(NotBlueprintable, Hidden)
-class UMythicRuneTestHealMetaEffect : public UGameplayEffect {
+class UMythicRuneTestHealMetaEffect : public UMythicEffect {
     GENERATED_BODY()
 
 public:
     UMythicRuneTestHealMetaEffect() {
-        DurationPolicy = EGameplayEffectDurationType::Instant;
-        MythicRuneTestEffects::AddSetByCallerModifier(this, UMythicAttributeSet_Life::GetHealingAttribute());
+        Lifetime = EMassEffectLifetime::Instant;
+        Modifiers.Add({STAT_HEALING, EMassAbilityOperation::AddBase, FMythicEffectAmount::SuppliedBy(GAS_SETBYCALLER_GENERIC)});
     }
 };
 
@@ -190,7 +170,7 @@ public:
     void Fire() { Fires++; }
 
     UFUNCTION()
-    void Receive(FGameplayEventData Event) {
+    void Receive(FMythicEventData Event) {
         ++Fires;
         Tag = Event.EventTag;
         Amount = Event.EventMagnitude;

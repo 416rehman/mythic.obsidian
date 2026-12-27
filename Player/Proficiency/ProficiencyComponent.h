@@ -4,10 +4,9 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "GAS/MythicCombatComponent.h"
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "Components/ActorComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
 #include "ProficiencyComponent.generated.h"
 
 struct FMilestone;
@@ -72,11 +71,11 @@ struct FProficiency {
     void Instantiate();
     void GenerateTrack();
 
-    /** Resolves the current-XP GAS attribute from the definition's canonical Progress Stat. */
-    FGameplayAttribute GetProgressAttribute() const;
+    /** Resolves the current XP stat from the definition's Progress Stat. */
+    FMythicStat GetProgressAttribute() const;
 
-    /** Resolves the Max-XP GAS attribute from the Progress Stat's typed capacity pair. */
-    FGameplayAttribute GetProgressCapacityAttribute() const;
+    /** Resolves the Max XP stat from the Progress Stat's typed capacity pair. */
+    FMythicStat GetProgressCapacityAttribute() const;
 
     /** Sole authored identity and tuning source for this proficiency track. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency")
@@ -178,7 +177,7 @@ protected:
     bool bIsRestoring = false;
     bool bSemanticDataRequestPending = false;
 
-    void OnAttributeChanged(const FOnAttributeChangeData &OnAttributeChangeData);
+    void OnAttributeChanged(const FMythicStatChange &OnAttributeChangeData);
     bool ConfigureProgressionAttribute(FProficiency &Proficiency);
 
     void ReapplyRewardsForLevel(FProficiency &Proficiency, int32 TargetLevel);

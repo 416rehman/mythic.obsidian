@@ -42,9 +42,7 @@
 #include "World/LivingWorld/Territory/MythicBiome.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Conversion/ConversionRecipe.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Rewards/LootReward.h"
@@ -59,7 +57,7 @@
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "World/LivingWorld/Simulation/MythicWeatherCatalog.h"
 #include "Subsystem/SaveSystem/Character/SavedInventory.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -67,6 +65,8 @@
 #include "Itemization/Inventory/MythicEncumbrance.h"
 #include "Itemization/Inventory/MythicCurrency.h"
 #include "Mass/EntityHandle.h"
+#include "Stats/MythicStatRules.h"
+#include "Stats/MythicTags_Stats.h"
 
 
 namespace LivingWorldTestHelpers {
@@ -928,21 +928,27 @@ bool FMythicObjectiveNotificationMessageCategoriesTest::RunTest(const FString &P
     return true;
 }
 
+namespace {
+bool IsFraction(const FMythicStat &Stat) {
+    const auto *Rule = FMythicStatRules::Get().Find(Stat);
+    return Rule && Rule->Limit(2.f, 1.f) == 1.f && Rule->Limit(-1.f, 1.f) == 0.f;
+}
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicUtilityReductionFractionClampTest,
     "Mythic.GAS.Utility.ReductionFractionClamp",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicUtilityReductionFractionClampTest::RunTest(const FString &Parameters) {
-    using U = UMythicAttributeSet_Utility;
 
-    TestTrue(TEXT("StaminaCostReduction is a reduction fraction"), U::IsReductionFractionAttribute(U::GetStaminaCostReductionAttribute()));
-    TestTrue(TEXT("CooldownReduction is a reduction fraction (the fix)"), U::IsReductionFractionAttribute(U::GetCooldownReductionAttribute()));
+    TestTrue(TEXT("StaminaCostReduction is a reduction fraction"), IsFraction(STAT_STAMINA_COST_REDUCTION));
+    TestTrue(TEXT("CooldownReduction is a reduction fraction"), IsFraction(STAT_COOLDOWN_REDUCTION));
 
-    TestFalse(TEXT("MaxStamina is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetMaxStaminaAttribute()));
-    TestFalse(TEXT("StaminaRegenRate is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetStaminaRegenRateAttribute()));
-    TestFalse(TEXT("Resolve is not a reduction fraction"), U::IsReductionFractionAttribute(U::GetResolveAttribute()));
-    TestFalse(TEXT("ProficiencyXPBonus is not a reduction fraction (multiplier)"), U::IsReductionFractionAttribute(U::GetProficiencyXPBonusAttribute()));
+    TestFalse(TEXT("MaxStamina is not a reduction fraction"), IsFraction(STAT_MAX_STAMINA));
+    TestFalse(TEXT("StaminaRegenRate is not a reduction fraction"), IsFraction(STAT_STAMINA_REGEN_RATE));
+    TestFalse(TEXT("Resolve is not a reduction fraction"), IsFraction(STAT_RESOLVE));
+    TestFalse(TEXT("ProficiencyXPBonus is not a reduction fraction (multiplier)"), IsFraction(STAT_PROFICIENCY_XP_BONUS));
 
     return true;
 }
@@ -2022,23 +2028,22 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicOffenseProbabilityClampTest::RunTest(const FString &Parameters) {
-    using O = UMythicAttributeSet_Offense;
 
-    TestTrue(TEXT("CriticalHitChance is a probability"), O::IsProbabilityAttribute(O::GetCriticalHitChanceAttribute()));
-    TestTrue(TEXT("ApplyBurnOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyBurnOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyBleedOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyBleedOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyPoisonOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyPoisonOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplySlowOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplySlowOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyFreezeOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyFreezeOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyStunOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyStunOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyWeakenOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyWeakenOnHitChanceAttribute()));
-    TestTrue(TEXT("ApplyTerrifyOnHitChance is a probability"), O::IsProbabilityAttribute(O::GetApplyTerrifyOnHitChanceAttribute()));
+    TestTrue(TEXT("CriticalHitChance is a probability"), IsFraction(STAT_CRITICAL_HIT_CHANCE));
+    TestTrue(TEXT("ApplyBurnOnHitChance is a probability"), IsFraction(STAT_APPLY_BURN_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyBleedOnHitChance is a probability"), IsFraction(STAT_APPLY_BLEED_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyPoisonOnHitChance is a probability"), IsFraction(STAT_APPLY_POISON_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplySlowOnHitChance is a probability"), IsFraction(STAT_APPLY_SLOW_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyFreezeOnHitChance is a probability"), IsFraction(STAT_APPLY_FREEZE_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyStunOnHitChance is a probability"), IsFraction(STAT_APPLY_STUN_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyWeakenOnHitChance is a probability"), IsFraction(STAT_APPLY_WEAKEN_ON_HIT_CHANCE));
+    TestTrue(TEXT("ApplyTerrifyOnHitChance is a probability"), IsFraction(STAT_APPLY_TERRIFY_ON_HIT_CHANCE));
 
-    TestFalse(TEXT("CriticalHitDamage is NOT a probability (multiplier)"), O::IsProbabilityAttribute(O::GetCriticalHitDamageAttribute()));
-    TestFalse(TEXT("Power is NOT a probability"), O::IsProbabilityAttribute(O::GetPowerAttribute()));
-    TestFalse(TEXT("DamagePerHit is NOT a probability"), O::IsProbabilityAttribute(O::GetDamagePerHitAttribute()));
-    TestFalse(TEXT("BonusSwordDamage is NOT a probability (multiplier)"), O::IsProbabilityAttribute(O::GetBonusSwordDamageAttribute()));
-    TestFalse(TEXT("BonusSkillDamage is NOT a probability (multiplier)"), O::IsProbabilityAttribute(O::GetBonusSkillDamageAttribute()));
+    TestFalse(TEXT("CriticalHitDamage is NOT a probability (multiplier)"), IsFraction(STAT_CRITICAL_HIT_DAMAGE));
+    TestFalse(TEXT("Power is NOT a probability"), IsFraction(STAT_POWER));
+    TestFalse(TEXT("DamagePerHit is NOT a probability"), IsFraction(STAT_DAMAGE_PER_HIT));
+    TestFalse(TEXT("BonusSwordDamage is NOT a probability (multiplier)"), IsFraction(STAT_BONUS_SWORD_DAMAGE));
+    TestFalse(TEXT("BonusSkillDamage is NOT a probability (multiplier)"), IsFraction(STAT_BONUS_SKILL_DAMAGE));
 
     return true;
 }
@@ -2050,36 +2055,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicOffenseProbabilityBaseClampTest::RunTest(const FString &Parameters) {
-    using O = UMythicAttributeSet_Offense;
 
-    O *Set = NewObject<O>(GetTransientPackage());
-    TestNotNull(TEXT("attribute set constructed"), Set);
-    if (!Set) {
-        return false;
+    // Equipping writes a base, reads it back and refuses the item when the two differ, so a chance above certainty has to
+    // survive the write. The roll itself bends it below certainty.
+    const auto &Rules = FMythicStatRules::Get();
+    for (const auto *Rule : {Rules.Find(STAT_CRITICAL_HIT_CHANCE), Rules.Find(STAT_CRITICAL_HIT_DAMAGE)}) {
+        if (!TestNotNull(TEXT("the stat has a rule"), Rule)) return false;
+        TestFalse(Rule->Stat.GetName() + TEXT(" keeps a base outside its range"), Rule->bLimitBase);
     }
 
-    // The base is deliberately NOT clamped. The permanent stat ledger writes a base, reads it back, and treats any
-    // clamp as corruption, so a base clamp here did not cap crit - it rolled back the whole equip and stripped every
-    // affix on the character. Certainty is denied at consumption instead, where it costs nothing to be wrong.
-    struct FCase {
-        const TCHAR *Label;
-        float In;
-    };
-    const FCase Cases[] = {
-        {TEXT("over the cap"), 2.179f},
-        {TEXT("at the cap"), 1.0f},
-        {TEXT("in range"), 0.35f},
-        {TEXT("negative"), -0.5f},
-    };
-
-    for (const FCase &C : Cases) {
-        float Value = C.In;
-        Set->PreAttributeBaseChange(O::GetCriticalHitChanceAttribute(), Value);
-        TestEqual(FString::Printf(TEXT("crit base %s survives the ledger write unchanged"), C.Label),
-                  Value, C.In);
-    }
-
-    // The coverage the base clamp used to carry now lives here: stacking always pays something and never reaches 1.
+    // Stacking always pays something and never reaches 1.
     const float SoftCap = GetDefault<UMythicCombatSettings>()->ProbabilitySoftCap;
     const float Diminished = MythicCombat::DiminishProbability(2.179f, SoftCap);
     TestTrue(TEXT("an over-cap crit chance is bent below certainty at consumption"),
@@ -2088,10 +2073,6 @@ bool FMythicOffenseProbabilityBaseClampTest::RunTest(const FString &Parameters) 
     TestTrue(TEXT("stacking past the soft cap still pays something"),
              MythicCombat::DiminishProbability(2.179f, SoftCap)
                  > MythicCombat::DiminishProbability(1.0f, SoftCap));
-
-    float CritDamage = 3.5f;
-    Set->PreAttributeBaseChange(O::GetCriticalHitDamageAttribute(), CritDamage);
-    TestEqual(TEXT("crit damage base is not clamped"), CritDamage, 3.5f);
 
     return true;
 }
@@ -2103,11 +2084,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicLifeOutOfHealthLatchTest::RunTest(const FString &Parameters) {
-    TestTrue(TEXT("health 0 → out of health"), UMythicAttributeSet_Life::ComputeOutOfHealthLatch(0.0f));
-    TestTrue(TEXT("health negative → out of health"), UMythicAttributeSet_Life::ComputeOutOfHealthLatch(-5.0f));
-    TestFalse(TEXT("health 50 → not out of health"), UMythicAttributeSet_Life::ComputeOutOfHealthLatch(50.0f));
+    TestTrue(TEXT("health 0 → out of health"), UMythicCombatComponent::ComputeOutOfHealthLatch(0.0f));
+    TestTrue(TEXT("health negative → out of health"), UMythicCombatComponent::ComputeOutOfHealthLatch(-5.0f));
+    TestFalse(TEXT("health 50 → not out of health"), UMythicCombatComponent::ComputeOutOfHealthLatch(50.0f));
     TestFalse(TEXT("health 0.01 → not out of health (heal-from-0 clears latch)"),
-              UMythicAttributeSet_Life::ComputeOutOfHealthLatch(0.01f));
+              UMythicCombatComponent::ComputeOutOfHealthLatch(0.01f));
     return true;
 }
 
@@ -2119,7 +2100,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicLethalOutcomeTest::RunTest(const FString &Parameters) {
     using EOut = EMythicLethalOutcome;
-    auto Resolve = &UMythicAttributeSet_Life::ResolveLethalOutcome;
+    auto Resolve = &UMythicCombatComponent::ResolveLethalOutcome;
 
     TestEqual(TEXT("non-lethal survives (down off)"), Resolve(false, false, false, false), EOut::Survive);
     TestEqual(TEXT("non-lethal survives (down on, revivable)"), Resolve(false, true, false, true), EOut::Survive);

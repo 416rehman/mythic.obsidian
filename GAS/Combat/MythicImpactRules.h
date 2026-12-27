@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicImpactGeometry.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
@@ -58,9 +58,8 @@ public:
     }
 
     void RecordPayment(float HealthBefore, float HealthAfter, float ShieldAbsorbed) {
-        using FLife = UMythicAttributeSet_Life;
-        Measurements.Add(GAS_MEASURE_HEALTH_LOST, FLife::ResolveAppliedHealthDamage(HealthBefore, HealthAfter));
-        Measurements.Add(GAS_MEASURE_SHIELD_ABSORBED, FLife::ResolveAppliedShieldDamage(ShieldAbsorbed));
+        Measurements.Add(GAS_MEASURE_HEALTH_LOST, UMythicCombatComponent::ResolveAppliedHealthDamage(HealthBefore, HealthAfter));
+        Measurements.Add(GAS_MEASURE_SHIELD_ABSORBED, UMythicCombatComponent::ResolveAppliedShieldDamage(ShieldAbsorbed));
     }
 
     FMythicHitIntent Intent(FGameplayTag Type, FMythicHitIntent Rolled = {}) const {
@@ -71,7 +70,7 @@ public:
     bool Resolve(const UE::MassAbilities::FAbilityLoadout &Loadout, const FMythicImpactSample &Hit,
             const FMythicImpactRolls &Rolls, TArrayView<FMythicHitIntent> Results) {
         for (auto &Result : Results) Result = {};
-        if (!UMythicDamageCalculation::ResolveCapturedIntents(Rolls.Key, Rolls.Procs, Rolls.Chances, Rolls.SoftCap, Results)) return false;
+        if (!FMythicDamageCalculation::ResolveCapturedIntents(Rolls.Key, Rolls.Procs, Rolls.Chances, Rolls.SoftCap, Results)) return false;
         const auto Type = [&](int32 Index) { return Index ? Rolls.Procs[Index - 1].Type : GAS_HIT_CRITICAL.GetTag(); };
         Natural.Reset();
         for (int32 I = 0; I < Results.Num(); ++I) if (Results[I].bEnabled) Natural.AddTag(Type(I));

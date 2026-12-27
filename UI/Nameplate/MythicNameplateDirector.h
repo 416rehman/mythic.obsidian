@@ -46,7 +46,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicEntityInspectProjectionChange
  *
  * One instance exists per LocalPlayer. It combines only public observation with owner-only grants and learned
  * knowledge, applies density/tier policy at attention cadence, and drives a prewarmed HUD layer. Widgets receive
- * immutable sanitized DTOs and never query actors, GAS, quests, factions, dialogue, or LivingWorld simulation.
+ * immutable sanitized DTOs and never query actors, stats, quests, factions, dialogue, or LivingWorld simulation.
  */
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicNameplateDirector : public ULocalPlayerSubsystem,

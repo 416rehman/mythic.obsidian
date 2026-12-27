@@ -10,6 +10,7 @@
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
+#include "Tests/LivingWorld/MythicTestIdentity.h"
 #include "World/EnvironmentController/EnvironmentTags.h"
 #include "World/LivingWorld/Encounters/MythicEncounterAssessment.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"

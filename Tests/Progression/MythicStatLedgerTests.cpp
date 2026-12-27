@@ -3,6 +3,7 @@
 #include "Progression/MythicStatLedger.h"
 #include "Progression/MythicStatCounterTypes.h"
 #include "Progression/MythicTags_MetaProgression.h"
+#include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicStatLedgerTest,

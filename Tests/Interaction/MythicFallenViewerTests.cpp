@@ -2,7 +2,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Components/BoxComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "Interaction/ContextActions/MythicEntityActionGrantComponent.h"
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"

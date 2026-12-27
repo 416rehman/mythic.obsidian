@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -8,13 +9,9 @@
 #include "GameFramework/Actor.h"
 #include "Misc/ScopeExit.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "Stats/MythicStatRules.h"
 #include "Tests/Combat/MythicTestBody.h"
 
 #include <limits>
@@ -23,8 +20,8 @@ namespace {
 
 struct FMaxInvariantCase {
     const TCHAR *Name;
-    FGameplayAttribute Current;
-    FGameplayAttribute Maximum;
+    FMythicStat Current;
+    FMythicStat Maximum;
     float MaximumFloor;
     bool bPreserveBaseOverflow;
 };
@@ -62,120 +59,119 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
         return false;
     }
 
-    auto *AbilitySystem = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Utility,
-        UMythicAttributeSet_Survival, UMythicAttributeSet_Proficiencies>(*Owner);
+    auto *AbilitySystem = FMythicTestBody::Give(*Owner);
 
     const TArray<FMaxInvariantCase> Cases = {
         {TEXT("CooldownReduction"),
-         UMythicAttributeSet_Utility::GetCooldownReductionAttribute(),
-         UMythicAttributeSet_Utility::GetMaxCooldownReductionAttribute(),
+         STAT_COOLDOWN_REDUCTION,
+         STAT_MAX_COOLDOWN_REDUCTION,
          0.0f, true},
         {TEXT("CombatProficiency"),
-         UMythicAttributeSet_Proficiencies::GetCombatProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetCombatProficiencyMaxAttribute(),
+         STAT_COMBAT_PROFICIENCY,
+         STAT_COMBAT_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("WoodcuttingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetWoodcuttingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetWoodcuttingProficiencyMaxAttribute(),
+         STAT_WOODCUTTING_PROFICIENCY,
+         STAT_WOODCUTTING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("MiningProficiency"),
-         UMythicAttributeSet_Proficiencies::GetMiningProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetMiningProficiencyMaxAttribute(),
+         STAT_MINING_PROFICIENCY,
+         STAT_MINING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("ConstructionProficiency"),
-         UMythicAttributeSet_Proficiencies::GetConstructionProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetConstructionProficiencyMaxAttribute(),
+         STAT_CONSTRUCTION_PROFICIENCY,
+         STAT_CONSTRUCTION_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("TradingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetTradingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetTradingProficiencyMaxAttribute(),
+         STAT_TRADING_PROFICIENCY,
+         STAT_TRADING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("HuntingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetHuntingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetHuntingProficiencyMaxAttribute(),
+         STAT_HUNTING_PROFICIENCY,
+         STAT_HUNTING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("FishingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetFishingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetFishingProficiencyMaxAttribute(),
+         STAT_FISHING_PROFICIENCY,
+         STAT_FISHING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("FarmingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetFarmingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetFarmingProficiencyMaxAttribute(),
+         STAT_FARMING_PROFICIENCY,
+         STAT_FARMING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("HarvestingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetHarvestingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetHarvestingProficiencyMaxAttribute(),
+         STAT_HARVESTING_PROFICIENCY,
+         STAT_HARVESTING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("CraftingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetCraftingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetCraftingProficiencyMaxAttribute(),
+         STAT_CRAFTING_PROFICIENCY,
+         STAT_CRAFTING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("AlchemyProficiency"),
-         UMythicAttributeSet_Proficiencies::GetAlchemyProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetAlchemyProficiencyMaxAttribute(),
+         STAT_ALCHEMY_PROFICIENCY,
+         STAT_ALCHEMY_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("CookingProficiency"),
-         UMythicAttributeSet_Proficiencies::GetCookingProficiencyAttribute(),
-         UMythicAttributeSet_Proficiencies::GetCookingProficiencyMaxAttribute(),
+         STAT_COOKING_PROFICIENCY,
+         STAT_COOKING_PROFICIENCY_MAX,
          0.0f, false},
         {TEXT("OverallXp"),
-         UMythicAttributeSet_Proficiencies::GetOverallXpAttribute(),
-         UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute(), 0.0f,
+         STAT_OVERALL_XP,
+         STAT_OVERALL_XP_MAX, 0.0f,
          false},
     };
 
-    TestEqual(TEXT("the typed roster covers the remaining attribute pairs"), Cases.Num(), 14);
+    int32 Pairs = 0;
+    for (const auto &Rule : FMythicStatRules::Get().GetAll()) Pairs += Rule.LimitedBy.IsValid();
+    TestEqual(TEXT("every stat that another one limits is covered"), Cases.Num(), Pairs);
 
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
     Vitals->RegisterComponent();
     Vitals->InitializeWithAbilitySystem(AbilitySystem);
-    const auto &Capacity = UMythicAttributeSet_Utility::GetMaxStaminaAttribute();
+    const auto &Capacity = STAT_MAX_STAMINA;
     const float Full = Vitals->GetCurrentStamina();
-    if (!TestTrue(TEXT("The starting reserve is full"), Full > 0.f && Full == AbilitySystem->GetNumericAttribute(Capacity))) return false;
-    AbilitySystem->SetNumericAttributeBase(Capacity, Full * .5f);
+    if (!TestTrue(TEXT("The starting reserve is full"), Full > 0.f && Full == AbilitySystem->GetStat(Capacity))) return false;
+    AbilitySystem->SetStatBase(Capacity, Full * .5f);
     TestEqual(TEXT("A lower capacity drops surplus stamina"), Vitals->GetCurrentStamina(), Full * .5f);
-    AbilitySystem->SetNumericAttributeBase(Capacity, Full);
+    AbilitySystem->SetStatBase(Capacity, Full);
     TestEqual(TEXT("Raising capacity cannot restore that surplus"), Vitals->GetCurrentStamina(), Full * .5f);
-    AbilitySystem->SetNumericAttributeBase(Capacity, -Full);
+    AbilitySystem->SetStatBase(Capacity, -Full);
     TestEqual(TEXT("Capacity cannot be negative"), Vitals->GetStaminaSample().Maximum, 0.f);
     TestEqual(TEXT("Zero capacity empties the reserve"), Vitals->GetCurrentStamina(), 0.f);
-    const auto &MaxHealth = UMythicAttributeSet_Life::GetMaxHealthAttribute();
+    const auto &MaxHealth = STAT_MAX_HEALTH;
     const float Start = Vitals->GetHealth();
     TestTrue(TEXT("Health starts full"), Start > 1.f && Start == Vitals->GetMaxHealth());
-    AbilitySystem->SetNumericAttributeBase(MaxHealth, Start * .5f);
+    AbilitySystem->SetStatBase(MaxHealth, Start * .5f);
     TestEqual(TEXT("A lower maximum removes excess health"), Vitals->GetHealth(), Start * .5f);
-    AbilitySystem->SetNumericAttributeBase(MaxHealth, Start);
+    AbilitySystem->SetStatBase(MaxHealth, Start);
     TestEqual(TEXT("Restoring the maximum cannot heal"), Vitals->GetHealth(), Start * .5f);
-    AbilitySystem->SetNumericAttributeBase(MaxHealth, 0.f);
+    AbilitySystem->SetStatBase(MaxHealth, 0.f);
     TestEqual(TEXT("Maximum health keeps a one-point floor"), Vitals->GetHealthSample().Maximum, 1.f);
     TestEqual(TEXT("Health follows that floor"), Vitals->GetHealth(), 1.f);
 
-    const auto &MaxShield = UMythicAttributeSet_Defense::GetMaxShieldAttribute();
-    const auto *Defense = AbilitySystem->GetSet<UMythicAttributeSet_Defense>();
-    AbilitySystem->SetNumericAttributeBase(MaxShield, Full);
-    UMythicAttributeSet_Defense::SeedShield(*AbilitySystem, Full * 2.f);
-    TestEqual(TEXT("Shield cannot exceed capacity"), Defense->GetShield(), Full);
-    AbilitySystem->SetNumericAttributeBase(MaxShield, Full * .5f);
-    TestEqual(TEXT("Reduced capacity discards surplus shield"), Defense->GetShield(), Full * .5f);
-    AbilitySystem->SetNumericAttributeBase(MaxShield, Full);
-    TestEqual(TEXT("Restoring capacity cannot recover that shield"), Defense->GetShield(), Full * .5f);
-    UMythicAttributeSet_Defense::SeedShield(*AbilitySystem, -Full);
-    TestEqual(TEXT("Shield cannot go negative"), Defense->GetShield(), 0.f);
-    const auto *Needs = AbilitySystem->GetSet<UMythicAttributeSet_Survival>();
-    if (!Needs || !Vitals->CommitNeeds({Full, Full, Full, Full})) return false;
-    for (const auto &Limit : {Needs->GetMaxNourishmentAttribute(), Needs->GetMaxHydrationAttribute(),
-                              Needs->GetMaxWarmthAttribute(), Needs->GetMaxWetnessAttribute()}) {
-        const auto Field = Needs->FindBalance(Limit);
+    const auto &MaxShield = STAT_MAX_SHIELD;
+    AbilitySystem->SetStatBase(MaxShield, Full);
+    UMythicCombatComponent::SeedShield(*AbilitySystem, Full * 2.f);
+    TestEqual(TEXT("Shield cannot exceed capacity"), AbilitySystem->GetShield(), Full);
+    AbilitySystem->SetStatBase(MaxShield, Full * .5f);
+    TestEqual(TEXT("Reduced capacity discards surplus shield"), AbilitySystem->GetShield(), Full * .5f);
+    AbilitySystem->SetStatBase(MaxShield, Full);
+    TestEqual(TEXT("Restoring capacity cannot recover that shield"), AbilitySystem->GetShield(), Full * .5f);
+    UMythicCombatComponent::SeedShield(*AbilitySystem, -Full);
+    TestEqual(TEXT("Shield cannot go negative"), AbilitySystem->GetShield(), 0.f);
+    if (!Vitals->CommitNeeds({Full, Full, Full, Full})) return false;
+    const FMythicStat Limits[] = {STAT_MAX_NOURISHMENT, STAT_MAX_HYDRATION, STAT_MAX_WARMTH, STAT_MAX_WETNESS};
+    for (const auto &Limit : Limits) {
+        const auto Field = AbilitySystem->FindBalance(Limit);
         if (!Field) return false;
-        const float Value = Needs->GetLevels().*Field;
+        const float Value = AbilitySystem->GetLevels().*Field;
         if (!TestTrue(Limit.GetName() + TEXT(" starts above zero"), Value > 0.f)) return false;
-        AbilitySystem->SetNumericAttributeBase(Limit, Value * .5f);
-        TestEqual(Limit.GetName() + TEXT(" discards surplus"), Needs->GetLevels().*Field, Value * .5f);
-        AbilitySystem->SetNumericAttributeBase(Limit, Value);
-        TestEqual(Limit.GetName() + TEXT(" cannot restore excess points"), Needs->GetLevels().*Field, Value * .5f);
-        AbilitySystem->SetNumericAttributeBase(Limit, -Value);
-        TestEqual(Limit.GetName() + TEXT(" cannot go negative"), Needs->GetLevels().*Field, 0.f);
+        AbilitySystem->SetStatBase(Limit, Value * .5f);
+        TestEqual(Limit.GetName() + TEXT(" discards surplus"), AbilitySystem->GetLevels().*Field, Value * .5f);
+        AbilitySystem->SetStatBase(Limit, Value);
+        TestEqual(Limit.GetName() + TEXT(" cannot restore excess points"), AbilitySystem->GetLevels().*Field, Value * .5f);
+        AbilitySystem->SetStatBase(Limit, -Value);
+        TestEqual(Limit.GetName() + TEXT(" cannot go negative"), AbilitySystem->GetLevels().*Field, 0.f);
     }
     Vitals->UninitializeFromAbilitySystem();
 
@@ -189,25 +185,25 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
         const float RaisedMaximum =
             Entry.bPreserveBaseOverflow ? 0.80f : 120.0f;
 
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Maximum, InitialMaximum);
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Current, InitialCurrent);
         TestTrue(
             *FString::Printf(TEXT("%s accepts a current value below its max"),
                              Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Entry.Current),
+                AbilitySystem->GetStat(Entry.Current),
                 InitialCurrent));
 
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Maximum, LowerMaximum);
         TestTrue(
             *FString::Printf(
                 TEXT("lowering %s max immediately clips its current value"),
                 Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Entry.Current),
+                AbilitySystem->GetStat(Entry.Current),
                 LowerMaximum));
 
         const float ExpectedBaseAfterClip =
@@ -216,10 +212,10 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
             *FString::Printf(TEXT("%s applies its authored overflow policy"),
                              Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttributeBase(Entry.Current),
+                AbilitySystem->GetStatBase(Entry.Current),
                 ExpectedBaseAfterClip));
 
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Maximum, RaisedMaximum);
         const float ExpectedAfterRaise =
             Entry.bPreserveBaseOverflow ? InitialCurrent : LowerMaximum;
@@ -233,59 +229,60 @@ bool FMythicMaxAttributeInvariantTest::RunTest(
         TestTrue(
             *RaiseExpectation,
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Entry.Current),
+                AbilitySystem->GetStat(Entry.Current),
                 ExpectedAfterRaise));
     }
 
     for (const FMaxInvariantCase &Entry : Cases) {
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Maximum,
             Entry.bPreserveBaseOverflow ? 0.80f : 100.0f);
-        AbilitySystem->SetNumericAttributeBase(
+        AbilitySystem->SetStatBase(
             Entry.Current,
             Entry.bPreserveBaseOverflow ? 0.25f : 25.0f);
-        AbilitySystem->SetNumericAttributeBase(Entry.Maximum, -10.0f);
+        AbilitySystem->SetStatBase(Entry.Maximum, -10.0f);
         TestTrue(
             *FString::Printf(TEXT("%s max respects its authored floor"),
                              Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Entry.Maximum),
+                AbilitySystem->GetStat(Entry.Maximum),
                 Entry.MaximumFloor));
         TestTrue(
             *FString::Printf(
                 TEXT("%s does not retain an invalid maximum base"),
                 Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttributeBase(Entry.Maximum),
+                AbilitySystem->GetStatBase(Entry.Maximum),
                 Entry.MaximumFloor));
         TestTrue(
             *FString::Printf(
                 TEXT("%s current follows a max sanitized to its floor"),
                 Entry.Name),
             MaxInvariantNearlyEqual(
-                AbilitySystem->GetNumericAttribute(Entry.Current),
+                AbilitySystem->GetStat(Entry.Current),
                 Entry.MaximumFloor));
     }
 
     const float NaN = std::numeric_limits<float>::quiet_NaN();
     const float Infinity = std::numeric_limits<float>::infinity();
 
-    AbilitySystem->SetNumericAttributeBase(MaxHealth, NaN);
-    TestTrue(TEXT("a NaN health max sanitizes to one"),
+    AbilitySystem->SetStatBase(MaxHealth, NaN);
+    const float Default = FMythicStatRules::GetDefault(MaxHealth);
+    TestTrue(TEXT("a NaN health max falls back to the stat's default"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttribute(MaxHealth), 1.0f));
+                 AbilitySystem->GetStat(MaxHealth), Default));
     TestTrue(TEXT("a NaN health max cannot poison its stored base"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(MaxHealth),
-                 1.0f));
+                 AbilitySystem->GetStatBase(MaxHealth),
+                 Default));
 
-    AbilitySystem->SetNumericAttributeBase(MaxShield, Infinity);
+    AbilitySystem->SetStatBase(MaxShield, Infinity);
     TestTrue(TEXT("an infinite non-health max sanitizes to zero"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttribute(MaxShield), 0.0f));
+                 AbilitySystem->GetStat(MaxShield), 0.0f));
     TestTrue(TEXT("an infinite non-health max cannot poison its stored base"),
              MaxInvariantNearlyEqual(
-                 AbilitySystem->GetNumericAttributeBase(MaxShield),
+                 AbilitySystem->GetStatBase(MaxShield),
                  0.0f));
 
     return true;
@@ -313,8 +310,7 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
     }
 
     auto *AbilitySystem =
-        FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Utility>(*Owner);
-    const auto *Life = AbilitySystem->GetSet<UMythicAttributeSet_Life>();
+        FMythicTestBody::Give(*Owner);
     auto *Vitals = NewObject<UMythicLifeComponent>(Owner);
     Owner->AddInstanceComponent(Vitals);
     Vitals->RegisterComponent();
@@ -326,7 +322,7 @@ bool FMythicClientBoundedAttributeTest::RunTest(const FString &Parameters) {
     // The refill can arrive before the stats that raised the maximum.
     Vitals->HealthSample = {0., Raised, 0.f, Raised};
     Vitals->OnRep_HealthSample(Previous);
-    TestEqual(TEXT("The old capacity cannot clip a server refill"), Life->GetHealth(), Raised);
+    TestEqual(TEXT("The old capacity cannot clip a server refill"), AbilitySystem->GetHealth(), Raised);
     TestEqual(TEXT("The client has the matching capacity"), Vitals->GetMaxHealth(), Raised);
     Vitals->ServerSetHealthFraction(0.f);
     TestEqual(TEXT("A client cannot replace server health"), Vitals->GetHealth(), Raised);

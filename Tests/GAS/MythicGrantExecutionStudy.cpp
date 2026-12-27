@@ -1,5 +1,6 @@
 #include "Misc/AutomationTest.h"
 #include "GAS/MythicEventComponent.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && !UE_BUILD_SHIPPING
 
@@ -21,7 +22,7 @@
 #include "Tests/GAS/MythicChainStudy.h"
 #include "Tests/GAS/MythicGrantStudy.h"
 #include "Tests/Combat/MythicTestTalent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
@@ -389,8 +390,8 @@ struct FChain {
                 || !Rule.Condition.Matches({}, {}, {}, {}, 1.f, 0.f)) return false;
             const auto *Kind = Registry->FindStatus(Rule.StatusToApply);
             const auto *GE = Kind ? Kind->EffectToApply.GetDefaultObject() : nullptr;
-            if (!GE || GE->Period.GetValueAtLevel(1.f) <= 0.f || Kind->DamagePerTick.Min <= 0.f
-                || GE->GetStackingType() != EGameplayEffectStackingType::AggregateBySource || GE->bFactorInStackCount) return false;
+            if (!GE || GE->Period <= 0.f || Kind->DamagePerTick.Min <= 0.f
+                || GE->Stacking != EMassEffectGrouping::Source || GE->bScaleWithStacks) return false;
             Talent = Def;
             Status = Kind;
             Grant.Rule = Rule;
@@ -569,7 +570,7 @@ struct FChain {
 
     float StartingHealth() const { return Status->DamagePerTick.Min * .5f; }
 
-    double Interval() const { return Status->EffectToApply.GetDefaultObject()->Period.GetValueAtLevel(1.f); }
+    double Interval() const { return Status->EffectToApply.GetDefaultObject()->Period; }
 
     void Plan(FHistory &Oracle) const {
         TBitArray<> Dead(false, Bodies.Num());
@@ -989,7 +990,7 @@ struct FTrial : FChain {
     bool Apply(UMythicCombatComponent &Sender, UMythicCombatComponent &Target,
                const FKey &Key, uint32 RollBranch) const {
         auto Input = Sender.MakeEffectContext();
-        auto *Parent = FMythicGameplayEffectContext::ExtractEffectContext(Input);
+        auto *Parent = Input.Get();
         if (!Parent) return false;
         Parent->SourceRolls = Key;
         Parent->SourceActivationId = Key.IncidentId;
@@ -1025,7 +1026,7 @@ struct FTrial : FChain {
             When = Death.WorldTime;
         });
         const auto Killed = UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).AddLambda(
-            [&](const FGameplayEventData *Event) {
+            [&](const FMythicEventData *Event) {
                 if (Event && Event->Target.Get() == Actor) ++Events;
             });
         ON_SCOPE_EXIT {
@@ -1033,8 +1034,8 @@ struct FTrial : FChain {
             if (IsValid(Sender)) UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).Remove(Killed);
         };
         const double Deadline = Clock->GetWorldTime() + Interval();
-        UMythicAttributeSet_Life::SeedHealth(*Root, StartingHealth());
-        UMythicAttributeSet_Defense::SeedShield(*Root, 0.f);
+        UMythicCombatComponent::SeedHealth(*Root, StartingHealth());
+        UMythicCombatComponent::SeedShield(*Root, 0.f);
         if (!Apply(*Sender, *Root, Incident, 0)) return false;
         if (bDetach && !Sender->GetOwner()->Destroy()) return false;
         Clock->Restore(Deadline, false);
@@ -1069,7 +1070,7 @@ struct FTrial : FChain {
             const auto &Subject = Group.Subjects[Index];
             FMythicStatusSpill Row;
             Row.Source = Owner;
-            FGameplayEffectSpec Spec;
+            FMythicEffectSpec Spec;
             if (!Compose(Row, Spec, *Status, Grant.Rule.Duration, 0., Incident, Stats, HashCombine(Grant.Branch, Applied))) return false;
             FMythicConditionValues State;
             State.Subject = Subject.Id;
@@ -1119,8 +1120,8 @@ struct FTrial : FChain {
             auto *ASC = Reference(Native, Index);
             Native.Components.Add(ASC);
             if (Index == Source) continue;
-            UMythicAttributeSet_Life::SeedHealth(*ASC, StartingHealth());
-            UMythicAttributeSet_Defense::SeedShield(*ASC, 0.f);
+            UMythicCombatComponent::SeedHealth(*ASC, StartingHealth());
+            UMythicCombatComponent::SeedShield(*ASC, 0.f);
         }
         auto *Sender = Native.Components[Source];
         if (!Apply(*Sender, *Native.Components[FirstVictim], Incident, 0)) return false;
@@ -1130,7 +1131,7 @@ struct FTrial : FChain {
         int32 Pulses = 0;
         bool bMatched = true;
         const auto Killed = UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).AddLambda(
-            [&](const FGameplayEventData *) { ++Events; });
+            [&](const FMythicEventData *) { ++Events; });
         ON_SCOPE_EXIT { UMythicEventComponent::On(*Sender, GAS_EVENT_KILL).Remove(Killed); };
         int32 Applied = 0;
         struct FWatch {
@@ -1151,15 +1152,15 @@ struct FTrial : FChain {
                 auto *Target = Native.Components[Subject];
                 auto *Life = Target->GetOwner()->FindComponentByClass<UMythicLifeComponent>();
                 const auto Active = FMythicTestBody::FindStatuses(*Target, *Status);
-                bMatched &= Active.Num() == 1 && Active[0].Spec.Data->GetStackCount() == Row.Stacks && FMath::IsNearlyEqual(
-                    Active[0].Spec.Data->GetSetByCallerMagnitude(GAS_SETBYCALLER_STATUS_DAMAGE, false, 0.f), Row.Damage);
+                bMatched &= Active.Num() == 1 && Active[0].Spec->Stacks == Row.Stacks && FMath::IsNearlyEqual(
+                    Active[0].Spec->Read(GAS_SETBYCALLER_STATUS_DAMAGE), Row.Damage);
                 Wave.Add({Target, Life, Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &Record) {
                     ++Terminal;
                     bMatched &= Record.KillerId == Row.Source && Record.VictimId == Id && Record.Status == Row.Status
                         && FMath::IsNearlyEqual(Record.WorldTime, Start + Row.FirstPulse, UE_DOUBLE_KINDA_SMALL_NUMBER);
-                }), UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FGameplayEventData *Pulse) {
+                }), UMythicEventComponent::On(*Target, GAS_EVENT_DMG_RECEIVED).AddLambda([&](const FMythicEventData *Pulse) {
                     ++Pulses;
-                    const auto *Context = FMythicGameplayEffectContext::ExtractEffectContext(Pulse->ContextHandle);
+                    const auto *Context = Pulse->ContextHandle.Get();
                     bMatched &= Context && Context->StatusSource == Row.Source && Context->SourceActivationId == Row.Activation
                         && Context->SourceRolls == Row.Rolls && Context->RollBranch == Row.Branch && Context->ResolvedDamage.bAccepted;
                 })});

@@ -1,9 +1,10 @@
 ﻿#pragma once
 
 #include "CoreMinimal.h"
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "Engine/DataAsset.h"
+#include "MassAbilityProfile.h"
 #include "Rewards/RewardBase.h"
 #include "Stats/MythicStatTypes.h"
 #include "ProficiencyDefinition.generated.h"
@@ -20,7 +21,7 @@ struct FAttributeGoal {
 
     FAttributeGoal(FMythicStatDefinitionHandle InStatDefinition,
                    float InGoal,
-                   EGameplayModOp::Type InModifier);
+                   EMassAbilityOperation InModifier);
 
     /** Canonical Stat Definition improved by the generated permanent milestone rewards. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Goal")
@@ -35,7 +36,7 @@ struct FAttributeGoal {
 
     /** Permanent-stat operation applied by each generated reward. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Attribute Goal")
-    TEnumAsByte<EGameplayModOp::Type> Modifier = EGameplayModOp::Additive;
+    EMassAbilityOperation Modifier = EMassAbilityOperation::AddBase;
 };
 
 /** Authored milestone presentation and reward templates placed onto the compiled proficiency track. */
@@ -97,8 +98,8 @@ public:
     FGameplayTag TrackTag;
 
     /**
-     * Canonical current-value Stat Definition for this track's XP. Its paired capacity Stat Definition stores
-     * Max XP, so progression, GAS, save data, and the data-driven stat registry share one typed source.
+     * The stat definition that holds this track's XP. Its paired capacity holds the most XP the track can have. Levels,
+     * saves, the overall level and stats that grow with level all read these two.
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Rewards")
     FMythicStatDefinitionHandle ProgressStat;
@@ -124,20 +125,23 @@ public:
     float BaseXPPerAction = 10.0f;
 
     /**
-     * The authored definition whose track fills the given attribute, found once through the asset
-     * registry and cached. This is how systems outside the proficiency component (the growth MMC, the
-     * overall-level formula) reach a track's authored curve without a hardcoded asset path.
+     * How much this track counts towards the overall level, zero or higher. The overall XP is the weighted average of every
+     * track, so 2 counts twice as much as 1. Raising it makes this work level the character faster and the other tracks slower.
      */
-    static const UProficiencyDefinition *FindByProgressAttribute(const FGameplayAttribute &Attribute);
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Balancing", meta = (ClampMin = "0"))
+    float OverallWeight = 1.0f;
 
-    /** Returns the loaded canonical current-XP Stat Definition, or null while semantic data is unavailable. */
+    /** The track whose XP this stat holds. Null for every other stat. */
+    static const UProficiencyDefinition *FindByProgressAttribute(const FMythicStat &Attribute);
+
+    /** The stat definition that holds this track's XP, or null when the asset names none. */
     const UMythicStatDefinition *GetProgressStatDefinition() const;
 
-    /** Returns the GAS attribute owned by Progress Stat, or an invalid attribute when unavailable. */
-    FGameplayAttribute GetProgressAttribute() const;
+    /** The stat that holds this track's XP. Invalid when Progress Stat is empty. */
+    FMythicStat GetProgressAttribute() const;
 
-    /** Returns the GAS attribute owned by Progress Stat's paired capacity definition. */
-    FGameplayAttribute GetProgressCapacityAttribute() const;
+    /** The stat that holds the most XP this track can have. */
+    FMythicStat GetProgressCapacityAttribute() const;
 
     /** Returns the level that earns a key milestone. They are spread evenly and the last one lands on the maximum level. */
     int32 GetMilestoneLevel(int32 KeyMilestone) const;

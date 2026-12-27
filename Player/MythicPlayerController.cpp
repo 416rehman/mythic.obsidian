@@ -48,9 +48,7 @@
 #include "Itemization/Inventory/MythicLootFilter.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Proficiency/ProficiencyComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicEventComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "Proficiency/ProficiencyDefinition.h"
@@ -122,6 +120,8 @@
 #include "UObject/ObjectKey.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
+#include "Stats/MythicTags_Stats.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
 
 namespace {
 // Local input on a listen host can overlap a Mass phase. Validate the whole request at flush.
@@ -152,7 +152,7 @@ FName MythicRarityTagName(EItemRarity Rarity) {
     }
 }
 
-void MythicStampItemIdentity(FGameplayEventData &Payload, const UItemDefinition *ItemDef) {
+void MythicStampItemIdentity(FMythicEventData &Payload, const UItemDefinition *ItemDef) {
     if (!ItemDef) {
         return;
     }
@@ -434,10 +434,10 @@ void AMythicPlayerController::ServerCallMount_Implementation() {
         return;
     }
     if (auto* ASC = Rider->GetCombatComponent()) {
-        FGameplayCueParameters Params;
+        FMythicCueParameters Params;
         Params.Instigator = Rider;
         Params.Location = Rider->GetActorLocation();
-        ASC->ExecuteGameplayCueMulticast(TAG_GameplayCue_Mount_Summon, Params);
+        ASC->ExecuteCue(TAG_GameplayCue_Mount_Summon, Params);
     }
     if (auto* Ledger = State->GetStatLedgerComponent()) Ledger->RecordStat(TAG_Stat_Mount_Summoned);
 }
@@ -1108,7 +1108,7 @@ int32 AMythicPlayerController::GetPlayerLevel() const {
     }
 
     bool bFound = false;
-    int32 Level = UMythicAttributeSet_Proficiencies::GetLevel(ASC, bFound);
+    int32 Level = MythicProficiencyLevels::GetLevel(ASC, bFound);
     return bFound ? Level : 1;
 }
 
@@ -1118,15 +1118,15 @@ float AMythicPlayerController::GetPlayerLevelProgress() const {
         return 0.0f;
     }
 
-    const float Current = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpAttribute());
-    const float MaxVal = UMythicStatComponent::Read(ASC, UMythicAttributeSet_Proficiencies::GetOverallXpMaxAttribute());
+    const float Current = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP);
+    const float MaxVal = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP_MAX);
     if (MaxVal <= 0.0f) {
         return 0.0f;
     }
     int32 Level = 1;
     float IntoLevel = 0.0f;
     float LevelSpan = 0.0f;
-    UMythicAttributeSet_Proficiencies::GetLevelXpWindow(Current, MaxVal, Level, IntoLevel, LevelSpan);
+    MythicProficiencyLevels::GetLevelXpWindow(Current, MaxVal, Level, IntoLevel, LevelSpan);
     if (LevelSpan > 0.0f) {
         return FMath::Clamp(IntoLevel / LevelSpan, 0.0f, 1.0f);
     }
@@ -1828,7 +1828,7 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
     }
 
     if (UMythicCombatComponent *ASC = GetCombatComponent()) {
-        FGameplayEventData Payload;
+        FMythicEventData Payload;
         Payload.EventTag = GAS_EVENT_CURRENCY_SPENT;
         Payload.Instigator = GetPawn();
         Payload.Target = ASC->GetAvatarActor();
@@ -2852,7 +2852,7 @@ void AMythicPlayerController::NotifyItemAcquired(const UItemDefinition *ItemDef,
     if (!ASC || !ASC->IsOwnerActorAuthoritative()) {
         return;
     }
-    FGameplayEventData Payload;
+    FMythicEventData Payload;
     Payload.EventTag = GAS_EVENT_ITEM_ACQUIRED;
     Payload.Instigator = GetPawn();
     Payload.Target = ASC->GetAvatarActor();
@@ -2869,7 +2869,7 @@ void AMythicPlayerController::NotifyItemUsed(const UItemDefinition *ItemDef, int
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, bValidPayload) || Quantity <= 0) {
         return;
     }
-    FGameplayEventData Payload;
+    FMythicEventData Payload;
     Payload.EventTag = GAS_EVENT_ITEM_USED;
     Payload.Instigator = GetPawn();
     Payload.Target = ASC->GetAvatarActor();
@@ -2886,7 +2886,7 @@ void AMythicPlayerController::NotifyItemEquipped(const UItemDefinition *ItemDef)
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, bValidPayload)) {
         return;
     }
-    FGameplayEventData Payload;
+    FMythicEventData Payload;
     Payload.EventTag = GAS_EVENT_ITEM_EQUIPPED;
     Payload.Instigator = GetPawn();
     Payload.Target = ASC->GetAvatarActor();
@@ -2902,7 +2902,7 @@ void AMythicPlayerController::NotifyTalkedToNPC(const FGameplayTag &NpcTag) {
     if (!MythicObjectiveEvents::ShouldEmitObjectiveEvent(bServerAuth, NpcTag.IsValid())) {
         return;
     }
-    FGameplayEventData Payload;
+    FMythicEventData Payload;
     Payload.EventTag = GAS_EVENT_TALKED_TO_NPC;
     Payload.Instigator = GetPawn();
     Payload.Target = ASC->GetAvatarActor();
@@ -3269,7 +3269,7 @@ void AMythicPlayerController::ServerRerollItemAffixes_Implementation(UMythicItem
     }
 
     // The affix component publishes snapshots only after its complete equipped-stat transaction succeeds. Charge
-    // after that commit so invalid data, a stale closure, or a GAS reconciliation failure can never consume currency.
+    // after that commit so invalid data, a stale closure, or a refused stat change can never consume currency.
     if (!const_cast<UAffixesFragment *>(Affixes)->RerollUnlockedAffixes(Item->GetItemLevel())) {
         return;
     }

@@ -13,7 +13,7 @@ class UObjectiveDefinition;
 class UMythicCombatComponent;
 class UMythicNarrativeStateComponent;
 class UMythicHarvestableDefinition;
-struct FGameplayEventData;
+struct FMythicEventData;
 struct FMythicObjectiveBranch;
 enum class EMythicObjectiveOutcome : uint8;
 
@@ -303,7 +303,7 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-    void HandleGameplayEvent(const FGameplayEventData *Payload);
+    void HandleGameplayEvent(const FMythicEventData *Payload);
 
     void AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool bCountByMagnitude, float Magnitude,
                                   class APlayerController *PC, const FGameplayTag &CompletingEventTag,

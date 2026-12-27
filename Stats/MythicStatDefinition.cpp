@@ -3,6 +3,7 @@
 #include "Stats/MythicStatDefinition.h"
 
 #include "Internationalization/Text.h"
+#include "Stats/MythicStatRules.h"
 #include "System/MythicAssetManager.h"
 
 #if WITH_EDITOR
@@ -46,8 +47,22 @@ bool UMythicStatDefinition::AppendValidationErrors(TArray<FText>& OutErrors) con
     if (!StatTag.IsValid() || !StatTag.ToString().StartsWith(TEXT("Stat.Attribute."))) {
         OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidStatTag", "StatTag must be a valid child of Stat.Attribute."));
     }
-    if (!Attribute.IsValid() && (!IsResourceBalance() || bCanBeAffixTarget)) {
-        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidAttribute", "Only a current balance that cannot roll on gear may omit its attribute."));
+    if (IsResourceBalance() && (PairRole != EMythicStatPairRole::Current || bCanBeAffixTarget)) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidBalance", "A balance is the Current side of a pair and cannot roll on gear."));
+    }
+    const float Lowest = bHasMinimum ? Minimum : -MAX_flt;
+    const float Highest = bHasMaximum ? Maximum : MAX_flt;
+    if (!FMath::IsFinite(Lowest) || !FMath::IsFinite(Highest) || Lowest > Highest) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidLimits", "Minimum and Maximum must be finite, and Minimum cannot be above Maximum."));
+    }
+    else if (!FMath::IsFinite(DefaultValue) || DefaultValue < Lowest || DefaultValue > Highest) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidDefault", "DefaultValue must lie between Minimum and Maximum."));
+    }
+    if (DefaultValue != 0.f && FMythicStatRules::FindSharedStart(StatTag)) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "SharedDefault", "Set DefaultValue to 0. This stat starts at the number in Mythic Values or Mythic Combat settings, which NPCs use too."));
+    }
+    if (LimitedBy.IsValid() && (IsResourceBalance() || LimitedBy == StatTag)) {
+        OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidLimitedBy", "LimitedBy must name another stat, and a balance uses its paired capacity instead."));
     }
     if (!HasStableStatStringTableIdentity(DisplayName)) {
         OutErrors.Add(NSLOCTEXT("MythicStatDefinition", "InvalidDisplayName", "DisplayName must be nonempty and use a stable String Table identity."));
@@ -107,5 +122,10 @@ EDataValidationResult UMythicStatDefinition::IsDataValid(FDataValidationContext&
     return ParentResult == EDataValidationResult::Invalid || !Errors.IsEmpty()
         ? EDataValidationResult::Invalid
         : EDataValidationResult::Valid;
+}
+
+void UMythicStatDefinition::PostEditChangeProperty(FPropertyChangedEvent& Event) {
+    Super::PostEditChangeProperty(Event);
+    UMythicAssetManager::Get().ForgetStatRules();
 }
 #endif

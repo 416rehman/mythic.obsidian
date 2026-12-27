@@ -4,44 +4,25 @@
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "Itemization/Inventory/MythicConsumableRoll.h"
 #include "Itemization/Inventory/Fragments/ActionableItemFragment.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "GameplayTagContainer.h"
 #include "ConsumableEffectFragment.generated.h"
-
-UENUM(BlueprintType)
-enum class EMythicMagnitudeSource : uint8 {
-    Static,
-    SetByCaller,
-    AttributeBased,
-    Custom
-};
 
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicEffectModifierDisplayData {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    FGameplayAttribute Attribute;
+    FMythicStat Attribute;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::Additive;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     float Magnitude = 0.0f;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    EMythicMagnitudeSource MagnitudeSource = EMythicMagnitudeSource::Static;
-
-    // For SetByCaller
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    FGameplayTag SetByCallerTag;
-
-    // For AttributeBased
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    FGameplayAttribute BackingAttribute;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    float BackingCoefficient = 1.0f;
+    EMythicEffectAmountSource MagnitudeSource = EMythicEffectAmountSource::Number;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     bool bIsPercentage = false;
@@ -53,8 +34,6 @@ struct MYTHIC_API FMythicEffectModifierDisplayData {
     FText GetMagnitudeText() const;
     FText GetFormattedText() const;
     FText GetRichText() const;
-    FText GetMagnitudeText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
-    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)
@@ -62,28 +41,16 @@ struct MYTHIC_API FMythicEffectDurationDisplayData {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    EGameplayEffectDurationType DurationType = EGameplayEffectDurationType::Instant;
+    EMassEffectLifetime DurationType = EMassEffectLifetime::Instant;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     float Duration = 0.0f;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    EMythicMagnitudeSource DurationSource = EMythicMagnitudeSource::Static;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    FGameplayAttribute DurationBackingAttribute;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    float DurationBackingCoefficient = 1.0f;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
     float Period = 0.0f;
 
-    bool IsPeriodic() const { return Period > 0.0f && DurationType != EGameplayEffectDurationType::Instant; }
+    bool IsPeriodic() const { return Period > 0.0f && DurationType != EMassEffectLifetime::Instant; }
     FText GetFormattedText() const;
-    FText GetRichText() const;
-    FText GetFormattedText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
-    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)
@@ -91,12 +58,12 @@ struct MYTHIC_API FMythicEffectStackingDisplayData {
     GENERATED_BODY()
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    EGameplayEffectStackingType StackingType = EGameplayEffectStackingType::None;
+    EMassEffectGrouping StackingType = EMassEffectGrouping::Independent;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    int32 StackLimitCount = 0;
+    int32 StackLimit = 0;
 
-    bool CanStack() const { return StackingType != EGameplayEffectStackingType::None && StackLimitCount != 1; }
+    bool CanStack() const { return StackingType != EMassEffectGrouping::Independent && StackLimit != 1; }
     FText GetFormattedText() const;
     FText GetRichText() const;
 };
@@ -115,7 +82,6 @@ struct MYTHIC_API FMythicEffectDisplayData {
     FMythicEffectStackingDisplayData Stacking;
 
     FText GetRichText() const;
-    FText GetRichText(UMythicCombatComponent *ASC, bool bShowContext = false) const;
 };
 
 USTRUCT(BlueprintType)
@@ -124,7 +90,7 @@ struct MYTHIC_API FConsumableEffectEntry {
 
     /** Effect applied to the user. Each entry runs in order when the item is used. It can heal, feed, or change stats and grant tags for a set time. A timed effect ends early if the user dies. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect")
-    TSubclassOf<UGameplayEffect> GameplayEffectClass;
+    TSubclassOf<UMythicEffect> GameplayEffectClass;
 
     /** Positive effect level. Higher levels use higher entries on the effect's scaling curves. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Effect", meta = (UIMin = "1"))
@@ -193,7 +159,7 @@ public:
     static FMythicEffectDisplayData GetEffectDisplayDataFromEntry(const FConsumableEffectEntry &Entry);
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
-    static FMythicEffectDisplayData GetEffectDisplayData(TSubclassOf<UGameplayEffect> EffectClass);
+    static FMythicEffectDisplayData GetEffectDisplayData(TSubclassOf<UMythicEffect> EffectClass);
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     FMythicEffectDisplayData GetPrimaryEffectDisplayData() const;

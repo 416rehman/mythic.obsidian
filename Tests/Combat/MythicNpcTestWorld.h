@@ -1,7 +1,7 @@
 #pragma once
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "GAS/AttributeSets/Shared/MythicCondition.h"
+#include "GAS/Life/MythicCondition.h"
 #include "Mass/EntityHandle.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/StrongObjectPtr.h"

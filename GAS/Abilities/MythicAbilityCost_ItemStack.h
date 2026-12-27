@@ -4,7 +4,7 @@
 
 #include "GameplayTagContainer.h"
 #include "MythicAbilityCost.h"
-#include "ScalableFloat.h"
+#include "GAS/Effects/MythicEffect.h"
 #include "MythicAbilityCost_ItemStack.generated.h"
 
 UCLASS(meta=(DisplayName="Item Stack"))
@@ -19,7 +19,7 @@ public:
 protected:
     /** Whole units spent from the granting stack at each level. Larger amounts require a fuller stack. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Costs)
-    FScalableFloat Quantity;
+    FMythicScaledValue Quantity;
 
     /** Which tag to send back as a response if this cost cannot be applied */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category=Costs)

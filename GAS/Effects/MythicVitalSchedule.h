@@ -1,16 +1,17 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayEffectTypes.h"
+#include "GAS/MythicEffectContext.h"
 #include "MassAbilities/ActiveEffects.h"
 #include "UObject/ObjectKey.h"
 #include "UObject/StrongObjectPtr.h"
 #include "World/Entity/MythicEntityId.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicCombatComponent;
 class UMythicClockSubsystem;
 class UMythicLifeComponent;
+struct FMythicEffectSpec;
 struct FMythicRunningEffect;
 struct FMythicVitalEffect;
 struct FMassEntityHandle;
@@ -32,7 +33,7 @@ struct FMythicStatusKey {
 
 struct FMythicTimedStatus {
     UE::MassAbilities::FEffectHandle Handle;
-    FGameplayEffectSpecHandle Spec;
+    TSharedPtr<FMythicEffectSpec> Spec;
     UE::MassAbilities::FEffectPhase Phase;
 
     double Remaining(FTimespan Now) const { return FMath::Max(0., (Phase.Ends - Now).GetTotalSeconds()); }
@@ -40,27 +41,27 @@ struct FMythicTimedStatus {
 
 /** An effect one source puts on a player. The asset and the source are read once, when it is made. */
 struct FMythicHeldEffect {
-    const UGameplayEffect *Definition = nullptr;
+    const UMythicEffect *Definition = nullptr;
     float Level = 1.f;
     /** Zero keeps it until the source drops it. */
     FTimespan Duration;
-    FGameplayEffectContextHandle Context;
+    FMythicEffectContextHandle Context;
     /** One stack of each modifier. */
     TArray<float, TInlineAllocator<4>> Amounts;
 
     FMythicHeldEffect() = default;
     /** For an effect whose amounts are all fixed. */
-    explicit FMythicHeldEffect(const UGameplayEffect &Effect, FTimespan Lifetime = FTimespan::Zero());
+    explicit FMythicHeldEffect(const UMythicEffect &Effect, FTimespan Lifetime = FTimespan::Zero());
     /** Unset when a player cannot hold this effect or an amount is missing. The source can also end it itself. */
-    static TOptional<FMythicHeldEffect> Bind(const UGameplayEffect &Effect, float Level,
+    static TOptional<FMythicHeldEffect> Bind(const UMythicEffect &Effect, float Level,
         TFunctionRef<const float *(FGameplayTag)> Supplied, bool bUntilDropped = false);
 };
 
 /** Any live effect on a player, for tools that explain where a stat came from. */
 struct FMythicPlayerEffect {
     UE::MassAbilities::FEffectHandle Handle;
-    const UGameplayEffect *Definition = nullptr;
-    FGameplayEffectContextHandle Context;
+    const UMythicEffect *Definition = nullptr;
+    FMythicEffectContextHandle Context;
     float Level = 1.f;
     int32 Stacks = 1;
     /** Seconds left, or -1 when it lasts until its owner removes it. */
@@ -74,10 +75,10 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
 
     struct FDelivery {
         TWeakObjectPtr<UMythicLifeComponent> Body;
-        FGameplayEffectContextHandle Context;
+        FMythicEffectContextHandle Context;
         FGameplayTagContainer SourceTags;
         TWeakObjectPtr<UMythicCombatComponent> Recipient;
-        FGameplayEffectSpecHandle Status;
+        TSharedPtr<FMythicEffectSpec> Status;
         float Level = 1.f;
         /** Belongs to the character, so it outlasts this body. */
         bool bKept = false;
@@ -93,8 +94,8 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
 
     UE::MassAbilities::FActiveEffects Effects;
     // A source can keep an effect that also has a timed form, and the two follow different rules.
-    TMap<TPair<TWeakObjectPtr<const UGameplayEffect>, bool>, int32> Indices;
-    TArray<TStrongObjectPtr<const UGameplayEffect>> Definitions;
+    TMap<TPair<TWeakObjectPtr<const UMythicEffect>, bool>, int32> Indices;
+    TArray<TStrongObjectPtr<const UMythicEffect>> Definitions;
     TMap<FHandle, FDelivery> Deliveries;
     UMythicClockSubsystem &Clock;
     uint64 WakeHandle = 0;
@@ -102,7 +103,7 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     bool bAdvancing = false;
     bool bStopped = false;
 
-    int32 Define(const UGameplayEffect &Definition, int32 Captures, bool bUntilDropped = false);
+    int32 Define(const UMythicEffect &Definition, int32 Captures, bool bUntilDropped = false);
     static UMythicLifeComponent *StatusBody(const UMythicCombatComponent &System);
     static UMythicLifeComponent *PresentBody(const UMythicCombatComponent &System);
     static FMythicStatusKey CharacterKey(const UMythicCombatComponent &System);
@@ -115,8 +116,8 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
     void Wake();
     void Schedule();
     void Execute(const UE::MassAbilities::FActiveEffect &Active);
-    void ChangeTags(const UMythicCombatComponent &System, const UGameplayEffect &Effect, int32 Delta,
-        const FGameplayEffectSpec *Spec = nullptr) const;
+    void ChangeTags(const UMythicCombatComponent &System, const UMythicEffect &Effect, int32 Delta,
+        const FMythicEffectSpec *Spec = nullptr) const;
     void PublishModifiers(FHandle Handle);
     void Show(FHandle Handle);
     void Hide(const UE::MassAbilities::FActiveEffect &Active, const FDelivery &Delivery);
@@ -129,13 +130,13 @@ class FMythicVitalSchedule : public TSharedFromThis<FMythicVitalSchedule> {
 public:
     explicit FMythicVitalSchedule(UMythicClockSubsystem &Time) : Clock(Time) {}
     bool Apply(UMythicLifeComponent &Life, UMythicCombatComponent &System, const FMythicVitalEffect &Grant,
-        const FGameplayEffectContextHandle &Context, const FGameplayTagContainer &SourceTags);
+        const FMythicEffectContextHandle &Context, const FGameplayTagContainer &SourceTags);
     /** Null unless the player has a body on Mass. */
     static TSharedPtr<FMythicVitalSchedule> ForStatus(const UMythicCombatComponent &System, bool bCreate = false);
     /** A source can start an effect before the player joins Mass. */
     static TSharedPtr<FMythicVitalSchedule> ForPlayer(const UMythicCombatComponent &System);
-    FGameplayEffectSpecHandle FindStack(const UMythicCombatComponent &System, const FGameplayEffectSpec &Spec) const;
-    bool ApplyStatus(UMythicCombatComponent &System, const FGameplayEffectSpecHandle &Spec, FTimespan Duration,
+    TSharedPtr<FMythicEffectSpec> FindStack(const UMythicCombatComponent &System, const FMythicEffectSpec &Spec) const;
+    bool ApplyStatus(UMythicCombatComponent &System, const TSharedPtr<FMythicEffectSpec> &Spec, FTimespan Duration,
         FTimespan Period, TOptional<FTimespan> UntilPulse = {});
     void VisitStatuses(const UMythicCombatComponent &System, TFunctionRef<void(const FMythicTimedStatus &)> Visit) const;
     bool ReadStatus(const UMythicCombatComponent &System, FHandle Handle, FMythicTimedStatus &Out) const;
@@ -163,7 +164,7 @@ public:
     /** Pick one up after time away. Pulses that came up meanwhile are paid at once. */
     bool Continue(UMythicCombatComponent &System, const FMythicRunningEffect &Saved, FTimespan Away);
     /** A timed bonus from this asset, such as one a save brought back for a rune. */
-    FHandle FindTimed(const UMythicCombatComponent &System, const UGameplayEffect &Effect, const UObject &From) const;
+    FHandle FindTimed(const UMythicCombatComponent &System, const UMythicEffect &Effect, const UObject &From) const;
     /** End every timed bonus from this asset. Healing it already started goes on. */
     void DropTimed(const UMythicCombatComponent &System, const UObject &From);
     /** Without everything, only healing and food over time stop. */

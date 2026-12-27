@@ -2,8 +2,8 @@
 
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeState.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicCombatComponent.h"
 #include "Engine/World.h"

@@ -33,8 +33,6 @@ public class Mythic : ModuleRules
 			"Engine",
 			"PhysicsCore",
 			"GameplayTags",
-			"GameplayTasks",
-			"GameplayAbilities",
 			"GameplayCameras",
 			"AIModule",
 			"AnimGraphRuntime",

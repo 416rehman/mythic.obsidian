@@ -8,10 +8,8 @@
 #include "GameFramework/PlayerState.h"
 #include "Misc/ScopeExit.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GameModes/MythicCheatManager.h"
 #include "Tests/Combat/MythicTestBody.h"
 
@@ -24,7 +22,6 @@ struct FMythicCheatHealthFixture {
     APlayerController *Controller = nullptr;
     ACharacter *Pawn = nullptr;
     UMythicCombatComponent *ASC = nullptr;
-    const UMythicAttributeSet_Life *LifeSet = nullptr;
     UMythicLifeComponent *Life = nullptr;
     UMythicCheatManager *Cheats = nullptr;
 };
@@ -58,8 +55,7 @@ bool BuildCheatHealthFixture(FAutomationTestBase &Test, FMythicCheatHealthFixtur
         return false;
     }
 
-    Out.ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Out.Pawn);
-    Out.LifeSet = Out.ASC->GetSet<UMythicAttributeSet_Life>();
+    Out.ASC = FMythicTestBody::Give(*Out.Pawn);
     if (!Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative())) {
         return false;
     }
@@ -114,12 +110,12 @@ bool FMythicCheatSetHealthTest::RunTest(const FString &Parameters) {
 
     Cheats->MythSetHealth(-0.5f);
     TestEqual(TEXT("a negative fraction clamps to empty"), Life->GetHealth(), 0.0f, KINDA_SMALL_NUMBER);
-    TestTrue(TEXT("the death latch follows the write to empty"), Fixture.LifeSet->IsDead());
+    TestTrue(TEXT("the death latch follows the write to empty"), Fixture.ASC->IsDead());
 
     // The reason the cheat exists: MythSetAttribute Health leaves the latch where the last hit put it.
     Cheats->MythSetHealth(1.0f);
     TestEqual(TEXT("restoring to full refills health"), Life->GetHealth(), MaxHealth, KINDA_SMALL_NUMBER);
-    TestFalse(TEXT("the death latch clears with the restore"), Fixture.LifeSet->IsDead());
+    TestFalse(TEXT("the death latch clears with the restore"), Fixture.ASC->IsDead());
 
     FMythicTestBody::Hurt(*Fixture.ASC, 10.0f);
     TestEqual(TEXT("an ordinary hit lands after the restore"), Life->GetHealth(), MaxHealth - 10.0f, KINDA_SMALL_NUMBER);

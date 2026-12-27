@@ -10,16 +10,14 @@
 #include "Serialization/BitReader.h"
 #include "Serialization/BitWriter.h"
 
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/MythicGameplayEffectContext.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicEventComponent.h"
 #include "Tests/Combat/MythicMassHit.h"
 #include "Tests/Combat/MythicTestBody.h"
+#include "Stats/MythicTags_Stats.h"
 
 namespace {
 
@@ -42,26 +40,26 @@ bool BuildHitFixture(FAutomationTestBase &Test, FMythicHitFixture &Out) {
     }
 
     AActor *Source = World->SpawnActor<AActor>();
-    Out.SourceASC = FMythicTestBody::Give<UMythicAttributeSet_Offense>(*Source);
-    Out.SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetPowerAttribute(), 1.0f);
-    Out.SourceASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 10.0f);
+    Out.SourceASC = FMythicTestBody::Give(*Source);
+    Out.SourceASC->SetStatBase(STAT_POWER, 1.0f);
+    Out.SourceASC->SetStatBase(STAT_DAMAGE_PER_HIT, 10.0f);
 
     AActor *Target = World->SpawnActor<AActor>();
-    Out.TargetASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense>(*Target);
-    Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 1000.0f);
-    UMythicAttributeSet_Life::SeedHealth(*Out.TargetASC, 1000.0f);
-    Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 0.0f);
-    UMythicAttributeSet_Defense::SeedShield(*Out.TargetASC, 0.0f);
-    Out.TargetASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.0f);
+    Out.TargetASC = FMythicTestBody::Give(*Target);
+    Out.TargetASC->SetStatBase(STAT_MAX_HEALTH, 1000.0f);
+    UMythicCombatComponent::SeedHealth(*Out.TargetASC, 1000.0f);
+    Out.TargetASC->SetStatBase(STAT_MAX_SHIELD, 0.0f);
+    UMythicCombatComponent::SeedShield(*Out.TargetASC, 0.0f);
+    Out.TargetASC->SetStatBase(STAT_DODGE_CHANCE, 0.0f);
     return true;
 }
 
 // Lands one hit and returns the damage the target reported on Dmg.Received.
-float DealHit(FMythicHitFixture &Fixture, const FGameplayEffectContextHandle &Context) {
+float DealHit(FMythicHitFixture &Fixture, const FMythicEffectContextHandle &Context) {
     float Received = 0.0f;
     const FDelegateHandle Handle =
         UMythicEventComponent::On(*Fixture.TargetASC, GAS_EVENT_DMG_RECEIVED).AddLambda(
-            [&Received](const FGameplayEventData *Payload) {
+            [&Received](const FMythicEventData *Payload) {
                 Received = Payload ? Payload->EventMagnitude : 0.0f;
             });
     MythicMassHit::ActorHitsActor(*Fixture.SourceASC, *Fixture.TargetASC->GetAvatarActor(), Context);
@@ -70,21 +68,6 @@ float DealHit(FMythicHitFixture &Fixture, const FGameplayEffectContextHandle &Co
 }
 
 // The same bit archives replication uses, with no package map: the context under test carries no actors.
-bool RoundTripContext(const FMythicGameplayEffectContext &Source, FMythicGameplayEffectContext &OutLoaded, int64 &OutBits) {
-    FBitWriter Writer(4096, true);
-    FMythicGameplayEffectContext Saved = Source;
-    bool bSaved = false;
-    Saved.NetSerialize(Writer, nullptr, bSaved);
-    if (!bSaved || Writer.IsError()) {
-        return false;
-    }
-    OutBits = Writer.GetNumBits();
-
-    FBitReader Reader(Writer.GetData(), Writer.GetNumBits());
-    bool bLoaded = false;
-    OutLoaded.NetSerialize(Reader, nullptr, bLoaded);
-    return bLoaded && !Reader.IsError();
-}
 
 }
 
@@ -108,31 +91,31 @@ bool FMythicRuneHitMultiplierExecutionTest::RunTest(const FString &Parameters) {
     // the same number, so the ratio between them is the multiplier and nothing else.
     TGuardValue<float> FlatRoll(GetMutableDefault<UMythicCombatSettings>()->WeaponDamageMaximumMultiplier, 1.0f);
 
-    FGameplayEffectContextHandle Plain = Fixture.SourceASC->MakeEffectContext();
-    FGameplayEffectContextHandle Empowered = Fixture.SourceASC->MakeEffectContext();
+    FMythicEffectContextHandle Plain = Fixture.SourceASC->MakeEffectContext();
+    FMythicEffectContextHandle Empowered = Fixture.SourceASC->MakeEffectContext();
     if (!TestNotNull(TEXT("the hit carries a Mythic context"),
-                     FMythicGameplayEffectContext::ExtractEffectContext(Plain))) {
+                     Plain.Get())) {
         return false;
     }
     TestEqual(TEXT("a fresh context is neutral"),
-              UMythicGameplayEffectContextLibrary::GetBonusDamageMultiplier(Plain), 1.0f);
+              UMythicEffectContextLibrary::GetBonusDamageMultiplier(Plain), 1.0f);
 
     // Through the Blueprint wrappers, handle by value: it shares the context, so the write has to land on the
     // object the strike reads.
     for (const auto &Handle : {Plain, Empowered}) {
-        FMythicGameplayEffectContext::ExtractEffectContext(Handle)->DamageOrigin = GAS_HIT_DIRECTWEAPON;
+        Handle.Get()->DamageOrigin = GAS_HIT_DIRECTWEAPON;
     }
-    UMythicGameplayEffectContextLibrary::SetBonusDamageMultiplier(Empowered, 6.0f);
-    UMythicGameplayEffectContextLibrary::AddHitTag(Empowered, GAS_HIT_RUNE_FIRSTSTRIKE);
+    UMythicEffectContextLibrary::SetBonusDamageMultiplier(Empowered, 6.0f);
+    UMythicEffectContextLibrary::AddHitTag(Empowered, GAS_HIT_RUNE_FIRSTSTRIKE);
     TestEqual(TEXT("the by-value handle wrote through to the shared context"),
-              UMythicGameplayEffectContextLibrary::GetBonusDamageMultiplier(Empowered), 6.0f);
+              UMythicEffectContextLibrary::GetBonusDamageMultiplier(Empowered), 6.0f);
     TestTrue(TEXT("the hit tag rides the same context"),
-             FMythicGameplayEffectContext::ExtractEffectContext(Empowered)->GetHitTags().HasTagExact(GAS_HIT_RUNE_FIRSTSTRIKE));
+             Empowered.Get()->GetHitTags().HasTagExact(GAS_HIT_RUNE_FIRSTSTRIKE));
 
-    const float HealthBefore = Fixture.TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float HealthBefore = Fixture.TargetASC->GetHealth();
     const float Baseline = DealHit(Fixture, Plain);
     const float Boosted = DealHit(Fixture, Empowered);
-    const float HealthAfter = Fixture.TargetASC->GetSet<UMythicAttributeSet_Life>()->GetHealth();
+    const float HealthAfter = Fixture.TargetASC->GetHealth();
 
     if (!TestTrue(TEXT("the baseline hit landed"), Baseline > 0.0f)) {
         return false;
@@ -146,75 +129,21 @@ bool FMythicRuneHitMultiplierExecutionTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FMythicRuneHitContextNetSerializeTest,
-    "Mythic.GAS.RuneHit.ContextNetSerializeRoundTrip",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FMythicRuneHitContextNetSerializeTest::RunTest(const FString &Parameters) {
-    // Fast tag replication ships a net index, so an unregistered tag would come back as None and the round trip
-    // below would pass for the wrong reason. IsValid() alone does not prove registration.
-    if (!TestTrue(TEXT("the first-strike hit tag is registered"),
-                  UGameplayTagsManager::Get().RequestGameplayTag(GAS_HIT_RUNE_FIRSTSTRIKE.GetTag().GetTagName(), false).IsValid())) {
-        return false;
-    }
-
-    FMythicGameplayEffectContext Source;
-    Source.SetCriticalHit(true);
-    Source.SetBonusDamageMultiplier(6.0f);
-    Source.AddHitTag(GAS_HIT_RUNE_FIRSTSTRIKE);
-
-    FMythicGameplayEffectContext Loaded;
-    int64 EmpoweredBits = 0;
-    if (!TestTrue(TEXT("an empowered context round-trips"), RoundTripContext(Source, Loaded, EmpoweredBits))) {
-        return false;
-    }
-    TestEqual(TEXT("the multiplier survives quantisation"), Loaded.GetBonusDamageMultiplier(), 6.0f, 0.001f);
-    TestTrue(TEXT("the hit tag survives"), Loaded.GetHitTags().HasTagExact(GAS_HIT_RUNE_FIRSTSTRIKE));
-    TestEqual(TEXT("and no tag was invented"), Loaded.GetHitTags().Num(), 1);
-    TestTrue(TEXT("the flags ahead of it still read"), Loaded.IsCriticalHit());
-
-    FMythicGameplayEffectContext Fractional;
-    Fractional.SetBonusDamageMultiplier(1.15f);
-    FMythicGameplayEffectContext FractionalLoaded;
-    int64 FractionalBits = 0;
-    if (TestTrue(TEXT("a fractional multiplier round-trips"), RoundTripContext(Fractional, FractionalLoaded, FractionalBits))) {
-        TestEqual(TEXT("the wire carries more than whole numbers"), FractionalLoaded.GetBonusDamageMultiplier(), 1.15f, 0.001f);
-        TestTrue(TEXT("no hit tag appears from nowhere"), FractionalLoaded.GetHitTags().IsEmpty());
-    }
-
-    // An ordinary hit must cost what it did before: the flag stays clear and the rune fields spend no bits.
-    FMythicGameplayEffectContext Neutral;
-    FMythicGameplayEffectContext NeutralLoaded;
-    NeutralLoaded.SetBonusDamageMultiplier(3.0f);
-    NeutralLoaded.AddHitTag(GAS_HIT_RUNE_FIRSTSTRIKE);
-    int64 NeutralBits = 0;
-    if (TestTrue(TEXT("a neutral context round-trips"), RoundTripContext(Neutral, NeutralLoaded, NeutralBits))) {
-        TestEqual(TEXT("loading a neutral context resets the multiplier"), NeutralLoaded.GetBonusDamageMultiplier(), 1.0f);
-        TestTrue(TEXT("and clears stale hit tags"), NeutralLoaded.GetHitTags().IsEmpty());
-        TestTrue(TEXT("a neutral context is smaller than an empowered one"), NeutralBits < EmpoweredBits);
-    }
-
-    AddInfo(FString::Printf(TEXT("neutral %lld bits, fractional %lld bits, empowered %lld bits"),
-                            NeutralBits, FractionalBits, EmpoweredBits));
-    return true;
-}
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicRuneHitContextDuplicateTest,
     "Mythic.GAS.RuneHit.DuplicatePreservesFields",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHitContextDuplicateTest::RunTest(const FString &Parameters) {
-    FMythicGameplayEffectContext *Original = new FMythicGameplayEffectContext();
+    const auto Handle = FMythicEffectContextHandle::Make();
+    auto *Original = Handle.Get();
     Original->SetBonusDamageMultiplier(6.0f);
     Original->AddHitTag(GAS_HIT_RUNE_FIRSTSTRIKE);
-    const FGameplayEffectContextHandle Handle(Original);
 
     // An area action duplicates the swing's context once per target. A rune that wrote into the shared
     // context on Dmg.Pre has to reach every copy.
-    const FGameplayEffectContextHandle CopyHandle = Handle.Duplicate();
-    FMythicGameplayEffectContext *Copy = FMythicGameplayEffectContext::ExtractEffectContext(CopyHandle);
-    if (!TestNotNull(TEXT("the duplicate is still a Mythic context"), Copy)) {
+    const FMythicEffectContextHandle CopyHandle = Handle.Duplicate();
+    FMythicEffectContext *Copy = CopyHandle.Get();
+    if (!TestNotNull(TEXT("the duplicate holds a context"), Copy)) {
         return false;
     }
     TestTrue(TEXT("the duplicate is a new object"), Copy != Original);
@@ -227,14 +156,8 @@ bool FMythicRuneHitContextDuplicateTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("writing the copy leaves the original's multiplier alone"), Original->GetBonusDamageMultiplier(), 6.0f);
     TestFalse(TEXT("and its hit tags"), Original->GetHitTags().HasTagExact(GAS_HIT_CRITICAL));
 
-    // A plain GAS context is not a Mythic one; the wrappers must neither crash nor invent a multiplier.
-    const FGameplayEffectContextHandle PlainHandle(new FGameplayEffectContext());
-    UMythicGameplayEffectContextLibrary::SetBonusDamageMultiplier(PlainHandle, 6.0f);
-    UMythicGameplayEffectContextLibrary::AddHitTag(PlainHandle, GAS_HIT_RUNE_FIRSTSTRIKE);
-    TestEqual(TEXT("a non-Mythic context reads as neutral"),
-              UMythicGameplayEffectContextLibrary::GetBonusDamageMultiplier(PlainHandle), 1.0f);
     TestEqual(TEXT("an empty handle reads as neutral"),
-              UMythicGameplayEffectContextLibrary::GetBonusDamageMultiplier(FGameplayEffectContextHandle()), 1.0f);
+              UMythicEffectContextLibrary::GetBonusDamageMultiplier(FMythicEffectContextHandle()), 1.0f);
 
     return true;
 }

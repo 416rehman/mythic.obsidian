@@ -7,13 +7,13 @@
 #include "Engine/World.h"
 #include "Rewards/LootScaling.h"
 #include "Itemization/MythicLootSettings.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Proficiencies.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/MythicTags_Inventory.h"
+#include "Stats/MythicTags_Stats.h"
+#include "Player/Proficiency/MythicProficiencyLevels.h"
 
 bool ULootReward::ResolveEntryDropChance(float OverrideDropChance, int32 RarityIndex, TConstArrayView<float> RarityWeights, float &OutChance) {
     if (OverrideDropChance > 0.0f) {
@@ -60,7 +60,7 @@ bool ULootReward::Give(FRewardContext &Context) const {
     const auto &WorldTier = GameState->GetWorldTierRates();
 
     auto LevelFound = false;
-    auto PlayerLevel = UMythicAttributeSet_Proficiencies::GetLevel(ASC, LevelFound);
+    auto PlayerLevel = MythicProficiencyLevels::GetLevel(ASC, LevelFound);
     if (!LevelFound) {
         UE_LOG(Myth, Error, TEXT("LootReward::Give - Failed to get player level - Using Level 1"));
         PlayerLevel = 1;
@@ -81,8 +81,8 @@ bool ULootReward::Give(FRewardContext &Context) const {
     UE_LOG(Myth, Log, TEXT("LootReward::Give - Rarities for Level %d = Common: %f, Rare: %f, Epic: %f, Legendary: %f, Mythic: %f"), PlayerLevel, CommonRate,
            RareRate, EpicRate, LegendaryRate, MythicRate);
 
-    const float RarityFind = ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetItemRarityFindAttribute());
-    const float QuantityFind = ASC->GetNumericAttribute(UMythicAttributeSet_Utility::GetItemQuantityFindAttribute());
+    const float RarityFind = ASC->GetStat(STAT_ITEM_RARITY_FIND);
+    const float QuantityFind = ASC->GetStat(STAT_ITEM_QUANTITY_FIND);
     const FLootTierBonus TierBonus = PrepareLootRoll(MythicLootManager, PlayerController, LootContext->EnemyTierInt, QuantityFind,&LootContext->Credit);
 
     const TScriptInterface<IInventoryProviderInterface> Receiver(LootContext->PutInInventory ? LootContext->PutInInventory->GetOwner() : nullptr);

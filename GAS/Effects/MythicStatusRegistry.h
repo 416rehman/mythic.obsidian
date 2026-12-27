@@ -2,11 +2,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GAS/AttributeSets/Shared/MythicStatusMeter.h"
+#include "GAS/Life/MythicStatusMeter.h"
 #include "GAS/Executions/MythicCombatRoll.h"
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
-#include "GameplayEffectAttributeCaptureDefinition.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/MythicDataAsset.h"
@@ -20,10 +19,11 @@ MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DAMAGE);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_DURATION);
 MYTHIC_API UE_DECLARE_GAMEPLAY_TAG_EXTERN(GAS_SETBYCALLER_STATUS_CONTROL_MAGNITUDE);
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicCombatComponent;
 class FMythicVitalSchedule;
 struct FMythicCombatQueryHit;
+struct FMythicEffectSpec;
 struct FMythicStatusReaction;
 struct FMythicStatusSpill;
 struct FMythicStrikeStats;
@@ -36,59 +36,19 @@ enum class EMythicStatusControlOperation : uint8;
 struct FMythicStatusProc {
     FGameplayTag Type;
     EMythicStatusMeter Meter = EMythicStatusMeter::None;
-    FGameplayEffectAttributeCaptureDefinition Chance;
-    FGameplayEffectAttributeCaptureDefinition Resistance;
+    FMythicStat Chance;
+    FMythicStat Resistance;
     uint32 RollId = 0;
 };
 
-class UNiagaraSystem;
-class USoundBase;
-class UCameraShakeBase;
-class UForceFeedbackEffect;
-
-USTRUCT(BlueprintType)
-struct MYTHIC_API FMythicStatusBurst {
-    GENERATED_BODY()
-
-    /** One-shot Niagara system at contact. Leave empty for audio and controller feedback only. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
-    TSoftObjectPtr<UNiagaraSystem> Particles;
-
-    /** Sound at contact. Leave empty for a silent status. Its attenuation asset controls audibility. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
-    TSoftObjectPtr<USoundBase> Sound;
-
-    /** Camera shake on the affected player, or on nearby players when Outer Radius is positive. Leave empty for none. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera")
-    TSoftClassPtr<UCameraShakeBase> Shake;
-
-    /** Strength before the player's accessibility setting. Zero disables shake and one uses the authored strength. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0"))
-    float ShakeScale = 1.f;
-
-    /** Full shake radius in cm, from zero to Outer Radius. Raising this puts more viewers inside the strongest area. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0", Units = "cm"))
-    float InnerRadius = 0.f;
-
-    /** End of shake in cm. Zero limits shake to the affected player. Raise it for larger area impacts. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0", Units = "cm"))
-    float OuterRadius = 0.f;
-
-    /** Fade between the two radii. Zero holds full strength and one fades linearly. Higher values fade faster. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camera", meta = (ClampMin = "0"))
-    float Falloff = 1.f;
-
-    /** Vibration for the affected player's controller. Leave empty to skip vibration. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Controller")
-    TSoftObjectPtr<UForceFeedbackEffect> Rumble;
-
-    /** Send vibration to the player who caused the status instead of the player receiving it. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Controller")
-    bool bRumbleFromSource = false;
-
-    /** Visibility range in cm. Zero uses the world's FX distance. Raising this sends the burst to more viewers. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (ClampMin = "0", Units = "cm"))
-    float ViewDistance = 0.f;
+/** Every stat the status library names, so a new status needs no code to be read. */
+struct FMythicStatusStats {
+    /** Read from the attacker: how likely a hit is to build each status up. */
+    TArray<FMythicStat> Chances;
+    /** Read from the target. */
+    TArray<FMythicStat> Resistances;
+    /** Read from the attacker: how strong, how long and how controlling each status is. */
+    TArray<FMythicStat> Scaling;
 };
 
 UCLASS(BlueprintType)
@@ -96,22 +56,18 @@ class MYTHIC_API UMythicStatusEffectLibrary : public UMythicDataAsset {
     GENERATED_BODY()
 
 public:
-    /** Every canonical status definition the game can apply and expose to UI or tools. */
+    /** Every status the game can apply and show. A status missing here never lands on anyone. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status")
     TArray<TObjectPtr<UMythicStatusEffectDefinition>> Statuses;
-
-    /** World feedback keyed by the onset or reaction cue on each status. Several statuses may share one burst. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Status", meta = (Categories = "GameplayCue"))
-    TMap<FGameplayTag, FMythicStatusBurst> Bursts;
 };
 
-/** Loaded once for players and NPCs. The two rate contributions come from the same effect that GAS applies. */
+/** Loaded once for players and NPCs. The two rates come from the effect itself. */
 USTRUCT()
 struct FMythicMappedSurvivalStatus {
     GENERATED_BODY()
 
     UPROPERTY()
-    TSubclassOf<UGameplayEffect> Effect;
+    TSubclassOf<UMythicEffect> Effect;
 
     FText Name;
     FGameplayTag TermTag;
@@ -130,10 +86,8 @@ public:
     TConstArrayView<FMythicMappedSurvivalStatus> GetSurvivalEffects() const { return SurvivalEffects; }
     TConstArrayView<FMythicStatusProc> GetOnHit() const { EnsureIndexed(); return OnHit; }
     static TConstArrayView<FMythicStatusProc> OnHitFor(const UMythicCombatComponent *ASC);
-    static void AppendCaptures(TArray<FGameplayEffectAttributeCaptureDefinition> &Out,
-                               EGameplayEffectAttributeCaptureSource Side);
-    static TConstArrayView<FGameplayAttribute> ProcAttributes(EGameplayEffectAttributeCaptureSource Side);
-    static TConstArrayView<FGameplayAttribute> ScalingAttributes();
+    /** The first call loads the status library, so it has to come from the game thread. */
+    static const FMythicStatusStats &GetStats();
 
     /** Returns the canonical definition for a Status.Type.* tag, or null when the tag is not authored. */
     UFUNCTION(BlueprintPure, Category = "Status")
@@ -151,7 +105,7 @@ public:
 
     /** Native reactive producers retain activation/depth without changing the existing Blueprint call surface. */
     static bool ApplyStatusToActorWithContext(AActor *Target, FGameplayTag StatusType, AActor *Instigator, float DurationOverride,
-                                              const FGameplayEffectContextHandle &SourceContext,
+                                              const FMythicEffectContextHandle &SourceContext,
                                               const MythicCombat::FHitRollKey &RollKey = {});
 
     static float GetStatusResistance(const AActor *Target, FGameplayTag Status);
@@ -160,30 +114,28 @@ public:
 
     /** Applies an already-resolved status to an ASC. Returns false when the status has no effect authored. */
     static bool ApplyStatusEffect(UMythicCombatComponent *TargetASC, const UMythicStatusEffectDefinition *Definition, AActor *Instigator,
-                                  AActor *Causer, float DurationOverride = 0, const FGameplayEffectContextHandle &SourceContext = {},
+                                  AActor *Causer, float DurationOverride = 0, const FMythicEffectContextHandle &SourceContext = {},
                                   const MythicCombat::FHitRollKey &RollKey = {}, float ExposureLevel = 0.f,
                                   const MythicMassCombat::FAttack *MassSource = nullptr);
 
     static bool ApplyWorldExposure(UWorld &World, const FMythicCombatQueryHit &Target, const UMythicStatusEffectDefinition *Definition,
                                    float Severity, float Duration);
 
-    static bool RemoveMatching(UMythicCombatComponent &System, TFunctionRef<bool(const FGameplayEffectSpec &)> Matches);
+    static bool RemoveMatching(UMythicCombatComponent &System, TFunctionRef<bool(const FMythicEffectSpec &)> Matches);
     static void RemoveGrantedStatuses(UMythicCombatComponent &System, FGameplayTag Tag);
     static bool ClearCapturedGroups(UMythicCombatComponent &ASC);
     static bool CaptureGroups(UMythicCombatComponent &ASC, double Now, TArray<FMythicStatusSpill> &Groups);
     bool ResumeGroup(UMythicCombatComponent &ASC, const FMythicStatusSpill &Group, double Remaining, double Delay) const;
 
     /** A captured action can supply the stats after the source actor leaves. */
-    static bool ComposeMagnitudes(FGameplayEffectSpec &Spec, const FGameplayEffectSpec *Previous,
-                                  const FGameplayEffectContextHandle &SourceContext, float DurationOverride,
+    static bool ComposeMagnitudes(FMythicEffectSpec &Spec, const FMythicEffectSpec *Previous,
+                                  const FMythicEffectContextHandle &SourceContext, float DurationOverride,
                                   const AActor *Instigator, const FMythicStrikeStats *MassStats = nullptr);
 
-    static void RefreshSource(const FGameplayEffectSpec &Spec, const UWorld &World);
+    static void RefreshSource(const FMythicEffectSpec &Spec, const UWorld &World);
 
     static void VisitStatusEvents(const UMythicStatusEffectDefinition &Status, const FMythicStatusReaction *Reaction,
         TFunctionRef<void(FGameplayTag Event, FGameplayTag Cue, float Magnitude)> Emit);
-
-    const FMythicStatusBurst *FindBurst(FGameplayTag Tag) const { return Library ? Library->Bursts.Find(Tag) : nullptr; }
 
     static void PlayStatusCue(UMythicCombatComponent *TargetASC, const FGameplayTag &CueTag);
 
@@ -201,9 +153,9 @@ public:
      * 1.0-based and read bare, a Bonus* stat is 0.0-based and read as (1 + x). Passing one to the other is off by
      * exactly one, in a direction nothing would catch.
      */
-    static float ResolveApplierMultiplier(const AActor *Instigator, const FGameplayAttribute &Attribute, const FGameplayEffectContextHandle& SourceContext = {});
+    static float ResolveApplierMultiplier(const AActor *Instigator, const FMythicStat &Attribute, const FMythicEffectContextHandle& SourceContext = {});
 
-    static float ResolveApplierBonus(const AActor *Instigator, const FGameplayAttribute &Attribute, const FGameplayEffectContextHandle& SourceContext = {});
+    static float ResolveApplierBonus(const AActor *Instigator, const FMythicStat &Attribute, const FMythicEffectContextHandle& SourceContext = {});
 
     /**
      * How much the applier's Power lifts a status's base damage, through the same authored contribution a weapon
@@ -211,7 +163,7 @@ public:
      * their authored band. This is what keeps a damage-over-time build's ticks scaling with the character instead
      * of dealing the same few points at level 200.
      */
-    static float ResolveApplierPowerMultiplier(const AActor *Instigator, const FGameplayEffectContextHandle& SourceContext = {});
+    static float ResolveApplierPowerMultiplier(const AActor *Instigator, const FMythicEffectContextHandle& SourceContext = {});
 
     /**
      * The combined strength of every active control status of one kind on a target. Each one carries the
@@ -223,7 +175,7 @@ public:
     static float GetControlBonusMultiplier(const UMythicCombatComponent *TargetASC, FGameplayTag StateTag, float FallbackMagnitude);
 
     // Shared by both: the applier's raw stat value, or a sentinel when there is no stat to read.
-    static bool TryReadApplierStat(const AActor *Instigator, const FGameplayAttribute &Attribute, float &OutRaw, const FGameplayEffectContextHandle& SourceContext = {});
+    static bool TryReadApplierStat(const AActor *Instigator, const FMythicStat &Attribute, float &OutRaw, const FMythicEffectContextHandle& SourceContext = {});
 
     /**
      * The status's own band, or the global baseline when it authors none, scaled by everything the applier brings.
@@ -271,5 +223,5 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UMythicStatusEffectDefinition> StatusByMeter[static_cast<int32>(EMythicStatusMeter::None)] = {};
 
-    TSharedPtr<FStreamableHandle> StatusPresentation;
+    TSharedPtr<FStreamableHandle> StatusIcons;
 };

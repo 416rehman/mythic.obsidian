@@ -1,4 +1,5 @@
 #include "MythicTags_Cooking.h"
+#include "Stats/MythicTags_Stats.h"
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_Station_Cooking, "Itemization.Station.Cooking",
                                "Root of the canonical cooking-station ladder (C7). One tag family for the food lane.");

@@ -156,6 +156,11 @@ bool FMythicNpcSendTest::RunTest(const FString&) {
         Send();
         Test.TestTrue(TEXT("Rows leave and join as NPCs walk"), !Client.AgentsData.Contains(Seen) && Client.AgentsData.Contains(Distant)
             && Client.AgentsData.Num() == Near.Num());
+
+        const auto Sent = Client.AgentsData.FindChecked(Distant).Handle;
+        static_cast<IClientBubbleHandlerInterface&>(Bubble->Handler()).Reset();
+        Bubble->RemoveAgent(Sent);
+        Test.TestNull(TEXT("A row can go after its player's list has closed"), Bubble->Handler().GetAgent(Sent));
         return !Test.HasAnyErrors();
     });
 }

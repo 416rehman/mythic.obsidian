@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Stats/MythicTags_Stats.h"
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
@@ -9,12 +10,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Offense.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Survival.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Utility.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatPresentationProjection.h"
 #include "GAS/Combat/MythicEntityCombatPresentationComponent.h"
 #include "GameFramework/Actor.h"
@@ -483,19 +479,18 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
         return false;
     }
 
-    auto *ASC = FMythicTestBody::Give<UMythicAttributeSet_Life, UMythicAttributeSet_Defense, UMythicAttributeSet_Offense,
-        UMythicAttributeSet_Utility, UMythicAttributeSet_Survival>(*Combatant);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 500.0f);
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 500.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 40.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetMaxShieldAttribute(), 100.0f);
-    UMythicAttributeSet_Defense::SeedShield(*ASC, 100.0f);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Utility::GetMaxStaminaAttribute(), 100.0f);
+    auto *ASC = FMythicTestBody::Give(*Combatant);
+    ASC->SetStatBase(STAT_MAX_HEALTH, 500.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 500.0f);
+    ASC->SetStatBase(STAT_DAMAGE_PER_HIT, 40.0f);
+    ASC->SetStatBase(STAT_MAX_SHIELD, 100.0f);
+    UMythicCombatComponent::SeedShield(*ASC, 100.0f);
+    ASC->SetStatBase(STAT_MAX_STAMINA, 100.0f);
     auto *Vitals = NewObject<UMythicLifeComponent>(Combatant);
     Combatant->AddInstanceComponent(Vitals);
     Vitals->RegisterComponent();
     Vitals->InitializeWithAbilitySystem(ASC);
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Survival::GetMaxNourishmentAttribute(), 100.0f);
+    ASC->SetStatBase(STAT_MAX_NOURISHMENT, 100.0f);
     if (!Vitals->CommitNeeds({100.f})) return false;
 
     TestFalse(TEXT("pressure cache starts cold before first query"),
@@ -527,28 +522,27 @@ bool FMythicPressureSnapshotCacheInvalidationTest::RunTest(
 
     AssertMatchesUncached(TEXT("initial populate"));
 
-    UMythicAttributeSet_Life::SeedHealth(*ASC, 250.0f);
-    UMythicAttributeSet_Defense::SeedShield(*ASC, 25.0f);
+    UMythicCombatComponent::SeedHealth(*ASC, 250.0f);
+    UMythicCombatComponent::SeedShield(*ASC, 25.0f);
     if (!Vitals->TrySpendStamina(60.f)) return false;
     Vitals->AddEncounterStrain(0.4f, UMythicClockSubsystem::Now(*World));
     if (!Vitals->AdjustNeeds({-40.f})) return false;
-    auto *Meters = const_cast<UMythicAttributeSet_Defense *>(ASC->GetSet<UMythicAttributeSet_Defense>());
-    Meters->ReceiveBuildup(EMythicStatusMeter::Burn, 15.f, ASC->MakeEffectContext());
-    TestTrue(TEXT("the impact filled the burn meter"), Meters->ReadBuildup(EMythicStatusMeter::Burn) > 0.f);
+    ASC->ReceiveBuildup(EMythicStatusMeter::Burn, 15.f, ASC->MakeEffectContext());
+    TestTrue(TEXT("the impact filled the burn meter"), ASC->ReadBuildup(EMythicStatusMeter::Burn) > 0.f);
     TestTrue(TEXT("volatile vital and buildup updates preserve the pressure cache"),
              ASC->IsPressureSnapshotCacheValid());
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Life::GetMaxHealthAttribute(), 900.0f);
+    ASC->SetStatBase(STAT_MAX_HEALTH, 900.0f);
     TestFalse(TEXT("MaxHealth change invalidates the pressure cache"),
               ASC->IsPressureSnapshotCacheValid());
     AssertMatchesUncached(TEXT("after MaxHealth change"));
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Offense::GetDamagePerHitAttribute(), 95.0f);
+    ASC->SetStatBase(STAT_DAMAGE_PER_HIT, 95.0f);
     TestFalse(TEXT("DamagePerHit change invalidates the pressure cache"),
               ASC->IsPressureSnapshotCacheValid());
     AssertMatchesUncached(TEXT("after DamagePerHit change"));
 
-    ASC->SetNumericAttributeBase(UMythicAttributeSet_Defense::GetDodgeChanceAttribute(), 0.25f);
+    ASC->SetStatBase(STAT_DODGE_CHANCE, 0.25f);
     TestFalse(TEXT("DodgeChance change invalidates the pressure cache"),
               ASC->IsPressureSnapshotCacheValid());
     AssertMatchesUncached(TEXT("after DodgeChance change"));

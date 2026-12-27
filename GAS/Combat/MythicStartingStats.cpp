@@ -1,7 +1,7 @@
 #include "GAS/Combat/MythicStartingStats.h"
 
 #include "GAS/MythicEffectProjection.h"
-#include "GameplayEffect.h"
+#include "GAS/Effects/MythicEffect.h"
 
 #define LOCTEXT_NAMESPACE "MythicStartingStats"
 
@@ -34,11 +34,11 @@ int32 FindLoop(TConstArrayView<FMythicDerivedStat> Derived) {
 }
 }
 
-void FMythicStartingStats::Read(TConstArrayView<TSubclassOf<UGameplayEffect>> Effects, TArray<FGameplayAttribute> &Keys,
+void FMythicStartingStats::Read(TConstArrayView<TSubclassOf<UMythicEffect>> Effects, TArray<FMythicStat> &Keys,
         TArray<FText> &Errors) {
-    const auto Reject = [&](const UGameplayEffect &Effect, int32 Modifier, const FText &Why) {
+    const auto Reject = [&](const UMythicEffect &Effect, int32 Modifier, const FText &Why) {
         Errors.Add(FText::Format(LOCTEXT("Modifier", "{0}, modifier {1} ({2}): {3}"), FText::FromString(Effect.GetClass()->GetName()),
-            Modifier, FText::FromString(Effect.Modifiers[Modifier].Attribute.GetName()), Why));
+            Modifier, FText::FromString(Effect.Modifiers[Modifier].Stat.GetName()), Why));
     };
     for (int32 E = 0; E < Effects.Num(); ++E) {
         const auto *Effect = Effects[E].GetDefaultObject();
@@ -46,7 +46,7 @@ void FMythicStartingStats::Read(TConstArrayView<TSubclassOf<UGameplayEffect>> Ef
             Errors.Add(FText::Format(LOCTEXT("Missing", "Default effect {0} is empty. Choose an effect or remove the entry."), E));
             continue;
         }
-        const bool bStart = Effect->DurationPolicy == EGameplayEffectDurationType::Instant;
+        const bool bStart = Effect->Lifetime == EMassEffectLifetime::Instant;
         auto Why = MythicEffectTranslation::UnsupportedStart(*Effect);
         if (!Why.IsEmpty()) {
             Errors.Add(FText::Format(LOCTEXT("Effect", "{0}: {1}"), FText::FromString(Effect->GetClass()->GetName()), Why));
@@ -59,24 +59,25 @@ void FMythicStartingStats::Read(TConstArrayView<TSubclassOf<UGameplayEffect>> Ef
                 Reject(*Effect, I, Why);
                 continue;
             }
-            const int32 Slot = Keys.AddUnique(Mod.Attribute);
+            const int32 Slot = Keys.AddUnique(Mod.Stat);
             if (bStart) {
                 float Value = 0.f;
-                if (Mod.ModifierOp != EGameplayModOp::Override
-                    || !Mod.ModifierMagnitude.GetStaticMagnitudeIfPossible(1.f, Value) || !FMath::IsFinite(Value)) {
-                    Reject(*Effect, I, LOCTEXT("Start", "Set its operation to Override and its magnitude to a Scalable Float. An instant effect gives the starting value."));
-                } else if (Bases.Contains(Mod.Attribute)) {
+                if (Mod.Operation != EMassAbilityOperation::Override
+                    || !Mod.Amount.ReadNumber(1.f, Value) || !FMath::IsFinite(Value)) {
+                    Reject(*Effect, I, LOCTEXT("Start", "Set its operation to Override and its amount to Number. An instant effect gives the starting value."));
+                } else if (Bases.Contains(Mod.Stat)) {
                     Reject(*Effect, I, LOCTEXT("Twice", "This stat already has a starting value. Keep one of them."));
                 } else {
-                    Bases.Add(Mod.Attribute, Value);
+                    Bases.Add(Mod.Stat, Value);
                 }
                 continue;
             }
             FModifierCalculation Calculation;
-            if (MythicEffectTranslation::BindCalculation(Mod, Keys, Calculation)) {
-                Derived.Add({Effect, I, Slot, EModifierOp(Mod.ModifierOp.GetValue()), MoveTemp(Calculation)});
+            const auto *Source = Mod.Amount.Source == EMythicEffectAmountSource::Calculated ? Mod.Amount.Calculation.GetDefaultObject() : nullptr;
+            if (Source && Source->Bind(Mod, Keys, Calculation)) {
+                Derived.Add({Effect, I, Slot, EModifierOp(Mod.Operation), MoveTemp(Calculation)});
             } else {
-                Reject(*Effect, I, LOCTEXT("Derived", "An infinite effect works a stat out from others. Use a stat contribution calculation with Multiply (Additive) and rows for this stat in Combat Settings, or a level growth calculation with Add (Base)."));
+                Reject(*Effect, I, LOCTEXT("Derived", "An infinite effect works a stat out from others. Use a stat contribution calculation with Multiply Additive and rows for this stat in Combat Settings, or a level growth calculation with Add Base."));
             }
         }
     }

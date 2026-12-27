@@ -1,6 +1,6 @@
 
 #include "Misc/AutomationTest.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSprintStaminaTest,

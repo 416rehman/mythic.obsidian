@@ -8,7 +8,7 @@
 #include "World/EnvironmentController/EnvironmentTypes.h"
 #include "MythicEnvironmentHazardComponent.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UMythicCombatComponent;
 class UMythicWeatherViewSubsystem;
 
@@ -30,7 +30,7 @@ struct FEnvironmentHazardCondition {
 
     /** Effect the player keeps while every condition above holds, such as slower stamina recovery in snow. Its own duration is ignored. Validate Assets names any setting a player cannot hold. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard")
-    TSubclassOf<UGameplayEffect> HazardEffect;
+    TSubclassOf<UMythicEffect> HazardEffect;
 
     /** Level at which the effect's curves are read, above zero. Raise it to make the same effect harsher under this rule. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Hazard", meta = (UIMin = "1"))

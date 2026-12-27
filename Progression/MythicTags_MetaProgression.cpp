@@ -1,4 +1,5 @@
 #include "MythicTags_MetaProgression.h"
+#include "Stats/MythicTags_Stats.h"
 
 UE_DEFINE_GAMEPLAY_TAG(STAT_KILL_GENERIC, "Stat.Kill.Generic")
 UE_DEFINE_GAMEPLAY_TAG(STAT_KILL_BOSS, "Stat.Kill.Boss")

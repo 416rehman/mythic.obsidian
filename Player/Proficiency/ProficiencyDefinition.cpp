@@ -1,55 +1,24 @@
 ﻿#include "ProficiencyDefinition.h"
 #include "Mythic.h"
 #include "ProficiencyComponent.h"
-#include "GAS/AttributeSets/MythicAttributeSet.h"
 #include "Rewards/AttributeReward.h"
 #include "Itemization/Affixes/MythicAffixTypes.h"
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
-#include "AssetRegistry/AssetRegistryModule.h"
 #include "Misc/DataValidation.h"
+#include "Stats/MythicStatRules.h"
 
-const UProficiencyDefinition *UProficiencyDefinition::FindByProgressAttribute(const FGameplayAttribute &Attribute) {
-    static TMap<FGameplayAttribute, TWeakObjectPtr<const UProficiencyDefinition>> Cache;
-#if WITH_EDITOR
-    // Editor asset replacement and property editing can invalidate either side of this derived cache.
-    Cache.Reset();
-#endif
-    if (const TWeakObjectPtr<const UProficiencyDefinition> *Found = Cache.Find(Attribute)) {
-        if (Found->IsValid()) {
-            return Found->Get();
-        }
-    }
-    const FAssetRegistryModule &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry");
-    TArray<FAssetData> Assets;
-    Registry.Get().GetAssetsByClass(UProficiencyDefinition::StaticClass()->GetClassPathName(), Assets, true);
-    Assets.Sort([](const FAssetData &Left, const FAssetData &Right) {
-        return Left.GetSoftObjectPath().ToString() < Right.GetSoftObjectPath().ToString();
-    });
-    const UProficiencyDefinition *Match = nullptr;
-    for (const FAssetData &Asset : Assets) {
-        const UProficiencyDefinition *Def = Cast<UProficiencyDefinition>(Asset.GetAsset());
-        if (Def && Def->GetProgressAttribute() == Attribute) {
-            if (Match) {
-                UE_LOG(Myth, Error,
-                       TEXT("Duplicate Proficiency Definitions map the same canonical Progress Stat: %s and %s."),
-                       *Match->GetPathName(), *Def->GetPathName());
-                return nullptr;
-            }
-            Match = Def;
-        }
-    }
-    if (Match) {
-        Cache.Add(Attribute, Match);
-    }
-    return Match;
+const UProficiencyDefinition *UProficiencyDefinition::FindByProgressAttribute(const FMythicStat &Attribute) {
+    const auto Tracks = UMythicAssetManager::Get().GetProficiencyTracks();
+    const auto *Track = Tracks.FindByPredicate([&Attribute](const auto &Row) { return Row.Xp == Attribute; });
+    return Track ? Track->Definition.Get() : nullptr;
 }
 
 FAttributeGoal::FAttributeGoal() {}
 
 FAttributeGoal::FAttributeGoal(FMythicStatDefinitionHandle InStatDefinition,
                                const float InGoal,
-                               const EGameplayModOp::Type InModifier)
+                               const EMassAbilityOperation InModifier)
     : TargetStat(MoveTemp(InStatDefinition)), Goal(InGoal), Modifier(InModifier) {}
 
 UProficiencyDefinition::UProficiencyDefinition() {}
@@ -64,16 +33,16 @@ const UMythicStatDefinition *UProficiencyDefinition::GetProgressStatDefinition()
     return ProgressStat.Asset.LoadSynchronous();
 }
 
-FGameplayAttribute UProficiencyDefinition::GetProgressAttribute() const {
+FMythicStat UProficiencyDefinition::GetProgressAttribute() const {
     const UMythicStatDefinition *Definition = GetProgressStatDefinition();
-    return Definition ? Definition->Attribute : FGameplayAttribute();
+    return Definition ? FMythicStat(Definition->StatTag) : FMythicStat();
 }
 
-FGameplayAttribute UProficiencyDefinition::GetProgressCapacityAttribute() const {
+FMythicStat UProficiencyDefinition::GetProgressCapacityAttribute() const {
     const UMythicStatDefinition *Definition = GetProgressStatDefinition();
     const UMythicStatDefinition *Capacity = Definition
         ? Definition->PairedStat.GetAsset() : nullptr;
-    return Capacity ? Capacity->Attribute : FGameplayAttribute();
+    return Capacity ? FMythicStat(Capacity->StatTag) : FMythicStat();
 }
 
 int32 UProficiencyDefinition::GetMilestoneLevel(int32 KeyMilestone) const {
@@ -149,14 +118,14 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
     const UMythicStatDefinition *CapacityDefinition = ProgressDefinition
         ? ProgressDefinition->PairedStat.Asset.LoadSynchronous() : nullptr;
     const bool bHasValidProgressPair =
-        ProgressDefinition && ProgressStat.IsValid() && ProgressDefinition->Attribute.IsValid()
+        ProgressDefinition && ProgressStat.IsValid() && ProgressDefinition->StatTag.IsValid()
         && ProgressDefinition->PairRole == EMythicStatPairRole::Current
-        && CapacityDefinition && CapacityDefinition->Attribute.IsValid()
+        && CapacityDefinition && CapacityDefinition->StatTag.IsValid()
         && CapacityDefinition->PairRole == EMythicStatPairRole::Capacity
         && CapacityDefinition->PairedStat.GetAsset() == ProgressDefinition;
     if (!bHasValidProgressPair) {
         Error(NSLOCTEXT("MythicProficiencyDefinition", "InvalidProgressStat",
-                        "Progress Stat must directly reference a canonical current-value Stat Definition with a reciprocal capacity pair."));
+                        "Progress Stat must name a stat definition that is the Current side of a pair, and that pair must name it back."));
     }
     else if (ProgressDefinition->SheetVisibility != EMythicStatSheetVisibility::Hidden
              || CapacityDefinition->SheetVisibility != EMythicStatSheetVisibility::Hidden) {
@@ -175,6 +144,10 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
     if (!FMath::IsFinite(BaseXPPerAction) || BaseXPPerAction <= 0.0f) {
         Error(NSLOCTEXT("MythicProficiencyDefinition", "InvalidBaseXP",
                         "Base XP Per Action must be finite and greater than zero."));
+    }
+    if (!FMath::IsFinite(OverallWeight) || OverallWeight < 0.0f) {
+        Error(NSLOCTEXT("MythicProficiencyDefinition", "InvalidOverallWeight",
+                        "Overall Weight must be zero or higher."));
     }
     if (AttributeGoals.IsEmpty()) {
         Error(NSLOCTEXT("MythicProficiencyDefinition", "MissingAttributeGoals",
@@ -199,10 +172,10 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
         const FAttributeGoal &Goal = AttributeGoals[GoalIndex];
         const FSoftObjectPath StatPath = Goal.TargetStat.Asset.ToSoftObjectPath();
         const UMythicStatDefinition *Definition = Goal.TargetStat.Asset.LoadSynchronous();
-        if (!Definition || !Goal.TargetStat.IsValid() || !Definition->Attribute.IsValid()) {
+        if (!Definition || !Goal.TargetStat.IsValid() || !Definition->StatTag.IsValid()) {
             Error(FText::Format(
                 NSLOCTEXT("MythicProficiencyDefinition", "InvalidGoalTarget",
-                          "Attribute Goal {0} must directly reference a registered Stat Definition with a valid GAS attribute."),
+                          "Attribute Goal {0} must name a stat definition with a Stat Tag."),
                 FText::AsNumber(GoalIndex)));
         }
         else if (SeenStatDefinitions.Contains(StatPath)) {
@@ -215,7 +188,7 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
             SeenStatDefinitions.Add(StatPath);
         }
 
-        const EGameplayModOp::Type Operation = Goal.Modifier.GetValue();
+        const EMassAbilityOperation Operation = Goal.Modifier;
         if (!MythicAffix::IsSupportedModifierOp(Operation)) {
             Error(FText::Format(
                 NSLOCTEXT("MythicProficiencyDefinition", "InvalidGoalModifier",
@@ -235,13 +208,13 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
                           "Attribute Goal {0} requires a non-zero value for its multiplicative or divisive operation."),
                 FText::AsNumber(GoalIndex)));
         }
-        else if (Definition && Operation == EGameplayModOp::AddBase
-                 && Goal.Goal > UMythicAttributeSet::GetHighestValue(Definition->Attribute)) {
+        else if (Definition && Operation == EMassAbilityOperation::AddBase
+                 && Goal.Goal > FMythicStatRules::GetHighest(Definition->StatTag)) {
             Error(FText::Format(
                 NSLOCTEXT("MythicProficiencyDefinition", "GoalTooHigh",
                           "Attribute Goal {0} adds {1} to {2}, which goes no higher than {3}. Enter a fraction, such as 0.5 for 50%."),
                 FText::AsNumber(GoalIndex), FText::AsNumber(Goal.Goal), Definition->DisplayName,
-                FText::AsNumber(UMythicAttributeSet::GetHighestValue(Definition->Attribute))));
+                FText::AsNumber(FMythicStatRules::GetHighest(Definition->StatTag))));
         }
     }
 
@@ -311,7 +284,7 @@ FString UProficiencyDefinition::GetProgressionBreakdown() const {
                 const UMythicStatDefinition *Stat = AttributeRwdDef->TargetStat.GetAsset();
                 MilestoneText += FString::Printf(TEXT(" (%s %s%.0f)"),
                                                  Stat ? *Stat->DeveloperName.ToString() : TEXT("Invalid Stat"),
-                                                 AttributeRwdDef->Modifier == EGameplayModOp::Additive ? TEXT("+") : TEXT("*"),
+                                                 AttributeRwdDef->Modifier == EMassAbilityOperation::AddBase ? TEXT("+") : TEXT("*"),
                                                  AttributeRwdDef->Magnitude);
             }
             else {
@@ -345,6 +318,7 @@ FString UProficiencyDefinition::GetTimeToMaxLevelEstimate(float ActionsPerMinute
 
 void UProficiencyDefinition::PostEditChangeProperty(FPropertyChangedEvent &PropertyChangedEvent) {
     Super::PostEditChangeProperty(PropertyChangedEvent);
+    UMythicAssetManager::Get().ForgetProficiencyTracks();
     UE_LOG(Myth, Log, TEXT("%s"), *GetProgressionBreakdown());
 }
 

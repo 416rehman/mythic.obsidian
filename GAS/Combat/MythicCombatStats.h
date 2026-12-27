@@ -1,9 +1,10 @@
 #pragma once
 
-#include "AttributeSet.h"
-#include "GameplayEffectTypes.h"
+#include "Stats/MythicStat.h"
+#include "GAS/MythicEffectContext.h"
 #include "GAS/Combat/MythicStartingStats.h"
 #include "MassAbilities/Timeline.h"
+#include "MassAbilityProfile.h"
 #include "MassAbilityStatSnapshot.h"
 
 /** Rewards and progress change a stat before the gear the character wears. */
@@ -13,8 +14,8 @@ enum class EMythicPermanentStatLayer : uint8 { Progression, Equipment };
 struct MYTHIC_API FMythicPermanentStat {
     /** The affix roll or the reward it came from. */
     FGuid SourceGuid;
-    FGameplayAttribute Attribute;
-    TEnumAsByte<EGameplayModOp::Type> ModifierOp = EGameplayModOp::AddBase;
+    FMythicStat Attribute;
+    EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
     float Magnitude = 0.f;
     EMythicPermanentStatLayer Layer = EMythicPermanentStatLayer::Equipment;
 
@@ -31,7 +32,7 @@ struct MYTHIC_API FMythicCombatStats {
     /** One stat change held by a live effect on this player. */
     struct FModifier {
         UE::MassAbilities::FEffectHandle Effect;
-        FGameplayAttribute Attribute;
+        FMythicStat Stat;
         UE::MassAbilities::EModifierOp Op;
         float Magnitude;
 
@@ -52,55 +53,56 @@ struct MYTHIC_API FMythicCombatStats {
 
     /** Replace every change from one effect. Amounts hold one stack of each modifier. Zero stacks removes them.
      *  Returns false when nothing changed. */
-    bool SetModifiers(UE::MassAbilities::FEffectHandle Source, const UGameplayEffect &Effect, TConstArrayView<float> Amounts, int32 Stacks);
+    bool SetModifiers(UE::MassAbilities::FEffectHandle Source, const UMythicEffect &Effect, TConstArrayView<float> Amounts, int32 Stacks);
     /** Changes from one effect are together and in its authored order. */
     TConstArrayView<FModifier> GetModifiers() const { return Modifiers; }
     TConstArrayView<FDerived> GetDerived() const { return Derived; }
 
     bool ResolveEquipment(const FGameplayTagContainer &Action, const FGameplayTagContainer &Ability,
-                          const FGameplayTagContainer &State, TMap<FGameplayAttribute, float> &Out) const;
+                          const FGameplayTagContainer &State, TMap<FMythicStat, float> &Out) const;
 
-    const FRule *Find(const FGameplayAttribute &Attribute) const {
+    const FRule *Find(const FMythicStat &Attribute) const {
         const auto *Entry = Values.Find(Attribute);
         return Entry ? &Entry->Rule : nullptr;
     }
 
-    const FBase *FindBase(const FGameplayAttribute &Attribute) const { return Values.Find(Attribute); }
-    bool HasPermanent(const FGameplayAttribute &Attribute) const {
+    const FBase *FindBase(const FMythicStat &Attribute) const { return Values.Find(Attribute); }
+    bool HasPermanent(const FMythicStat &Attribute) const {
         return Permanent.ContainsByPredicate([&](const auto &Row) { return Row.Attribute == Attribute; });
     }
 
-    bool Read(const FGameplayAttribute &Attribute, const FGameplayTagContainer &Source, const FGameplayTagContainer &Target,
-              float &Out, const TMap<FGameplayAttribute, float> *Bases = nullptr) const {
+    bool Read(const FMythicStat &Attribute, const FGameplayTagContainer &Source, const FGameplayTagContainer &Target,
+              float &Out, const TMap<FMythicStat, float> *Bases = nullptr) const {
         const auto *Rule = Find(Attribute);
         return Rule && *Rule && (*Rule)->Evaluate(Source, Target, Out, Bases ? Bases->Find(Attribute) : nullptr);
     }
 
 private:
-    friend class UMythicAttributeSet;
     friend class UMythicCombatComponent;
     friend struct FMythicAbilityActionSource;
-    using FLimit = TFunctionRef<float(const FGameplayAttribute &, float)>;
+    using FLimit = TFunctionRef<float(const FMythicStat &, float)>;
     struct FEntry : FBase {
         FRule Rule;
+        /** What everyone reads: the rule's result inside the stat's limits. */
+        float Current = 0.f;
         /** An ability keeps this stat from the moment it starts. */
         bool bSource = false;
     };
 
-    bool Compose(const FGameplayAttribute &Attribute, TConstArrayView<FMythicPermanentStat> Rows, FLimit Limit, FBase &Base) const;
+    bool Compose(const FMythicStat &Attribute, TConstArrayView<FMythicPermanentStat> Rows, FLimit Limit, FBase &Base) const;
     /** Replace every reward and worn roll at once. An error leaves the record as it was. */
-    bool SetPermanent(TArray<FMythicPermanentStat> &&Rows, FLimit Limit, TArray<FGameplayAttribute> &Changed, FString &Error);
+    bool SetPermanent(TArray<FMythicPermanentStat> &&Rows, FLimit Limit, TArray<FMythicStat> &Changed, FString &Error);
     /** Move a stat's starting value and keep the rewards and gear on top of it. */
-    bool SetStart(const FGameplayAttribute &Attribute, float Value, FLimit Limit);
+    bool SetStart(const FMythicStat &Attribute, float Value, FLimit Limit);
     /** The base to store when something writes one directly. Rewards and gear keep control of the stats they change. */
-    float AcceptBase(const FGameplayAttribute &Attribute, float Value);
+    float AcceptBase(const FMythicStat &Attribute, float Value);
     /** Work out the stat's rule from its base, the derived stats and the live effects. Null when they add up to an invalid number. */
-    const FRule &Compile(const FGameplayAttribute &Attribute);
+    const FRule &Compile(const FMythicStat &Attribute);
 
     TArray<FMythicPermanentStat> Permanent;
     /** Slots in Derived point at these stats. */
-    TArray<FGameplayAttribute> DerivedKeys;
+    TArray<FMythicStat> DerivedKeys;
     TArray<FDerived> Derived;
     TArray<FModifier> Modifiers;
-    TMap<FGameplayAttribute, FEntry> Values;
+    TMap<FMythicStat, FEntry> Values;
 };

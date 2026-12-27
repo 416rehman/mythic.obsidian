@@ -34,7 +34,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindTypes.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Entity/MythicEntityIdentityDefinition.h"
 #include "World/Entity/MythicEntityPresentationView.h"
@@ -303,7 +303,10 @@ void FMythicNpcBubbleHandler::PostReplicatedChange(TArrayView<int32> Indices, in
 
 #if UE_REPLICATION_COMPILE_SERVER_CODE
 void AMythicNpcBubble::RemoveAgent(FMassReplicatedAgentHandle Handle) {
-    Poses.Remove(Handler().GetAgentItem(Handle).Agent.GetNetID());
+    const auto* Agent = Handler().GetAgent(Handle);
+    // A closing server can end this list before the player whose gravestone still stands in it.
+    if (!Agent) return;
+    Poses.Remove(Agent->GetNetID());
     Handler().RemoveAgentChecked(Handle);
 }
 #endif

@@ -1,10 +1,9 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Containers/StaticArray.h"
-#include "AttributeSet.h"
-#include "GameplayEffect.h"
+#include "Stats/MythicStat.h"
 #include "GameplayTagContainer.h"
-#include "MythicDamageContainer.h"
+#include "GAS/Executions/MythicStatRead.h"
 #include "MythicAbilityActionTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -32,8 +31,8 @@ struct FMythicAbilityActionProfile {
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FGameplayTagContainer Facets;
     /** Utility values are frozen with this action row; no live stat or equipment fallback. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FMythicAbilityParameter> Parameters;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FGameplayAttribute> SourceAttributes;
-    UPROPERTY(EditAnywhere,BlueprintReadOnly) FMythicDamageContainer Damage;
+    /** Extra stats this action copies from its user at the start. Add the ones its own rules read later. The copy ignores later gear and buff changes. */
+    UPROPERTY(EditAnywhere,BlueprintReadOnly) TArray<FMythicStat> SourceAttributes;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MinimumDamage=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float MaximumDamage=0;
     /** Use canonical authored primary-stat contribution rows; never the equipped weapon's roll or class. */
@@ -48,7 +47,7 @@ struct FMythicAbilityActionProfile {
     UPROPERTY(EditAnywhere,BlueprintReadOnly) FGameplayTag StatusType;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float StatusChance=0;
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float StatusDuration=0;
-    /** Canonical status buildup GE with its magnitude supplied through SetByCaller.Generic. */
+    /** Buildup added to the status meter when Status Application is Buildup. Raising it needs fewer hits to cause the status. */
     UPROPERTY(EditAnywhere,BlueprintReadOnly) float BuildupAmount=0;
     bool Validate(TArray<FText>& Errors) const;
 };
@@ -89,6 +88,7 @@ struct FMythicAbilityMovementReceipt {
 };
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicAbilityUtilityMovementEvent,const FMythicAbilityMovementReceipt&);
 
+class UMythicCombatComponent;
 namespace UE::MassAbilities { class FStatSnapshot; }
 
 /** One immutable source per action. Sibling actions share the conditional rules. */
@@ -97,16 +97,15 @@ struct FMythicAbilityActionSource {
     void CaptureAdditionalAttributes(UMythicCombatComponent &ASC);
     /** After every action has its fixed values, keep only rules that depend on the recipient. */
     void FinishCapture();
-    const UE::MassAbilities::FStatSnapshot *FindCapture(const FGameplayAttribute &Attribute) const;
-    void CaptureSourceAttributes(const UMythicCombatComponent *ASC,
-                                 TConstArrayView<FGameplayEffectAttributeCaptureDefinition> Definitions);
-    static bool IsSupportedStat(const FGameplayAttribute& Attribute);
-    static bool CanModifyHit(const FGameplayAttribute &Attribute);
-    static bool CaptureStat(UMythicCombatComponent* ASC,const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,
-        const TMap<FGameplayAttribute,float>& ReplacementBases,float& Out);
-    TMap<FGameplayAttribute,float> Stats;
-    TMap<FGameplayAttribute,float> EquipmentBases;
-    bool EvaluateStat(const FGameplayAttribute& Attribute,const FGameplayTagContainer& SourceTags,const FGameplayTagContainer* TargetTags,float& Out) const;
+    const UE::MassAbilities::FStatSnapshot *FindCapture(const FMythicStat &Attribute) const;
+    void CaptureSourceAttributes(const UMythicCombatComponent *ASC, TConstArrayView<FMythicStatRead> Reads);
+    static bool IsSupportedStat(const FMythicStat& Attribute);
+    static bool CanModifyHit(const FMythicStat &Attribute);
+    static bool CaptureStat(UMythicCombatComponent* ASC,const FMythicStat& Attribute,const FGameplayTagContainer& SourceTags,
+        const TMap<FMythicStat,float>& ReplacementBases,float& Out);
+    TMap<FMythicStat,float> Stats;
+    TMap<FMythicStat,float> EquipmentBases;
+    bool EvaluateStat(const FMythicStat& Attribute,const FGameplayTagContainer& SourceTags,const FGameplayTagContainer* TargetTags,float& Out) const;
     const FGameplayTagContainer &GetEvaluationTags(const FGameplayTagContainer &Facets, FGameplayTagContainer &Scratch) const;
     FGameplayTagContainer StateTags;
     FGameplayTagContainer EvaluationTags;
@@ -116,7 +115,7 @@ struct FMythicAbilityActionSource {
 private:
     struct FCaptureSet;
     TSharedPtr<FCaptureSet> Captured;
-    void Capture(UMythicCombatComponent &ASC, const FGameplayAttribute &Attribute);
+    void Capture(UMythicCombatComponent &ASC, const FMythicStat &Attribute);
 };
 
 struct FMythicAbilityActionSnapshot {

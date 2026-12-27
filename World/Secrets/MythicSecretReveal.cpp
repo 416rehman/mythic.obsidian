@@ -48,11 +48,11 @@ bool FMythicSecretReveal::TryRevealSecret(APlayerController *PC, const FMythicSe
     }
 
     if (UMythicCombatComponent *ASC = PS->GetCombatComponent()) {
-        FGameplayCueParameters CueParams;
+        FMythicCueParameters CueParams;
         CueParams.Location = RevealLocation.IsZero() && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : RevealLocation;
         CueParams.Instigator = PC->GetPawn();
         const FGameplayTag CueTag = Def.RevealCueTag.IsValid() ? Def.RevealCueTag : TAG_GameplayCue_World_SecretRevealed;
-        ASC->ExecuteGameplayCueMulticast(CueTag, CueParams);
+        ASC->ExecuteCue(CueTag, CueParams);
     }
 
     if (auto *Finder = Cast<AMythicPlayerController>(PC)) {

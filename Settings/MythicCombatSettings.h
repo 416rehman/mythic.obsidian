@@ -18,7 +18,7 @@
 #include "MassAbilityOutcome.h"
 #include "MythicCombatSettings.generated.h"
 
-class UGameplayEffect;
+class UMythicEffect;
 class UItemDefinition;
 class UMythicAbilityTagRelationshipMapping;
 class UMythicStatusEffectLibrary;
@@ -125,11 +125,11 @@ struct FMythicPoiseRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
     float RearScale = 0.f;
 
-    /** Poise points per GAS Strength point, zero or higher. Raise to steady strong builds or lower to weaken their advantage. */
+    /** Poise points per Strength point, zero or higher. Raise to steady strong builds or lower to weaken their advantage. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
     float PerStrength = 0.f;
 
-    /** Poise points per GAS Armor point, zero or higher. Raise to steady armoured targets or lower to soften the gear advantage. */
+    /** Poise points per Armor point, zero or higher. Raise to steady armoured targets or lower to soften the gear advantage. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0"))
     float PerArmor = 0.f;
 
@@ -161,7 +161,7 @@ struct FMythicPoiseRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise")
     TMap<FGameplayTag, float> ForceScale;
 
-    /** Multipliers by the target's GAS state, kind, role or tier, zero or higher. Raise to resist more force or lower to break sooner. Missing tags leave stance unchanged. */
+    /** Multipliers by the target's state, kind, role or tier, zero or higher. Raise to resist more force or lower to break sooner. Missing tags leave stance unchanged. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Poise")
     TMap<FGameplayTag, float> StanceScale;
 
@@ -186,7 +186,7 @@ struct FMythicDamageOriginRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bInvincibility = false;
 
-    /** On scales the hit by GAS incoming damage and the recipient's Terrify and Fortify. Off retains the source amount. */
+    /** On scales the hit by the Incoming Damage Multiplier and the recipient's Terrify and Fortify. Off retains the source amount. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bTargetModifiers = false;
 
@@ -194,7 +194,7 @@ struct FMythicDamageOriginRules {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bArmor = false;
 
-    /** On spends the current GAS shield before health. Off applies the hit to health even behind a shield. */
+    /** On spends the current shield before health. Off applies the hit to health even behind a shield. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Damage")
     bool bShield = false;
 
@@ -269,7 +269,7 @@ struct FMythicFallPoint {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landing", meta = (ClampMin = "0"))
     float Speed = 0.f;
 
-    /** Unmodified damage at this speed in health points, zero or more. Larger values make falls more costly before GAS defenses and rune hooks. */
+    /** Unmodified damage at this speed in health points, zero or more. Larger values make falls more costly before defenses and rune hooks. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Landing", meta = (ClampMin = "0"))
     float Damage = 0.f;
 };
@@ -384,7 +384,7 @@ public:
     static EMythicActionCategory ResolveActionCategory(const FGameplayTag &Origin, const FGameplayTag &Status,
                                                        const FGameplayTagContainer &ActionFacets,
                                                        const FGameplayTagContainer *SourceTags = nullptr);
-    static EMythicActionCategory ResolveActionCategory(const struct FMythicGameplayEffectContext *Context,
+    static EMythicActionCategory ResolveActionCategory(const struct FMythicEffectContext *Context,
                                                        const FGameplayTagContainer *SourceTags = nullptr);
 
     /** Aim and payload settings. Shorter distances in cm narrow searches. Each skill chooses its own recipient count. */
@@ -396,7 +396,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death", meta = (ClampMin = "0", Units = "s"))
     float RespawnDelay;
 
-    /** One scaling row per NPC tier tag. More specific tags override their parent for GAS scaling, kill XP and loot. Removing a row restores the nearest parent or the base values. */
+    /** One scaling row per NPC tier tag. More specific tags override their parent for stat scaling, kill XP and loot. Removing a row restores the nearest parent or the base values. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "NPC tiers", meta = (Categories = "AI.Tier"))
     TMap<FGameplayTag, FMythicTierScaling> EnemyTierScaling;
 
@@ -408,11 +408,11 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Threat", meta = (ClampMin = "0.0"))
     float ThreatPerDamage;
 
-    /** Starting GAS Poise in points above zero. Raise it to withstand stronger blows before stagger or lower it to break a stance sooner. */
+    /** Poise every character starts with, in points above zero. Raise it to withstand stronger blows before stagger or lower it to break a stance sooner. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Poise", meta = (ClampMin = "0", UIMin = "1"))
     float BasePoise;
 
-    /** Reads GAS and Itemization to weigh blows and feeds Decision, status duration and recovery. Larger force breaks earlier, larger stance raises resistance. */
+    /** Reads stats and Itemization to weigh blows and feeds Decision, status duration and recovery. Larger force breaks earlier, larger stance raises resistance. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Poise")
     FMythicPoiseRules Poise;
 
@@ -466,9 +466,9 @@ public:
 
     /**
      * Slices of the health bar an entity advertises as GAS.State.Health.* tags while inside them. This is the whole
-     * mechanism behind "hits harder when the target is nearly dead": the band tag is a normal gameplay tag, so a
-     * gameplay effect gates a modifier on it with the tag requirements GAS already has, and no C++ knows which
-     * talent is asking. Bands nest deliberately - an entity at 10% carries Critical, Low and Wounded at once, so a
+     * mechanism behind "hits harder when the target is nearly dead": the band tag is a normal gameplay tag, so an
+     * affix or a talent can ask for it like any other tag, and no C++ knows which one is
+     * asking. Bands nest deliberately - an entity at 10% carries Critical, Low and Wounded at once, so a
      * two-tier talent is two modifiers rather than a special case.
      *
      * Empty (never, unless deliberately cleared) = no band tags are published and every effect gated on one is inert.
@@ -507,7 +507,7 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0.0"))
     float StatusDurationScale = 1.0f;
 
-    /** Durability points lost by each worn non-weapon on a settled damage hit. Higher values break gear and suppress its GAS bonuses sooner. Lower values delay repairs. Zero disables hit wear. */
+    /** Durability points lost by each worn non-weapon on a settled damage hit. Higher values break gear and suppress its bonuses sooner. Lower values delay repairs. Zero disables hit wear. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Equipment Wear", meta = (ClampMin = "0"))
     int32 ArmorWearPerHit;
 
@@ -528,25 +528,25 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Landing")
     TArray<FMythicFallPoint> FallCurve;
 
-    /** Instant MythicFixedDamage class for all players and NPCs. It reads downward speed through SetByCaller.Generic. Changing the class changes which effects run when a landing hurts. */
+    /** Instant effect with Fixed damage for all players and NPCs. It reads downward speed through SetByCaller.Generic. Changing the class changes which effects run when a landing hurts. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Landing")
-    TSoftClassPtr<UGameplayEffect> FallDamageEffect;
+    TSoftClassPtr<UMythicEffect> FallDamageEffect;
 
     float LandingDamage(float Speed) const;
 
-    /** Shortest scaled override for a GAS status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
+    /** Shortest scaled override for a status, in seconds above zero up to MaxStatusDurationSeconds. Raise it to keep brief effects active longer or lower it for shorter effects. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
     float MinStatusDurationSeconds;
 
-    /** Longest scaled override for a GAS status, in seconds at or above MinStatusDurationSeconds. Raise it for longer debuffs or lower it to limit extended effects. */
+    /** Longest scaled override for a status, in seconds at or above MinStatusDurationSeconds. Raise it for longer debuffs or lower it to limit extended effects. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Status Baseline", meta = (ClampMin = "0", Units = "s"))
     float MaxStatusDurationSeconds;
 
-    /** Largest fraction any one control effect can remove from a GAS multiplier, from 0 to 1. Raise it for stronger individual effects or lower it to weaken each stack. */
+    /** Largest fraction any one control effect can remove from a multiplier, from 0 to 1. Raise it for stronger individual effects or lower it to weaken each stack. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Crowd Control", meta = (ClampMin = "0", ClampMax = "1"))
     float MaxControlReduction;
 
-    /** Smallest multiplier left after GAS combines control effects, from 0 to 1. Raise it to limit stacked penalties or lower it to let them compound further. */
+    /** Smallest multiplier left after combining control effects, from 0 to 1. Raise it to limit stacked penalties or lower it to let them compound further. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Crowd Control", meta = (ClampMin = "0", ClampMax = "1"))
     float MinControlMultiplier;
 
@@ -689,9 +689,9 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float FeatherfallCalloutFraction;
 
-    /** Instant MythicFixedDamage effect for rune self-damage. The rune supplies a positive amount in health points. */
+    /** Instant effect with Fixed damage for rune self-damage. The rune supplies a positive amount in health points. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs")
-    TSoftClassPtr<UGameplayEffect> RuneSelfDamageEffect;
+    TSoftClassPtr<UMythicEffect> RuneSelfDamageEffect;
 
     /** Fraction of maximum health spent by a new health cost, from zero to one. Higher values leave less health after a cast. Ability parameters may override this value. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Health Costs", meta = (ClampMin = "0", ClampMax = "1"))
@@ -701,7 +701,7 @@ public:
 
     /** Instant effect that adds SetByCaller.Generic to the Healing meta attribute. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Runes")
-    TSoftClassPtr<UGameplayEffect> RuneHealEffect;
+    TSoftClassPtr<UMythicEffect> RuneHealEffect;
 
     /**
      * The number of hits a normal enemy should take to die: the target every weapon, affix and enemy health number is

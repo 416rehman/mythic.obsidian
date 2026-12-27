@@ -1,7 +1,7 @@
 
 #include "Misc/AutomationTest.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeState.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicReviveChannelTest,

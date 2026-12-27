@@ -1,8 +1,8 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 
 #include "Engine/World.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeState.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeState.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"

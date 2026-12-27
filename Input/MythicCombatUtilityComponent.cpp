@@ -10,8 +10,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "AI/Party/PartySubsystem.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/MythicCombatRelationshipLibrary.h"
 #include "Engine/LocalPlayer.h"
@@ -163,9 +162,8 @@ bool UMythicCombatUtilityComponent::IsAuthorityHostile(AActor* Target) const {
     if (!PC || !PC->HasAuthority() || !Source || Target==Source) return false;
     auto* ASC=UMythicCombatComponent::Find(Target);
     auto* Life=UMythicLifeComponent::FindHealthComponent(Target);
-    const auto* Vitals=ASC ? ASC->GetSet<UMythicAttributeSet_Life>() : nullptr;
     if (!ASC || ASC->GetAvatarActor()!=Target || !Life || !Life->IsInitialized() || Life->IsDead() || Life->IsDowned()
-        || !Vitals || !FMath::IsFinite(Vitals->GetHealth()) || Vitals->GetHealth()<=0) return false;
+        || !ASC || !FMath::IsFinite(ASC->GetHealth()) || ASC->GetHealth()<=0) return false;
     return UMythicCombatRelationshipLibrary::CanHarm(Source, Target)
         && UMythicCombatRelationshipLibrary::IsHostileForAbilityEffects(Source, Target);
 }

@@ -7,9 +7,7 @@
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/MythicCombatComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Life.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
-#include "GAS/AttributeSets/Shared/MythicAttributeSet_Defense.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Actor.h"
@@ -31,14 +29,12 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UMythicCombatComponent *InAS
     SetInCombat(UMythicTagComponent::Has(InASC, GAS_STATE_INCOMBAT));
     SetExhausted(UMythicTagComponent::Has(InASC, GAS_STATE_EXHAUSTED));
 
-    if (const auto *Life = InASC->GetSet<UMythicAttributeSet_Life>()) {
-        Life->OnHealthSampleChanged.AddWeakLambda(this, [this](float Before, float After) {
-            if (const auto *Component = ASC.Get()) MaxHealthV = Component->GetSet<UMythicAttributeSet_Life>()->GetHealthSample().Maximum;
-            CurHealth = After;
-            SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(After / MaxHealthV, 0.f, 1.f) : 0.f);
-            if (After < Before) OnHealthDamaged.Broadcast((Before - After) / FMath::Max(1.f, MaxHealthV), HealthPercent);
-        });
-    }
+    InASC->OnHealthSampleChanged.AddWeakLambda(this, [this](float Before, float After) {
+        if (const auto *Component = ASC.Get()) MaxHealthV = Component->GetHealthSample().Maximum;
+        CurHealth = After;
+        SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(After / MaxHealthV, 0.f, 1.f) : 0.f);
+        if (After < Before) OnHealthDamaged.Broadcast((Before - After) / FMath::Max(1.f, MaxHealthV), HealthPercent);
+    });
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
@@ -130,9 +126,7 @@ void UMythicPlayerStatusViewModel::BuildStatusBadges(UMythicCombatComponent *InA
         return A.StatusType.ToString() < B.StatusType.ToString();
     });
 
-    if (const auto *Defense = InASC->GetSet<UMythicAttributeSet_Defense>()) {
-        Defense->OnBuildupChanged.AddUObject(this, &ThisClass::RefreshBuildups, true);
-    }
+    InASC->OnBuildupChanged.AddUObject(this, &ThisClass::RefreshBuildups, true);
     for (const UMythicStatusEffectDefinition *Definition : Definitions) {
         if (!Definition || !Definition->StatusType.IsValid()) {
             continue;
@@ -167,12 +161,10 @@ bool UMythicPlayerStatusViewModel::ProjectVitals() {
     if (!bProjectingVitals) return false;
     const auto *Component = ASC.Get();
     if (!Component) return false;
-    const auto *Life = Component->GetSet<UMythicAttributeSet_Life>();
     const auto *Body = UMythicLifeComponent::FindHealthComponent(Component->GetAvatarActor());
     const auto Stamina = Body ? Body->GetStaminaSample() : FMassAbilityResourceSample{};
-    const auto *Defense = Component->GetSet<UMythicAttributeSet_Defense>();
-    const auto Health = Life ? Life->GetHealthSample() : FMassAbilityResourceSample{};
-    const auto Shield = Defense ? Defense->GetShieldSample() : FMassAbilityResourceSample{};
+    const auto Health = Component->GetHealthSample();
+    const auto Shield = Component->GetShieldSample();
     bProjectingVitals = Health.PerSecond != 0.f || Stamina.PerSecond != 0.f || Shield.PerSecond != 0.f;
     const double Now = bProjectingVitals ? UMythicClockSubsystem::Now(*Component->GetWorld()) : 0.;
     CurHealth = Health.Read(Now);
@@ -195,8 +187,7 @@ bool UMythicPlayerStatusViewModel::ProjectBuildups() {
 
 void UMythicPlayerStatusViewModel::RefreshBuildups(bool bIncludeEmpty) {
     const auto *Component = ASC.Get();
-    const auto *Defense = Component ? Component->GetSet<UMythicAttributeSet_Defense>() : nullptr;
-    const auto *Meters = Defense ? Defense->GetMeters() : nullptr;
+    const auto *Meters = Component ? Component->GetMeters() : nullptr;
     bProjectingBuildup = false;
     const auto *World = Component ? Component->GetWorld() : nullptr;
     const double Now = World ? UMythicClockSubsystem::Now(*World) : 0.;
@@ -246,7 +237,7 @@ void UMythicPlayerStatusViewModel::Unbind() {
         return;
     }
     A->OnVitalRateChanged.RemoveAll(this);
-    if (const auto *Life = A->GetSet<UMythicAttributeSet_Life>()) Life->OnHealthSampleChanged.RemoveAll(this);
+    A->OnHealthSampleChanged.RemoveAll(this);
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
     for (const FGameplayTag &Tag : StatusTags) {
@@ -257,7 +248,7 @@ void UMythicPlayerStatusViewModel::Unbind() {
     for (const FGameplayTag &Tag : BadgeBoundTags) {
         UMythicTagComponent::OnSources(*A, Tag).RemoveAll(this);
     }
-    if (const auto *Defense = A->GetSet<UMythicAttributeSet_Defense>()) Defense->OnBuildupChanged.RemoveAll(this);
+    A->OnBuildupChanged.RemoveAll(this);
     BadgeBoundTags.Reset();
 
     ASC = nullptr;

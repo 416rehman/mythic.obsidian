@@ -1,6 +1,5 @@
 #include "Misc/AutomationTest.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"

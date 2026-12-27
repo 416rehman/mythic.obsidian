@@ -48,7 +48,7 @@ class UTexture2D;
 class UUserWidget;
 class UVerticalBox;
 class UWidget;
-struct FGameplayAttribute;
+struct FMythicStat;
 struct FAnalogInputEvent;
 struct FGeometry;
 struct FPointerEvent;
@@ -499,7 +499,7 @@ private:
 
     void BindProgression();
     void UnbindProgression();
-    void HandleStatChanged(const FGameplayAttribute &Stat, float Before, float After);
+    void HandleStatChanged(const FMythicStat &Stat, float Before, float After);
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> XpBarMID;

@@ -4,7 +4,7 @@
 
 #include "AI/Party/PartySubsystem.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
-#include "GAS/AttributeSets/Shared/MythicLifeComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"

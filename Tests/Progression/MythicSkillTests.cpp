@@ -3,7 +3,6 @@
 #include "Tests/Combat/MythicAbilityWindowTestProbe.h"
 #include "Tests/Progression/MythicAbilityTestFixture.h"
 
-#include "Abilities/GameplayAbility.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -271,14 +270,14 @@ bool FMythicSkillDeedGatingTest::RunTest(const FString &Parameters) {
     }
     UMythicSkillComponent *Skills = Fixture.Skills;
 
-    // Temporary GAS tags cannot establish durable ownership.
+    // Temporary tags cannot establish durable ownership.
     UMythicTagComponent::Add(*Fixture.ASC, FGameplayTagContainer(EarnedDeed));
 
     UMythicSkillDefinition *Deeded = MakeSkillDef(Skills,EarnedDeed);
     UMythicSkillDefinition *Locked = MakeSkillDef(Skills,UnearnedDeed);
     UMythicSkillDefinition *Free = MakeSkillDef(Skills,FGameplayTag());
 
-    TestFalse(TEXT("a temporary GAS tag cannot unlock an ability"),Skills->IsSkillUnlocked(Deeded));
+    TestFalse(TEXT("a temporary tag cannot unlock an ability"),Skills->IsSkillUnlocked(Deeded));
     Fixture.PlayerState->GetAchievementComponent()->RestoreUnlockedAchievements(EarnedDeed.GetSingleTagContainer());
     Skills->ReconcilePrerequisites();
     TestTrue(TEXT("a permanently earned prerequisite unlocks the ability"),Skills->IsSkillUnlocked(Deeded));

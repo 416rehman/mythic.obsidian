@@ -19,6 +19,7 @@
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "World/Gathering/MythicYieldQuality.h"
+#include "Stats/MythicTags_Stats.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicStationInventory)
 

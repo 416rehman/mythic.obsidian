@@ -24,6 +24,14 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STUNNED, "GAS.Debuff.Stunned", "The en
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DEBUFF_STAGGER, "GAS.Debuff.Stunned.Stagger", "A broken stance prevents acting until the stagger ends.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF, "GAS.Buff", "Beneficial conditions on a participant.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_BUFF_POISE_GRACE, "GAS.Buff.PoiseGrace", "A recovered stance resists another break.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_BURN, "Status.Type.Burn", "Fire damage over time.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_POISON, "Status.Type.Poison", "Poison damage over time.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_BLEED, "Status.Type.Bleed", "Blood loss over time.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_SLOW, "Status.Type.Slow", "Slower movement for a while.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_FREEZE, "Status.Type.Freeze", "Frozen in place for a moment.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_STUN, "Status.Type.Stun", "Unable to act for a moment.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_IS_POISONED, "Status.State.Poisoned", "Carries poison that a reaction can use.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_REACTION_EXPLOSIVE_TOXIN, "Reaction.ExplosiveToxin", "Fire that sets off poison.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_STAGGER, "Status.Type.Stagger", "Blows that break poise apply Stagger.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_POISE_GRACE, "Status.Type.PoiseGrace", "Breaking poise starts the recovery window.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_STATUS_RUNE, "Status.Rune", "Conditions a rune holds on its wearer and ends itself.");
@@ -146,7 +154,6 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(HARVEST_FELLED, "Harvest.Felled",
                                "Rides in the InstigatorTags of Harvest.Struck when that swing brought the node down");
 
 UE_DEFINE_GAMEPLAY_TAG(GAMEPLAYCUE_ABILITY_HEAL_ACTIVATED, "GameplayCue.Ability.Heal.Activated");
-UE_DEFINE_GAMEPLAY_TAG(GAMEPLAYCUE_ABILITY_HEAL_RECEIVED, "GameplayCue.Ability.Heal.Received");
 UE_DEFINE_GAMEPLAY_TAG(GAMEPLAYCUE_ABILITY_LEVELUP, "GameplayCue.Ability.LevelUp");
 
 UE_DEFINE_GAMEPLAY_TAG(NOTIFY_ABILITY_ACTIVATION_FAILED_COST, "Notify.Ability.Activation.Failed.Cost");
