@@ -1,4 +1,6 @@
 #include "MythicControlsComponent.h"
+#include "Input/MythicControllerData.h"
+#include "CommonInputSubsystem.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "MythicQuickUseComponent.h"
 #include "MythicControlUserSettings.h"
@@ -173,11 +175,34 @@ EMythicControl UMythicControlsComponent::ResolvePress(const TArray<FMythicContro
     return EMythicControl::Count;
 }
 FKey UMythicControlsComponent::GetEffectiveKey(EMythicControl C,bool bGamepad) const { const auto* B=EffectiveBindings.FindByPredicate([C](const auto& B){return B.Control==C;}); return B ? (bGamepad ? B->Gamepad:B->Keyboard):EKeys::Invalid; }
-FText UMythicControlsComponent::GetBindingLabel(EMythicControl C,bool bGamepad) const {
-    const auto Key=GetEffectiveKey(C,bGamepad); if (!Key.IsValid()) return FText::GetEmpty();
-    if (bGamepad && IsSkill(C)) return FText::Format(NSLOCTEXT("Controls","Chord","{0} + {1}"),GetEffectiveKey(EMythicControl::AbilityLayer,true).GetDisplayName(),Key.GetDisplayName());
-    return Key.GetDisplayName();
+FText UMythicControllerData::DescribeKey(FKey Key, FName Gamepad) {
+    if (!Key.IsValid()) return FText::GetEmpty();
+    if (!Key.IsGamepadKey()) return Key.GetDisplayName();
+    const auto *Platform = UCommonInputPlatformSettings::Get();
+    const auto Device = Gamepad.IsNone() ? Platform->GetDefaultGamepadName() : Gamepad;
+    for (const auto *Entry : Platform->GetControllerDataForInputType(ECommonInputType::Gamepad, Device)) {
+        if (const auto *Data = Cast<UMythicControllerData>(Entry)) {
+            if (const FText *Label = Data->KeyLabels.Find(Key)) return *Label;
+        }
+    }
+    return NSLOCTEXT("Controls", "OtherButton", "Controller button");
 }
+
+FText UMythicControlsComponent::DescribeKey(FKey Key) const {
+    const auto *PC = Player();
+    const auto *Input = PC && PC->GetLocalPlayer() ? UCommonInputSubsystem::Get(PC->GetLocalPlayer()) : nullptr;
+    return UMythicControllerData::DescribeKey(Key, Input ? Input->GetCurrentGamepadName() : NAME_None);
+}
+
+FText UMythicControlsComponent::GetBindingLabel(EMythicControl Control, bool bGamepad) const {
+    const FKey Key = GetEffectiveKey(Control, bGamepad);
+    if (!Key.IsValid()) return FText::GetEmpty();
+    if (!bGamepad || !UMythicControlsSettings::UsesModifier(Control)) return DescribeKey(Key);
+    const FKey Layer = GetEffectiveKey(EMythicControl::AbilityLayer, true);
+    if (!Layer.IsValid()) return FText::GetEmpty();
+    return FText::Format(NSLOCTEXT("Controls", "Chord", "{0} + {1}"), DescribeKey(Layer), DescribeKey(Key));
+}
+
 const UInputAction* UMythicControlsComponent::GetInputAction(EMythicControl C) const { const auto* Found=Actions.Find(C); return Found ? Found->Get():nullptr; }
 bool UMythicControlsComponent::IsControlKey(FKey Key,EMythicControl C) const { return Key.IsValid() && Key==GetEffectiveKey(C,Key.IsGamepadKey()); }
 FGameplayTag UMythicControlsComponent::GetAbilityInputTag(EMythicControl C) const {
@@ -256,7 +281,14 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         PC->ServerCallMount();
         return;
     }
+    if (C == EMythicControl::AbilityLayer) {
+        if (PC->AbilityIntentComponent) PC->AbilityIntentComponent->PresentAimPoint();
+        if (auto *Layout = PC->FindLocalHUDLayout()) Layout->SetAbilityLayerHeld(true);
+        return;
+    }
     if (IsSkill(C)) {
+        if (PC->AbilityIntentComponent) PC->AbilityIntentComponent->PresentAimPoint();
+        if (auto *Layout = PC->FindLocalHUDLayout()) Layout->PokeElementByName(TEXT("AbilityRow"));
         if (auto *State = PC->GetPlayerState<AMythicPlayerState>()) {
             HeldSkills = State->GetSkillComponent();
             if (HeldSkills.IsValid()) HeldSkills->QueueSkill(UMythicSkillComponent::SlotForInput(GetAbilityInputTag(C)));
@@ -289,6 +321,15 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
     case EMythicControl::Inspect: if (auto* LP=PC->GetLocalPlayer()) if (auto* Director=LP->GetSubsystem<UMythicNameplateDirector>()) Director->ToggleFocusedEntityInspect(); break;
     case EMythicControl::CameraMode: if (auto* Intent=PC->FindComponentByClass<UMythicAbilityIntentComponent>()) Intent->CycleCameraMode(); break;
     case EMythicControl::LockTarget: if (auto* Utility=PC->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->ToggleTargetLock(); break;
+    case EMythicControl::ShowHUD:
+        if (auto *HUD = PC->FindLocalHUDLayout()) HUD->HandleRevealHUD();
+        break;
+    case EMythicControl::WorldMap:
+    case EMythicControl::Journal:
+        if (auto *HUD = PC->FindLocalHUDLayout()) {
+            HUD->OpenMenuOnPage(C == EMythicControl::WorldMap ? TEXT("Map") : TEXT("Journal"));
+        }
+        break;
     case EMythicControl::CharacterMenu: if (auto* HUD=PC->FindLocalHUDLayout()) HUD->HandleMenuAction(); break;
     case EMythicControl::SystemMenu: if (auto* HUD=PC->FindLocalHUDLayout()) HUD->HandleEscapeAction(); break;
     default:break;
@@ -411,6 +452,11 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicCombatComponent &ASC
     BeginWeaponInput(false);
 }
 void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) {
+    if (C == EMythicControl::AbilityLayer) {
+        auto *OwnerPC = Player();
+        if (auto *Layout = OwnerPC ? OwnerPC->FindLocalHUDLayout() : nullptr) Layout->SetAbilityLayerHeld(false);
+        return;
+    }
     if (C == EMythicControl::Primary) HeldPrimary.Invalidate();
     if (C == EMythicControl::Secondary) {
         HeldHeavy.Invalidate();
@@ -444,7 +490,10 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
     }
     if (!PC) return;
     if (bCanceled) return;
-    if (C==EMythicControl::Heal) if (auto* Quick=PC->FindComponentByClass<UMythicQuickUseComponent>()) Quick->UseSelected(true);
+    if (C == EMythicControl::Heal) {
+        if (auto *Layout = PC->FindLocalHUDLayout()) Layout->PokeElementByName(TEXT("AbilityRow"));
+        if (auto *Quick = PC->FindComponentByClass<UMythicQuickUseComponent>()) Quick->UseSelected(true);
+    }
     if (C==EMythicControl::Ping) ExecuteWheelCommand(C,0);
 }
 void UMythicControlsComponent::CancelHeldInput() {

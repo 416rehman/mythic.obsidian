@@ -32,6 +32,7 @@ public:
     virtual bool ShowsGoods() const override { return true; }
     virtual bool IsOpen(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
     virtual UMythicLootTable *FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
+    virtual void FitSavedGoods(UMythicContainerInventory &Container, TConstArrayView<FSerializedSlotData> Saved) const override;
     virtual UMythicContainerInventory *MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const override;
 
 #if WITH_EDITOR

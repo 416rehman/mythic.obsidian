@@ -35,7 +35,7 @@ bool FMythicInventoryFooterNavigationTest::RunTest(const FString &Parameters) {
         return false;
     }
     UMythicCharacterPageWidget *Page = NewObject<UMythicCharacterPageWidget>();
-    Page->CustomizeButton = NewObject<UMythicBoundActionButton>(Page, ButtonClass);
+    Page->MoveButton = NewObject<UMythicBoundActionButton>(Page, ButtonClass);
     UTileView *Bag = NewObject<UTileView>(Page);
     UListView *Equipment = NewObject<UListView>(Page);
     UButton *PreviousDestination = NewObject<UButton>(Page);
@@ -43,19 +43,19 @@ bool FMythicInventoryFooterNavigationTest::RunTest(const FString &Parameters) {
     Equipment->SetNavigationRuleExplicit(EUINavigation::Down, PreviousDestination);
     Bag->SetNavigationRuleExplicit(EUINavigation::Left, Equipment);
 
-    Page->ConnectInventoryFooter(Bag, Equipment);
-    TestTrue(TEXT("the bag boundary reaches Customize"),
+    Page->ConnectInventoryFooter(Bag);
+    TestTrue(TEXT("the bag boundary reaches Move"),
              Bag->Navigation->Down.Rule == EUINavigationRule::Explicit
-                 && Bag->Navigation->Down.Widget.Get() == Page->CustomizeButton);
-    TestTrue(TEXT("the final equipment boundary reaches Customize"),
-             Equipment->Navigation->Down.Widget.Get() == Page->CustomizeButton);
-    TestTrue(TEXT("Up from Customize returns to the bag"),
-             Page->CustomizeButton->Navigation->Up.Widget.Get() == Bag);
+                 && Bag->Navigation->Down.Widget.Get() == Page->MoveButton);
+    TestTrue(TEXT("worn items keep their own route to the category strip"),
+             Equipment->Navigation->Down.Widget.Get() == PreviousDestination);
+    TestTrue(TEXT("Up from Move returns to the bag"),
+             Page->MoveButton->Navigation->Up.Widget.Get() == Bag);
     TestTrue(TEXT("the existing horizontal equipment crossing is preserved"),
              Bag->Navigation->Left.Widget.Get() == Equipment);
 
     // Reconnecting a borrowed tree must not replace its original HUD rules with our temporary rules.
-    Page->ConnectInventoryFooter(Bag, Equipment);
+    Page->ConnectInventoryFooter(Bag);
     Page->RestoreInventoryFooterNavigation();
     TestTrue(TEXT("returning the bag restores its original boundary rule"),
              Bag->Navigation->Down.Rule == EUINavigationRule::Stop
@@ -65,15 +65,15 @@ bool FMythicInventoryFooterNavigationTest::RunTest(const FString &Parameters) {
                  && Equipment->Navigation->Down.Widget.Get() == PreviousDestination);
     TestTrue(TEXT("a closed page keeps no footer route into the returned inventory"),
              Page->BorrowedFooterDownRules.IsEmpty()
-                 && Page->CustomizeButton->Navigation->Up.Rule == EUINavigationRule::Escape
-                 && !Page->CustomizeButton->Navigation->Up.Widget.IsValid());
+                 && Page->MoveButton->Navigation->Up.Rule == EUINavigationRule::Escape
+                 && !Page->MoveButton->Navigation->Up.Widget.IsValid());
 
     // A reopened page also works with no equipment strip and a previously unconfigured bag.
     UTileView *NextBag = NewObject<UTileView>(Page);
-    Page->ConnectInventoryFooter(NextBag, nullptr);
+    Page->ConnectInventoryFooter(NextBag);
     TestTrue(TEXT("a bag-only layout reaches the same footer"),
-             NextBag->Navigation->Down.Widget.Get() == Page->CustomizeButton
-                 && Page->CustomizeButton->Navigation->Up.Widget.Get() == NextBag);
+             NextBag->Navigation->Down.Widget.Get() == Page->MoveButton
+                 && Page->MoveButton->Navigation->Up.Widget.Get() == NextBag);
     Page->RestoreInventoryFooterNavigation();
     TestTrue(TEXT("an originally unconfigured bag returns to default navigation"),
              NextBag->Navigation->Down.Rule == EUINavigationRule::Escape

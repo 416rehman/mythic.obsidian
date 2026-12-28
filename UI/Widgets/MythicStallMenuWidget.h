@@ -17,7 +17,7 @@ protected:
     virtual void Refresh() override;
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
-    virtual FText GetRowLabel(const UItemSlotVM &Stack, bool bInContainer) const override;
+    virtual int32 GetUnitPrice(const UItemSlotVM &Stack) const override;
     virtual bool CanStore(const UItemSlotVM &Stack) const override;
 
     /** The key that asks less for everything on the stall. */
@@ -34,7 +34,6 @@ protected:
 
 private:
     UMythicPlayerStallInventory *GetStall() const;
-    int32 GetUnitPrice(const UItemSlotVM &Stack) const;
     void LowerPrice();
     void RaisePrice();
 

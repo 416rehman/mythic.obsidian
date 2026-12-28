@@ -79,6 +79,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_NATURALATTACK, "GAS.Hit.NaturalAttack", "
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SKILL, "GAS.Hit.Skill", "Damage from a committed skill action.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_TALENT, "GAS.Hit.Talent", "Damage from a talent granted by equipment.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_PERIODIC, "GAS.Hit.Periodic", "Tick from a status owned by the target ASC.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_DAMAGE_ELEMENTAL, "GAS.Damage.Elemental", "Action facet for a hit made of elemental energy.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT, "GAS.Hit.Environment", "Damage from a world source.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_ENVIRONMENT_KILLZ, "GAS.Hit.Environment.KillZ", "A body crossed the world's lower boundary.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(GAS_HIT_SELF, "GAS.Hit.Self", "Damage the actor spends on its own action.");

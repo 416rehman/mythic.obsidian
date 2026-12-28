@@ -9,10 +9,11 @@
 #include "MythicUIStyle.generated.h"
 
 class UCommonActivatableWidget;
-class UCommonBorderStyle;
 class UCommonButtonBase;
 class ULocalPlayer;
 class UImage;
+class UMaterialParameterCollection;
+class UStaticMesh;
 class UOverlay;
 class UVerticalBox;
 class UWidgetTree;
@@ -31,6 +32,90 @@ class MYTHIC_API UMythicUIStyleSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Name of the cloth scalar for seconds since the application started. A newer value restarts the focus wave. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    FName ClothFocusParameter;
+
+    /** Name of the cloth scalar for button pressure, from zero at rest to one when held. Higher pressure darkens the weave. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    FName ClothPressParameter;
+
+    /** Name of the material control that fades decorative motion from full at zero to still at one. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    FName ClothMotionParameter;
+
+    /** Vector parameter holding the focal dye in linear RGB. Lighter dyes brighten the cloth without changing its silhouette. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    FName ClothDyeParameter;
+
+    /** Focus dyes in settings order. The first preserves the artist's original red. Each RGB channel runs from zero to one. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    TArray<FLinearColor> FocusDyes;
+
+    /** Vector in the cloth material containing the local view's position in world centimetres and unit right axis in XY. */
+    UPROPERTY(config, EditAnywhere, Category = "Cloth")
+    FName ClothWindViewParameter;
+
+    /** Vector in the button light material. Red means focused, green hovered, blue selected and alpha enabled. */
+    UPROPERTY(config, EditAnywhere, Category = "Buttons")
+    FName ButtonStateParameter;
+
+    /** Name of the button scalar in real seconds. Each new activation restarts a short highlight along the line. */
+    UPROPERTY(config, EditAnywhere, Category = "Buttons")
+    FName ButtonActivationParameter;
+
+    /** Time in seconds to reveal a label, action or prompt. Increase for a slower fade. */
+    UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0.01"))
+    float RevealSeconds;
+
+    /** Time in seconds to fade a dismissed surface. Longer fades leave the old surface visible but inactive. */
+    UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0.01"))
+    float RetireSeconds;
+
+    /** Fade duration in seconds with reduced motion. Larger values take longer. */
+    UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0.01"))
+    float ReducedFadeSeconds;
+
+    /** Verb for putting the selected ability or rune into a socket. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FText EquipLabel;
+
+    /** Verb for removing a learned ability or rune without losing it. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FText UnequipLabel;
+
+    /** Verb for changing the destination in a picker. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FText SelectLabel;
+
+    /** Component in the interface kit for a key's circular ground and timed outer track. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FName ActionRim;
+
+    /** Outer diameter of the key mark in logical units. Increase to leave room for larger device art. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts", meta = (ClampMin = "1"))
+    float ActionRimSize;
+
+    /** Material switch for a sustained press. One shows the progress track. Zero leaves just the key. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FName HoldTrackParameter;
+
+    /** Material fraction filled clockwise from zero at rest to one at completion. CommonUI supplies the actual time. */
+    UPROPERTY(config, EditAnywhere, Category = "Prompts")
+    FName HoldProgressParameter;
+
+    /** Seconds to read a refused interaction before it fades. Raise for longer reasons or slow reading. */
+    UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "0"))
+    float RefusalSeconds;
+
+    /** Length of the refusal pulse in seconds. Increase to soften both the press response and the return to the verb. */
+    UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "0.01"))
+    float RefusalPulseSeconds;
+
+    /** Number of visual updates per second during a refusal. Higher rates cost more while an action recovers. */
+    UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "1"))
+    int32 RefusalFramesPerSecond;
+
     // ── Type ramp ──
     /** Screen and section titles. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Text")
@@ -47,10 +132,6 @@ public:
     /** Quieter text: hints, counts, "not yet spoken". */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Text")
     TSoftClassPtr<UCommonTextStyle> SubtleStyle;
-
-    // ── Frames and buttons ──
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Frames")
-    TSoftClassPtr<UCommonBorderStyle> PanelBorderStyle;
 
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Buttons")
     TSoftClassPtr<UCommonButtonBase> TabButtonClass;
@@ -141,6 +222,222 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics", meta = (ClampMin = "1.0"))
     float DialogueWidth;
 
+    /** Time in seconds to orbit into the pack. Longer moves are slower. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01"))
+    float CharacterOpenSeconds;
+
+    /** Time in seconds to restore the normal view from the pack. Longer moves are slower. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01"))
+    float CharacterCloseSeconds;
+
+    /** Time in seconds to frame a visible speaker or counter. Longer moves are slower. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01"))
+    float VisitOpenSeconds;
+
+    /** Time in seconds to leave a visit. Longer moves are slower. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01"))
+    float VisitCloseSeconds;
+
+    /** Local portrait grade. Follows the subject in camera space and leaves the world lights alone. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    TSoftObjectPtr<UMaterialInterface> SubjectMaterial;
+
+    /** Foreground grass whose material can lower individual blades along the view to the player's feet. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    TSoftObjectPtr<UStaticMesh> PortraitGrass;
+
+    /** Four local foot positions (XYZ in world space, W is the eased clearing depth in cm). */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    TSoftObjectPtr<UMaterialParameterCollection> PortraitPositions;
+
+    /** First view flag used by the grass material, from 0 to 30. Reserve one flag per local camera in collection order. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "30"))
+    int32 PortraitFirstViewBit;
+
+    /** Scalar name on Subject Material. One lights only visible clothing, zero uses the fallback when custom depth is unavailable. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitMaskParameter;
+
+    /** Scalar name on Subject Material. Zero keeps the world view. One gives the subject the full portrait light. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitAmountParameter;
+
+    /** Vector name on Subject Material for the offset from the camera to the player in world centimetres. Alpha carries inverse half height. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitAnchorParameter;
+
+    /** Camera-relative centre of the visible speaker or merchant. Zero alpha leaves the room at ambient light. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitCompanionParameter;
+
+    /** Vector name on Subject Material for the key light facing the player. Its direction follows the local camera. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitLightParameter;
+
+    /** Vector name on Subject Material for the back light that separates clothing from the landscape. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitRimParameter;
+
+    /** Starting aperture, f/0.5 to f/32. Higher values keep the landscape sharper at the start of a menu move. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.5", ClampMax = "32"))
+    float PortraitRestFStop;
+
+    /** First-person pullback as a fraction of travel from 0.01 to 1. Raise it to move away from the face more slowly. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01", ClampMax = "1"))
+    float PortraitPullFraction;
+
+    /** Fraction of travel from 0.01 to 1 for clearing a nearby person. Higher values ease the camera up more slowly. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.01", ClampMax = "1"))
+    float PortraitClearFraction;
+
+    /** Minimum frames per second for menu camera movement. At least one. Higher values limit movement more after a stall. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "1"))
+    float PortraitMinimumFPS;
+
+    /** Aperture at the end of the move. Smaller numbers soften more of the distant landscape. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.5", ClampMax = "32"))
+    float SubjectFStop;
+
+    /** Horizontal angle in degrees for the character view. Larger angles take in more of the scene. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "20", ClampMax = "110"))
+    float PackViewFOV;
+
+    /** Part of the viewport height occupied by a standing body. Higher values bring the camera closer. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.3", ClampMax = "0.92"))
+    float PackBodyFraction;
+
+    /** Maximum width per unit of local viewport height, from 1 to 4. Raise for wider menus and more lateral camera travel. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "1", ClampMax = "4"))
+    float ReadingAspect;
+
+    /** Horizontal position of the player from 0 at the left to 1 at the right. Leave space for the equipment on both sides. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "1"))
+    float PackSubjectX;
+
+    /** Vertical position of the standing player, from 0 at the top to 1 at the bottom. Raise it to leave more headroom. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "1"))
+    float PackSubjectY;
+
+    /** Angle in degrees to the right of a head-on portrait. Negative values favour the other side. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "-60", ClampMax = "60"))
+    float PackViewYaw;
+
+    /** Wider angle in degrees to try on both sides when an overhang blocks a portrait. Larger values show more profile. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "90"))
+    float PackSideAngle;
+
+    /** Height angle in degrees. Raise it to see more of the ground behind the player. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "-30", ClampMax = "45"))
+    float PackViewPitch;
+
+    /** Horizontal angle in degrees for a conversation. Increase it to leave more of the scene visible. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "20", ClampMax = "110"))
+    float VisitViewFOV;
+
+    /** Speaker centre across the reading area, 0 at the left and 1 at the right. Increase to move the speaker toward the stock or replies. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "1"))
+    float VisitSubjectX;
+
+    /** Fraction of the camera move before fading in the panel. Increase when early movement crosses the pack. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0.1", ClampMax = "0.95"))
+    float MenuClearFraction;
+
+    /** Obstacle probe radius in centimetres. Larger radii stop farther from walls. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "1", ClampMax = "50"))
+    float MenuCameraRadius;
+
+    /** Height in centimetres above a container origin. Increase it to look higher on a stall. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "300"))
+    float CounterHeight;
+
+    /** Distance in centimetres below the public nameplate anchor. Increase it to look lower on a speaker. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "200"))
+    float SpeakerDrop;
+
+    /** Short marker range in centimetres above zero. Raise it to reveal more nearby opportunities. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    float MarkerNear;
+
+    /** Standard range in centimetres between short and far. Raise it to show more at the default distance. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    float MarkerStandard;
+
+    /** Long range in centimetres above Standard. Raising this includes more distant objects and costs more per scan. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    float MarkerFar;
+
+    /** Maximum projected candidates per local scan. Raise it to consider more objects behind obstacles at a higher cost. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    int32 MarkerSamples;
+
+    /** Maximum visibility tests per local scan. Raise it to refresh hidden markers sooner at a higher cost. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    int32 MarkerTraces;
+
+    /** Maximum visible discovery rings per local player. Lower it to reduce clutter. Never limits action availability. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    int32 MarkerLimit;
+
+    /** Minimum distance in UI units between discovery rings. Raise it to give each mark more space. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0"))
+    float MarkerSpacing;
+
+    /** Seconds between local visibility passes. A longer delay saves work and reacts more slowly to turning. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0.01"))
+    float MarkerRefresh;
+
+    /** Seconds until a visibility sample expires. Shorter lifetimes hide occluded rings sooner and can cause flicker. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0.01"))
+    float MarkerLifetime;
+
+    /** Camera or subject travel in centimetres that invalidates a visibility sample. Raise it to keep rings longer in motion. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0"))
+    float MarkerDisplacement;
+
+    /** Distance in centimetres from the pawn before rings begin to shrink. Raise it to keep nearby rings larger. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0"))
+    float MarkerFullSize;
+
+    /** Start of fade as a fraction of marker range from zero to one. Raise it to keep distant marks visible longer. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0", ClampMax = "1"))
+    float MarkerFade;
+
+    /** Distant ring size as a fraction of near size from zero to one. Raise it for more legible distant rings. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0", ClampMax = "1"))
+    float MarkerSmallScale;
+
+    /** Harvest sight point from ground to prompt as a fraction from zero to one. Raise it to see over low obstacles. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "0", ClampMax = "1"))
+    float MarkerSightLift;
+
+    /** Reference distance in centimetres for comparing prompt angles. Raising it gives aim more influence over distance. */
+    UPROPERTY(config, EditAnywhere, Category = "HUD|Interaction", meta = (ClampMin = "1"))
+    float InteractionRankDistance;
+
+    /** Minimum room in viewport units for stat values and gauges. Larger widths leave less space for labels. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Stats", meta = (ClampMin = "1"))
+    float StatValueWidth;
+
+    /** Reserve this many viewport units for stat bonuses, including rows without a bonus, to align amounts. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Stats", meta = (ClampMin = "0"))
+    float StatBonusWidth;
+
+    /** Spacing in viewport units between stat lines. Larger gaps also open up the headings between groups. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Stats", meta = (ClampMin = "0"))
+    float StatRowGap;
+
+    /** Maximum text travel per second in viewport units at full right stick. Raise it for faster reading. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Items", meta = (ClampMin = "10"))
+    float DetailScrollSpeed;
+
+    /** Smallest right stick deflection that scrolls an item or conversation. Raise it to reject more drift. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Items", meta = (ClampMin = "0", ClampMax = "1"))
+    float DetailStickThreshold;
+
+    /** How much body text colour to blend with the item dye. Higher values make dark tiers brighter. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Items", meta = (ClampMin = "0", ClampMax = "1"))
+    float RarityInkMix;
+
     /** Every generated list scrolls with the same bar. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics")
     float ScrollBarThickness = 6.0f;
@@ -189,31 +486,6 @@ public:
     /** Deliberately unknown — an unrevealed weave. Reads as withheld, not as broken. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Colours")
     FLinearColor Mystery = FLinearColor(0.58f, 0.54f, 0.66f, 1.0f);
-
-    // ── Slot plate ──
-    // The ground every square thing in this game sits on: a hotbar slot, an equipment square, a rune socket. Kept here
-    // so those never drift apart, and so it can be re-tuned once instead of in a dozen widgets.
-    /**
-     * The dark ink a slot is cut out of. Alpha matters: it has to hold text over grass and over sky.
-     * These are LINEAR values — Slate gamma-corrects on the way out, so 0.05 linear paints as mid grey, not near
-     * black. Anything meant to read as ink belongs down near 0.01.
-     */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots")
-    FLinearColor SlotFill = FLinearColor(0.010f, 0.0085f, 0.0065f, 0.90f);
-
-    /** The hairline round the slot. Aged brass, not gold — gold at full chroma reads as a mobile game. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots")
-    FLinearColor SlotEdge = FLinearColor(0.52f, 0.42f, 0.24f, 0.90f);
-
-    /** Edge colour for a slot the player has not earned yet. Present, obviously inert. */
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots")
-    FLinearColor SlotEdgeLocked = FLinearColor(0.26f, 0.24f, 0.21f, 0.75f);
-
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots", meta = (ClampMin = "0.0"))
-    float SlotCornerRadius = 9.0f;
-
-    UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots", meta = (ClampMin = "0.0"))
-    float SlotEdgeWidth = 1.5f;
 
     /** The warm parchment ink the type ramp sits in, for anything that has to tint text directly. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Colours")
@@ -270,6 +542,11 @@ enum class EMythicTextRole : uint8 {
 struct MYTHIC_API FMythicUIStyle {
     static const UMythicUIStyleSettings &Get();
 
+    static double ReadingFraction(double Aspect) {
+        const double Limit = Get().ReadingAspect;
+        return Limit > 0. && Aspect > Limit ? Limit / Aspect : 1.;
+    }
+
     static UCommonTextBlock *MakeText(UWidget *Owner, EMythicTextRole Role);
 
     static void ApplyTextStyle(UCommonTextBlock *Text, EMythicTextRole Role);
@@ -289,13 +566,10 @@ struct MYTHIC_API FMythicUIStyle {
     static UWidget *MakeButton(UWidget *Owner, EMythicTextRole LabelRole, UCommonTextBlock *&OutLabel,
                                UCommonTextBlock **OutValue = nullptr);
 
+    static void SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled = true);
     static void SetOptionalText(UCommonTextBlock *Text, const FText &Value, FLinearColor Colour);
 
     static void ShowEmptyState(UUserWidget *Page, FName BlockName, bool bEmpty);
-
-    static void WireFocusRing(class UCommonButtonBase *Button);
-
-    static void WireFocusRings(UUserWidget *Root);
 
     static UWidget *FindFirstFocusable(UUserWidget *Root);
 

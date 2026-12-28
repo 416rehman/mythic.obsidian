@@ -44,6 +44,9 @@ public:
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     const FMythicVendorTerms &GetTerms() const { return Terms; }
 
+    /** Pass the fee to the stall after the paid fitting has returned to its owner. */
+    void BookRecovery(const AMythicPlayerController &Customer, int32 Fee);
+
     /** How this vendor sees a player, on the server and on their own client. */
     FMythicPatron FindPatron(const AMythicPlayerController *Player) const;
 
@@ -72,6 +75,7 @@ public:
     virtual bool Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) override;
 
     /** SERVER: the same trades for a player who has the stall open, with the slot that they picked in its window. */
+    bool MatchesOffer(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer, bool bPurchase) const;
     FMythicTradePlan Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity);
     FMythicTradePlan Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
     FMythicTradePlan Server_ExecuteRepair(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);

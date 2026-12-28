@@ -164,7 +164,7 @@ bool FMythicContextActionRefusalTextTest::RunTest(const FString &Parameters) {
     };
     TestEqual(TEXT("The action explains its own refusal"), Describe(CONTEXT_ACTION_REASON_UNAVAILABLE), TEXT("Stall closed"));
     TestEqual(TEXT("A reason with its own row uses it"), Describe(CONTEXT_ACTION_REASON_LOCKED), TEXT("Locked"));
-    for (const FGameplayTag Shared : {CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag(), CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag(),
+    for (const FGameplayTag Shared : {CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag(),
              CONTEXT_ACTION_REASON_NOT_FOCUSED.GetTag(), CONTEXT_ACTION_REASON_INVENTORY_FULL.GetTag(), CONTEXT_ACTION_REASON_IN_USE.GetTag(),
              CONTEXT_ACTION_REASON_STALE.GetTag()}) {
         TestFalse(FString::Printf(TEXT("%s does not blame the stall"), *Shared.ToString()), Describe(Shared) == TEXT("Stall closed"));
@@ -172,7 +172,15 @@ bool FMythicContextActionRefusalTextTest::RunTest(const FString &Parameters) {
             UMythicContextActionDefinition::DescribeRefusal(nullptr, Shared).IsEmpty());
     }
     Action->UnavailableReasonTextOverrides.Add(CONTEXT_ACTION_REASON_OUT_OF_RANGE, INVTEXT("Step up to the counter"));
-    TestEqual(TEXT("A row wins over the shared wording"), Describe(CONTEXT_ACTION_REASON_OUT_OF_RANGE), TEXT("Step up to the counter"));
+    TestTrue(TEXT("A distant subject stays silent even with a custom refusal"), Describe(CONTEXT_ACTION_REASON_OUT_OF_RANGE).IsEmpty());
+    TestTrue(TEXT("A delayed refusal stays silent without a loaded definition"),
+        UMythicContextActionDefinition::DescribeRefusal(nullptr, CONTEXT_ACTION_REASON_OUT_OF_RANGE).IsEmpty());
+    Action->MaximumRangeCentimeters = 225.f;
+    TestTrue(TEXT("Exactly at reach is actionable"), Action->IsInRange(FMath::Square(225.)));
+    TestFalse(TEXT("One millimetre beyond reach is silent"), Action->IsInRange(FMath::Square(225.1)));
+    TestFalse(TEXT("A bad position grants nothing"), Action->IsInRange(std::numeric_limits<double>::quiet_NaN()));
+    Action->RangePolicy = EMythicContextActionRangePolicy::ProviderDefined;
+    TestTrue(TEXT("The provider may set a different reach"), Action->IsInRange(FMath::Square(226.)));
     return true;
 }
 

@@ -51,20 +51,16 @@ int32 UMythicStallMenuWidget::GetUnitPrice(const UItemSlotVM &Stack) const {
     return Inventory ? GetStall()->GetBuyPriceForItem(Inventory->GetItem(Stack.GetAbsoluteIndex()), 1, {}) : 0;
 }
 
-FText UMythicStallMenuWidget::GetRowLabel(const UItemSlotVM &Stack, bool) const {
-    return FText::Format(LOCTEXT("UnitPrice", "{0} gold each"), GetUnitPrice(Stack));
-}
-
 bool UMythicStallMenuWidget::CanStore(const UItemSlotVM &Stack) const {
     return GetUnitPrice(Stack) > 0;
 }
 
 void UMythicStallMenuWidget::LowerPrice() {
-    GetPatron()->ServerStepStallPrice(false);
+    if (!IsInspecting()) GetPatron()->ServerStepStallPrice(false);
 }
 
 void UMythicStallMenuWidget::RaisePrice() {
-    GetPatron()->ServerStepStallPrice(true);
+    if (!IsInspecting()) GetPatron()->ServerStepStallPrice(true);
 }
 
 #undef LOCTEXT_NAMESPACE

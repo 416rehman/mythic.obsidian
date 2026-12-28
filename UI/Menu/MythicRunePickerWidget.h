@@ -8,19 +8,30 @@
 #include "MythicRunePickerWidget.generated.h"
 
 class UButton;
-class UCommonButtonBase;
 class UCommonTextBlock;
 class UInputAction;
-class UMythicCharacterPageWidget;
-class UCommonActionWidget;
+class UMythicLoadoutPage;
 class UMythicRuneDefinition;
 class UMythicRuneSocketWidget;
 class UMythicSectionHeader;
 class UPanelWidget;
 class URichTextBlock;
 class UTexture2D;
-class UUniformGridPanel;
+class UListView;
+class UMythicCollectionBar;
 class UWidgetAnimation;
+
+/** Each rune keeps its identity as the list recycles cells. */
+UCLASS()
+class MYTHIC_API UMythicRuneListItem : public UObject {
+    GENERATED_BODY()
+public:
+    UPROPERTY() TObjectPtr<UMythicRuneDefinition> Rune;
+    int32 Index = INDEX_NONE;
+    int32 WornSlot = INDEX_NONE;
+    EMythicRuneWorn Worn = EMythicRuneWorn::None;
+    bool bUnlocked = false;
+};
 
 /**
  * The rune library, opened against one socket.
@@ -36,8 +47,8 @@ class MYTHIC_API UMythicRunePickerWidget : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
-    /** Points the picker at a socket and shows it. Cells are pooled at initialise; opening only re-texts. */
-    void OpenForSlot(int32 SlotIndex, UMythicCharacterPageWidget *InPage);
+    /** Keep a destination socket while the player browses the collection. */
+    void OpenForSlot(int32 SlotIndex, UMythicLoadoutPage *InPage);
 
     /** Plays CloseAnim, leaves the layer and hands focus back to the socket the page opened from. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Runes")
@@ -55,14 +66,16 @@ public:
     /** Draws this component instead of the owning player's. Tests and spectating have no owning player. */
     void SetRuneSource(UMythicRuneComponent *Runes);
 
-    /** The icon loaded for a library rune at initialise, so no redraw pays a synchronous load. */
-    UTexture2D *FindPreloadedIcon(const UMythicRuneDefinition *Rune) const;
+    /** Only worn or visible runes request their paintings. */
+    UTexture2D *FindPreloadedIcon(const UMythicRuneDefinition *Rune);
 
     bool IsOnLayer() const { return bOnLayer; }
 
     int32 GetSelectedSlot() const { return SelectedSlot; }
 
-    int32 GetCellCount() const { return Cells.Num(); }
+    int32 GetCellCount() const { return CellState.Num(); }
+    int32 OpeningCell() const;
+    void PresentCell(UMythicRunePickerCellWidget &Cell, UObject *Choice);
 
     UMythicRunePickerCellWidget *GetCellWidget(int32 CellIndex) const;
 
@@ -73,9 +86,6 @@ public:
 
     bool IsCellUnlocked(int32 CellIndex) const;
 
-    /** True for the leading tile that wears nothing and empties the socket. It holds no rune by design. */
-    bool IsCellClear(int32 CellIndex) const;
-
     EMythicRuneWorn GetCellWorn(int32 CellIndex) const;
 
 protected:
@@ -83,10 +93,14 @@ protected:
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
     UFUNCTION()
     void HandleRunesChanged();
+
+    UFUNCTION()
+    void HandleRuneStateChanged();
 
     UFUNCTION()
     void HandleRuneRefused(int32 SlotIndex, EMythicRuneRefusal Reason);
@@ -95,16 +109,10 @@ protected:
     void HandleCellPressed(int32 CellIndex);
 
     UFUNCTION()
-    void HandleCellHoverChanged(int32 CellIndex, bool bOn);
-
-    UFUNCTION()
     void HandleCellFocusChanged(int32 CellIndex, bool bOn);
 
     UFUNCTION()
     void HandleStripPressed(int32 SlotIndex);
-
-    UFUNCTION()
-    void HandleStripHoverChanged(int32 SlotIndex, bool bOn);
 
     UFUNCTION()
     void HandleStripFocusChanged(int32 SlotIndex, bool bOn);
@@ -124,10 +132,6 @@ protected:
     UFUNCTION()
     void HandleCloseAnimFinished();
 
-    /** WBP_RunePickerCell. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes")
-    TSubclassOf<UMythicRunePickerCellWidget> CellClass;
-
     /** WBP_RuneSocket, for the strip across the top. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes")
     TSubclassOf<UMythicRuneSocketWidget> SocketClass;
@@ -136,14 +140,11 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes", meta = (ClampMin = "1", ClampMax = "8"))
     int32 StripSocketCount = 4;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes", meta = (ClampMin = "1", ClampMax = "8"))
-    int32 GridColumns = 4;
-
-    /** IA_InventoryPrimary: Enter / A. Equip, Move here or Unequip by the focused cell. */
+    /** The focused rune offers Equip, Move, Swap or Unequip. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes|Input")
     TSoftObjectPtr<UInputAction> PrimaryAction;
 
-    /** IA_InventoryActions: F / X. Unequips the selected socket. */
+    /** Clear the selected slot without losing the preview. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Runes|Input")
     TSoftObjectPtr<UInputAction> ActionsAction;
 
@@ -170,28 +171,15 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UMythicSectionHeader> TitleHeader;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicSectionHeader> SocketHeader;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UMythicSectionHeader> GridHeader;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonButtonBase> CloseButton;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonButtonBase> UnequipButton;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonButtonBase> FooterCloseButton;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicCollectionBar> CollectionBar;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> NoChoices;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DetailCard;
 
     /** Where the strip sockets go. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> SocketStrip;
 
-    /** Where the cells go, GridColumns wide. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UUniformGridPanel> CellGrid;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> RuneList;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UMythicRuneSocketWidget> DetailSocket;
@@ -208,24 +196,6 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> DetailHint;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonActionWidget> Glyph_Select;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonActionWidget> Glyph_Actions;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonActionWidget> Glyph_Back;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Lbl_Select;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Lbl_Actions;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Lbl_Back;
-
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
     TObjectPtr<UWidgetAnimation> OpenAnim;
 
@@ -233,29 +203,27 @@ protected:
     TObjectPtr<UWidgetAnimation> CloseAnim;
 
 private:
-    /** What a pooled cell points at this draw. Parallel to Cells; cells are re-pointed, never moved. */
-    struct FMythicRuneCellEntry {
-        TObjectPtr<UMythicRuneDefinition> Rune;
-        bool bUnlocked = false;
-        EMythicRuneWorn Worn = EMythicRuneWorn::None;
-        int32 WornSlot = INDEX_NONE;
-        // The first tile in the grid: wears nothing and empties the socket. It holds no rune by design.
-        bool bClear = false;
-    };
-
+    friend struct FMythicCollectionStudy;
     void BuildLibrary();
+    void PrepareCells();
     void BuildStrip();
-    void BuildCells();
+    void FilterCells();
+    int32 CellFor(const UObject *Choice) const;
+    UObject *ChoiceFor(int32 Index) const;
+    void SelectRune(UObject *Choice);
 
     void RefreshAll();
     void RefreshStrip();
-    /**
-     * Points the pooled cells at the library in display order. Runs when the target socket changes, never on a
-     * state change, so nothing moves under focus or the pointer while the picker is open.
-     */
+    /** Only changing the target socket can reorder runes under the pointer. */
     void SortCells();
     void RefreshCells();
     void RefreshHeaders();
+    struct FChoice {
+        int32 Cell;
+        int32 Slot;
+    };
+
+    FChoice CurrentChoice() const;
     void RefreshDetail();
     void RefreshPrompts();
 
@@ -277,29 +245,23 @@ private:
 
     /** Category rank from the page's authored order, then worn-here, unlocked, locked, then name. */
     int32 CategoryRank(const UMythicRuneDefinition *Rune) const;
-    int32 FindWornSlot(const UMythicRuneComponent *Runes, const UMythicRuneDefinition *Rune) const;
+    EMythicRuneRefusal CheckChoice(const UMythicRuneListItem &Choice) const;
     FText SocketCountText(const UMythicRuneComponent *Runes) const;
 
     UPROPERTY()
     TArray<TObjectPtr<UMythicRuneDefinition>> Library;
 
-    /** Parallel to Library. Null where a rune has no icon. */
-    UPROPERTY()
-    TArray<TObjectPtr<UTexture2D>> PreloadedIcons;
-
-    UPROPERTY()
-    TArray<TObjectPtr<UMythicRunePickerCellWidget>> Cells;
+    UPROPERTY() TMap<FSoftObjectPath, TObjectPtr<UTexture2D>> IconCache;
+    TSet<FSoftObjectPath> PendingIcons;
 
     UPROPERTY()
     TArray<TObjectPtr<UMythicRuneSocketWidget>> StripSockets;
 
-    TArray<FMythicRuneCellEntry> CellState;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicRuneListItem>> CellState;
 
-    TArray<FSoftObjectPath> StripLastDrawn;
-    TArray<bool> StripLastUnlocked;
     bool bStripDrawn = false;
 
-    TWeakObjectPtr<UMythicCharacterPageWidget> Page;
+    TWeakObjectPtr<UMythicLoadoutPage> Page;
     TWeakObjectPtr<UMythicRuneComponent> BoundRunes;
     TWeakObjectPtr<UMythicRuneComponent> RuneSource;
 
@@ -310,9 +272,7 @@ private:
     void SetActionsBindingActive(bool bActive);
 
     int32 SelectedSlot = INDEX_NONE;
-    int32 HoveredCell = INDEX_NONE;
     int32 FocusedCell = INDEX_NONE;
-    int32 HoveredStrip = INDEX_NONE;
     int32 FocusedStrip = INDEX_NONE;
 
     bool bOnLayer = false;

@@ -1,30 +1,53 @@
 #include "UI/Widgets/MythicHoldIndicator.h"
 
 #include "Blueprint/WidgetTree.h"
-#include "Brushes/SlateNoResource.h"
-#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UI/MythicUIKit.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "CommonActionWidget.h"
-#include "Components/CanvasPanel.h"
-#include "Components/CanvasPanelSlot.h"
+#include "CommonInputSettings.h"
+#include "ICommonInputModule.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
-#include "Components/Image.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
-#include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Engine/LocalPlayer.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicInteractionColors.h"
-#include "UI/Widgets/MythicHoldAudioSubsystem.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
-namespace {
-constexpr float BackingCornerRadius = 8.0f;
-constexpr float PromptGap = 6.0f;
-constexpr float GlyphGap = 4.0f;
-constexpr float CaptionGap = 5.0f;
-const FMargin PromptPadding(6.0f, 3.0f);
-const FLinearColor RestingBackground = MythicInteractionColors::Graphite.CopyWithNewOpacity(0.48f);
+void FMythicActionRim::BindNavigation(UCommonActionWidget &Choose, UCommonActionWidget &Back) {
+    const auto &Input = ICommonInputModule::GetSettings();
+    Attach(Choose);
+    Attach(Back);
+    Choose.SetEnhancedInputAction(Input.GetEnhancedInputClickAction());
+    Back.SetEnhancedInputAction(Input.GetEnhancedInputBackAction());
+}
+
+void FMythicActionRim::Attach(UCommonActionWidget &Glyph) {
+    const auto &Style = FMythicUIStyle::Get();
+    if (const auto *Kit = UMythicUIKit::Get()) {
+        const FSlateBrush Brush = Kit->MakeBrush(Style.ActionRim, EMythicUIState::Normal, FVector2D(Style.ActionRimSize));
+        Glyph.SetProgressMaterial(Brush, Style.HoldProgressParameter);
+        // CommonUI collapses progress for taps. The same material carries the quiet key ground and any live sweep.
+        Glyph.SetIconRimBrush(Glyph.ProgressMaterialBrush);
+        Glyph.ProgressMaterialBrush.DrawAs = ESlateBrushDrawType::NoDrawType;
+    }
+}
+
+void FMythicActionRim::SetGesture(UCommonActionWidget &Glyph, const bool bSustained) {
+    if (auto *Material = Cast<UMaterialInstanceDynamic>(Glyph.ProgressMaterialBrush.GetResourceObject())) {
+        Material->SetScalarParameterValue(FMythicUIStyle::Get().HoldTrackParameter, bSustained ? 1.f : 0.f);
+    }
+#if WITH_ACCESSIBILITY
+    if (const auto Widget = Glyph.GetCachedWidget()) {
+        const FText Gesture = bSustained ? NSLOCTEXT("MythicInput", "SustainedPress", "Press and keep down")
+                                         : NSLOCTEXT("MythicInput", "SinglePress", "Press once");
+        Widget->SetAccessibleBehavior(EAccessibleBehavior::Custom, Gesture);
+        Widget->SetAccessibleBehavior(EAccessibleBehavior::Custom, Gesture, EAccessibleType::Summary);
+    }
+#endif
 }
 
 void FMythicHoldIndicator::Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph, UTextBlock &Label,
@@ -58,7 +81,7 @@ void FMythicHoldIndicator::Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph,
         PromptSlot->SetVerticalAlignment(VAlign_Center);
         if (bSupportsFailure) {
             PromptSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-            PromptSlot->SetPadding(FMargin(PromptGap * 0.5f, 0.0f));
+            PromptSlot->SetPadding(FMargin(FMythicUIStyle::Get().SpaceXS, 0.0f));
         }
         Row = Tree.ConstructWidget<UHorizontalBox>();
         Row->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
@@ -73,86 +96,53 @@ void FMythicHoldIndicator::Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph,
     LabelSlot->SetVerticalAlignment(VAlign_Center);
     if (bSupportsFailure) {
         GlyphSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-        GlyphSlot->SetPadding(FMargin(0.0f, 0.0f, GlyphGap, 0.0f));
+        GlyphSlot->SetPadding(FMargin(0.0f, 0.0f, FMythicUIStyle::Get().SpaceXS, 0.0f));
         LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
         LabelSlot->SetPadding(FMargin(0.0f));
-    }
-
-    const FName BarName(*FString::Printf(TEXT("%sHoldProgress"), *Glyph.GetName()));
-    UProgressBar *Bar = Tree.ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), BarName);
-    Bar->SetBorderPadding(FVector2D::ZeroVector);
-    Bar->SetBarFillType(EProgressBarFillType::LeftToRight);
-    UOverlaySlot *BarSlot = Overlay->AddChildToOverlay(Bar);
-    BarSlot->SetHorizontalAlignment(HAlign_Fill);
-    BarSlot->SetVerticalAlignment(VAlign_Fill);
-
-    if (bSupportsFailure) {
-        UImage *Flash = Tree.ConstructWidget<UImage>();
-        Flash->SetBrush(FSlateRoundedBoxBrush(FLinearColor::White, BackingCornerRadius));
-        Flash->SetVisibility(ESlateVisibility::Collapsed);
-        UOverlaySlot *FlashSlot = Overlay->AddChildToOverlay(Flash);
-        FlashSlot->SetHorizontalAlignment(HAlign_Fill);
-        FlashSlot->SetVerticalAlignment(VAlign_Fill);
-        FailureFlash = Flash;
     }
 
     UOverlaySlot *RowSlot = Overlay->AddChildToOverlay(Row);
     RowSlot->SetHorizontalAlignment(HAlign_Fill);
     RowSlot->SetVerticalAlignment(VAlign_Center);
-    Glyph.SetProgressMaterial(FSlateNoResource(), NAME_None);
-
-    const FName CaptionName(*FString::Printf(TEXT("%sHoldCaption"), *Glyph.GetName()));
-    UTextBlock *HoldCaption = Tree.ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), CaptionName);
-    HoldCaption->SetColorAndOpacity(FSlateColor(MythicInteractionColors::MutedText));
-    HoldCaption->SetText(NSLOCTEXT("MythicInput", "HoldIndicator", "HOLD"));
-    UHorizontalBoxSlot *CaptionSlot = Row->AddChildToHorizontalBox(HoldCaption);
-    CaptionSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-    CaptionSlot->SetVerticalAlignment(VAlign_Center);
-    CaptionSlot->SetPadding(FMargin(CaptionGap, 0.0f, 0.0f, 0.0f));
+    FMythicActionRim::Attach(Glyph);
 
     if (bSupportsFailure) {
-        UCanvasPanel *Feedback = Tree.ConstructWidget<UCanvasPanel>();
-        Feedback->SetVisibility(ESlateVisibility::HitTestInvisible);
-        UOverlaySlot *FeedbackSlot = Overlay->AddChildToOverlay(Feedback);
-        FeedbackSlot->SetHorizontalAlignment(HAlign_Fill);
-        FeedbackSlot->SetVerticalAlignment(VAlign_Fill);
         const FName ReasonName(*FString::Printf(TEXT("%sFailureReason"), *Glyph.GetName()));
         UTextBlock *Reason = Tree.ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), ReasonName);
         Reason->SetColorAndOpacity(FSlateColor(MythicInteractionColors::Text));
         Reason->SetVisibility(ESlateVisibility::Collapsed);
-        UCanvasPanelSlot *ReasonSlot = Feedback->AddChildToCanvas(Reason);
-        ReasonSlot->SetAnchors(FAnchors(0.5f, 1.0f));
-        ReasonSlot->SetAlignment(FVector2D(0.5f, 0.0f));
-        ReasonSlot->SetPosition(FVector2D(0.0f, 8.0f));
-        ReasonSlot->SetAutoSize(true);
+        Reason->SetAutoWrapText(true);
+        Reason->SetJustification(ETextJustify::Center);
+        Reason->SetShadowOffset(Label.GetShadowOffset());
+        Reason->SetShadowColorAndOpacity(Label.GetShadowColorAndOpacity());
+        UOverlaySlot *ReasonSlot = Overlay->AddChildToOverlay(Reason);
+        ReasonSlot->SetHorizontalAlignment(HAlign_Fill);
+        ReasonSlot->SetVerticalAlignment(VAlign_Center);
         FailureText = Reason;
     }
 
     Body = Overlay;
     Content = Row;
-    Caption = HoldCaption;
-    ProgressBar = Bar;
+    Symbol = &Glyph;
+    Verb = &Label;
     SetLabelFont(Label.GetFont());
-    RefreshBackground();
-    RefreshVisibility();
+    SetPromptPadding(true);
 }
 
 void FMythicHoldIndicator::SetRequiresHold(const bool bRequired) {
     if (bRequiresHold != bRequired) {
         bRequiresHold = bRequired;
         SetProgress(0.0f);
-        RefreshVisibility();
     }
+    if (auto *Glyph = Symbol.Get()) FMythicActionRim::SetGesture(*Glyph, bRequired);
 }
 
 void FMythicHoldIndicator::SetProgress(const float Percent, const float FillDurationSeconds) {
     const float Progress = bRequiresHold && FMath::IsFinite(Percent) ? FMath::Clamp(Percent, 0.0f, 1.0f) : 0.0f;
-    if (UProgressBar *Bar = ProgressBar.Get()) {
-        Bar->SetPercent(Progress);
-    }
+    if (auto *Glyph = Symbol.Get()) Glyph->OnActionProgress(Progress);
     if (const UOverlay *Overlay = Body.Get()) {
         if (ULocalPlayer *Player = Overlay->GetOwningLocalPlayer()) {
-            if (UMythicHoldAudioSubsystem *Audio = Player->GetSubsystem<UMythicHoldAudioSubsystem>()) {
+            if (UMythicInterfaceAudioSubsystem *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
                 Audio->SetProgress(*Overlay, Overlay->IsVisible() ? Progress : 0.0f, FillDurationSeconds);
             }
         }
@@ -168,26 +158,17 @@ void FMythicHoldIndicator::SetVisible(const bool bVisible) {
     }
 }
 
-void FMythicHoldIndicator::SetRestingBackgroundVisible(const bool bVisible) {
-    if (bRestingBackgroundVisible != bVisible) {
-        bRestingBackgroundVisible = bVisible;
-        RefreshBackground();
-        RefreshVisibility();
+void FMythicHoldIndicator::SetPromptPadding(const bool bVisible) {
+    if (UWidget *Row = Content.Get()) {
+        if (auto *Slot = Cast<UOverlaySlot>(Row->Slot)) {
+            const auto &Style = FMythicUIStyle::Get();
+            Slot->SetPadding(bVisible ? FMargin(Style.SpaceS, Style.SpaceXS) : FMargin(0.f));
+        }
     }
 }
 
 void FMythicHoldIndicator::SetLabelFont(const FSlateFontInfo &Font) {
-    FSlateFontInfo DetailFont = Font;
-    DetailFont.OutlineSettings.OutlineSize = 1;
-    DetailFont.OutlineSettings.OutlineColor = MythicInteractionColors::Graphite;
-    if (UTextBlock *HoldCaption = Caption.Get()) {
-        DetailFont.Size = 10.0f;
-        HoldCaption->SetFont(DetailFont);
-    }
-    if (UTextBlock *Reason = FailureText.Get()) {
-        DetailFont.Size = 12.0f;
-        Reason->SetFont(DetailFont);
-    }
+    if (UTextBlock *Reason = FailureText.Get()) Reason->SetFont(Font);
 }
 
 void FMythicHoldIndicator::SetFailureText(const FText &Reason) {
@@ -198,43 +179,24 @@ void FMythicHoldIndicator::SetFailureText(const FText &Reason) {
 
 void FMythicHoldIndicator::SetFailurePresentation(
     const float TextOpacity, const float Rise, const float FlashOpacity, const float Nudge) {
+    const auto *Preferences = UMythicUserSettings::Get();
+    const bool bStill = Preferences && Preferences->GetReducedInterfaceMotion();
     if (UOverlay *Overlay = Body.Get()) {
-        Overlay->SetRenderTranslation(FVector2D(Nudge, 0.0f));
+        Overlay->SetRenderTranslation(FVector2D(bStill ? 0.f : Nudge, 0.f));
     }
-    if (UImage *Flash = FailureFlash.Get()) {
-        FLinearColor Tint = FMythicUIStyle::Get().Negative;
-        Tint.A *= FlashOpacity * 0.45f;
-        Flash->SetColorAndOpacity(Tint);
-        Flash->SetVisibility(FlashOpacity > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (UTextBlock *Label = Verb.Get()) {
+        const auto &Style = FMythicUIStyle::Get();
+        Label->SetShadowColorAndOpacity(FMath::Lerp(MythicInteractionColors::Graphite, Style.Negative,
+            bStill ? 0.f : FMath::Clamp(FlashOpacity, 0.f, 1.f)));
     }
     if (UTextBlock *Reason = FailureText.Get()) {
-        Reason->SetRenderOpacity(TextOpacity);
-        Reason->SetRenderTranslation(FVector2D(0.0f, -Rise));
-        Reason->SetVisibility(TextOpacity > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-}
-
-void FMythicHoldIndicator::RefreshBackground() {
-    if (UProgressBar *Bar = ProgressBar.Get()) {
-        const FLinearColor Backdrop = bRestingBackgroundVisible ? RestingBackground : FLinearColor::Transparent;
-        Bar->SetWidgetStyle(FProgressBarStyle()
-            .SetBackgroundImage(FSlateRoundedBoxBrush(Backdrop, BackingCornerRadius))
-            .SetFillImage(FSlateRoundedBoxBrush(MythicInteractionColors::HoldFill, BackingCornerRadius))
-            .SetEnableFillAnimation(false));
-    }
-    if (UWidget *Row = Content.Get()) {
-        if (UOverlaySlot *RowSlot = Cast<UOverlaySlot>(Row->Slot)) {
-            RowSlot->SetPadding(bRestingBackgroundVisible ? PromptPadding : FMargin(0.0f));
+        const bool bExplain = TextOpacity > 0.f && !Reason->GetText().IsEmpty();
+        if (UWidget *Row = Content.Get()) {
+            // Keep the row in layout so a refusal never pushes the second action away from the pointer.
+            Row->SetRenderOpacity(bExplain ? 0.f : 1.f);
         }
-    }
-}
-
-void FMythicHoldIndicator::RefreshVisibility() {
-    if (UTextBlock *HoldCaption = Caption.Get()) {
-        HoldCaption->SetVisibility(bRequiresHold ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    if (UProgressBar *Bar = ProgressBar.Get()) {
-        Bar->SetVisibility(bRequiresHold || bRestingBackgroundVisible
-            ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        Reason->SetRenderOpacity(bStill ? 1.f : TextOpacity);
+        Reason->SetRenderTranslation(FVector2D(0.f, bStill ? 0.f : -Rise));
+        Reason->SetVisibility(bExplain ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 }

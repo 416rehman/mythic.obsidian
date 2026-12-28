@@ -65,6 +65,7 @@ bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 
         const auto &Rolled = Issued ? Issued->Talents : Fragment->TalentRuntimeReplicatedData.RolledTalents;
         for (int32 Index = 0; Index < Rolled.Num(); ++Index) {
             const auto &Copy = Rolled[Index];
+            if (Copy.bSuppressed || (Definition->Rarity < Legendary && Copy.IsIntrinsic())) continue;
             const auto *Def = Copy.TalentDef.Get();
             if (!Def) return false;
             auto &Entry = Talents.AddDefaulted_GetRef();
@@ -72,7 +73,12 @@ bool FMythicResidentGear::ReadItem(const FMythicInventorySlotEntry &Slot, int32 
             Entry.Slot = SavedIndex;
             Entry.Index = Index;
             Entry.Definition = Def;
-            if (!Entry.State.Bind(*Def, Id, Copy)) {
+            FGameplayTagContainer Probe;
+            if (Def->Draw.KillsPerDraw) {
+                if (Issued) Probe = Issued->Tags;
+                else Item->GetTypeProbe(Probe);
+            }
+            if (!Entry.State.Bind(*Def, Id, Copy, Rolled, &Probe)) {
                 UE_LOG(Myth, Error, TEXT("Cannot restore talent %s on item %s."), *GetNameSafe(Def), *Id.ToString());
                 Talents.RemoveAt(Talents.Num() - 1, 1, EAllowShrinking::No);
                 continue;
@@ -221,7 +227,8 @@ bool FMythicResidentGear::Commit(UObject &Outer, const FMythicEntityId &Id, FMyt
         if (!Talent.State.IsDirty()) continue;
         auto *Item = Find(Talent.Slot, Talent.Item);
         if (!Item || !Item->Talents.IsValidIndex(Talent.Index)) return false;
-        auto &Update = Pending.Add_GetRef({&Item->Talents[Talent.Index], {}});
+        auto &Original = Item->Talents[Talent.Index];
+        auto &Update = Pending.Add_GetRef({&Original, Original});
         if (!Talent.State.Save(Update.Saved)) return false;
     }
     for (const auto &Part : Durability) {
@@ -234,7 +241,10 @@ bool FMythicResidentGear::Commit(UObject &Outer, const FMythicEntityId &Id, FMyt
         Find(Part.Slot, Part.Item)->Durability = Part.Remaining;
         Part.Saved = Part.Remaining;
     }
-    for (auto &Update : Pending) Update.Target->Progress = MoveTemp(Update.Saved.Progress);
+    for (auto &Update : Pending) {
+        Update.Target->Progress = MoveTemp(Update.Saved.Progress);
+        Update.Target->Meter = MoveTemp(Update.Saved.Meter);
+    }
     for (auto &Talent : Talents) Talent.State.Saved();
     return true;
 }

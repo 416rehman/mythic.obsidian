@@ -2,9 +2,11 @@
 
 #include "GameFramework/Actor.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
+#include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
 #include "Rewards/LootReward.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 
@@ -28,6 +30,22 @@ void UMythicVendorComponent::GatherChoices(const UMythicLivingWorldSubsystem &Li
 UMythicLootTable *UMythicVendorComponent::FindExtraStock(const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const {
     const auto Duty = Living.GetVendors()->FindDuty(Id);
     return Duty ? Living.GetRoleCatalog().Find(Duty->Role)->TradeStock.Get() : nullptr;
+}
+
+void UMythicVendorComponent::FitSavedGoods(UMythicContainerInventory &Container, TConstArrayView<FSerializedSlotData> Saved) const {
+    const int32 Authored = Container.GetNumSlots();
+    if (!Authored || Saved.Num() <= Authored) return;
+
+    // Keep the last occupied shelf, without giving a smaller stall its old empty capacity.
+    int32 Last = Saved.Num() - 1;
+    while (Last >= Authored && !Saved[Last].bHasItem) --Last;
+    if (Last < Authored) return;
+    auto *Definition = Container.GetAllSlots().Last().SlotDefinition.Get();
+    const FSoftObjectPath ShelfType(Definition);
+    for (int32 Index = Authored; Index <= Last; ++Index) {
+        if (Saved[Index].SlotDefinition != ShelfType) return;
+    }
+    Container.AddSlot(Definition, Last + 1 - Authored);
 }
 
 UMythicContainerInventory *UMythicVendorComponent::MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living,

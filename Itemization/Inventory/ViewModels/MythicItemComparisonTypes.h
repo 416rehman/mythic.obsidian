@@ -176,6 +176,9 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicItemDetailsComparisonContext {
     GENERATED_BODY()
 
+    /** Only a stone presented beside an actual host should narrow its grants. */
+    TWeakObjectPtr<UMythicItemInstance> FittingHost;
+
     /** True when ItemDetails should project candidate-versus-equipped inline deltas. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Comparison|Item Details")
     bool bComparisonActive = false;

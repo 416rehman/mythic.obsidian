@@ -6,6 +6,7 @@
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicAchievementComponent.h"
@@ -669,40 +670,55 @@ bool FMythicRuneMoveTest::RunTest(const FString &Parameters) {
     const auto *Original = Runes->GetActiveRune(0);
     if (!TestNotNull(TEXT("The rune is running in the first socket"), Original)) return false;
 
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     TestNull(TEXT("the source socket is empty"), Runes->GetRuneInSlot(0));
     TestTrue(TEXT("the destination wears the rune"), Runes->GetRuneInSlot(1) == Moved);
     TestEqual(TEXT("the passive runs once"), CountWornRunes(*Fixture.Runes, Moved), 1);
     TestTrue(TEXT("moving carries the same state"), Runes->GetActiveRune(1) == Original && Original->GetRuneSlotIndex() == 1);
 
     // Refusals must not touch either socket: a shut destination, an empty source, a source that is its own target.
-    Runes->ServerMoveRune(1, 2);
+    Runes->MoveRune(1, 2);
     TestTrue(TEXT("a shut destination leaves the rune where it was"), Runes->GetRuneInSlot(1) == Moved);
     TestNull(TEXT("and lands nothing in the shut socket"), Runes->GetRuneInSlot(2));
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     TestTrue(TEXT("an empty source moves nothing"), Runes->GetRuneInSlot(1) == Moved);
-    Runes->ServerMoveRune(1, 1);
+    Runes->MoveRune(1, 1);
     TestTrue(TEXT("a move onto itself changes nothing"), Runes->GetRuneInSlot(1) == Moved);
-    Runes->ServerMoveRune(1, Runes->MaxSlots);
-    Runes->ServerMoveRune(-1, 1);
+    Runes->MoveRune(1, Runes->MaxSlots);
+    Runes->MoveRune(-1, 1);
     TestTrue(TEXT("an out-of-range socket on either side changes nothing"), Runes->GetRuneInSlot(1) == Moved);
     TestEqual(TEXT("the strip never grew"), Runes->GetEquippedRunes().Num(), Runes->MaxSlots);
     TestEqual(TEXT("no refusal duplicated the passive"), CountWornRunes(*Fixture.Runes, Moved), 1);
 
-    // Moving onto a worn socket replaces what it held, and the replaced passive goes with it.
-    UMythicRuneDefinition *Replaced = MakeRune(FGameplayTag());
-    Runes->ServerEquipRune(0, Replaced);
-    if (!TestEqual(TEXT("the other rune is running"), CountWornRunes(*Fixture.Runes, Replaced), 1)) {
-        return false;
-    }
-    Runes->ServerMoveRune(1, 0);
-    TestTrue(TEXT("the moved rune took the worn socket"), Runes->GetRuneInSlot(0) == Moved);
-    TestNull(TEXT("its old socket is empty"), Runes->GetRuneInSlot(1));
-    TestEqual(TEXT("the replaced rune's passive stops"), CountWornRunes(*Fixture.Runes, Replaced), 0);
-    TestEqual(TEXT("the moved rune runs once"), CountWornRunes(*Fixture.Runes, Moved), 1);
+    UMythicRuneDefinition *Other = MakeRune(FGameplayTag());
+    Runes->ServerEquipRune(0, Other);
+    const auto *Second = Runes->GetActiveRune(0);
+    if (!TestNotNull(TEXT("the other rune is running"), Second)) return false;
 
-    AddInfo(FString::Printf(TEXT("sockets: %d, open: %d, moves attempted: 7, landed: 2"), Runes->MaxSlots,
-                            Runes->GetUnlockedSlots()));
+    const FGameplayTag BusyStates[] = {GAS_STATE_INCOMBAT, GAS_STATE_DOWNED, GAS_STATE_DYING, GAS_STATE_DEAD};
+    for (const auto &Tag : BusyStates) {
+        const FGameplayTagContainer Tags(Tag);
+        UMythicTagComponent::Add(*Fixture.ASC, Tags);
+        TestEqual(Tag.ToString(), Runes->CanMoveRune(1, 0), EMythicRuneRefusal::Busy);
+        TestEqual(Tag.ToString(), Runes->CanRemoveRune(0), EMythicRuneRefusal::Busy);
+        Runes->MoveRune(1, 0);
+        Runes->ServerUnequipRune(0);
+        TestTrue(TEXT("both effects survive a refused change"),
+            Runes->GetActiveRune(0) == Second && Runes->GetActiveRune(1) == Original);
+        UMythicTagComponent::Remove(*Fixture.ASC, Tags);
+    }
+    TestEqual(TEXT("the picker can offer the exchange"), Runes->CanMoveRune(1, 0), EMythicRuneRefusal::None);
+    Runes->MoveRune(1, 0);
+    TestTrue(TEXT("the two definitions trade places"), Runes->GetRuneInSlot(0) == Moved && Runes->GetRuneInSlot(1) == Other);
+    TestTrue(TEXT("the first effect follows its rune"), Runes->GetActiveRune(0) == Original && Original->GetRuneSlotIndex() == 0);
+    TestTrue(TEXT("the other effect follows its rune"), Runes->GetActiveRune(1) == Second && Second->GetRuneSlotIndex() == 1);
+
+    Runes->ServerMoveRune(1, 0, Moved, Other);
+    Runes->ServerMoveRune(1, 0, Other, nullptr);
+    TestTrue(TEXT("a stale request cannot reverse the swap or replace an unexpected rune"),
+        Runes->GetActiveRune(0) == Original && Runes->GetActiveRune(1) == Second);
+    TestEqual(TEXT("the other rune runs once"), CountWornRunes(*Runes, Other), 1);
+    TestEqual(TEXT("the moved rune runs once"), CountWornRunes(*Runes, Moved), 1);
     return true;
 }
 
@@ -752,12 +768,12 @@ bool FMythicRuneChangeBroadcastTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("with the worn-elsewhere reason"), Listener->LastReason == EMythicRuneRefusal::WornElsewhere);
     Tally();
 
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     TestEqual(TEXT("a move broadcasts once, not once per socket"), Listener->ChangedCount, 1);
     TestEqual(TEXT("and refuses nothing"), Listener->RefusedCount, 0);
     Tally();
 
-    Runes->ServerMoveRune(1, 1);
+    Runes->MoveRune(1, 1);
     TestEqual(TEXT("a refused move broadcasts no change"), Listener->ChangedCount, 0);
     TestEqual(TEXT("and reports one refusal"), Listener->RefusedCount, 1);
     Tally();

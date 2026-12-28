@@ -2,182 +2,92 @@
 
 #include "MythicEscapeMenuWidget.h"
 
-#include "CommonTextBlock.h"
-#include "CommonUIExtensions.h"
+#include "CommonActionWidget.h"
 #include "CommonButtonBase.h"
-#include "Components/Button.h"
-#include "Components/PanelWidget.h"
-#include "Components/VerticalBoxSlot.h"
-#include "PrimaryGameLayout.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
+#include "CommonTextBlock.h"
+#include "Kismet/GameplayStatics.h"
 #include "System/MythicGameInstance.h"
-#include "UI/MythicHUDLayout.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 
-void UMythicEscapeClickProxy::HandleClicked() {
-    UMythicEscapeMenuWidget *Owner = Menu.Get();
-    if (!Owner) {
-        return;
-    }
-    Owner->RunAction(Action);
-}
+#define LOCTEXT_NAMESPACE "MythicEscape"
 
-void UMythicEscapeMenuWidget::NativeTick(const FGeometry &Geo, float DeltaTime) {
-    Super::NativeTick(Geo, DeltaTime);
+void UMythicEscapeMenuWidget::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    FMythicActionRim::BindNavigation(*ChooseSymbol, *DismissSymbol);
+    const auto Bind = [this](UCommonButtonBase *Button, const FText &Caption, auto Action) {
+        FMythicUIStyle::SetCommand(Button, Caption);
+        Button->OnClicked().AddWeakLambda(this, [this, Button, Action] {
+            if (!IsActivated() || ContentStack->GetNumWidgets()) return;
+            ReturnFocus = Button;
+            Action();
+        });
+        Button->OnFocusReceived().AddWeakLambda(this, [this, Button] { ReturnFocus = Button; });
+    };
+    Bind(ResumeBtn, LOCTEXT("Resume", "Resume"), [this] { DeactivateWidget(); });
+    Bind(PartyBtn, LOCTEXT("Party", "Party"), [this] { OpenPage(PartyScreenClass); });
+    Bind(SettingsBtn, LOCTEXT("Settings", "Settings"), [this] { OpenSettings(); });
+    Bind(MainMenuBtn, LOCTEXT("Return", "Return to title"), [this] { GetGameInstance<UMythicGameInstance>()->AskToReturnToTitle(); });
+    Bind(QuitBtn, LOCTEXT("Quit", "Quit to desktop"), [this] { GetGameInstance<UMythicGameInstance>()->AskToQuit(); });
 
-    // A page popped by CommonUI's own back handling never calls back here, so the plate would stay hidden
-    // behind an empty stack. Cheap to compare; only acts on the frame the count actually changes.
-    const int32 Count = ContentStack ? ContentStack->GetNumWidgets() : 0;
-    if (Count != LastStackCount) {
-        LastStackCount = Count;
+    ContentStack->OnDisplayedWidgetChanged().AddWeakLambda(this, [this](UCommonActivatableWidget *) {
         HandleStackTransition();
-    }
+    });
 }
 
-void UMythicEscapeMenuWidget::NativeConstruct() {
-    if (!bBuilt && ButtonList) {
-        bBuilt = true;
-
-        if (Txt_Title) {
-            Txt_Title->SetText(NSLOCTEXT("Mythic", "Paused", "Paused"));
-        }
-
-        AddEntry(EMythicEscapeAction::Resume, NSLOCTEXT("Mythic", "EscResume", "Resume"));
-        if (SettingsScreenClass) {
-            AddEntry(EMythicEscapeAction::Settings, NSLOCTEXT("Mythic", "EscSettings", "Settings"));
-        }
-        AddEntry(EMythicEscapeAction::Quit, NSLOCTEXT("Mythic", "EscQuit", "Quit to Desktop"));
-
-        OnActivated().AddWeakLambda(this, [this]() { ContentReturnFocus.Reset(); FocusFirstRow(); });
+void UMythicEscapeMenuWidget::NativeOnActivated() {
+    Super::NativeOnActivated();
+    if (GetWorld()->GetNetMode() == NM_Standalone && !UGameplayStatics::IsGamePaused(this)) {
+        bPausedHere = UGameplayStatics::SetGamePaused(this, true);
     }
-
-    Super::NativeConstruct();
-
-    if (IsActivated()) {
-        FocusFirstRow();
-    }
+    Txt_Title->SetText(UGameplayStatics::IsGamePaused(this) ? LOCTEXT("Paused", "Paused") : LOCTEXT("Live", "Game menu"));
+    ReturnFocus = ResumeBtn;
+    HandleStackTransition();
 }
 
-void UMythicEscapeMenuWidget::FocusFirstRow() {
-    if (UWidget *Target = NativeGetDesiredFocusTarget()) {
-        if (APlayerController *Player = GetOwningPlayer()) Target->SetUserFocus(Player);
+void UMythicEscapeMenuWidget::NativeOnDeactivated() {
+    if (bPausedHere) {
+        bPausedHere = false;
+        UGameplayStatics::SetGamePaused(this, false);
     }
+    Super::NativeOnDeactivated();
+}
+
+void UMythicEscapeMenuWidget::OpenSettings() {
+    ReturnFocus = SettingsBtn;
+    OpenPage(SettingsScreenClass);
+}
+
+void UMythicEscapeMenuWidget::Reveal() {
+    const auto *Settings = UMythicUserSettings::Get();
+    if (Unfold && (!Settings || !Settings->GetReducedInterfaceMotion())) PlayAnimation(Unfold);
 }
 
 UWidget *UMythicEscapeMenuWidget::NativeGetDesiredFocusTarget() const {
     if (ContentStack && ContentStack->GetNumWidgets() > 0) return nullptr;
-    if (UWidget *ReturnTarget = ContentReturnFocus.Get(); ReturnTarget
-        && ReturnTarget->GetOwningPlayer() == GetOwningPlayer()
-        && ReturnTarget->GetIsEnabled() && ReturnTarget->IsVisible()) {
-        return ReturnTarget;
-    }
-    for (const FMythicEscapeEntry &Entry : Entries) {
-        if (Entry.Button && Entry.Button->GetVisibility() != ESlateVisibility::Collapsed) {
-            return Entry.Button;
-        }
-    }
-    return Super::NativeGetDesiredFocusTarget();
+    if (UWidget *Last = ReturnFocus.Get(); Last && Last->GetIsEnabled() && Last->IsVisible()) return Last;
+    return ResumeBtn;
 }
 
-void UMythicEscapeMenuWidget::AddEntry(EMythicEscapeAction Action, const FText &Label) {
-    FMythicEscapeEntry Entry;
-    UCommonTextBlock *OutLabel = nullptr;
-    Entry.Button = FMythicUIStyle::MakeButton(this, EMythicTextRole::Heading, OutLabel);
-    Entry.Label = OutLabel;
-    if (Entry.Label) {
-        Entry.Label->SetText(Label);
-        Entry.Label->SetJustification(ETextJustify::Center);
+void UMythicEscapeMenuWidget::OpenPage(TSubclassOf<UCommonActivatableWidget> Page) {
+    if (!Page || !ContentStack->AddWidget(Page)) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        return;
     }
-
-    Entry.Proxy = NewObject<UMythicEscapeClickProxy>(this);
-    Entry.Proxy->Menu = this;
-    Entry.Proxy->Action = Action;
-    FMythicUIStyle::BindButtonClicked(Entry.Button, Entry.Proxy,
-                                      GET_FUNCTION_NAME_CHECKED(UMythicEscapeClickProxy, HandleClicked));
-
-    if (UPanelSlot *Added = ButtonList->AddChild(Entry.Button)) {
-        if (UVerticalBoxSlot *VSlot = Cast<UVerticalBoxSlot>(Added)) {
-            VSlot->SetPadding(FMargin(0.0f, 6.0f, 0.0f, 6.0f));
-            VSlot->SetHorizontalAlignment(HAlign_Fill);
-        }
-    }
-
-    Entries.Add(Entry);
+    HandleStackTransition();
 }
 
 void UMythicEscapeMenuWidget::HandleStackTransition() {
-    const bool bPageOpen = ContentStack && ContentStack->GetNumWidgets() > 0;
-    const bool bReturningToPlate = bHadContentPage && !bPageOpen;
-    bHadContentPage = bPageOpen;
-
-    /**
-     * BOTH halves have to move together.
-     *
-     * The stack sits Collapsed when empty so it cannot eat clicks meant for the menu behind it - but that
-     * means adding a page to it shows nothing unless it is also revealed here. Collapsing the plate
-     * without revealing the stack blanks the screen completely: no menu, no page, still in menu input
-     * mode with nothing to press.
-     */
-    if (ContentStack) {
-        ContentStack->SetVisibility(bPageOpen ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-    }
-    if (PausePlate) {
-        PausePlate->SetVisibility(bPageOpen ? ESlateVisibility::Collapsed
-                                            : ESlateVisibility::SelfHitTestInvisible);
-    }
-    if (bReturningToPlate && IsActivated()) {
-        // Only CommonUI's current leaf handles this request. Another modal or client keeps its focus.
+    const bool bHasPage = ContentStack->GetNumWidgets() > 0;
+    ContentStack->SetVisibility(bHasPage ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    PausePlate->SetVisibility(bHasPage ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+    if (!bHasPage && IsActivated()) {
+        Reveal();
         RequestRefreshFocus();
     }
 }
 
-void UMythicEscapeMenuWidget::RunAction(EMythicEscapeAction Action) {
-    switch (Action) {
-        case EMythicEscapeAction::Resume:
-            DeactivateWidget();
-            break;
-
-        case EMythicEscapeAction::Settings: {
-            /**
-             * Settings is its own screen, never a page of the player menu.
-             *
-             * The player menu is character, inventory and map - things that do not exist while you are
-             * dead. Settings has to work from the death screen, from the main menu, and mid-fight, so it
-             * cannot inherit the player menu's lifetime. Pushing it onto its own layer also means it owns
-             * its backdrop, which is what lets the world show through it.
-             */
-            // Into this menu's own stack, so the menu stays active and keeps owning input.
-            if (ContentStack && SettingsScreenClass) {
-                ContentReturnFocus.Reset();
-                for (const FMythicEscapeEntry &Entry : Entries) {
-                    if (Entry.Proxy && Entry.Proxy->Action == EMythicEscapeAction::Settings) {
-                        ContentReturnFocus = Entry.Button;
-                        break;
-                    }
-                }
-                ContentStack->AddWidget(SettingsScreenClass);
-                HandleStackTransition();
-                break;
-            }
-            if (SettingsScreenClass && SettingsLayerTag.IsValid()) {
-                /**
-                 * Pushed ON TOP of this menu, not in place of it.
-                 *
-                 * Deactivating first popped the escape menu off the layer, and with it went the input
-                 * config holding the cursor and freezing the player - the game came back to life behind
-                 * a settings screen, and closing settings returned to gameplay rather than here.
-                 *
-                 * The escape menu is the root of this mode. Everything opened from it stacks above it and
-                 * pops back to it, so the mode is entered once and left once.
-                 */
-                UCommonUIExtensions::PushContentToLayer_ForPlayer(GetOwningLocalPlayer(), SettingsLayerTag,
-                                                                  SettingsScreenClass);
-            }
-            break;
-        }
-
-        case EMythicEscapeAction::Quit:
-            if (auto *Game = GetGameInstance<UMythicGameInstance>()) Game->AskToQuit();
-            break;
-    }
-}
+#undef LOCTEXT_NAMESPACE

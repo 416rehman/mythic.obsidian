@@ -47,25 +47,11 @@ protected:
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
     TObjectPtr<UWidgetAnimation> Anim_PhaseLine;
 
-    /**
-     * Sizes are set here rather than on the widgets because CommonTextBlock re-applies its style's font on every
-     * construct, so a size typed into the designer is thrown away.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "6"))
-    int32 TimeFontSize = 16;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "6"))
-    int32 PhaseFontSize = 11;
-
-    /** How long the phase line stays after a change. Keep equal to the HUD rule row's hold, or they disagree. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.0"))
-    float PhaseWordHoldSeconds = 4.0f;
-
     /** Seconds for the face to show an incoming front. Raise for a softer blend or lower for earlier warning. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.1"))
     float WeatherEaseSeconds = 2.0f;
 
-    /** Off by default: "Day 12 · Afternoon · Autumn" is 151px and sits 4px from the screen edge at 1920. */
+    /** Include the calendar day in the expanded time. Leave it off for a shorter caption. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD")
     bool bShowDayCount = false;
 
@@ -80,7 +66,7 @@ private:
     void TickWeatherEase();
 
     void RefreshPhaseLine();
-    void ShowPhaseWord(float HoldSeconds);
+    void ShowPhaseWord();
     void HidePhaseWord();
     void HandleRevealChanged(bool bRevealed);
 
@@ -90,7 +76,6 @@ private:
     TWeakObjectPtr<UMythicWeatherViewSubsystem> Simulation;
 
     FTimerHandle LayoutTimer;
-    FTimerHandle PhaseWordTimer;
     FTimerHandle TransitionTimer;
 
     float TransitionT = 1.0f;
@@ -99,4 +84,7 @@ private:
 
     bool bChildrenShown = false;
     bool bPhaseWordShown = false;
+    int32 SkyIndex = INDEX_NONE;
+
+    void ApplyMotionPreference();
 };

@@ -18,6 +18,7 @@
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
 #include "Player/MythicReputationComponent.h"
+#include "World/LivingWorld/Events/ActionEventTypes.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Mass/MythicNpcAgent.h"
 #include "AI/Party/PartySubsystem.h"

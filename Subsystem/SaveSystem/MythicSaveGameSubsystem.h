@@ -281,6 +281,16 @@ public:
     /** False for a save from another schema or without a canonical identity: such a save is never repaired. */
     static bool ValidateCharacterSchema(const FSerializedCharacterData &InData, FString &OutError);
 
+    /** The local profile owns its roster. A remote controller never chooses a host's local save. */
+    TArray<FMythicCharacterMetadata> GetLocalCharacters(const APlayerController &Controller);
+    FString GetLocalSelection(const APlayerController &Controller);
+    bool SelectLocalCharacter(const APlayerController &Controller, const FString &CharacterId);
+    bool CreateLocalCharacter(const APlayerController &Controller, const FString &Name, FText &Error);
+    bool DeleteLocalCharacter(const APlayerController &Controller, const FString &CharacterId);
+
+    static bool CanLiveInRoster(const UMythicSaveGameManifest &Manifest, const FString &Profile,
+                                const FString &CharacterId);
+
     /** Returns character metadata from the local manifest without loading a character into the active world. */
     UFUNCTION(BlueprintCallable, Category = "Save System | Manifest")
     TArray<FMythicCharacterMetadata> GetCharacterList();
@@ -503,5 +513,5 @@ private:
     void PumpWrites();
     void SubmitSealedSlot(const FString &Slot, const TSharedPtr<TArray<uint8>> &Expected);
     void FindSaveGames(TArray<FString> &OutSaveFiles) const;
-    void UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove = false);
+    bool UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove = false);
 };

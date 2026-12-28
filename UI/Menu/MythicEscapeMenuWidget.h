@@ -3,121 +3,55 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "GameplayTagContainer.h"
 #include "UI/MythicActivatableWidget.h"
 #include "MythicEscapeMenuWidget.generated.h"
 
-class UButton;
-class UCommonActivatableWidget;
 class UCommonActivatableWidgetStack;
-class UWidget;
+class UCommonButtonBase;
 class UCommonTextBlock;
-class UMythicEscapeMenuWidget;
-class UPanelWidget;
 
-UENUM()
-enum class EMythicEscapeAction : uint8 {
-    Resume,
-    Settings,
-    Quit,
-};
-
-UCLASS()
-class MYTHIC_API UMythicEscapeClickProxy : public UObject {
-    GENERATED_BODY()
-
-public:
-    UPROPERTY()
-    TWeakObjectPtr<UMythicEscapeMenuWidget> Menu;
-
-    UPROPERTY()
-    EMythicEscapeAction Action = EMythicEscapeAction::Resume;
-
-    UFUNCTION()
-    void HandleClicked();
-};
-
-USTRUCT()
-struct FMythicEscapeEntry {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UWidget> Button;
-
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> Label;
-
-    UPROPERTY()
-    TObjectPtr<UMythicEscapeClickProxy> Proxy;
-};
-
+/** The stack keeps menu input active while Settings or Party replaces the action column. */
 UCLASS()
 class MYTHIC_API UMythicEscapeMenuWidget : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
-    void RunAction(EMythicEscapeAction Action);
+    void OpenSettings();
 
-    /** Show the menu when the stack is empty, hide it when a page is open. */
-    void HandleStackTransition();
-
-    virtual void NativeTick(const FGeometry &Geo, float DeltaTime) override;
-
-    /** Last seen stack depth, so a page popped by CommonUI still restores the menu. */
-    int32 LastStackCount = 0;
-
-protected:
-    virtual void NativeConstruct() override;
-    virtual UWidget *NativeGetDesiredFocusTarget() const override;
-
-    /** Buttons go here. */
-    /**
-     * Everything opened from this menu lives HERE, inside it.
-     *
-     * Pushing settings onto the shared layer instead made it a sibling: CommonUI deactivated the escape
-     * menu underneath, and with it went the Menu input config that holds the cursor and freezes the
-     * player. The game came back to life behind a settings screen with no pointer.
-     *
-     * Hosting a stack keeps this widget ACTIVE for the whole mode, so the input config, the pause and the
-     * backdrop are owned in one place and released once, when the menu itself closes.
-     */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonActivatableWidgetStack> ContentStack;
-
-    /** The Paused panel. Hidden while a page is on the stack, restored when it pops. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UWidget> PausePlate;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> ButtonList;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_Title;
-
-public:
-    /** The screen Escape opens for Settings. Public for the same reachability reason as the menu shell. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Escape")
     TSubclassOf<UCommonActivatableWidget> GetSettingsScreenClass() const { return SettingsScreenClass; }
-
-    FGameplayTag GetSettingsLayerTag() const { return SettingsLayerTag; }
+    TSubclassOf<UCommonActivatableWidget> GetPartyScreenClass() const { return PartyScreenClass; }
 
 protected:
-    /** The settings screen, pushed onto SettingsLayerTag when Settings is chosen. */
+    virtual void NativeOnInitialized() override;
+    virtual void NativeOnActivated() override;
+    virtual void NativeOnDeactivated() override;
+    virtual UWidget *NativeGetDesiredFocusTarget() const override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActivatableWidgetStack> ContentStack;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PausePlate;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_Title;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> ChooseSymbol;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> DismissSymbol;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ResumeBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> PartyBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> SettingsBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> MainMenuBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> QuitBtn;
+    UPROPERTY(Transient, meta = (BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> Unfold;
+
+    /** Settings shared with the title. Opens over the game and returns to the Settings command. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape")
     TSubclassOf<UCommonActivatableWidget> SettingsScreenClass;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape", meta = (Categories = "UI.Layer"))
-    FGameplayTag SettingsLayerTag;
+    /** Party roster, invitations and session access. Opens inside the menu so movement remains blocked. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Escape")
+    TSubclassOf<UCommonActivatableWidget> PartyScreenClass;
 
 private:
-    void AddEntry(EMythicEscapeAction Action, const FText &Label);
-
-    void FocusFirstRow();
-
-    UPROPERTY()
-    TArray<FMythicEscapeEntry> Entries;
-
-    bool bBuilt = false;
-    bool bHadContentPage = false;
-    TWeakObjectPtr<UWidget> ContentReturnFocus;
+    void OpenPage(TSubclassOf<UCommonActivatableWidget> Page);
+    void HandleStackTransition();
+    void Reveal();
+    bool bPausedHere = false;
+    TWeakObjectPtr<UWidget> ReturnFocus;
 };

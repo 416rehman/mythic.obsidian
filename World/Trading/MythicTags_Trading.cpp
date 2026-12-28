@@ -23,3 +23,4 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_ACTION_CONTRABAND, "LivingWorld.Actio
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_BUY, "Interaction.Choice.Buy", "Buys goods from a stall.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_SELL, "Interaction.Choice.Sell", "Sells goods from the pack to a vendor.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_REPAIR, "Interaction.Choice.Repair", "Has a vendor mend worn gear.");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(TAG_TRADING_CHOICE_RECOVER, "Interaction.Choice.RecoverStone", "Pays a jeweller to take one fitting out of an item.");

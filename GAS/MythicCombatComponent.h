@@ -20,6 +20,7 @@ namespace MythicMassCombat { class FShieldGrants; }
 class AGameStateBase;
 class UMythicInventoryComponent;
 class UNiagaraComponent;
+class UTalentFragment;
 class UWorld;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicOwnedShieldAbsorbed, FGuid, float, const FMythicEffectContextHandle&);
@@ -145,6 +146,9 @@ public:
     void PublishOwnedShieldDamage(const FMythicEffectContextHandle& Context);
     FMythicOwnedShieldAbsorbed OnOwnedShieldAbsorbed;
     FMythicOwnedShieldRemoved OnOwnedShieldRemoved;
+
+    /** Only fragments currently granting powers take part in damage and kill callbacks. */
+    TConstArrayView<TWeakObjectPtr<UTalentFragment>> GetWornTalents() const { return WornTalents; }
     FMythicMovementStarted OnAbilityMovementStarted;
     FMythicAbilityMovement OnAbilityMovementEnded;
     bool HasDueCondition(double Now) const {
@@ -282,6 +286,9 @@ public:
 #endif
 
 private:
+    friend class UTalentFragment;
+    TArray<TWeakObjectPtr<UTalentFragment>, TInlineAllocator<4>> WornTalents;
+
     UFUNCTION(Client, Unreliable)
     void ClientPlayCue(FGameplayTag Cue, const FMythicCueParameters &Parameters);
     UFUNCTION(NetMulticast, Unreliable)

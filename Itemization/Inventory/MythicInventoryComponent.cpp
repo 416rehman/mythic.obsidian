@@ -20,6 +20,7 @@
 #include "Itemization/Loot/MythicWorldItems.h"
 #include "ViewModels/InventoryVM.h"
 #include "ItemDefinition.h"
+#include "Fragments/Passive/SocketsFragment.h"
 #include "Mythic/Player/MythicPlayerController.h"
 #include "Mythic/Player/MythicCharacter.h"
 #include "GAS/MythicCombatComponent.h"
@@ -342,6 +343,10 @@ bool UMythicInventoryComponent::SlotWhitelistAccepts(int32 SlotIndex, const UMyt
 }
 
 bool FMythicInventorySlotEntry::AcceptsType(const UMythicItemInstance &Item) const {
+    if (IsGearSlot()) {
+        const auto *Settings = Item.GetFragment<USocketsFragment>();
+        if (Settings && !Settings->CanWearIn(SlotDefinition)) return false;
+    }
     if (!SlotDefinition || SlotDefinition->WhitelistedItemTypes.IsEmpty()) return true;
     FGameplayTagContainer Probe;
     Item.GetTypeProbe(Probe);
@@ -870,7 +875,9 @@ void UMythicInventoryComponent::NotifyOwnerItemAcquired(const UItemDefinition *I
         return;
     }
     if (AMythicPlayerController *OwningPC = Cast<AMythicPlayerController>(GetOwner())) {
-        OwningPC->ClientNotifyLootPickup(ItemDef->Name, Quantity, UItemDefinition::GetRarityColor(ItemDef->Rarity));
+        const bool bGold = ItemDef->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)
+            && ItemDef == UMythicLootSettings::Get().GetCurrencyItemDefinition();
+        OwningPC->ClientNotifyLootPickup(ItemDef->Name, Quantity, UItemDefinition::GetRarityColor(ItemDef->Rarity), bGold);
         OwningPC->NotifyItemAcquired(ItemDef, Quantity);
     }
 }
@@ -932,11 +939,17 @@ int32 UMythicInventoryComponent::CountCarriedCurrency(const AMythicPlayerControl
 }
 
 bool UMythicInventoryComponent::TrySpendItems(AActor &Owner, TConstArrayView<FMythicItemCharge> Costs, bool bCommit, int32 *Failed) {
+    FPaymentPlan Plan;
+    return TrySpendItems(Owner, Costs, bCommit, Plan, Failed);
+}
+
+bool UMythicInventoryComponent::TrySpendItems(AActor &Owner, TConstArrayView<FMythicItemCharge> Costs, bool bCommit,
+                                               FPaymentPlan &Plan, int32 *Failed) {
     if (Costs.IsEmpty()) return true;
+    if (bCommit && !Owner.HasAuthority()) return false;
     const auto *Provider = Cast<IInventoryProviderInterface>(&Owner);
-    if (!Provider || IsOwnerMutationFrozen(&Owner) || (bCommit && !Owner.HasAuthority())) return false;
+    if (!Provider || IsOwnerMutationFrozen(&Owner)) return false;
     const auto Inventories = Provider->GetInventoryView();
-    TArray<FStagedSlotMutation, TInlineAllocator<2>> Plan;
 
     // Reserve the granting stack first. A general ingredient may use only what remains.
     for (bool bExact : {true, false}) {
@@ -1607,11 +1620,11 @@ void UMythicInventoryComponent::HandleSlotsChanged(TConstArrayView<int32> Change
             Slots.Items[idx].ClientUpdateActiveState(this);
         }
 
-        if (!Slots.bLayoutChanged && IsValid(ViewModel)) {
-            ViewModel->RefreshSlotFromInventory(this, idx);
-        }
-        OnSlotUpdated.Broadcast(idx);
     }
+    if (!Slots.bLayoutChanged && IsValid(ViewModel)) {
+        ViewModel->RefreshSlotsFromInventory(this, ChangedIndices);
+    }
+    for (int32 Index : ChangedIndices) OnSlotUpdated.Broadcast(Index);
     if (!Slots.bLayoutChanged) OnInventoryContentsChanged.Broadcast();
 }
 
@@ -1829,14 +1842,24 @@ void UMythicInventoryComponent::AddSlot(UInventorySlotDefinition *SlotDefinition
         return;
     }
 
-    const int32 OldSize = Slots.Num();
-    for (int32 i = 0; i < Count; ++i) {
-        FMythicInventorySlotEntry NewSlot;
-        NewSlot.SlotDefinition = SlotDefinition;
-        NewSlot.SlotDomain = EMythicInventorySlotDomain::Carried;
-
-        Slots.AddSlotSilent(NewSlot);
+    FMythicInventorySlotEntry NewSlot;
+    NewSlot.SlotDefinition = SlotDefinition;
+    NewSlot.SlotDomain = EMythicInventorySlotDomain::Carried;
+    if (InventoryProfile) {
+        // Capacity belongs to a specific compartment and inherits its permissions.
+        bool bAmbiguous = false;
+        FMythicInventorySlotEntry::VisitProfile(*InventoryProfile, [&](const FMythicInventorySlotEntry &Slot) {
+            if (Slot.SlotDefinition != SlotDefinition || Slot.SlotDomain != EMythicInventorySlotDomain::Carried) return;
+            if (!NewSlot.GroupTag.IsValid()) NewSlot = Slot;
+            else if (Slot.GroupTag != NewSlot.GroupTag || Slot.EntryIndex != NewSlot.EntryIndex) bAmbiguous = true;
+        });
+        if (bAmbiguous || !NewSlot.GroupTag.IsValid()) {
+            UE_LOG(Myth, Warning, TEXT("Cannot extend %s without a unique carried group"), *SlotDefinition->GetName());
+            return;
+        }
     }
+    const int32 OldSize = Slots.Num();
+    for (int32 i = 0; i < Count; ++i) Slots.AddSlotSilent(NewSlot);
     PublishSlotLayout(OldSize, OldSize);
 
     UE_LOG(Myth, Verbose, TEXT("Added %d slots of type %s"), Count, *SlotDefinition->GetName());
@@ -1962,16 +1985,16 @@ bool UMythicInventoryComponent::SortsBefore(
 
     if (DefA && DefB) {
         switch (Mode) {
-        case ESortMode::ByRarity: {
-            const int32 RarityA = static_cast<int32>(DefA->Rarity.GetValue());
-            const int32 RarityB = static_cast<int32>(DefB->Rarity.GetValue());
-            if (RarityA != RarityB) return RarityA > RarityB;
-            break;
-        }
         case ESortMode::ByType: {
             const int32 TypeOrder = DefA->ItemType.ToString().Compare(
                 DefB->ItemType.ToString(), ESearchCase::CaseSensitive);
             if (TypeOrder != 0) return TypeOrder < 0;
+            [[fallthrough]];
+        }
+        case ESortMode::ByRarity: {
+            const int32 RarityA = static_cast<int32>(DefA->Rarity.GetValue());
+            const int32 RarityB = static_cast<int32>(DefB->Rarity.GetValue());
+            if (RarityA != RarityB) return RarityA > RarityB;
             break;
         }
         case ESortMode::ByName:

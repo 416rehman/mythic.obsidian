@@ -9,15 +9,13 @@
 
 bool UItemReward::Give(FRewardContext &Context) const {
     FItemRewardContext *ItemContext = static_cast<FItemRewardContext *>(&Context);
-    checkf(ItemContext, TEXT("Invalid ItemRewardContext"));
+    ItemContext->bDropped = false;
 
     auto ItemDef = this->Item;
-    checkf(ItemDef, TEXT("ItemDef is null"));
-
-    checkf(ItemContext->PlayerController, TEXT("Player is null"));
+    if (!IsValid(ItemDef) || !IsValid(ItemContext->PlayerController)) return false;
 
     auto MythicLootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(ItemContext->PlayerController->GetWorld());
-    checkf(MythicLootManager, TEXT("MythicLootManager not found"));
+    if (!MythicLootManager) return false;
 
     auto ItemLvl = ItemContext->ItemLevel;
 
@@ -26,6 +24,7 @@ bool UItemReward::Give(FRewardContext &Context) const {
     if (ItemContext->InventoryProvider) {
         const auto Delivery = MythicLootManager->CreateAndGive(ItemDef, this->Quantity, ItemContext->InventoryProvider, TargetPlayer, ItemContext->ItemLevel);
         if (Delivery == EMythicItemDelivery::Refused) return false;
+        ItemContext->bDropped = Delivery == EMythicItemDelivery::Dropped;
         NotifyCelebration(ItemContext->PlayerController);
         return true;
     }
@@ -44,6 +43,7 @@ bool UItemReward::Give(FRewardContext &Context) const {
     }
 
     const bool bGranted = MythicLootManager->CreateAndSpawn(ItemDef, SpawnLoc, TargetPlayer, ItemLvl, this->Quantity);
+    ItemContext->bDropped = bGranted;
     if (bGranted) {
         NotifyCelebration(ItemContext->PlayerController);
     }

@@ -8,36 +8,35 @@
 #include "Mythic.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Editor/WidgetCompilerLog.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "Engine/LocalPlayer.h"
 #include "Framework/Application/SlateUser.h"
+#include "Framework/Application/SlateApplication.h"
 
 #define LOCTEXT_NAMESPACE "Mythic"
 
 void UMythicActivatableWidget::NativeConstruct() {
-    FMythicUIStyle::WireFocusRings(this);
     Super::NativeConstruct();
 
     if (IsActivated() && Cast<UCommonActivatableWidgetSwitcher>(GetParent())) {
-        if (UWidget *First = FMythicUIStyle::FindFirstFocusable(this)) {
-            First->SetFocus();
-        }
+        RequestRefreshFocus();
     }
 }
 
 void UMythicActivatableWidget::NativeOnAddedToFocusPath(const FFocusEvent &InFocusEvent) {
     Super::NativeOnAddedToFocusPath(InFocusEvent);
     if (UWidget *Ring = GetWidgetFromName(TEXT("FocusRing"))) {
-        Ring->SetVisibility(ESlateVisibility::HitTestInvisible);
+        UMythicUIManagerSubsystem::Transition(Ring, ESlateVisibility::HitTestInvisible);
     }
 }
 
 void UMythicActivatableWidget::NativeOnRemovedFromFocusPath(const FFocusEvent &InFocusEvent) {
     Super::NativeOnRemovedFromFocusPath(InFocusEvent);
     if (UWidget *Ring = GetWidgetFromName(TEXT("FocusRing"))) {
-        Ring->SetVisibility(ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::Transition(Ring, ESlateVisibility::Collapsed);
     }
 }
 
@@ -86,6 +85,10 @@ FReply UMythicActivatableWidget::NativeOnPreviewKeyDown(const FGeometry& Geometr
         && PC && PC->ControlsComponent && PC->ControlsComponent->IsControlKey(Event.GetKey(), EMythicControl::CharacterMenu)) {
         if (auto* Router = LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>(); Router && Router->IsWidgetInActiveRoot(this)
             && Router->GatherActiveBindings().Contains(MenuDismissBinding)) {
+            const auto Direction = FSlateApplication::Get().GetNavigationDirectionFromKey(Event);
+            if (Direction == EUINavigation::Next || Direction == EUINavigation::Previous) {
+                return FReply::Handled().SetNavigation(Direction, ENavigationGenesis::Keyboard);
+            }
             if (Event.IsRepeat() || Router->ProcessInput(Event.GetKey(), IE_Pressed) == ERouteUIInputResult::Handled) {
                 return FReply::Handled();
             }
@@ -122,7 +125,6 @@ void UMythicActivatableWidget::UnregisterAllBindings() {
     }
     BindingHandles.Empty();
 }
-
 
 TOptional<FUIInputConfig> UMythicActivatableWidget::GetDesiredInputConfig() const {
     switch (InputConfig) {

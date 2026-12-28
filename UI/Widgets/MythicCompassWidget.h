@@ -14,17 +14,6 @@ class UMaterialInterface;
 class UMythicRegionTrackerComponent;
 class UMythicWarMapSubsystem;
 
-USTRUCT()
-struct FMythicCompassTick {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UImage> Icon;
-
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> Label;
-};
-
 USTRUCT(BlueprintType)
 struct FMythicCompassDangerStyle {
     GENERATED_BODY()
@@ -40,15 +29,21 @@ USTRUCT(BlueprintType)
 struct FMythicCompassKindStyle {
     GENERATED_BODY()
 
+    /** Each discovered place or destination uses its first matching style. */
     UPROPERTY(EditDefaultsOnly, Category = "Compass")
     EMythicWarMapMarkerKind Kind = EMythicWarMapMarkerKind::Settlement;
 
+    /** Use a UI material with its own distinct silhouette. Empty hides this kind from the HUD. */
     UPROPERTY(EditDefaultsOnly, Category = "Compass")
-    FLinearColor Colour = FLinearColor::White;
+    TObjectPtr<UMaterialInterface> Symbol;
 
-    /** Bigger for the things worth crossing the map for. */
+    /** Width and height in layout units. Larger marks are easier to spot and leave less room for neighbours. */
     UPROPERTY(EditDefaultsOnly, Category = "Compass", meta = (ClampMin = "2.0"))
     float Size = 12.0f;
+
+    /** Maximum simultaneous marks of this kind on the compass. Raise for denser navigation, zero hides this kind. */
+    UPROPERTY(EditDefaultsOnly, Category = "Compass", meta = (ClampMin = "0"))
+    int32 Capacity = 1;
 };
 
 UCLASS()
@@ -65,48 +60,43 @@ protected:
     virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry &MyGeometry, float InDeltaTime) override;
 
-    /** The canvas every tick and marker is placed into. Without it the compass draws nothing. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> Plate;
+
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCanvasPanel> Strip;
 
-    /** Optional: the current region/settlement name under the strip, tinted by danger tier. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> North;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> East;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> South;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> West;
+
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> Txt_Region;
 
-    /** Optional: the bearing readout under the strip, e.g. "NE  042". */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> Txt_Bearing;
 
     /** How much of the world the strip spans, in degrees either side of centre. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "10.0", ClampMax = "180.0"))
     float HalfArcDegrees = 60.0f;
 
-    /**
-     * Ticks past this range are dropped. A marker on the far side of the world is noise, not navigation.
-     *
-     * 2.5km, not 600m: in an open world a settlement you cannot yet see is exactly the thing a compass is for, and
-     * at 600m nothing but your own feet ever showed up on it.
-     */
+    /** At zero show all known destinations. Raising this range in centimetres admits more distant places. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "0.0"))
     float MaxMarkerDistanceCm = 250000.0f;
-
-    /** Marker ticks in the pool. Also the hard cap on how many can show at once. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "1"))
-    int32 PrewarmMarkerTicks = 24;
 
     /** Seconds between marker re-gathers. The war map's own broadcast refreshes sooner when something really moves. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "0.1"))
     float MarkerRefreshSeconds = 2.0f;
 
-    /**
-     * The pip every tick and marker is drawn with, tinted per kind by the widget.
-     *
-     * A material rather than a texture, to match the rest of this kit (the vital orbs, the progress bar and the
-     * ability sigils are all procedural) — one shape that stays crisp at any size, with no atlas entry to manage.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
-    TObjectPtr<UMaterialInterface> TickMaterial;
-
+    /** Put the most useful kinds first. Closer places of the same kind win a crowded bearing. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
     TArray<FMythicCompassKindStyle> KindStyles;
 
@@ -114,57 +104,43 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
     TArray<FMythicCompassDangerStyle> DangerStyles;
 
-    /** The eight cardinal/ordinal letters. Colour and size are shared; they are structure, not content. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
-    FLinearColor CardinalColour = FLinearColor(0.93f, 0.88f, 0.76f, 1.0f);
+    /** Edge taper as a fraction of the compass width. Higher values fade destinations closer to centre. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "0.0", ClampMax = "0.5"))
+    float EndFade = 0.16f;
 
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
-    FLinearColor CardinalMinorColour = FLinearColor(0.68f, 0.62f, 0.52f, 1.0f);
+    /** Extra space between adjacent pips in layout units. Increase it to separate crowded destinations. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "0.0"))
+    float MarkerGap = 4.0f;
 
-    /**
-     * Height of the strip's own row, used to place ticks vertically.
-     *
-     * Keep this in step with the Plate brush's ImageSize.Y in the WBP — the plate is what actually gives the band
-     * its height; this is how far from the middle of that band the pips sit.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "8.0"))
-    float StripHeight = 46.0f;
+    /** Maximum opacity lost at the range limit, from zero to one. Objectives stay at full strength. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float DistanceFade = 0.35f;
 
 private:
     void BuildPools();
-
-    FMythicCompassTick &GetOrCreateTick(TArray<FMythicCompassTick> &Pool, UMaterialInterface *Brush, float IconSize,
-                                        bool bWithLabel);
-
-    void PlaceTick(const FMythicCompassTick &Tick, float StripX, float Opacity, float YOffset) const;
-
-    const FMythicCompassKindStyle &StyleForKind(EMythicWarMapMarkerKind Kind) const;
+    void UpdateStrip(const FVector &ViewLocation, float ViewYaw, float Width);
+    void UpdateLegends(float Bearing);
 
     UMythicWarMapSubsystem *GetWarMap() const;
 
     class UMythicHUDLayout *FindHUDLayout();
 
-    UPROPERTY()
-    TArray<FMythicCompassTick> CardinalPool;
-
-    UPROPERTY()
-    TArray<FMythicCompassTick> MarkerPool;
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UImage>> MarkerPool;
 
     struct FMythicCompassMarker {
         FVector2D WorldXY = FVector2D::ZeroVector;
-        EMythicWarMapMarkerKind Kind = EMythicWarMapMarkerKind::Settlement;
+        int32 StyleIndex = INDEX_NONE;
         float DistanceCm = 0.0f;
     };
 
     TArray<FMythicCompassMarker> WorldMarkers;
 
-    TSet<uint64> InRangeKeys;
-
     UPROPERTY(Transient)
     TWeakObjectPtr<class UMythicHUDLayout> HUDLayout;
 
     UPROPERTY(Transient)
-    TObjectPtr<class UMaterialInstanceDynamic> RodMID;
+    TObjectPtr<class UMaterialInstanceDynamic> ScaleMaterial;
 
     void BindRegionTracker();
 
@@ -179,17 +155,13 @@ private:
     int32 RegionBindAttempts = 0;
 
     float SinceMarkerRefresh = 0.0f;
-    float LastViewportScale = -1.0f;
-
-    // The strip only moves when the view does. Staying volatile while the player stands still would
-    // repaint every bead and letter each frame for an image that never changes.
+    float LastStripWidth = 0.0f;
     float LastStripYaw = MAX_flt;
     FVector LastStripViewLocation = FVector(MAX_flt);
-    bool bStripVolatile = false;
+    bool bMarkersChanged = true;
     bool bPoolsBuilt = false;
     bool bBoundToWarMap = false;
     bool bLastDigitsLit = false;
-    bool bLastRegionLit = false;
 
     int32 LastPrintedBearing = MIN_int32;
 

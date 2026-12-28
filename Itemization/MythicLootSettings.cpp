@@ -1,5 +1,6 @@
 #include "Itemization/MythicLootSettings.h"
 #include "Algo/Count.h"
+#include "Engine/DataTable.h"
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Itemization/Inventory/Fragments/Passive/YieldQualityFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -23,6 +24,7 @@
 #define LOCTEXT_NAMESPACE "MythicLootSettings"
 
 void UMythicLootSettings::GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const {
+    if (!RarityRepresentations.IsNull()) OutPaths.Add(RarityRepresentations.ToSoftObjectPath());
     for (const auto &Entry : StartingLoadout) {
         if (!Entry.Definition.IsNull()) OutPaths.Add(Entry.Definition.ToSoftObjectPath());
     }

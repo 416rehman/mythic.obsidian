@@ -32,7 +32,7 @@ struct FMythicTrackedObjective {
     TObjectPtr<UMaterialInstanceDynamic> StrikeMID;
 
     UPROPERTY()
-    FName Key;
+    uint32 ObjectiveId = 0;
 
     bool bInUse = false;
 
@@ -74,6 +74,10 @@ private:
     UFUNCTION()
     void HandleNotice(const FMythicHudNotice &Notice);
 
+    UFUNCTION()
+    void ReconcileTasks();
+
+    void PresentTask(const FMythicHudNotice &Notice, bool bAnimate);
     void BuildRows();
     void ResetRow(FMythicTrackedObjective &Line);
     bool AnyRowInUse() const;
@@ -89,9 +93,6 @@ private:
     TObjectPtr<UMaterialInstanceDynamic> ThreadMID;
 
     FText LastTitle;
-
-    float ArriveAge = -1.0f;
-    float LeaveAge = -1.0f;
 
     FTimerHandle MotionTimer;
     bool bRowsBuilt = false;

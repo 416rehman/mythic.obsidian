@@ -14,10 +14,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicTalentRollTest::RunTest(const FString &Parameters) {
     UMythicLootSettings *Settings = NewObject<UMythicLootSettings>();
+    // Even a stale, explicitly overridden count cannot turn a lower tier into a Legendary.
     Settings->TalentCountByRarity = {0, 1, 1, 1, 2};
     TestEqual(TEXT("Common rolls 0 talents"), UTalentFragment::ResolveTalentCount(Common, Settings), 0);
-    TestEqual(TEXT("Rare rolls 1 talent"), UTalentFragment::ResolveTalentCount(Rare, Settings), 1);
-    TestEqual(TEXT("Epic rolls 1 talent"), UTalentFragment::ResolveTalentCount(Epic, Settings), 1);
+    TestEqual(TEXT("Rare has no native talent"), UTalentFragment::ResolveTalentCount(Rare, Settings), 0);
+    TestEqual(TEXT("Epic has no native talent"), UTalentFragment::ResolveTalentCount(Epic, Settings), 0);
     TestEqual(TEXT("Legendary rolls 1 talent"), UTalentFragment::ResolveTalentCount(Legendary, Settings), 1);
     TestEqual(TEXT("Mythic rolls 2 talents"), UTalentFragment::ResolveTalentCount(Mythic, Settings), 2);
 
@@ -26,8 +27,14 @@ bool FMythicTalentRollTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("null settings, Legendary → 1"), UTalentFragment::ResolveTalentCount(Legendary, nullptr), 1);
     TestEqual(TEXT("null settings, Mythic → 2"), UTalentFragment::ResolveTalentCount(Mythic, nullptr), 2);
     TestEqual(TEXT("null settings, Common → 0"), UTalentFragment::ResolveTalentCount(Common, nullptr), 0);
-    TestEqual(TEXT("null settings, Rare → 1 (matches the data-driven default)"), UTalentFragment::ResolveTalentCount(Rare, nullptr), 1);
-    TestEqual(TEXT("null settings, Epic → 1 (matches the data-driven default)"), UTalentFragment::ResolveTalentCount(Epic, nullptr), 1);
+    TestEqual(TEXT("Fallback Rare has no native talent"), UTalentFragment::ResolveTalentCount(Rare, nullptr), 0);
+    TestEqual(TEXT("Fallback Epic has no native talent"), UTalentFragment::ResolveTalentCount(Epic, nullptr), 0);
+    TArray<FTalentSpec> Legacy;
+    Legacy.AddDefaulted(2);
+    const FGuid Source = FGuid::NewGuid();
+    Legacy[1].SourceSocketGuid = Source;
+    UTalentFragment::ReconcileRarity(Epic, Legacy);
+    TestTrue(TEXT("An older Epic retains only its socket grant"), Legacy.Num() == 1 && Legacy[0].SourceSocketGuid == Source);
 
     const UMythicLootSettings *Defaults = GetDefault<UMythicLootSettings>();
     for (int32 R = Common; R <= Mythic; ++R) {
@@ -56,7 +63,8 @@ bool FMythicTalentRollTest::RunTest(const FString &Parameters) {
               UTalentFragment::IsTalentAllowedOnItem(SwordOnly, FGameplayTagContainer()));
 
     TestTrue(TEXT("Mythic item eligible for a Common-gated talent"), UTalentFragment::IsTalentEligible(Mythic, Common));
-    TestTrue(TEXT("Rare item eligible for a Rare-gated talent (equal)"), UTalentFragment::IsTalentEligible(Rare, Rare));
+    TestFalse(TEXT("Even an unrestricted native talent cannot roll on Epic"), UTalentFragment::IsTalentEligible(Epic, Common));
+    TestFalse(TEXT("A Rare minimum cannot override the item tier"), UTalentFragment::IsTalentEligible(Rare, Rare));
     TestTrue(TEXT("Legendary item eligible for a Legendary-gated talent"), UTalentFragment::IsTalentEligible(Legendary, Legendary));
     TestFalse(TEXT("Common item NOT eligible for a Rare-gated talent"), UTalentFragment::IsTalentEligible(Common, Rare));
     TestFalse(TEXT("Epic item NOT eligible for a Legendary-gated talent"), UTalentFragment::IsTalentEligible(Epic, Legendary));

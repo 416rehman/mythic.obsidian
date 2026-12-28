@@ -3,7 +3,10 @@
 #include "MythicBoundActionButton.h"
 
 #include "CommonActionWidget.h"
+#include "UI/Widgets/MythicGoldAmount.h"
+#include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "CommonTextBlock.h"
+#include "Input/CommonUIActionRouterBase.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
 
@@ -20,17 +23,24 @@ void UMythicBoundActionButton::NativeOnInitialized() {
     if (WidgetTree && Glyph && Text_ActionName) {
         HoldIndicator.Attach(*WidgetTree, *Glyph, *Text_ActionName);
     }
-    HoldIndicator.SetRestingBackgroundVisible(bActionBarPromptOnly);
+    HoldIndicator.SetPromptPadding(bActionBarPromptOnly);
     RefreshHoldIndicator();
 }
 
 void UMythicBoundActionButton::NativeDestruct() {
+    StopWatchingBar();
     HoldIndicator.SetProgress(0.0f);
     Super::NativeDestruct();
 }
 
 void UMythicBoundActionButton::SetRepresentedAction(FUIActionBindingHandle InBindingHandle) {
+    StopWatchingBar();
     MythicBindingHandle = InBindingHandle;
+    if (InBindingHandle.GetDisplayInActionBar()) {
+        if (auto *Router = UCommonUIActionRouterBase::Get(*this)) {
+            BarChanged = Router->OnBoundActionsUpdated().AddUObject(this, &ThisClass::RefreshBarLabel);
+        }
+    }
     GlyphAction = nullptr;
     GameplayRequiresHold.Reset();
     HoldIndicator.SetProgress(0.0f);
@@ -44,6 +54,32 @@ void UMythicBoundActionButton::SetRepresentedAction(FUIActionBindingHandle InBin
     RefreshInteractionMode();
     RefreshGlyph();
     RefreshHoldIndicator();
+}
+
+void UMythicBoundActionButton::StopWatchingBar() {
+    if (!BarChanged.IsValid()) return;
+    if (auto *Router = UCommonUIActionRouterBase::Get(*this)) Router->OnBoundActionsUpdated().Remove(BarChanged);
+    BarChanged.Reset();
+}
+
+void UMythicBoundActionButton::RefreshBarLabel() {
+    // Pointer capture can delay rebuilding the bar past a switch from buying to selling.
+    if (!MythicBindingHandle.IsValid() || !MythicBindingHandle.GetDisplayInActionBar()) {
+        SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    if (!IsVisible()) RefreshInteractionMode();
+    RefreshLegend();
+}
+
+void UMythicBoundActionButton::RefreshLegend() {
+    FText Name = bHasLabelOverride ? LabelOverride : MythicBindingHandle.GetDisplayName();
+    if (ActionCost) {
+        const auto *Menu = !bHasLabelOverride && MythicBindingHandle.IsValid()
+            ? Cast<UMythicContainerMenuWidget>(MythicBindingHandle.GetBoundWidget()) : nullptr;
+        ActionCost->SetPrice(Menu ? Menu->GetActionPrice(MythicBindingHandle, Name) : 0);
+    }
+    if (Text_ActionName && !Text_ActionName->GetText().EqualTo(Name)) Text_ActionName->SetText(Name);
 }
 
 void UMythicBoundActionButton::SetLabelOverride(const FText &InLabel) {
@@ -60,7 +96,7 @@ void UMythicBoundActionButton::ClearLabelOverride() {
 
 void UMythicBoundActionButton::SetActionBarPromptOnly(bool bInPromptOnly) {
     bActionBarPromptOnly = bInPromptOnly;
-    HoldIndicator.SetRestingBackgroundVisible(bActionBarPromptOnly);
+    HoldIndicator.SetPromptPadding(bActionBarPromptOnly);
     RefreshInteractionMode();
 }
 
@@ -96,9 +132,7 @@ void UMythicBoundActionButton::SetGameplayHoldProgress(const float Progress, con
 void UMythicBoundActionButton::UpdateInputActionWidget() {
     Super::UpdateInputActionWidget();
 
-    if (Text_ActionName) {
-        Text_ActionName->SetText(bHasLabelOverride ? LabelOverride : MythicBindingHandle.GetDisplayName());
-    }
+    RefreshLegend();
     RefreshGlyph();
     RefreshHoldIndicator();
 }

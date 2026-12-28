@@ -1,21 +1,28 @@
+// Copyright Stellar Games. All Rights Reserved.
+
 #include "UI/Dialogue/MythicDialoguePanel.h"
 
-#include "Blueprint/WidgetTree.h"
-#include "CommonBorder.h"
 #include "CommonTextBlock.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
+#include "Components/ListView.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
-#include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
 #include "GameFramework/PlayerController.h"
+#include "ICommonInputModule.h"
+#include "Input/CommonUIInputTypes.h"
 #include "Input/MythicControlsComponent.h"
 #include "Narrative/Dialogue/MythicDialogueComponent.h"
+#include "Player/MythicLocalPlayer.h"
 #include "UI/MythicUIStyle.h"
-#include "UI/Widgets/MythicBoundActionButton.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 
 #define LOCTEXT_NAMESPACE "MythicDialoguePanel"
+
+void UMythicReplyRow::NativeOnListItemObjectSet(UObject *Object) {
+    Super::NativeOnListItemObjectSet(Object);
+    Answer->SetText(CastChecked<UMythicReply>(Object)->Text);
+}
 
 UMythicDialoguePanel::UMythicDialoguePanel(const FObjectInitializer &Initializer) : Super(Initializer) {
     InputConfig = EMythicWidgetInputMode::Menu;
@@ -25,98 +32,89 @@ UMythicDialoguePanel::UMythicDialoguePanel(const FObjectInitializer &Initializer
 
 void UMythicDialoguePanel::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-    UOverlay *Root = WidgetTree->ConstructWidget<UOverlay>();
-    WidgetTree->RootWidget = Root;
-    USizeBox *Width = WidgetTree->ConstructWidget<USizeBox>();
-    Width->SetWidthOverride(Style.DialogueWidth);
-    UOverlaySlot *Placement = Root->AddChildToOverlay(Width);
-    Placement->SetHorizontalAlignment(HAlign_Right);
-    Placement->SetVerticalAlignment(VAlign_Center);
-    Placement->SetPadding(FMargin(Style.SpaceL));
-
-    UCommonBorder *Panel = WidgetTree->ConstructWidget<UCommonBorder>();
-    if (UClass *BorderStyle = Style.PanelBorderStyle.LoadSynchronous()) {
-        Panel->SetStyle(BorderStyle);
-    } else {
-        Panel->SetBrushColor(Style.Surface);
+    Conversation->SetWidthOverride(FMythicUIStyle::Get().DialogueWidth);
+    Choices->OnItemClicked().AddUObject(this, &ThisClass::Choose);
+    if (const auto *Accept = ICommonInputModule::GetSettings().GetEnhancedInputClickAction()) {
+        FBindUIActionArgs Args(Accept, true, FSimpleDelegate::CreateUObject(this, &ThisClass::Confirm));
+        Args.InputMode = ECommonInputMode::Menu;
+        ReplyBinding = RegisterUIActionBinding(Args);
+        ReplyBinding.SetDisplayName(LOCTEXT("Reply", "Reply"));
     }
-    Panel->SetPadding(FMargin(Style.SpaceL));
-    Width->SetContent(Panel);
-    UScrollBox *Scroll = WidgetTree->ConstructWidget<UScrollBox>();
-    Scroll->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::InstantScroll);
-    Scroll->SetNavigationDestination(EDescendantScrollDestination::IntoView);
-    Scroll->SetScrollbarThickness(FVector2D(Style.ScrollBarThickness));
-    Panel->SetContent(Scroll);
-    Contents = WidgetTree->ConstructWidget<UVerticalBox>();
-    Scroll->AddChild(Contents);
 }
 
 void UMythicDialoguePanel::ShowNode(UMythicDialogueComponent *Dialogue, const FMythicDialogueClientNode &Node) {
-    if (!Contents || !Dialogue) {
-        return;
+    if (!Dialogue || !Node.bActive || !IsActivated()) return;
+    auto *PC = GetOwningPlayer();
+    const bool bOpening = !OpenDialogue.IsValid();
+    if (bOpening && PC) {
+        if (auto *Controls = PC->FindComponentByClass<UMythicControlsComponent>()) Controls->CancelHeldInput();
     }
-    APlayerController *PC = GetOwningPlayer();
-    if (!OpenDialogue.IsValid() && PC) {
-        if (UMythicControlsComponent *Controls = PC->FindComponentByClass<UMythicControlsComponent>()) {
-            Controls->CancelHeldInput();
-        }
+    const FMythicEntityPresentationView Person(GetWorld(), Node.PublicSpeaker);
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && Person.IsVisible()) {
+        const FVector Point = Person.GetPresentationAnchorWorldLocation() - FVector::UpVector * FMythicUIStyle::Get().SpeakerDrop;
+        Local->FrameConversation(*this, Point, Node.PublicSpeaker);
     }
     OpenDialogue = Dialogue;
-    Contents->ClearChildren();
-    FirstButton.Reset();
-
-    if (!Node.SpeakerName.IsEmpty()) {
-        auto *Name = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
-        Name->SetText(Node.SpeakerName);
-        Name->SetAutoWrapText(true);
-        Contents->AddChildToVerticalBox(Name)->SetPadding(FMargin(0.f, 0.f, 0.f, FMythicUIStyle::Get().SectionHeadingGap));
-    }
-    UCommonTextBlock *Line = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Line->SetAutoWrapText(true);
+    PendingRevision = INDEX_NONE;
+    Speaker->SetText(Node.SpeakerName);
+    Speaker->SetVisibility(Node.SpeakerName.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     Line->SetText(Node.Line);
-    Contents->AddChildToVerticalBox(Line);
-    if (!Node.Feedback.IsEmpty()) {
-        UCommonTextBlock *Feedback = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-        Feedback->SetAutoWrapText(true);
-        Feedback->SetText(Node.Feedback);
-        Contents->AddChildToVerticalBox(Feedback);
-    }
+    Outcome->SetText(Node.Feedback);
+    Outcome->SetVisibility(Node.Feedback.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    Transcript->ScrollToStart();
+
+    TArray<UMythicReply *> Replies;
+    Replies.Reserve(Node.ChoiceTexts.Num() + 1);
     for (int32 Index = 0; Index < Node.ChoiceTexts.Num(); ++Index) {
-        AddButton(Node.ChoiceTexts[Index], [WeakDialogue = OpenDialogue, Index, Revision = Node.Revision]() {
-            if (UMythicDialogueComponent *Component = WeakDialogue.Get()) {
-                Component->ServerPickChoice(Index, Revision);
-            }
-        });
+        if (Node.ChoiceTexts[Index].IsEmpty()) continue;
+        auto *Reply = NewObject<UMythicReply>(this);
+        Reply->Text = Node.ChoiceTexts[Index];
+        Reply->Index = Index;
+        Reply->Revision = Node.Revision;
+        Replies.Add(Reply);
     }
-    AddButton(LOCTEXT("Leave", "Leave conversation"), [this]() { DeactivateWidget(); });
-    if (PC) {
-        NativeGetDesiredFocusTarget()->SetUserFocus(PC);
-    }
+    auto *Leave = NewObject<UMythicReply>(this);
+    Leave->Text = LOCTEXT("Leave", "Leave conversation");
+    Leave->Revision = Node.Revision;
+    Replies.Add(Leave);
+    Choices->SetListItems(Replies);
+    Choices->SetSelectedIndex(0);
+    Choices->ScrollIndexIntoView(0);
+    if (PC) Choices->SetUserFocus(PC);
+    const auto *Settings = UMythicUserSettings::Get();
+    if (Read && (!Settings || !Settings->GetReducedInterfaceMotion())) PlayAnimation(Read);
+    UMythicInterfaceAudioSubsystem::Respond(this, bOpening ? EMythicInterfaceSound::Open : EMythicInterfaceSound::Page);
 }
 
-void UMythicDialoguePanel::AddButton(const FText &Label, TFunction<void()> OnSelect) {
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-    UClass *ButtonClass = Style.ActionButtonClass.LoadSynchronous();
-    if (!ButtonClass) {
+void UMythicDialoguePanel::Choose(UObject *Object) {
+    auto *Dialogue = OpenDialogue.Get();
+    const auto *Reply = Cast<UMythicReply>(Object);
+    if (!IsActivated() || !Dialogue || !Reply || Reply->Revision != Dialogue->GetCurrentNode().Revision) return;
+    if (Reply->Index == INDEX_NONE) {
+        DeactivateWidget();
         return;
     }
-    UMythicBoundActionButton *Button = WidgetTree->ConstructWidget<UMythicBoundActionButton>(ButtonClass);
-    if (UClass *ButtonStyle = Style.SecondaryActionButtonStyle.LoadSynchronous()) {
-        Button->SetStyle(ButtonStyle);
-    }
-    FMythicUIStyle::WireFocusRing(Button);
-    Button->SetActionBarPromptOnly(false);
-    Button->SetLabelOverride(Label);
-    Button->OnClicked().AddLambda([Select = MoveTemp(OnSelect)]() { Select(); });
-    Contents->AddChildToVerticalBox(Button)->SetPadding(FMargin(0.0f, Style.SpaceS, 0.0f, 0.0f));
-    if (!FirstButton.IsValid()) {
-        FirstButton = Button;
-    }
+    if (PendingRevision == Reply->Revision) return;
+    PendingRevision = Reply->Revision;
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Accept);
+    Dialogue->ServerPickChoice(Reply->Index, Reply->Revision);
+}
+
+void UMythicDialoguePanel::Confirm() {
+    Choose(Choices->GetSelectedItem());
 }
 
 UWidget *UMythicDialoguePanel::NativeGetDesiredFocusTarget() const {
-    return FirstButton.IsValid() ? FirstButton.Get() : const_cast<UMythicDialoguePanel *>(this);
+    return Choices;
+}
+
+FReply UMythicDialoguePanel::NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) {
+    if (Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Event.GetAnalogValue()) > FMythicUIStyle::Get().DetailStickThreshold) {
+        const float Offset = Transcript->GetScrollOffset() - Event.GetAnalogValue() * FMythicUIStyle::Get().DetailScrollSpeed * GetWorld()->GetDeltaSeconds();
+        Transcript->SetScrollOffset(FMath::Clamp(Offset, 0.f, Transcript->GetScrollOffsetOfEnd()));
+        return FReply::Handled();
+    }
+    return Super::NativeOnAnalogValueChanged(Geometry, Event);
 }
 
 void UMythicDialoguePanel::CloseFromServer() {
@@ -125,12 +123,13 @@ void UMythicDialoguePanel::CloseFromServer() {
 }
 
 void UMythicDialoguePanel::NativeOnDeactivated() {
-    const TWeakObjectPtr<UMythicDialogueComponent> Previous = OpenDialogue;
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->ReleaseMenuView(*this);
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
+    const auto Previous = OpenDialogue;
     OpenDialogue.Reset();
+    Choices->ClearListItems();
     Super::NativeOnDeactivated();
-    if (UMythicDialogueComponent *Dialogue = Previous.Get()) {
-        Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
-    }
+    if (auto *Dialogue = Previous.Get()) Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
 }
 
 #undef LOCTEXT_NAMESPACE

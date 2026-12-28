@@ -76,10 +76,11 @@ bool UMythicInventoryComponent::IsItemMutationFrozen(const UMythicItemInstance* 
     return Item && (FrozenMutationItems.Contains(Item) || IsOwnerMutationFrozen(Item->GetInventoryOwner()));
 }
 
-bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots) {
+bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots,
+                                                     TFunction<bool()> ChangeHost) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority() || IsOwnerMutationFrozen(Owner)) return false;
-    if (Mutations.IsEmpty() && (!bRemoveSlots || Slots.Num() == 0)) return true;
+    if (Mutations.IsEmpty() && (!bRemoveSlots || Slots.Num() == 0)) return !ChangeHost;
     for (const auto &Mutation : Mutations) {
         if (!Mutation.Inventory || Mutation.Inventory->GetOwner() != Owner || IsItemMutationFrozen(Mutation.ExpectedItem)
             || (bRemoveSlots && (Mutation.Inventory != this || Mutation.ProposedItem))) return false;
@@ -92,6 +93,13 @@ bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotM
         }
     }
     if (!ValidateFinalSlotLayout(Mutations)) return false;
+    if (ChangeHost) {
+        // Apply grants before committing the fee and stack. Equipping the altered host can still fail.
+        for (const auto &Change : Mutations) {
+            const auto &Slot = Change.Inventory->Slots.Items[Change.SlotIndex];
+            if (Slot.SlotDomain != EMythicInventorySlotDomain::Carried || Slot.AppliesEquipmentEffects()) return false;
+        }
+    }
 
     // An equipment or slot callback can move a detached item to another owner before destruction.
     // Keep both sides reserved until the transaction has finished notifying every observer.
@@ -108,6 +116,7 @@ bool UMythicInventoryComponent::CommitRetiringItems(TConstArrayView<FStagedSlotM
         FrozenMutationOwners.Remove(Owner);
     };
 
+    if (ChangeHost && !ChangeHost()) return false;
     if (!Mutations.IsEmpty() && !CommitValidatedSlots(Mutations)) return false;
     if (bRemoveSlots && Slots.Num()) {
         TArray<int32> Removed;

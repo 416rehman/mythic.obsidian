@@ -464,6 +464,15 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Weather Combat")
     FMythicWeatherCombatConfig WeatherCombat;
 
+    /** Which actions and damaging statuses benefit from elemental protection. */
+    UPROPERTY(Config, EditAnywhere, Category = "Damage")
+    FGameplayTagContainer ElementalDamageTags;
+
+    bool DealsElementalDamage(FGameplayTag Status, const FGameplayTagContainer &Facets = FGameplayTagContainer::EmptyContainer) const {
+        // A bleed has its own damage type. A weapon's chance to ignite does not make the first hit fire damage.
+        return Status.IsValid() ? ElementalDamageTags.HasTagExact(Status) : Facets.HasAny(ElementalDamageTags);
+    }
+
     /**
      * Slices of the health bar an entity advertises as GAS.State.Health.* tags while inside them. This is the whole
      * mechanism behind "hits harder when the target is nearly dead": the band tag is a normal gameplay tag, so an

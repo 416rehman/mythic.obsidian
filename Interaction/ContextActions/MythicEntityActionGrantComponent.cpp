@@ -78,6 +78,17 @@ UMythicEntityActionGrantComponent::GetActionGrantsForSubject(
     return Result;
 }
 
+void UMythicEntityActionGrantComponent::GatherCurrentSubjects(
+    TSet<FMythicEntityPresentationInstance> &OutSubjects) const {
+    OutSubjects.Reset();
+    const double Now = GetSynchronizedServerTimeSeconds();
+    for (const auto &Grant : ReplicatedGrants.Items) {
+        if (Grant.Subject.IsValid() && !Grant.IsExpired(Now)) {
+            OutSubjects.Add(Grant.Subject);
+        }
+    }
+}
+
 void UMythicEntityActionGrantComponent::GatherCurrentActionGrantsForSubject(
     const FMythicEntityPresentationInstance &Subject,
     TArray<FMythicReplicatedContextActionGrant> &OutGrants) const {

@@ -20,17 +20,15 @@ class MYTHIC_API UMythicRuneDescriber : public UBlueprintFunctionLibrary {
 
 public:
     /**
-     * Rune->Description with every "<#Rune.Param.X>" drawn as "<Roll>value</><Context>[min-max]</>": Owner's roll
-     * when it has one, the range midpoint when it does not (a rune not yet socketed, or no owner at all). A
+     * Show the possible effect until first equip and the owner's saved roll afterwards. A
      * placeholder the rune does not roll is left as written, so a typo reads on screen instead of vanishing.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|Runes")
     static FText DescribeBehaviour(const UMythicRuneDefinition *Rune, const UMythicRuneComponent *Owner);
 
     /**
-     * "Sealed - earn Wanderer: Find ten places nobody sent you to." for socket SlotIndex, resolved from the
-     * Unlock.Rule.RuneSlot{N+1} rule's precondition and the achievement it names. A tag with no achievement
-     * prints as the tag; a slot with no rule prints the rule id, never an empty string.
+     * The named achievement and its task for this position. When the rule cannot be resolved,
+     * leave the lock in place without exposing internal names.
      */
     UFUNCTION(BlueprintPure, Category = "Mythic|Runes")
     static FText DescribeSealedSocket(int32 SlotIndex, const UMythicUnlockRuleSet *Rules,

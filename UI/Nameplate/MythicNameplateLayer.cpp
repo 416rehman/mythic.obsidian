@@ -12,6 +12,7 @@
 #include "Styling/WidgetStyle.h"
 #include "Widgets/SWidget.h"
 #include "UI/Nameplate/MythicNameplateActionRailWidget.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
 #include "UI/Nameplate/MythicNameplatePolicy.h"
 #include "UI/Nameplate/MythicNameplateViewModel.h"
@@ -273,6 +274,7 @@ bool UMythicNameplateLayer::ApplyActionRailProjection(
         return false;
     }
 
+    UMythicUIManagerSubsystem::CancelTransition(ActionRailWidget);
     ActionRailInstance = Projection.Instance;
     ActionRailWidget->ApplyProjection(Projection);
     ActionRailWidget->SetRenderTranslation(
@@ -317,7 +319,8 @@ void UMythicNameplateLayer::ReleaseActionRailProjection(
     }
     ActionRailInstance.Reset();
     if (ActionRailWidget) {
-        ActionRailWidget->ResetForPool();
+        UMythicUIManagerSubsystem::Transition(ActionRailWidget, ESlateVisibility::Collapsed,
+            FSimpleDelegate::CreateUObject(ActionRailWidget.Get(), &UMythicNameplateActionRailWidget::ResetForPool));
     }
 }
 
@@ -458,7 +461,7 @@ void UMythicNameplateLayer::PrewarmActionRail() {
     CanvasSlot->SetPosition(FVector2D::ZeroVector);
     CanvasSlot->SetAutoSize(true);
     CanvasSlot->SetAlignment(FVector2D(0.5f, 0.0f));
-    CanvasSlot->SetZOrder(450);
+    CanvasSlot->SetZOrder(ResolveSemanticZOrder(EMythicNameplateLane::Focus));
 }
 
 FVector2D UMythicNameplateLayer::ToLocalSlatePosition(

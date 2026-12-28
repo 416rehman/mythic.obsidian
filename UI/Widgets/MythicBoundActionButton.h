@@ -66,6 +66,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonActionWidget> Glyph;
 
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicGoldAmount> ActionCost;
+
     /** True for compact global prompts; false for buttons placed inside a screen's interactive footer. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic|Input")
     bool bActionBarPromptOnly = true;
@@ -74,6 +76,10 @@ private:
     void RefreshInteractionMode();
     void RefreshGlyph();
     void RefreshHoldIndicator();
+    void RefreshBarLabel();
+    void RefreshLegend();
+    void StopWatchingBar();
+    FDelegateHandle BarChanged;
 
     FUIActionBindingHandle MythicBindingHandle;
     FMythicHoldIndicator HoldIndicator;

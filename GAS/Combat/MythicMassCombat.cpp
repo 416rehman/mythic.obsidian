@@ -422,6 +422,7 @@ struct FProfile {
         Keys.AddUnique(STAT_BONUS_DAMAGE_TO_SUPERIOR_ENEMIES);
         Keys.AddUnique(STAT_INCREASED_DAMAGE_TO_ENEMIES_UNDER_STATUS_EFFECTS);
         Keys.AddUnique(STAT_DECREASED_DAMAGE_FROM_ENEMIES_UNDER_STATUS_EFFECTS);
+        Keys.AddUnique(STAT_ELEMENTAL_DAMAGE_REDUCTION);
         for (const auto &Row : Ruleset.StatContributions.Contributions) {
             if (Row.TargetAttribute == STAT_DAMAGE_PER_HIT && Row.SourceStat.IsValid()) Keys.AddUnique(Row.SourceStat);
         }
@@ -1074,7 +1075,7 @@ void FCombat::Contact(FMassEntityManager &Manager, const FStrike &Strike, double
     if (const auto *Weapon = bArmed ? Body.Gear->Weapon.Get() : nullptr) Attack.DeathImpact = Weapon->GetDeathImpactScale();
     const auto Hit = Touch.ToHitResult(Frame.GetLocation());
     if (Player) {
-        HitPlayer(Manager, *Player, Attack, Hit, Now);
+        HitPlayer(Manager, Body, *Player, Attack, Hit, Now);
     } else {
         WithDefender(Defending, [&](FCombatant &Target) {
             return Read(Manager, Strike.Victim, Now, Target)
@@ -1091,12 +1092,13 @@ void React(FCombatant &Owner, const FMythicTriggerEvent &Event, FGuid Activation
     Source.Activation = Activation;
     for (auto &Talent : Owner.Gear->Talents) {
         const auto *Definition = Talent.Definition.Get();
-        if (Talent.bBroken || !Definition) continue;
-        for (int32 Index = 0; Index < Definition->Triggers.Num(); ++Index) {
-            const auto &Rule = Definition->Triggers[Index];
-            if (Rule.TriggerEvent != Event.Tag) continue;
-            Talent.State.Trigger(Index, *Definition, Event, Source, [&] { return !Talent.bBroken; });
-        }
+        if (Talent.bBroken || !Definition || !Talent.State.ListensFor(Event.Tag)) continue;
+        const auto InUse = [&](const UTalentDefinition *Candidate) {
+            return Owner.Gear->Talents.ContainsByPredicate([Candidate](const auto &Other) {
+                return !Other.bBroken && (Other.Definition.Get() == Candidate || Other.State.Borrowed() == Candidate);
+            });
+        };
+        Talent.State.React(*Definition, Event, Source, [&] { return !Talent.bBroken; }, InUse);
     }
 }
 
@@ -1204,7 +1206,12 @@ struct FApplication {
         if (!Previous) Group.PulseOrder = Groups.Num() > 1 ? Groups[Groups.Num() - 2].PulseOrder + 1 : 0;
         if (Group.Period > 0. && Group.Damage > 0.f) {
             const auto &Rules = Settings.DamageOrigins.FindChecked(GAS_HIT_PERIODIC);
-            if (Rules.bTargetModifiers) Group.Incoming = Target.Read(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f);
+            if (Rules.bTargetModifiers) {
+                Group.Incoming = Target.Read(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f);
+                if (Settings.DealsElementalDamage(Group.Status)) {
+                    Group.Incoming *= FMythicTargetDamageRules{Rules}.ElementalMultiplier(Target.Read(STAT_ELEMENTAL_DAMAGE_REDUCTION));
+                }
+            }
             if (Rules.bArmor) {
                 const auto *State = World.GetGameState<AMythicGameState>();
                 if (State) Group.ArmorMitigation = State->GetArmorMitigation(Target.Read(STAT_ARMOR));
@@ -1590,7 +1597,37 @@ void FCombat::ReportStatusKill(const FStatusKill &Kill, const FMythicTriggerPart
     }
 }
 
-void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now) {
+void FCombat::Release(FMassEntityManager &Manager, const FMythicStrikeTarget &Wearer, const FMythicTalentBurst &Burst) {
+    const auto Now = UMythicClockSubsystem::Now(*Living.GetWorld());
+    FCombatant From;
+    if (!CanUse(Manager, Wearer, false) || !Read(Manager, Wearer, Now, From)) return;
+    FMythicTriggerParty Origin;
+    From.Describe(Origin);
+    TArray<FMythicCombatQueryHit> Hits;
+    Burst.Gather(*Living.GetWorld(), Origin, Hits);
+    const auto &Empty = FGameplayTagContainer::EmptyContainer;
+    const auto ReadStat = [&](const FMythicStat &Attribute, const FGameplayTagContainer &) { return From.Read(Attribute); };
+    const FAction Action{Origin.Tags, Burst.Roll, Burst.Damage, 1.f, false};
+    FAttack Counter{Wearer.Id, Origin.Contact.ImpactPoint, Origin.Tags, Empty, Empty, GAS_HIT_TALENT, ReadStat};
+    Counter.Control = From.Control(GAS_DEBUFF_WEAKENED, false, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
+    Counter.Action = &Action;
+    Counter.Activation = Burst.Roll.IncidentId;
+    for (const auto &Other : Hits) {
+        if (!CanUse(Manager, Wearer, false)) break;
+        const auto Trace = Other.ToHitResult(Counter.Location);
+        if (Other.Kind == EMythicCombatQueryHitKind::MassEntity) {
+            const FMythicStrikeTarget Recipient{Other.MassEntity, Other.EntityId};
+            if (!CanReceive(Manager, Recipient)) continue;
+            WithDefender(Defending, [&](FCombatant &Row) {
+                return Read(Manager, Recipient, Now, Row) && Resolve(Manager, &Counter, &From, Row, Trace, {}, nullptr);
+            });
+        } else if (auto *Actor = Other.Actor.Get()) {
+            HitPlayer(Manager, From, *Actor, Counter, Trace, Now);
+        }
+    }
+}
+
+void FCombat::HitPlayer(FMassEntityManager &Manager, FCombatant &Body, AActor &Target, const FAttack &Attack, const FHitResult &Hit, double Now) {
     TRACE_CPUPROFILER_EVENT_SCOPE(MythicCombat_MassHitPlayer);
 #if WITH_DEV_AUTOMATION_TESTS && UE_MEMORY_TAGS_TRACE_ENABLED && UE_TRACE_ENABLED
     const auto Sample = FMythicCombatDispatchTrace::Begin();
@@ -1600,7 +1637,6 @@ void FCombat::HitPlayer(FMassEntityManager &Manager, AActor &Target, const FAtta
     const auto *Life = UMythicLifeComponent::FindHealthComponent(&Target);
     if (!Events || !Life) return;
     const float Maximum = Life->GetMaxHealth();
-    auto &Body = *Attacking;
     FReceipt From, Result;
     From.Key = Events->GetCombatIncidents().Reserve(nullptr, Target, Attack.Id);
     Body.Describe(From);
@@ -1714,6 +1750,17 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         if (Receipt) Target.Describe(*Receipt);
         return true;
     }
+    TArray<FMythicTalentBurst> Bursts;
+    if (Target.Gear && Impact.Payment.Health() > 0.f && FMythicTriggerState::CanStore(Origin)
+        && !(Attack && Attack->bOneShot)) {
+        float Wound = Impact.Payment.Health();
+        for (auto &Talent : Target.Gear->Talents) {
+            const auto *Power = Talent.Definition.Get();
+            if (Talent.bBroken || !Power || !Power->Reservoir.IsValid()) continue;
+            if (Talent.State.Absorb(*Power, Wound)) Bursts.Emplace(*Power);
+        }
+        Impact.Payment.Total = Impact.Payment.Shield + Wound;
+    }
     if (Impact.Payment.Total <= 0.f) {
         const bool bChanged = Pulse || (Attack && ApplyStatuses(World, Target, *Attack, Key, Impact));
         if (Receipt) Target.Describe(*Receipt);
@@ -1721,6 +1768,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
             if (!Target.Profile->Forecast(Target)) return false;
             Write(Manager, Target);
         }
+        for (const auto &Burst : Bursts) Release(Manager, Target.Key, Burst);
         return true;
     }
     const auto &Rules = GetDefault<UMythicCombatSettings>()->DamageOrigins.FindChecked(Origin);
@@ -1808,6 +1856,9 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         });
     }
     CommitHit(Manager, Body, &Target, Credit, Attack, Pulse, Impact.Intents, Key, bLethal);
+    if (!bLethal) {
+        for (const auto &Burst : Bursts) Release(Manager, Target.Key, Burst);
+    }
     for (const auto &Item : Payments) Item.Notify.ExecuteIfBound(Item.Grant, Item.Amount, *Attack);
     if (bLethal) {
         FMythicDeathRecord Death;

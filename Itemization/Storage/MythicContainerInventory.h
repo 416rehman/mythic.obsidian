@@ -2,6 +2,7 @@
 
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "World/Ownership/MythicOwnership.h"
 #include "MythicContainerInventory.generated.h"
 
@@ -25,6 +26,14 @@ struct FMythicContainerVisit {
     /** True when the player can take goods out and put goods in. Others can only look and trade. */
     UPROPERTY()
     bool bMovesGoods = false;
+
+    /** Visitor-only camera pivot. The authority still checks reach against the container. */
+    UPROPERTY()
+    FVector_NetQuantize10 Anchor = FVector::ZeroVector;
+
+    /** The current public embodiment at a staffed stall. Never a persistent entity ID. */
+    UPROPERTY()
+    FMythicEntityPresentationInstance Attendant;
 
     /** True when the goods belong to somebody else, so that taking any is a crime. */
     UPROPERTY()

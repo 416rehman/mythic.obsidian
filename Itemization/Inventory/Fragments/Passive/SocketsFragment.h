@@ -4,18 +4,67 @@
 #include "GameplayTagContainer.h"
 #include "Itemization/Inventory/Fragments/ItemFragment.h"
 #include "Itemization/Sockets/MythicSocketTypes.h"
+#include "Subsystem/SaveSystem/Character/SavedInventory.h"
 #include "SocketsFragment.generated.h"
 
+struct FTalentSpec;
 class UMythicAffixApplicationComponent;
 class UItemDefinition;
 class UMythicItemizationDataRegistrySubsystem;
 
-/**
- * Host-owned socket state.
- *
- * SocketStates is the sole runtime/save authority. Socketed affixes retain typed Affix Definition references and
- * one numeric roll; live definitions supply their current stat and operation semantics.
- */
+class UInventorySlotDefinition;
+
+/** Visible identity and position of the fitted item. Only the server retains the private item payload. */
+USTRUCT()
+struct FMythicInlaidStone {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame)
+    FGuid Identity;
+
+    UPROPERTY(SaveGame)
+    TSoftObjectPtr<UItemDefinition> Definition;
+
+    UPROPERTY(SaveGame)
+    TSoftObjectPtr<UInventorySlotDefinition> Position;
+
+    FSerializedItemData Item;
+
+    bool Serialize(FArchive &Ar) {
+        if (!Ar.IsSaveGame()) return false;
+        Ar << Identity << Definition << Position;
+        if (!Identity.IsValid() || Definition.IsNull()) Ar.SetError();
+        if (!Ar.IsError()) Item.Visit(Ar);
+        return true;
+    }
+};
+
+template <>
+struct TStructOpsTypeTraits<FMythicInlaidStone> : TStructOpsTypeTraitsBase2<FMythicInlaidStone> {
+    enum { WithSerializer = true };
+};
+
+class USocketsFragment;
+class UTalentDefinition;
+
+/** A public combination on one piece of gear. Ordered, undiscovered runewords have a separate reveal rule. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicSocketCombination {
+    GENERATED_BODY()
+
+    /** One family per ingredient. Repeated families require distinct filled wells. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Sockets", meta = (Categories = "Itemization.Gem"))
+    TArray<FGameplayTag> Ingredients;
+
+    /** Extra power while every required stone is present, once per piece of equipment. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Sockets")
+    TObjectPtr<UTalentDefinition> Effect;
+
+    int32 Missing(const USocketsFragment &Host, FGameplayTag Preview = {}) const;
+    FTalentSpec Roll(FGuid Host) const;
+};
+
+/** SocketStates owns the occupancy and active rolls. A recoverable gem also has one private saved item. */
 UCLASS(BlueprintType, Blueprintable, EditInlineNew, DefaultToInstanced)
 class MYTHIC_API USocketsFragment : public UItemFragment {
     GENERATED_BODY()
@@ -34,6 +83,12 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Sockets",
               meta = (Categories = "Itemization.Gem"))
     FGameplayTag RolledSocketColor;
+
+    /** Extra powers granted by this item's socket contents. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Sockets")
+    TArray<FMythicSocketCombination> Combinations;
+
+    TConstArrayView<FMythicSocketCombination> GetCombinations() const;
 
     /** Returns the authoritative number of sockets currently owned by the host item. */
     UFUNCTION(BlueprintPure, Category = "Sockets")
@@ -55,9 +110,12 @@ public:
      * equipped permanent-stat ledger accepts the complete transaction.
      */
     bool ServerSocketGem(int32 SocketIndex, const FGameplayTag &GemType, const FGuid &SourceGemItemGuid,
-                         TConstArrayView<FRolledAffix> GemAffixSnapshots);
+                         TConstArrayView<FRolledAffix> GemAffixSnapshots, TConstArrayView<FTalentSpec> Powers = {});
 
     FGameplayTag ServerUnsocketGem(int32 SocketIndex);
+    const FMythicInlaidStone *GetStone(int32 SocketIndex) const;
+    bool CanWearIn(const UInventorySlotDefinition *EquipmentSlot) const;
+    bool HasStoredGems() const { return !InlaidStones.IsEmpty(); }
     bool ServerAddSocket();
 
     /** Idempotent async typed-definition closure request for restored or replicated socket snapshots. */
@@ -83,6 +141,10 @@ public:
 
 private:
     friend class UMythicItemInstance;
+    friend class UMythicSocketComponent;
+
+    UPROPERTY(ReplicatedUsing = OnRep_ParentItemInstance, SaveGame)
+    TArray<FMythicInlaidStone> InlaidStones;
     friend struct FMythicItemRoll;
     bool RollSockets(const UItemDefinition &Definition, int32 Level, float Draw, TArray<FMythicReplicatedSocketItem> &Out) const;
     void InstallSockets(TArray<FMythicReplicatedSocketItem> &&Rolled);

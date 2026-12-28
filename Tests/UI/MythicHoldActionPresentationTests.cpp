@@ -6,14 +6,62 @@
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/OverlaySlot.h"
-#include "Components/ProgressBar.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UI/MythicUIStyle.h"
 #include "Components/TextBlock.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
+#include "UI/Nameplate/MythicNameplateRules.h"
 
 namespace {
 const TCHAR *GenericActionButtonClassPath =
     TEXT("/Game/Mythic/UI/Globals/styles/Buttons/WBPMythic_GenericActionButton.WBPMythic_GenericActionButton_C");
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicPromptPlacement, "Mythic.Arch.UI.Interactions.Placement",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPromptPlacement::RunTest(const FString &) {
+    FMythicNameplateActionRailProjection Rail;
+    TestEqual(TEXT("No prompt leaves no gap"), Rail.PromptRows(), 0);
+    Rail.bInspectAvailable = true;
+    TestEqual(TEXT("Inspect alone fits one line"), Rail.PromptRows(), 1);
+    Rail.Actions.AddDefaulted();
+    TestEqual(TEXT("Inspect and an action have separate lines"), Rail.PromptRows(), 2);
+    Rail.Actions.AddDefaulted();
+    TestTrue(TEXT("Two gestures on the same binding stay together"), Rail.ShowsSecondVerb());
+    TestEqual(TEXT("Two actions leave Inspect to its shortcut"), Rail.PromptRows(), 2);
+
+    for (const float Scale : {0.75f, 1.0f, 1.5f}) {
+        const FBox2D View(FVector2D(24, 24), FVector2D(1285, 838));
+        const FVector2D Size = FVector2D(300, 156) * Scale;
+        const FVector2D Stall(650, 437);
+        const FVector2D Site = FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true);
+        TestEqual(TEXT("A counter owns its action"), Site.X, Stall.X);
+        TestEqual(TEXT("The action begins below the awning"), Site.Y - Size.Y * .5, Stall.Y);
+        const FBox2D Body(FVector2D(622, 405), FVector2D(791, 799));
+        const FVector2D Clear = FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true, Body);
+        TestTrue(TEXT("Both verbs clear the player's head"), Clear.Y + Size.Y * .5 <= Body.Min.Y);
+        TestTrue(TEXT("The lifted prompt remains on screen"), View.IsInsideOrOn(Clear - Size * .5));
+        const FBox2D Close(FVector2D(622, 90), Body.Max);
+        const FVector2D Side = FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true, Close);
+        TestTrue(TEXT("Use the open side if there is no headroom"), Side.X + Size.X * .5 <= Close.Min.X);
+        const FBox2D Away(FVector2D(990, 186), FVector2D(1200, 765));
+        TestEqual(TEXT("The stall owns its prompt again outside the silhouette"),
+            FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true, Away), Site);
+        for (const FVector2D Anchor : {FVector2D(650, 437), FVector2D(1203, 34), FVector2D(62, 821)}) {
+            const auto Center = FMythicNameplateRules::PromptCenter(Anchor, Size, View, 72 * Scale);
+            const FBox2D Prompt(Center - Size * 0.5, Center + Size * 0.5);
+            TestTrue(TEXT("Both lines stay inside the view"), View.IsInsideOrOn(Prompt.Min) && View.IsInsideOrOn(Prompt.Max));
+            TestFalse(TEXT("The subject stays visible"), Prompt.IsInside(Anchor));
+            TestTrue(TEXT("Prefer the right, mirror near the edge"), Anchor.X < 900 ? Prompt.Min.X > Anchor.X : Prompt.Max.X < Anchor.X);
+        }
+    }
+    const FBox2D Narrow(FVector2D::ZeroVector, FVector2D(400, 720));
+    const FVector2D Above = FMythicNameplateRules::PromptCenter(FVector2D(200, 400), FVector2D(300, 150), Narrow, 72);
+    TestTrue(TEXT("A narrow view stacks the prompt above the anchor"), Above.Y + 75 < 400 && Above.X == 200);
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -57,52 +105,59 @@ bool FMythicSharedHoldActionPresentationTest::RunTest(
     Row->AddChild(Label);
     FMythicHoldIndicator Indicator;
     Indicator.Attach(*Tree, *InputGlyph, *Label, true);
-    TestEqual(TEXT("the unused CommonUI progress brush draws nothing behind the key glyph"),
-              InputGlyph->ProgressMaterialBrush.DrawAs.GetValue(), ESlateBrushDrawType::NoDrawType);
+    const auto &Style = FMythicUIStyle::Get();
+    auto *Rim = Cast<UMaterialInstanceDynamic>(InputGlyph->ProgressMaterialBrush.GetResourceObject());
+    if (!TestNotNull(TEXT("CommonUI carries the kit material behind the binding"), Rim)) return false;
+    TestTrue(TEXT("tap and hold draw the same material in the persistent icon rim"),
+        InputGlyph->IconRimBrush.GetResourceObject() == Rim &&
+        InputGlyph->IconRimBrush.DrawAs == ESlateBrushDrawType::Image &&
+        InputGlyph->ProgressMaterialBrush.DrawAs == ESlateBrushDrawType::NoDrawType);
+    const auto Progress = [&] { return Rim->K2_GetScalarParameterValue(Style.HoldProgressParameter); };
+    const auto Track = [&] { return Rim->K2_GetScalarParameterValue(Style.HoldTrackParameter); };
 
-    UProgressBar *Fill = Cast<UProgressBar>(Tree->FindWidget(TEXT("TestGlyphHoldProgress")));
-    UTextBlock *Caption = Cast<UTextBlock>(Tree->FindWidget(TEXT("TestGlyphHoldCaption")));
+    TestNull(TEXT("no text caption beside the verb"), Tree->FindWidget(TEXT("TestGlyphHoldCaption")));
+    TestNull(TEXT("no bar across the text"), Tree->FindWidget(TEXT("TestGlyphHoldProgress")));
     UTextBlock *Reason = Cast<UTextBlock>(Tree->FindWidget(TEXT("TestGlyphFailureReason")));
-    if (!TestNotNull(TEXT("action background fill"), Fill)
-        || !TestNotNull(TEXT("hold caption"), Caption)
-        || !TestNotNull(TEXT("failure reason"), Reason)) {
-        return false;
-    }
+    if (!TestNotNull(TEXT("failure reason"), Reason)) return false;
 
-    TestTrue(TEXT("the backing wraps both the glyph and the verb"), Row->GetParent() == Fill->GetParent());
     const UHorizontalBoxSlot *GlyphSlot = Cast<UHorizontalBoxSlot>(InputGlyph->Slot);
     const UHorizontalBoxSlot *LabelSlot = Cast<UHorizontalBoxSlot>(Label->Slot);
-    const UHorizontalBoxSlot *CaptionSlot = Cast<UHorizontalBoxSlot>(Caption->Slot);
     const UOverlaySlot *PromptSlot = Cast<UOverlaySlot>(Row->Slot);
     if (!TestNotNull(TEXT("the glyph has a horizontal box slot"), GlyphSlot)
         || !TestNotNull(TEXT("the verb has a horizontal box slot"), LabelSlot)
-        || !TestNotNull(TEXT("the hold caption has a horizontal box slot"), CaptionSlot)
         || !TestNotNull(TEXT("the prompt content has an overlay slot"), PromptSlot)) {
         return false;
     }
     TestEqual(TEXT("glyph is vertically centered"), GlyphSlot->GetVerticalAlignment(), VAlign_Center);
     TestEqual(TEXT("verb shares the glyph alignment"), LabelSlot->GetVerticalAlignment(), GlyphSlot->GetVerticalAlignment());
-    TestEqual(TEXT("hold caption shares the verb alignment"), CaptionSlot->GetVerticalAlignment(), LabelSlot->GetVerticalAlignment());
     TestTrue(TEXT("glyph and verb have room between them"), GlyphSlot->GetPadding().Right > 0.0f);
     TestTrue(TEXT("prompt content stays inset from its backing"),
              PromptSlot->GetPadding().Left > 0.0f && PromptSlot->GetPadding().Top > 0.0f);
-    TestEqual(TEXT("tap hides the caption"), Caption->GetVisibility(), ESlateVisibility::Collapsed);
+    TestEqual(TEXT("tap has only the inner rim"), Track(), 0.f);
     Indicator.SetProgress(0.5f);
-    TestEqual(TEXT("tap leaves the background unfilled"), Fill->GetPercent(), 0.0f);
+    TestEqual(TEXT("tap never fills the outer track"), Progress(), 0.f);
     Indicator.SetRequiresHold(true);
-    TestEqual(TEXT("hold is visibly labeled before pressing"), Caption->GetVisibility(), ESlateVisibility::HitTestInvisible);
+    TestEqual(TEXT("the second rim appears before contact"), Track(), 1.f);
     Indicator.SetProgress(0.5f);
-    TestEqual(TEXT("hold fills the backing"), Fill->GetPercent(), 0.5f);
+    TestEqual(TEXT("the arc follows actual progress"), Progress(), 0.5f);
     Indicator.SetRequiresHold(true);
-    TestEqual(TEXT("reapplying the hold state preserves progress"), Fill->GetPercent(), 0.5f);
-    Indicator.SetProgress(0.0f);
-    TestEqual(TEXT("cancellation resets the fill"), Fill->GetPercent(), 0.0f);
+    TestEqual(TEXT("refresh preserves the gesture"), Progress(), 0.5f);
+    Indicator.SetVisible(false);
+    TestEqual(TEXT("loss of target cancels the arc"), Progress(), 0.f);
+    Indicator.SetVisible(true);
+    Indicator.SetProgress(1.f);
+    TestEqual(TEXT("completed ring closes"), Progress(), 1.f);
+    Indicator.SetRequiresHold(false);
+    TestEqual(TEXT("recycled tap loses the outer track"), Track(), 0.f);
+    TestEqual(TEXT("no carried progress"), Progress(), 0.f);
 
     Indicator.SetFailureText(FText::FromString(TEXT("Inventory is full")));
     Indicator.SetFailurePresentation(1.0f, 0.0f, 1.0f);
+    TestEqual(TEXT("a refusal replaces its row"), Row->GetRenderOpacity(), 0.f);
     TestEqual(TEXT("rejection shows the reason"), Reason->GetVisibility(), ESlateVisibility::HitTestInvisible);
     TestEqual(TEXT("the prompt presents the actual reason"), Reason->GetText().ToString(), FString(TEXT("Inventory is full")));
     Indicator.SetFailurePresentation(0.0f, 0.0f, 0.0f);
+    TestEqual(TEXT("the glyph and verb return together"), Row->GetRenderOpacity(), 1.f);
     TestEqual(TEXT("expired feedback is hidden"), Reason->GetVisibility(), ESlateVisibility::Collapsed);
 
     UWidgetTree *RailTree = NewObject<UWidgetTree>();

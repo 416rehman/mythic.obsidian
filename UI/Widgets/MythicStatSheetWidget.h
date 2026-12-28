@@ -6,6 +6,7 @@
 #include "CommonActivatableWidget.h"
 #include "FieldNotificationId.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicStatSheetWidget.generated.h"
 
 class UMythicStatSheetViewModel;
@@ -43,21 +44,19 @@ struct FMythicStatRowWidgets {
     TObjectPtr<UTextBlock> Bonus;
 };
 
-USTRUCT()
-struct FMythicSummaryCardWidgets {
+/** Reusable reading for one entry in the authored summary library. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicPrimaryMeasure : public UCommonUserWidget {
     GENERATED_BODY()
 
-    UPROPERTY()
-    TObjectPtr<UBorder> Plate;
+public:
+    void Present(const FMythicStatSummaryLine &Line);
+    void SetAutoWrapText(bool bWrap);
 
-    UPROPERTY()
-    TObjectPtr<UImage> Icon;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Value;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Label;
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonTextBlock> Caption;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonTextBlock> Amount;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicIllustration> Mark;
 };
 
 USTRUCT()
@@ -103,24 +102,41 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Stats")
     UMythicStatSheetViewModel *GetStatSheetViewModel() const { return ViewModel; }
 
+    void PresentSummary(UPanelWidget &Host);
+    void OpenBreakdown();
+    bool ScrollBy(float Amount);
+
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+
+    UPROPERTY(Transient)
+    FUserWidgetPool HeadingPool{*this};
+    virtual FReply NativeOnKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual void SetVisibility(ESlateVisibility InVisibility) override;
 
-    /** Rows are added here, top to bottom. The shipped Blueprint uses the VerticalBox in its ScrollBox. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> StatList;
+    /** Authored columns keep each stat group together. */
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> StatList;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> OtherStats;
 
-    /** "12 stats modified" — one number that says the build is doing something before any of it is read. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> SummaryText;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<class UScrollBox> StatScroll;
+
+    /** Emblems shown beside each group heading on the full character sheet. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
+    TMap<FGameplayTag, FSlateBrush> CategoryMarks;
 
     /** The headline card rail, above the list. Absent from the Blueprint means no cards, never an error. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> SummaryCards;
+
+    /** The widget used for each authored primary statistic in the upper part of the pack. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
+    TSubclassOf<UMythicPrimaryMeasure> MeasureClass;
 
     /** One font for every row. A single size keeps the whole sheet inside one font-atlas entry. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
@@ -130,17 +146,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
     FSlateFontInfo PrimaryRowFont;
 
-    /** Sections that start closed. Later drawers a player opens on demand, not walls they scroll past. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    TArray<FGameplayTag> DefaultCollapsedCategoryTags;
-
-    /**
-     * The house section header, shared with every other screen.
-     *
-     * The sheet used to draw its own: a stat row re-texted in its own font and colour. That made a third
-     * heading style beside the settings screen's and the header component's, so three screens announcing a
-     * group looked like three products.
-     */
+    /** The same header opens a category with click, Enter or controller confirm. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
     TSubclassOf<class UMythicSectionHeader> SectionHeaderClass;
 
@@ -185,13 +191,10 @@ private:
     void ReorderIfShapeChanged(const TArray<int32> &NewShape);
     void ApplyLine(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);
 
-    void EnsureSummaryCards(int32 Count);
     void BuildTooltipPool();
+    void EnsureSummaryCards(int32 Count);
     void ApplySummaries();
     void ApplyContributionTooltip(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);
-
-    UFUNCTION()
-    void HandleSectionToggled(class UMythicSectionHeader *Header);
 
     UPROPERTY()
     TObjectPtr<UMythicStatSheetViewModel> ViewModel;
@@ -203,7 +206,7 @@ private:
     TArray<TObjectPtr<class UMythicSectionHeader>> HeaderPool;
 
     UPROPERTY()
-    TArray<FMythicSummaryCardWidgets> CardPool;
+    TArray<TObjectPtr<UMythicPrimaryMeasure>> CardPool;
 
     UPROPERTY()
     TArray<FMythicStatTooltipWidgets> TooltipPool;
@@ -211,14 +214,8 @@ private:
     /** Line count per section as last built. Same shape means re-text only. */
     TArray<int32> Shape;
 
-    /** Category behind each pooled header, rebuilt every Rebuild, so a header click knows its drawer. */
-    TArray<FGameplayTag> HeaderCategories;
-
-    TSet<FGameplayTag> CollapsedSections;
-
     int32 UsedContributionTooltips = 0;
 
-    bool bCollapseInitialized = false;
 
     bool bBound = false;
 

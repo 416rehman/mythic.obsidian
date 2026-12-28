@@ -48,6 +48,11 @@ public:
     using FPostChanged = TDelegate<void(const FMythicPostDuty&)>;
     FMythicEntityId BindPost(const FMythicEntityId& Site, FGameplayTag Type, const FTransform& Feet, FPostChanged Changed);
     void UnbindPost(const FMythicEntityId& Id) { Posts.Remove(Id); }
+    /** The loaded work site this resident is assigned to, while the post is bound. */
+    FMythicEntityId FindPost(const FMythicEntityId& Id) const {
+        const auto* Owner = Owners.Find(Id);
+        return Owner && Posts.Contains(Id) ? Owner->Key : FMythicEntityId();
+    }
     void NotifyDuty(const FMythicEntityId& Id);
     FMassEntityHandle FindEntity(const FMythicEntityId& Id) const;
     FMythicPostDuty ReadDuty(const FMythicEntityId& Id) const;

@@ -96,7 +96,8 @@ void UMythicPlayerStallInventory::Earn(int32 Coins) {
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Status;
     Notice.Text = LOCTEXT("Sold", "Your stall made a sale");
-    Notice.Detail = FText::Format(LOCTEXT("SoldDetail", "{0} gold is waiting for you there."), Till);
+    Notice.Gold = Till;
+    Notice.Detail = LOCTEXT("Collect", "Collect at your stall");
     Player->ClientRaiseHudNotice(Notice);
 }
 
@@ -116,8 +117,8 @@ void UMythicPlayerStallInventory::PayOut(AMythicPlayerController &Player) {
             if (Coins) Coins->Destroy();
             FMythicHudNotice Notice;
             Notice.Kind = EMythicNoticeKind::Warning;
-            Notice.Text = LOCTEXT("NoRoom", "Your pack is full");
-            Notice.Detail = FText::Format(LOCTEXT("NoRoomDetail", "{0} gold stays in your stall."), Till);
+            Notice.Text = LOCTEXT("TillFullPack", "Pack full · left at your stall");
+            Notice.Gold = Till;
             Player.ClientRaiseHudNotice(Notice);
             break;
         }

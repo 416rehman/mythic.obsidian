@@ -33,7 +33,7 @@ constexpr double HarvestEquipTimeoutSeconds = 5.0;
 constexpr double PrimaryHarvestAimDot = 0.966;
 
 void GetHarvestAim(const AMythicPlayerController &Controller, FVector &Origin, FVector &Direction) {
-    if (UMythicAbilityIntentComponent *Intent = Controller.FindComponentByClass<UMythicAbilityIntentComponent>();
+    if (UMythicAbilityIntentComponent *Intent = Controller.AbilityIntentComponent.Get();
         Intent && Intent->TryGetAimRay(Origin, Direction)) {
         return;
     }
@@ -306,6 +306,7 @@ void UMythicHarvestFocusComponent::EndPlay(
 }
 
 void UMythicHarvestFocusComponent::RefreshLocalFocus() {
+    NearbyNodes.Reset();
     AMythicPlayerController *Controller = OwnerController.Get();
     UWorld *World = GetWorld();
     const UMythicLootSettings *Settings =
@@ -345,107 +346,102 @@ void UMythicHarvestFocusComponent::RefreshLocalFocus() {
                                       false, ControlledPawn);
     QueryParams.bTraceComplex = false;
 
-    TArray<FOverlapResult> Overlaps;
-    World->OverlapMultiByObjectType(
-        Overlaps, PawnLocation, FQuat::Identity, ObjectQuery,
-        FCollisionShape::MakeSphere(static_cast<float>(FocusReach)), QueryParams);
+    const UMythicUserSettings *Preferences = UMythicUserSettings::Get();
+    const float DiscoveryRange = Preferences && Preferences->GetShowHarvestPrompts()
+        ? Preferences->GetInteractionMarkerRangeCentimeters() : 0.0f;
+    const float ScanRange = FMath::Max(static_cast<float>(FocusReach), DiscoveryRange);
+    OverlapScratch.Reset();
+    World->OverlapMultiByObjectType(OverlapScratch, PawnLocation, FQuat::Identity, ObjectQuery,
+        FCollisionShape::MakeSphere(ScanRange), QueryParams);
 
     const double MinimumViewDot = GetMinimumFocusViewDot(*Settings);
-
     FMythicHarvestFocusCandidate BestCandidate;
     bool bHasBestCandidate = false;
-    TSet<uint64> SeenRuntimeInstances;
-    TSet<const UMythicResourceISM *> SeenResources;
-    for (const FOverlapResult &Overlap : Overlaps) {
-        UMythicResourceISM *Resource =
-            Cast<UMythicResourceISM>(Overlap.GetComponent());
-        if (!Resource || !Resource->HarvestableDefinition
-            || SeenResources.Contains(Resource)) {
+    SeenNodes.Reset();
+    SeenProviders.Reset();
+    const auto ConsiderNode = [&](UMythicResourceISM *Resource, const int32 InstanceIndex) {
+        FPrimitiveInstanceId PrimitiveInstanceId;
+        FMythicHarvestNodeId NodeId;
+        FTransform Transform;
+        if (InstanceIndex < 0 || !Resource->ResolveAuthoritativeHitInstance(InstanceIndex, PrimitiveInstanceId, NodeId)
+            || !PrimitiveInstanceId.IsValid() || !NodeId.IsValid() || SeenNodes.Contains(NodeId)
+            || !Resource->GetInstanceTransform(InstanceIndex, Transform, true) || Transform.GetScale3D().IsNearlyZero()) {
+            return;
+        }
+        const FVector Anchor = Transform.GetLocation();
+        const double DistanceFromPawn = FVector::Dist(Anchor, PawnLocation);
+        if (!FMath::IsFinite(DistanceFromPawn) || DistanceFromPawn > ScanRange) {
+            return;
+        }
+        SeenNodes.Add(NodeId);
+        if (DistanceFromPawn <= DiscoveryRange && DiscoveryRange > 0.0f) {
+            NearbyNodes.Add(FNearbyNode{Resource, NodeId, Anchor, InstanceIndex});
+        }
+        if (DistanceFromPawn > FocusReach) {
+            return;
+        }
+
+        const FVector ToAnchorFromView = Anchor - ViewOrigin;
+        const double ViewDistance = ToAnchorFromView.Size();
+        if (!FMath::IsFinite(ViewDistance)
+            || ViewDistance <= KINDA_SMALL_NUMBER) {
+            return;
+        }
+        const double ViewDot = FVector::DotProduct(
+            ToAnchorFromView / ViewDistance, ViewDirection);
+        if (!FMath::IsFinite(ViewDot) || ViewDot < MinimumViewDot) {
+            return;
+        }
+
+        if (Settings->bRequireFocusLineOfSight
+            && !HasFocusLineOfSight(*World, *Settings, ViewOrigin,
+                                    ToAnchorFromView, ViewDistance,
+                                    *Resource, InstanceIndex, QueryParams)) {
+            return;
+        }
+
+        FHitResult Contact;
+        if (!Resource->ResolveHarvestContact(*ControlledPawn, NodeId, Contact)
+            || !Resource->IsInHarvestFacing(*ControlledPawn, Contact.ImpactPoint)) {
+            return;
+        }
+
+        // Angle leads distance so the node being looked at wins over one that merely stands closer.
+        double Score = (1.0 - ViewDot)
+                * static_cast<double>(Settings->FocusAngleWeight)
+            + (DistanceFromPawn / FMath::Max(1.0, FocusReach))
+                * static_cast<double>(Settings->FocusDistanceWeight);
+        const bool bIsCurrent = FocusedResource == Resource
+            && FocusedNodeId == NodeId
+            && FocusedPrimitiveInstanceId == PrimitiveInstanceId;
+        if (bIsCurrent) {
+            Score -= static_cast<double>(Settings->FocusStickinessBonus);
+        }
+
+        if (!bHasBestCandidate || Score < BestCandidate.Score
+            || (Score == BestCandidate.Score && NodeId.GetGuid() < BestCandidate.NodeId.GetGuid())) {
+            BestCandidate.Resource = Resource;
+            BestCandidate.PrimitiveInstanceId = PrimitiveInstanceId;
+            BestCandidate.NodeId = NodeId;
+            BestCandidate.AnchorLocation = Anchor;
+            BestCandidate.Score = Score;
+            bHasBestCandidate = true;
+        }
+    };
+
+    for (const FOverlapResult &Overlap : OverlapScratch) {
+        auto *Resource = Cast<UMythicResourceISM>(Overlap.GetComponent());
+        if (!IsValid(Resource) || !Resource->HarvestableDefinition || !Resource->IsVisible()
+            || !IsValid(Resource->GetOwner()) || Resource->GetOwner()->IsHidden()) {
             continue;
         }
-        SeenResources.Add(Resource);
-
-        const TArray<int32> NearbyInstances =
-            Resource->GetInstancesOverlappingSphere(
-                PawnLocation, static_cast<float>(FocusReach), true);
-        for (const int32 InstanceIndex : NearbyInstances) {
-            if (InstanceIndex < 0) {
-                continue;
-            }
-
-            FPrimitiveInstanceId PrimitiveInstanceId;
-            FMythicHarvestNodeId NodeId;
-            if (!Resource->ResolveAuthoritativeHitInstance(
-                    InstanceIndex, PrimitiveInstanceId, NodeId)
-                || !PrimitiveInstanceId.IsValid() || !NodeId.IsValid()) {
-                continue;
-            }
-
-            const uint64 RuntimeInstanceKey =
-                (static_cast<uint64>(Resource->GetUniqueID()) << 32)
-                | static_cast<uint32>(PrimitiveInstanceId.GetAsIndex());
-            if (SeenRuntimeInstances.Contains(RuntimeInstanceKey)) {
-                continue;
-            }
-            SeenRuntimeInstances.Add(RuntimeInstanceKey);
-
-            FTransform InstanceTransform;
-            if (!Resource->GetInstanceTransform(InstanceIndex, InstanceTransform,
-                                                true)
-                || !IsFiniteVector(InstanceTransform.GetLocation())) {
-                continue;
-            }
-            const FVector Anchor = InstanceTransform.GetLocation();
-            const double DistanceFromPawn = FVector::Dist(Anchor, PawnLocation);
-            if (!FMath::IsFinite(DistanceFromPawn)
-                || DistanceFromPawn > FocusReach) {
-                continue;
-            }
-
-            const FVector ToAnchorFromView = Anchor - ViewOrigin;
-            const double ViewDistance = ToAnchorFromView.Size();
-            if (!FMath::IsFinite(ViewDistance)
-                || ViewDistance <= KINDA_SMALL_NUMBER) {
-                continue;
-            }
-            const double ViewDot = FVector::DotProduct(
-                ToAnchorFromView / ViewDistance, ViewDirection);
-            if (!FMath::IsFinite(ViewDot) || ViewDot < MinimumViewDot) {
-                continue;
-            }
-
-            if (Settings->bRequireFocusLineOfSight
-                && !HasFocusLineOfSight(*World, *Settings, ViewOrigin,
-                                        ToAnchorFromView, ViewDistance,
-                                        *Resource, InstanceIndex, QueryParams)) {
-                continue;
-            }
-
-            FHitResult Contact;
-            if (!Resource->ResolveHarvestContact(*ControlledPawn, NodeId, Contact)
-                || !Resource->IsInHarvestFacing(*ControlledPawn, Contact.ImpactPoint)) {
-                continue;
-            }
-
-            // Angle leads distance so the node being looked at wins over one that merely stands closer.
-            double Score = (1.0 - ViewDot)
-                    * static_cast<double>(Settings->FocusAngleWeight)
-                + (DistanceFromPawn / FMath::Max(1.0, FocusReach))
-                    * static_cast<double>(Settings->FocusDistanceWeight);
-            const bool bIsCurrent = FocusedResource == Resource
-                && FocusedNodeId == NodeId
-                && FocusedPrimitiveInstanceId == PrimitiveInstanceId;
-            if (bIsCurrent) {
-                Score -= static_cast<double>(Settings->FocusStickinessBonus);
-            }
-
-            if (!bHasBestCandidate || Score < BestCandidate.Score) {
-                BestCandidate.Resource = Resource;
-                BestCandidate.PrimitiveInstanceId = PrimitiveInstanceId;
-                BestCandidate.NodeId = NodeId;
-                BestCandidate.AnchorLocation = Anchor;
-                BestCandidate.Score = Score;
-                bHasBestCandidate = true;
+        if (const int32 Index = Overlap.GetItemIndex(); Index != INDEX_NONE) {
+            ConsiderNode(Resource, Index);
+        } else if (!SeenProviders.Contains(Resource)) {
+            // Some physics shapes report only the component. Expand that provider once.
+            SeenProviders.Add(Resource);
+            for (const int32 Instance : Resource->GetInstancesOverlappingSphere(PawnLocation, ScanRange, true)) {
+                ConsiderNode(Resource, Instance);
             }
         }
     }

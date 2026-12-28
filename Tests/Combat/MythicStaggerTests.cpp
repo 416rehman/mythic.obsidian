@@ -6,6 +6,7 @@
 #include "Tests/Combat/MythicTestBody.h"
 #include "GAS/Effects/MythicCrowdControl.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
+#include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"

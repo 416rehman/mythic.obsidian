@@ -241,6 +241,15 @@ FText FormatValue(float Value, const FMythicStatNumberPresentation& Presentation
     return JoinNumberAndSuffix(FormatNumber(DisplayValue, EffectiveDecimalPlaces(Presentation)), Presentation);
 }
 
+FText FormatRollRange(float Lower, float Upper, bool bBonus, const FMythicStatNumberPresentation& Presentation) {
+    const auto Endpoint = [bBonus, &Presentation](float Limit) {
+        const double Display = bBonus ? ToDisplayDelta(Limit, Presentation.Format) : ToDisplayNumber(Limit, Presentation.Format);
+        return FormatNumber(Display, EffectiveDecimalPlaces(Presentation));
+    };
+    return FText::Format(NSLOCTEXT("MythicStats", "RollRange", "[{0}–{1}]"),
+        Endpoint(Lower), JoinNumberAndSuffix(Endpoint(Upper), Presentation));
+}
+
 FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation) {
     if (!FMath::IsFinite(Delta)
         || FMath::Abs(Delta) <= MythicStatPresentation::GetComparisonEpsilon(Presentation)) {

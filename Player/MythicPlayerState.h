@@ -293,6 +293,8 @@ public:
         return EntityViewerKnowledge;
     }
 
+    virtual void SetPlayerName(const FString &Name) override;
+    virtual void OnRep_PlayerName() override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
 
     virtual void BeginPlay() override;

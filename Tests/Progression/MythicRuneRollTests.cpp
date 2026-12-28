@@ -251,7 +251,7 @@ bool FMythicRuneRollKeptAcrossSocketsTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("and writes no second set"), Runes->GetRuneRolls().Num(), 1);
 
     // Moved: still the same numbers.
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     TestTrue(TEXT("the rune moved to the second socket"), Runes->GetRuneInSlot(1) == Rune);
     SameRolls(*this, TEXT("a moved rune keeps its roll"), Original, SnapshotRolls(Runes, Rune));
 

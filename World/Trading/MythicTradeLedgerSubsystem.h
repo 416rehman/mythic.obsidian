@@ -4,6 +4,7 @@
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Trading/MythicTradeLedger.h"
 #include "MythicTradeLedgerSubsystem.generated.h"
 

@@ -1,6 +1,8 @@
 #include "Misc/AutomationTest.h"
 
 #include "HAL/IConsoleManager.h"
+#include "CommonUITypes.h"
+#include "InputAction.h"
 #include "Misc/ScopeExit.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingDefinition.h"
@@ -268,5 +270,101 @@ bool FMythicCameraShakeSettingTest::RunTest(const FString &) {
     TestEqual(TEXT("The default proposal leaves Strong active until Apply"), Settings->GetCameraShakeScale(), 1.0f);
     UMythicSettingAccess::CommitStaged();
     TestEqual(TEXT("Restore Defaults applies Light"), Settings->GetCameraShakeScale(), 0.25f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsCommandsTest, "Mythic.UI.SettingsMenuActions",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsCommandsTest::RunTest(const FString &) {
+    for (const TCHAR *Name : {TEXT("IA_UI_Apply"), TEXT("IA_UI_RestoreDefaults")}) {
+        const auto Path = FString::Printf(TEXT("/Game/Mythic/Player/Input/Actions/UI/%s.%s"), Name, Name);
+        const auto *Action = LoadObject<UInputAction>(nullptr, *Path);
+        if (!TestNotNull(Name, Action)) return false;
+        // A non-generic action silently injects gameplay input in place of the bound menu callback.
+        const auto Metadata = CommonUI::GetEnhancedInputActionMetadata(Action);
+        TestTrue(FString::Printf(TEXT("%s reaches CommonUI while paused"), Name),
+            Action->bTriggerWhenPaused && (!Metadata || Metadata->bIsGenericInputAction));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicViewPreferencesTest, "Mythic.UI.CameraPreferences",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicViewPreferencesTest::RunTest(const FString &) {
+    using Access = UMythicSettingAccess;
+    auto *Settings = UMythicUserSettings::Get();
+    const auto *Catalog = LoadObject<UMythicSettingsCatalog>(nullptr,
+        TEXT("/Game/Mythic/UI/Settings/DA_SettingsCatalog.DA_SettingsCatalog"));
+    if (!TestNotNull(TEXT("User settings"), Settings) || !TestNotNull(TEXT("Menu catalog"), Catalog)) return false;
+
+    const auto Find = [this, Catalog](FName Name) {
+        const auto *Entry = Catalog->Settings.FindByPredicate([Name](const FMythicSettingDefinition &Row) {
+            return Row.Source == EMythicSettingSource::Property && Row.SourceName == Name;
+        });
+        TestNotNull(*FString::Printf(TEXT("Setting %s is visible"), *Name.ToString()), Entry);
+        return Entry;
+    };
+    const auto *Left = Find(TEXT("bLeftShoulder"));
+    const auto *Side = Find(TEXT("ShoulderOffset"));
+    const auto *Distance = Find(TEXT("ThirdPersonDistance"));
+    const auto *Third = Find(TEXT("ThirdPersonFOV"));
+    const auto *First = Find(TEXT("FirstPersonFOV"));
+    if (!Left || !Side || !Distance || !Third || !First) return false;
+
+    TMap<const FMythicSettingDefinition *, float> Originals;
+    Access::BeginStaging();
+    for (auto *Row : {Left, Side, Distance, Third, First}) Originals.Add(Row, Access::ReadCommittedValue(*Row));
+    ON_SCOPE_EXIT {
+        Access::RevertStaged();
+        for (const auto &Entry : Originals) Access::WriteValue(*Entry.Key, Entry.Value);
+        Access::CommitStaged();
+    };
+    for (auto *Row : {Side, Distance, Third, First}) {
+        float Low = 0, High = 0, Default = 0;
+        TestTrue(TEXT("The camera has a bounded slider"),
+            UMythicUserSettings::GetClampedPropertyRange(Row->SourceName, Low, High, Default));
+        TestEqual(TEXT("Slider floor agrees with the camera"), Row->MinValue, Low);
+        TestEqual(TEXT("Slider ceiling agrees with the camera"), Row->MaxValue, High);
+        TestEqual(TEXT("Reset matches the authored camera"), Row->DefaultValue, Default);
+    }
+    Access::WriteValue(*Left, Originals[Left] > 0.f ? 0.f : 1.f);
+    TestTrue(TEXT("Shoulder changes leave the display alone"), Access::OnlyCameraAndScaleChanged());
+    const auto *Scale = Find(UMythicUserSettings::UIScaleKey());
+    const auto *Audio = Find(UMythicUserSettings::InterfaceVolumeKey());
+    if (!Scale || !Audio) return false;
+    const auto StageAnotherValue = [](const FMythicSettingDefinition &Row) {
+        Access::WriteValue(Row, Access::ReadCommittedValue(Row) == Row.MinValue ? Row.MaxValue : Row.MinValue);
+    };
+    StageAnotherValue(*Scale);
+    TestTrue(TEXT("Changing scale and shoulder together avoids a display reset"), Access::OnlyCameraAndScaleChanged());
+    Access::WriteValue(*Left, Originals[Left]);
+    TestTrue(TEXT("Scale alone avoids a display reset"), Access::OnlyCameraAndScaleChanged());
+    StageAnotherValue(*Audio);
+    TestFalse(TEXT("Mixed changes still apply audio"), Access::OnlyCameraAndScaleChanged());
+    Access::RevertStaged();
+    Access::WriteValue(*Left, 1.f);
+    Access::WriteValue(*Side, Side->MaxValue);
+    Access::WriteValue(*Distance, Distance->MinValue);
+    Access::WriteValue(*First, First->MaxValue);
+    Access::WriteValue(*Third, Third->MinValue);
+    TestEqual(TEXT("Left shoulder previews on the other side"), Settings->GetSignedShoulderOffset(), -Side->MaxValue);
+    TestEqual(TEXT("Preview does not overwrite saved zoom"), Access::ReadCommittedValue(*Distance), Originals[Distance]);
+    TestEqual(TEXT("Zoom previews live"), Settings->GetThirdPersonDistance(), Distance->MinValue);
+    TestEqual(TEXT("First-person angle previews independently"), Settings->GetFirstPersonFOV(), First->MaxValue);
+    TestEqual(TEXT("Third-person angle previews independently"), Settings->GetThirdPersonFOV(), Third->MinValue);
+    Access::RevertStaged();
+    TestEqual(TEXT("Cancel restores zoom"), Settings->GetThirdPersonDistance(), Originals[Distance]);
+    TestEqual(TEXT("Cancel restores the angle"), Settings->GetFirstPersonFOV(), Originals[First]);
+
+    Access::WriteValue(*Left, 0.f);
+    Access::WriteValue(*Side, Side->MaxValue);
+    Access::CommitStaged();
+    TestEqual(TEXT("Apply commits the right shoulder"), Settings->GetSignedShoulderOffset(), Side->MaxValue);
+    for (const auto &Entry : Originals) Access::StageDefault(*Entry.Key);
+    Access::CommitStaged();
+    TestTrue(TEXT("Default camera leaves the centre clear"), Settings->GetSignedShoulderOffset() > 0.f);
+    TestEqual(TEXT("Reset lets the authored zoom work"), Settings->GetThirdPersonDistance(), 1.f);
     return true;
 }

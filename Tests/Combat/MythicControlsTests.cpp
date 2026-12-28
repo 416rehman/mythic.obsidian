@@ -39,6 +39,17 @@ bool FMythicControlsDefaultContracts::RunTest(const FString&) {
     TestEqual(TEXT("serialized enum slot remains reserved"),static_cast<uint8>(EMythicControl::Utility),uint8(16));
     TestEqual(TEXT("V has no heavy action"),Resolve(EKeys::V,false),EMythicControl::Count);
     TestEqual(TEXT("L3 has no sprint or zoom"),Resolve(EKeys::Gamepad_LeftThumbstick,false),EMythicControl::Count);
+    TestEqual(TEXT("Alt inspects"), Resolve(EKeys::LeftAlt, false), EMythicControl::Inspect);
+    TestEqual(TEXT("Y inspects"), Resolve(EKeys::Gamepad_FaceButton_Top, false), EMythicControl::Inspect);
+    TestEqual(TEXT("LB Y is still a skill"), Resolve(EKeys::Gamepad_FaceButton_Top, true), EMythicControl::SkillT);
+    TestEqual(TEXT("RB shows HUD details"), Resolve(EKeys::Gamepad_RightShoulder, false), EMythicControl::ShowHUD);
+    TestEqual(TEXT("LB RB is still a skill"), Resolve(EKeys::Gamepad_RightShoulder, true), EMythicControl::SkillE);
+    TestEqual(TEXT("LB L3 changes perspective"), Resolve(EKeys::Gamepad_LeftThumbstick, true), EMythicControl::CameraMode);
+    TestTrue(TEXT("camera legend includes modifier"), UMythicControlsSettings::UsesModifier(EMythicControl::CameraMode));
+    TestFalse(TEXT("Inspect legend has no modifier"), UMythicControlsSettings::UsesModifier(EMythicControl::Inspect));
+    TestEqual(TEXT("B shows HUD details"), Resolve(EKeys::B, false), EMythicControl::ShowHUD);
+    TestEqual(TEXT("M opens the map"), Resolve(EKeys::M, false), EMythicControl::WorldMap);
+    TestEqual(TEXT("J opens the journal"), Resolve(EKeys::J, false), EMythicControl::Journal);
     TestEqual(TEXT("invalid key never triggers an unauthored cell"),Resolve(EKeys::Invalid,true),EMythicControl::Count);
     return true;
 }

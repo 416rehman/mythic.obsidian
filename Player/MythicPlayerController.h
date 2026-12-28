@@ -47,6 +47,7 @@ class UMythicEntityAttentionSubsystem;
 class UMythicEntityCombatPresentationComponent;
 class UItemDefinition;
 enum class EMythicTradeResult : uint8;
+struct FMythicVendorOffer;
 class UObjectiveDefinition;
 
 class UMythicCheatManager;
@@ -135,6 +136,7 @@ public:
     AMythicPlayerController();
 
     UMythicCombatComponent *GetCombatComponent() const;
+    UMythicHarvestFocusComponent *GetHarvestFocus() const { return HarvestFocusComponent; }
 
     /** Returns every inventory currently controlled by this player in deterministic traversal order. */
     UFUNCTION(BlueprintCallable, Category = "Inventory")
@@ -426,14 +428,18 @@ public:
     /** The same mint with an explicit definition, for a vendor or stall that carries its own currency override. */
     int32 GrantCurrencyOfDefinition(UItemDefinition *CurrencyDef, int32 Amount);
 
-    // ---- Vendor RPCs (client-owned PC -> server-authoritative currency-gated trade) ----
-    /** Buys stock into the player's inventory after server-side vendor, range, and currency validation. */
-    UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorBuy(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity);
+    /** The server rechecks the item and the displayed terms even if an offer expired during travel. */
+    UFUNCTION(Server, Reliable, Category = "Vendor")
+    void ServerVendorBuy(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer);
 
-    /** Sells an owned inventory item to the open vendor and credits the validated proceeds. */
-    UFUNCTION(BlueprintCallable, Server, Reliable, WithValidation, Category = "Vendor")
-    void ServerVendorSell(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
+    UFUNCTION(Server, Reliable, Category = "Vendor")
+    void ServerVendorSell(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer);
+
+    UFUNCTION(Client, Reliable, Category = "Vendor")
+    void ClientVendorReceipt(uint8 Visit, int32 WalletChange, const FText &Message);
+
+    DECLARE_MULTICAST_DELEGATE_TwoParams(FVendorReceipt, int32, const FText &);
+    FVendorReceipt OnVendorReceipt;
 
     /** Asks one step more or less for everything on this player's own stall, which they have open. */
     UFUNCTION(Server, Reliable, Category = "Stall")
@@ -595,15 +601,8 @@ public:
     UFUNCTION(Client, Reliable, Category = "Progression")
     void ClientNotifyProficiencyLevel(const FText &ProfName, int32 NewLevel, const FText &MilestoneName);
 
-    UFUNCTION(Client, Reliable, Category = "Objectives")
-    void ClientNotifyObjective(const FText &DisplayText, int32 Current, int32 Required, bool bCompleted, int32 StackIndex,
-                               const FText &QuestTitle);
-
-    UFUNCTION(Client, Reliable, Category = "Objectives")
-    void ClientNotifyObjectiveResult(const FText &DisplayText, EObjectiveNotifyCategory Category, EObjectiveOfferResult OfferResult, int32 Current, int32 Required, bool bRewardSucceeded, bool bRewardDroppedNearby, int32 StackIndex);
-
     UFUNCTION(Client, Reliable, Category = "Itemization")
-    void ClientNotifyLootPickup(const FText &ItemName, int32 Quantity, FLinearColor RarityColor);
+    void ClientNotifyLootPickup(const FText &ItemName, int32 Quantity, FLinearColor RarityColor, bool bGold);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
     void ClientNotifyRewardCelebration(UItemDefinition *ItemDef, int32 Quantity);

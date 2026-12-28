@@ -328,8 +328,7 @@ bool UMythicWorldActions::Perform(const FMythicEntityId& User, const FMythicEnti
     bool bDone = false;
     if (Chosen && Place) {
         const auto& Definition = *Chosen->Definition;
-        const bool bTooFar = Definition.RangePolicy == EMythicContextActionRangePolicy::DefinitionRange
-            && FVector::DistSquared(Standing, *Place) > FMath::Square(Definition.MaximumRangeCentimeters);
+        const bool bTooFar = !Definition.IsInRange(FVector::DistSquared(Standing, *Place));
         Failure = Chosen->Revision != Revision ? CONTEXT_ACTION_REASON_STALE.GetTag()
             : bTooFar ? CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag()
             : Chosen->Effect.bTakesPlace && IsFull(Subject, User, true) ? CONTEXT_ACTION_REASON_IN_USE.GetTag()

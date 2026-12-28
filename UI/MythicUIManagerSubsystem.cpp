@@ -3,6 +3,12 @@
 #include "CommonLocalPlayer.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "GAS/MythicStatSummary.h"
+#include "System/MythicAssetManager.h"
+#include "UI/ViewModels/MythicStatDisplay.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "TimerManager.h"
 #include "GameFramework/PlayerController.h"
 #include "GameUIPolicy.h"
@@ -23,6 +29,11 @@ UMythicUIManagerSubsystem::UMythicUIManagerSubsystem() {}
 void UMythicUIManagerSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
 
+    if (!GetGameInstance()->IsDedicatedServerInstance()) {
+        UMythicAssetManager::LoadAsync(this, GetDefault<UMythicStatDisplaySettings>()->SummaryLibrary,
+            [this](UMythicStatSummaryLibrary *Library) { StatSummaries = Library; });
+    }
+
     bModalLayerAffectsOtherLayers = true;
     ModalLayer = FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Menu"));
     OtherLayers.Reset();
@@ -37,7 +48,99 @@ void UMythicUIManagerSubsystem::Deinitialize() {
             ClearModalLayerWatch(Player);
         }
     }
+    FTSTicker::RemoveTicker(TransitionTick);
+    Transitions.Reset();
     Super::Deinitialize();
+}
+
+namespace {
+UMythicUIManagerSubsystem *ManagerFor(const UWidget *Widget) {
+    const UWorld *World = Widget ? Widget->GetWorld() : nullptr;
+    const UGameInstance *Game = World ? World->GetGameInstance() : nullptr;
+    return Game ? Game->GetSubsystem<UMythicUIManagerSubsystem>() : nullptr;
+}
+}
+
+void UMythicUIManagerSubsystem::CancelTransition(UWidget *Widget) {
+    if (auto *Manager = ManagerFor(Widget)) Manager->Transitions.Remove(Widget);
+}
+
+void UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate Task) {
+    FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Task = MoveTemp(Task)](float) {
+        Task.ExecuteIfBound();
+        return false;
+    }));
+}
+
+void UMythicUIManagerSubsystem::Transition(UWidget *Widget, ESlateVisibility Target, FSimpleDelegate Settled,
+                                             float ShownOpacity) {
+    if (!Widget) return;
+    auto *Manager = ManagerFor(Widget);
+    const bool bReveal = Target != ESlateVisibility::Collapsed && Target != ESlateVisibility::Hidden;
+    const float Start = Widget->IsVisible() ? Widget->GetRenderOpacity() : 0.f;
+    const float End = bReveal ? FMath::Clamp(ShownOpacity, 0.f, 1.f) : 0.f;
+    if (Manager) {
+        if (auto *Existing = Manager->Transitions.Find(Widget);
+            Existing && Existing->Target == Target && FMath::IsNearlyEqual(Existing->End, End)) {
+            if (Settled.IsBound()) Existing->Settled = MoveTemp(Settled);
+            return;
+        }
+        Manager->Transitions.Remove(Widget);
+    }
+
+    const auto &Style = FMythicUIStyle::Get();
+    const auto *Preferences = UMythicUserSettings::Get();
+    const float FullDuration = bReveal ? Style.RevealSeconds : Style.RetireSeconds;
+    const float Duration = Preferences && Preferences->GetReducedInterfaceMotion()
+        ? Style.ReducedFadeSeconds : FullDuration;
+    if (!Manager || Duration <= 0.f || FMath::IsNearlyEqual(Start, End)) {
+        Widget->SetRenderOpacity(End);
+        Widget->SetVisibility(Target);
+        Settled.ExecuteIfBound();
+        return;
+    }
+
+    auto &Fade = Manager->Transitions.Add(Widget);
+    Fade.Start = Start;
+    Fade.End = End;
+    Fade.Duration = Duration * FMath::Abs(End - Start);
+    Fade.Target = Target;
+    Fade.Settled = MoveTemp(Settled);
+    // Use one real-time clock for all active transitions, including when solo play is paused.
+    if (!Manager->TransitionTick.IsValid()) {
+        Manager->TransitionTick = FTSTicker::GetCoreTicker().AddTicker(
+            FTickerDelegate::CreateUObject(Manager, &ThisClass::AdvanceTransitions));
+    }
+    Widget->SetRenderOpacity(Start);
+    Widget->SetVisibility(bReveal ? Target : ESlateVisibility::HitTestInvisible);
+}
+
+bool UMythicUIManagerSubsystem::AdvanceTransitions(float DeltaSeconds) {
+    // Completion may immediately recycle a widget or start a new transition.
+    TArray<TWeakObjectPtr<UWidget>, TInlineAllocator<8>> Active;
+    Transitions.GenerateKeyArray(Active);
+    for (const auto &Key : Active) {
+        UWidget *Widget = Key.Get();
+        if (!Widget) {
+            Transitions.Remove(Key);
+            continue;
+        }
+        auto *Fade = Transitions.Find(Key);
+        if (!Fade) continue;
+        Fade->Elapsed += DeltaSeconds;
+        if (Fade->Elapsed < Fade->Duration) {
+            const float T = FMath::SmoothStep(0.f, Fade->Duration, Fade->Elapsed);
+            Widget->SetRenderOpacity(FMath::Lerp(Fade->Start, Fade->End, T));
+            continue;
+        }
+        FTransition Done = Transitions.FindAndRemoveChecked(Key);
+        Widget->SetRenderOpacity(Done.End);
+        Widget->SetVisibility(Done.Target);
+        Done.Settled.ExecuteIfBound();
+    }
+    if (!Transitions.IsEmpty()) return true;
+    TransitionTick.Reset();
+    return false;
 }
 
 void UMythicUIManagerSubsystem::NotifyPlayerAdded(UCommonLocalPlayer *Player) {
@@ -88,7 +191,7 @@ void UMythicUIManagerSubsystem::BindModalLayerWatch(TWeakObjectPtr<UCommonLocalP
 void UMythicUIManagerSubsystem::RestoreVisibility(FPlayerModalWatch &Watch) {
     for (const auto &Entry : Watch.PreviousVisibility) {
         if (UWidget *Widget = Entry.Key.Get()) {
-            Widget->SetVisibility(Entry.Value);
+            Transition(Widget, Entry.Value);
         }
     }
     Watch.PreviousVisibility.Reset();
@@ -106,7 +209,7 @@ void UMythicUIManagerSubsystem::ApplyModalLayerEffect(UCommonActivatableWidget *
     auto Hide = [this, Watch](UWidget *Widget) {
         if (Widget) {
             Watch->PreviousVisibility.FindOrAdd(Widget, Widget->GetVisibility());
-            Widget->SetVisibility(OtherLayersVisibility);
+            Transition(Widget, OtherLayersVisibility);
         }
     };
     for (const auto &Entry : Watch->Layers) {

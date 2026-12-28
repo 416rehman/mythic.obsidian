@@ -391,6 +391,32 @@ int32 FMythicNameplateRules::GetStatusIconCap(
         ? FMath::Clamp(Statuses.ContextIconCap, 0, 4) : 0;
 }
 
+FVector2D FMythicNameplateRules::PromptCenter(FVector2D Anchor, FVector2D Size, const FBox2D &Viewport, float Gap,
+                                               bool bSite, const FBox2D &Viewer) {
+    const FVector2D Half = Size * 0.5;
+    const auto Fit = [](double Value, double Low, double High) {
+        return Low <= High ? FMath::Clamp(Value, Low, High) : (Low + High) * 0.5;
+    };
+    const FVector2D Min = Viewport.Min + Half;
+    const FVector2D Max = Viewport.Max - Half;
+    const double Offset = Gap + Half.X;
+    FVector2D Center(Fit(Anchor.X, Min.X, Max.X), Fit(Anchor.Y, Min.Y, Max.Y));
+    if (bSite) Center.Y = Fit(Anchor.Y + Half.Y, Min.Y, Max.Y);
+    else if (Anchor.X + Offset <= Max.X) Center.X = Anchor.X + Offset;
+    else if (Anchor.X - Offset >= Min.X) Center.X = Anchor.X - Offset;
+    else Center.Y = Fit(Anchor.Y - Half.Y - Gap, Min.Y, Max.Y);
+
+    if (!Viewer.bIsValid || !FBox2D(Viewer.Min - Half, Viewer.Max + Half).IsInside(Center)) return Center;
+    // Slide along the viewer's silhouette. Prefer the awning to a jump across the character.
+    const double Above = Viewer.Min.Y - Half.Y;
+    if (Above >= Min.Y) return FVector2D(Center.X, Above);
+    const double Left = Viewer.Min.X - Half.X;
+    const double Right = Viewer.Max.X + Half.X;
+    if (Left >= Min.X && (Right > Max.X || Center.X <= Viewer.GetCenter().X)) return FVector2D(Left, Center.Y);
+    if (Right <= Max.X) return FVector2D(Right, Center.Y);
+    return FVector2D(Center.X, Fit(Viewer.Max.Y + Half.Y, Min.Y, Max.Y));
+}
+
 bool FMythicNameplateRules::ResolveDeclutteredPlacement(
     const FVector2D DesiredCenter, const FVector2D LogicalFootprint,
     const EMythicNameplateLane Lane, const bool bWasSuppressed,

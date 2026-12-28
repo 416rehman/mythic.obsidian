@@ -2,6 +2,7 @@
 
 #include "Components/ActorComponent.h"
 #include "CoreMinimal.h"
+#include "Engine/OverlapResult.h"
 #include "World/Harvesting/MythicHarvestTypes.h"
 
 #include "MythicHarvestFocusComponent.generated.h"
@@ -181,6 +182,16 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Harvest|Focus")
     FMythicHarvestFocusChanged OnFocusChanged;
 
+    struct FNearbyNode {
+        TWeakObjectPtr<UMythicResourceISM> Resource;
+        FMythicHarvestNodeId Node;
+        FVector Anchor;
+        int32 InstanceIndex;
+    };
+
+    /** Cosmetic positions from the latest local scan. Focus and authority still check the exact live contact. */
+    TConstArrayView<FNearbyNode> GetNearbyNodes() const { return NearbyNodes; }
+
     /** Performs one immediate local exact-instance focus scan; native-only and never mutates resource gameplay. */
     void RefreshLocalFocus();
 
@@ -214,6 +225,10 @@ private:
     void RefreshFocusedPresentation(bool bNodeChanged);
     bool IsFocusedTargetReachable() const;
 
+    TArray<FOverlapResult> OverlapScratch;
+    TSet<FMythicHarvestNodeId> SeenNodes;
+    TSet<const UMythicResourceISM *> SeenProviders;
+    TArray<FNearbyNode> NearbyNodes;
     TWeakObjectPtr<AMythicPlayerController> OwnerController;
     TWeakObjectPtr<UMythicResourceISM> FocusedResource;
     FPrimitiveInstanceId FocusedPrimitiveInstanceId;

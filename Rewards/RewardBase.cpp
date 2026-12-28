@@ -10,6 +10,7 @@
 #include "Mythic.h"
 #include "GameFramework/PlayerController.h"
 #include "Player/MythicPlayerController.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
 
 bool FRewardsToGive::HasAny() const {
     for (TFieldIterator<FObjectProperty> It(StaticStruct()); It; ++It) {
@@ -29,12 +30,14 @@ bool FRewardsToGive::Give(APlayerController *PlayerController, bool IsPrivateIte
     return GiveAll(Items, Loot);
 }
 
-bool FRewardsToGive::GiveToPack(AMythicPlayerController& Player) const {
+FMythicRewardReceipt FRewardsToGive::GiveToPack(AMythicPlayerController &Player) const {
     FItemRewardContext Items(&Player);
     Items.InventoryProvider = &Player;
     FLootRewardContext Loot(&Player);
-    Loot.PutInInventory = Player.GetInventoryView()[0];
-    return GiveAll(Items, Loot);
+    Loot.PutInInventory = Player.GetInventoryComponent();
+    if ((ItemReward || LootReward) && !IsValid(Loot.PutInInventory)) return {};
+    const bool bSucceeded = GiveAll(Items, Loot);
+    return {bSucceeded, Items.bDropped || Loot.bDropped};
 }
 
 bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot) const {
@@ -50,29 +53,24 @@ bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot
         auto Context = FXPRewardContext(PlayerController);
         Context.Level = Items.ItemLevel;
         retval = this->XPReward->Give(Context) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave XP Reward"))
     }
 
     if (this->ItemReward) {
         retval = this->ItemReward->Give(Items) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Item Reward"))
     }
 
     if (this->LootReward) {
         retval = this->LootReward->Give(Loot) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Loot Reward"))
     }
 
     if (this->AbilityReward) {
         auto Context = FRewardContext(PlayerController);
         retval = this->AbilityReward->Give(Context) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Ability Reward"))
     }
 
     if (this->AttributeReward) {
         auto Context = FRewardContext(PlayerController);
         retval = this->AttributeReward->Give(Context) && retval;
-        UE_LOG(Myth, Log, TEXT("FRewardsToGive::Give Gave Attribute Reward"));
     }
 
     return retval;

@@ -1,10 +1,19 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
+#include "Interaction/WorldActions/MythicWorldActions.h"
+#include "Itemization/Affixes/MythicAffixDefinition.h"
+#include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
+#include "Itemization/Sockets/MythicSocketComponent.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Itemization/Vendor/MythicWorldVendors.h"
+#include "Itemization/Vendor/ViewModels/VendorViewModels.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntitySubsystem.h"
@@ -35,10 +44,14 @@ void SetWorking(FStorageStudy &Study, bool bWorking) {
 }
 
 /** Puts down a stall with a merchant at work. */
-UMythicVendorComponent *PlaceStall(FStorageStudy &Study) {
+UMythicVendorComponent *PlaceStall(FStorageStudy &Study, int32 RecoveryFee = 0) {
     auto *Stall = NewObject<UMythicVendorComponent>();
+    Stall->OpenAction = LoadObject<UMythicContextActionDefinition>(nullptr,
+        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_Trade.DA_Action_Trade"));
+    if (!Study.Test.TestNotNull(TEXT("the market publishes the trade action"), Stall->OpenAction.Get())) return nullptr;
     Stall->KeeperAssignment = FGameplayTag::RequestGameplayTag(TEXT("Npc.Trait.Assignment.Merchant"));
     Stall->Terms.CurrencyItemDefinition = FStorageStudy::LoadItem(TEXT("/Game/Mythic/Itemization/ItemDefinitions/Currency/Gold.Gold"));
+    Stall->Terms.StoneRecoveryFee = RecoveryFee;
     Stall->Terms.SellPressurePerUnit = 0.1f;
     Stall->Terms.SellPressureHalfLifeSeconds = HalfLifeSeconds;
     Stall->Terms.BuybackCapacity = BuybackCapacity;
@@ -62,7 +75,21 @@ void CheckStall(FStorageStudy &Study) {
 
     auto *First = Study.Join(8);
     auto *Second = Study.Join(8);
-    auto *Goods = Cast<UMythicVendorInventory>(Study.Open(*First));
+    const auto Visitor = First->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId();
+    auto Customer = FMythicParticipant::Find(*Study.World, Visitor);
+    FMythicEntityId Counter;
+    if (!Test.TestTrue(TEXT("the listener has a position in the market"), Customer.IsValid())) return;
+    const auto Trade = Vendors.FindTrade(Keeper, *Customer, Counter);
+    if (!Test.TestTrue(TEXT("the on-duty speaker offers the counter the player can reach"), Trade.IsSet() && Counter == Study.Id)) return;
+    const auto Standing = First->GetPawn()->GetActorLocation();
+    First->GetPawn()->SetActorLocation(Standing + FVector::ForwardVector * Trade->Definition->MaximumRangeCentimeters);
+    FMythicEntityId BeyondReach;
+    Test.TestFalse(TEXT("a market beyond reach has no reply"), Vendors.FindTrade(Keeper, *Customer, BeyondReach).IsSet());
+    First->GetPawn()->SetActorLocation(Standing);
+    FGameplayTag Reason;
+    Test.TestTrue(TEXT("talk and the stall perform the same offer"),
+        Study.Living->GetWorldActions()->Perform(Visitor, Counter, Trade->Definition->ActionTag, Trade->Revision, Reason));
+    auto *Goods = Cast<UMythicVendorInventory>(First->GetOpenContainer());
     if (!Test.TestTrue(TEXT("the merchant's own goods are for sale"), Goods && !Goods->IsEmpty() && Goods->GetKeeper() == Keeper)) return;
     Test.TestTrue(TEXT("a second customer sees the same goods"), Study.Open(*Second) == Goods);
     const int32 Slot = Goods->GetAllSlots().IndexOfByPredicate([](const auto &Row) { return Row.SlottedItemInstance != nullptr; });
@@ -86,6 +113,9 @@ void CheckStall(FStorageStudy &Study) {
     const double Delivery = Study.Record()->RestockTime;
     Test.TestTrue(TEXT("more goods are on the way"), Delivery > Clock.GetWorldTime());
     SetWorking(Study, false);
+    Test.TestFalse(TEXT("the old reply is no longer offered"), Vendors.FindTrade(Keeper, *Customer, Counter).IsSet());
+    Test.TestFalse(TEXT("an earlier reply cannot reopen the closed stall"),
+        Study.Living->GetWorldActions()->Perform(Visitor, Study.Id, Trade->Definition->ActionTag, Trade->Revision, Reason));
     Test.TestTrue(TEXT("the keeper going home closes the stall for everybody"), !First->GetOpenContainer() && !Second->GetOpenContainer()
         && Storage.CountOpen() == 0 && !Storage.Open(Study.Id));
     Test.TestTrue(TEXT("an order sent as the stall closed is refused"),
@@ -94,7 +124,15 @@ void CheckStall(FStorageStudy &Study) {
 
     SetWorking(Study, true);
     Goods = Cast<UMythicVendorInventory>(Study.Open(*First));
-    Test.TestTrue(TEXT("the same goods are out in the morning"), Goods && Goods->GetItemCount(Kind) == Offered - 1);
+    if (!Test.TestTrue(TEXT("the same goods are out in the morning"), Goods && Goods->GetItemCount(Kind) == Offered - 1)) return;
+
+    const int32 Original = Goods->GetNumSlots();
+    const int32 Source = Goods->GetAllSlots().IndexOfByPredicate([](const auto &Row) { return Row.SlottedItemInstance != nullptr; });
+    if (!Test.TestTrue(TEXT("there is stock to put on the extended shelf"), Source != INDEX_NONE)) return;
+    const FGuid Moved = Goods->GetItem(Source)->GetItemInstanceGuid();
+    Goods->AddSlot(Goods->GetAllSlots().Last().SlotDefinition, 2);
+    if (!Test.TestTrue(TEXT("the second extra space stays empty"),
+        Goods->GetNumSlots() == Original + 2 && Goods->SetItemInSlot(Original, Goods->ReleaseFromSlot(Source)))) return;
 
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
@@ -105,6 +143,9 @@ void CheckStall(FStorageStudy &Study) {
     SetWorking(Study, true);
     Goods = Cast<UMythicVendorInventory>(Study.Open(*First));
     Test.TestTrue(TEXT("the saved goods are back"), Goods && Goods->GetItemCount(Kind) == Offered - 1);
+    Test.TestTrue(TEXT("the offer keeps its identity while unused space falls away"), Goods
+        && Goods->GetNumSlots() == Original + 1 && Goods->GetItem(Original)
+        && Goods->GetItem(Original)->GetItemInstanceGuid() == Moved && !Goods->GetItem(Source));
     Study.Living->GetSites()->Remove(Study.Id);
     Test.TestTrue(TEXT("a stall that unloads closes and lets go of its keeper"),
         !First->GetOpenContainer() && !Vendors.GetKeeper(Study.Id).IsValid());
@@ -115,8 +156,6 @@ void CheckNpcCustomer(FStorageStudy &Study) {
     auto &Test = Study.Test;
     auto *Stall = PlaceStall(Study);
     if (!Stall) return;
-    Stall->OpenAction = LoadObject<UMythicContextActionDefinition>(nullptr,
-        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_Trade.DA_Action_Trade"));
     Stall->Terms.bCanRepair = true;
     const auto Action = Stall->OpenAction->ActionTag;
     auto &Living = *Study.Living;
@@ -268,6 +307,87 @@ void CheckSales(FStorageStudy &Study) {
         && bReturned && !FindGoods(Last.Item) && Player->GetCarriedCurrency() == Purse - Last.Price);
 }
 
+void CheckStoneRecovery(FStorageStudy &Study) {
+    auto &Test = Study.Test;
+    constexpr int32 Fee = 25;
+    if (!PlaceStall(Study, Fee)) return;
+    auto *Player = Study.Join(6);
+    Player->SetAsLocalPlayerController();
+    auto *Bag = Player->GetInventoryView()[0];
+    auto *Sword = Study.Give(*Player, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Weapons/Sword_AshenLongsword.Sword_AshenLongsword"));
+    auto *Stone = Study.Give(*Player, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Misc/Gem_Dragonfire.Gem_Dragonfire"));
+    auto *Sockets = Sword ? const_cast<USocketsFragment *>(Sword->GetFragment<USocketsFragment>()) : nullptr;
+    if (!Test.TestTrue(TEXT("a loose stone and a place for it"), Stone && Sockets &&
+            (Sockets->GetSocketCount() || Sockets->ServerAddSocket()))) return;
+    const auto Host = Bag->LocateItem(Sword->GetSlot());
+    const auto Identity = Stone->GetItemInstanceGuid();
+    const auto *Gem = Stone->GetFragment<UMythicGemFragment>();
+    if (!Test.TestNotNull(TEXT("Dragonfire carries both rolls"), Gem)) return;
+    TArray<FRolledAffix> Original;
+    Gem->GetGrantedAffixSnapshots(Original);
+    if (!Test.TestEqual(TEXT("two possible outcomes"), Original.Num(), 2)) return;
+    const auto GrantsOnly = [&](const USocketsFragment &Source, FGameplayTag Expected) {
+        const auto *Well = Source.GetSocketState(0);
+        if (!Well || Well->SourceGemItemGuid != Identity || Well->SocketedAffixSnapshots.Num() != 1) return false;
+        const auto &Roll = Well->SocketedAffixSnapshots[0];
+        const auto *Definition = Roll.AffixDefinition.GetAsset();
+        const auto *Stat = Definition ? Definition->TargetStat.GetAsset() : nullptr;
+        return Stat && Stat->StatTag == Expected && Original.ContainsByPredicate([&](const FRolledAffix &Was) {
+            return Was.AffixDefinition.GetAsset() == Definition && Was.Magnitude == Roll.Magnitude;
+        });
+    };
+    auto *Service = NewObject<UMythicSocketComponent>(Player->GetPawn());
+    Service->RegisterComponent();
+    Service->ServerSocketGem(FGuid::NewGuid(), Host, 0, Bag->LocateItem(Stone->GetSlot()));
+    if (!Test.TestTrue(TEXT("the sword holds that exact stone"),
+            Sockets->GetStone(0) && Sockets->GetStone(0)->Identity == Identity)) return;
+    Test.TestTrue(TEXT("the weapon gets only the original burn chance"),
+        GrantsOnly(*Sockets, STAT_APPLY_BURN_ON_HIT_CHANCE));
+
+    auto *Stall = Cast<UMythicVendorInventory>(Study.Open(*Player));
+    if (!Test.TestTrue(TEXT("the jeweller offers recovery"), Stall && UMythicSocketComponent::RecoveryFee(*Player) == Fee)) return;
+    auto *Presentation = UVendorMenuVM::CreateVendorMenuVM(Player);
+    Presentation->RefreshFromVendor(Stall, Player);
+    Test.TestTrue(TEXT("a visitor can identify the jeweller before choosing an item"),
+        Presentation->GetStandingText().ToString().Contains(NSLOCTEXT("Vendor", "Jeweller", "Jeweller").ToString()));
+    const auto Side = Study.Living->GetVendors()->FindDuty(Study.Id)->Faction;
+    const float Before = Study.Living->GetStores(Side).Wealth;
+    const auto Earned = [&] {
+        const float Change = Study.Living->GetStores(Side).Wealth - Before;
+        return FMath::RoundToInt(Change * UMythicWorldSimulationSettings::Get().Trading.CoinsPerUnit);
+    };
+    const uint8 Visit = Player->GetContainerVisit().Number;
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit, Host, 0, Identity, Fee);
+    Test.TestTrue(TEXT("insufficient funds leave the stone and both purses alone"),
+        Sockets->GetStone(0) && !Player->GetCarriedCurrency() && !Earned());
+
+    Player->GrantCurrencyOfDefinition(Stall->GetTerms().CurrencyItemDefinition, Fee * 3);
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit, Host, 0, Identity, Fee - 1);
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit, Host, 0, FGuid::NewGuid(), Fee);
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit - 1, Host, 0, Identity, Fee);
+    Test.TestTrue(TEXT("wrong fee, wrong stone and previous visit cannot charge either side"),
+        Sockets->GetStone(0) && Player->GetCarriedCurrency() == Fee * 3 && !Earned());
+
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit, Host, 0, Identity, Fee);
+    Service->ServerRecoverGem(FGuid::NewGuid(), Visit, Host, 0, Identity, Fee);
+    const auto Returned = Bag->GetAllSlots().FilterByPredicate([&](const auto &Entry) {
+        return Entry.SlottedItemInstance && Entry.SlottedItemInstance->GetItemInstanceGuid() == Identity;
+    });
+    Test.TestTrue(TEXT("a repeated confirm returns one stone and leaves the sword"),
+        !Sockets->GetStone(0) && Returned.Num() == 1 && Bag->GetItem(Host.SlotIndex) == Sword);
+    Test.TestEqual(TEXT("the owner pays once"), Player->GetCarriedCurrency(), Fee * 2);
+    Test.TestEqual(TEXT("the jeweller's faction earns one fee"), Earned(), Fee);
+
+    if (Returned.Num() != 1) return;
+    auto *Bracers = Study.Give(*Player, TEXT("/Game/Mythic/Itemization/ItemDefinitions/Accessories/Acc_BracersOfTheHunt.Acc_BracersOfTheHunt"));
+    auto *Accessory = Bracers ? const_cast<USocketsFragment *>(Bracers->GetFragment<USocketsFragment>()) : nullptr;
+    if (!Test.TestTrue(TEXT("a second host"), Accessory && (Accessory->GetSocketCount() || Accessory->ServerAddSocket()))) return;
+    Service->ServerSocketGem(FGuid::NewGuid(), Bag->LocateItem(Bracers->GetSlot()), 0,
+        Bag->LocateItem(Returned[0].SlottedItemInstance->GetSlot()));
+    Test.TestTrue(TEXT("the same recovered stone grants only its original elemental protection on bracers"),
+        GrantsOnly(*Accessory, STAT_ELEMENTAL_DAMAGE_REDUCTION) && !Sockets->IsSocketFilled(0));
+}
+
 /** What a stranger trades comes from the faction's stores and goes into them. */
 void CheckStores(FStorageStudy &Study) {
     auto &Test = Study.Test;
@@ -389,6 +509,15 @@ void CheckStacks(FStorageStudy &Study) {
     Test.TestTrue(TEXT("handing over everything keeps every piece"),
         !Bag->GetItemCount(Metal) && Pocket->GetItemCount(Metal) == Offered + Given + 1);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStoneRecoveryTest, "Mythic.Itemization.Vendor.StoneRecovery",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicStoneRecoveryTest::RunTest(const FString &) {
+    auto Study = MakeShared<FStorageStudy>(*this);
+    if (Study->Start()) ADD_LATENT_AUTOMATION_COMMAND(FRunWhenItemsLoad(Study, &CheckStoneRecovery));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVendorStoresTest, "Mythic.Itemization.Vendor.Stores",

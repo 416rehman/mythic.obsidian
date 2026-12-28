@@ -1,7 +1,6 @@
 #include "UI/Nameplate/MythicNameplateWidget.h"
 
 #include "Blueprint/WidgetTree.h"
-#include "Components/Border.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -264,12 +263,6 @@ void UMythicNameplateWidget::ApplyVisualStyle(
         HealthSizeBox->SetWidthOverride(Geometry.HealthBandWidth);
         HealthSizeBox->SetHeightOverride(Geometry.HealthBandHeight);
     }
-    if (PlateSurface) {
-        // World-space identity is never a card. Readability comes from the
-        // outlined type, emblem silhouette, and health-band backplate.
-        PlateSurface->SetBrushColor(FLinearColor::Transparent);
-    }
-
     FLinearColor PrimaryTextColor = VisualStyle->PrimaryTextColor;
     FLinearColor SecondaryTextColor = VisualStyle->SecondaryTextColor;
 

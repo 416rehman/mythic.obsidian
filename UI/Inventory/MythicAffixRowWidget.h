@@ -2,85 +2,99 @@
 
 #pragma once
 
-#include "CoreMinimal.h"
-#include "Blueprint/UserWidget.h"
-#include "Itemization/Inventory/ViewModels/MythicItemComparisonTypes.h"
+#include "CommonUserWidget.h"
 #include "MythicAffixRowWidget.generated.h"
 
+class UImage;
+class UMythicIllustration;
 class UCommonTextBlock;
+class UMythicItemInstance;
+struct FMythicItemFact;
 
-/**
- * Canonical C++ presentation base for an affix row.
- *
- * The affix view-data builder remains the sole authority for localized labels,
- * modifier-aware values, and ranges. This widget only lays those display-ready
- * values out for the existing WBP_Affix contract.
- */
-UCLASS(Abstract, Blueprintable)
-class MYTHIC_API UMythicAffixRowWidget : public UUserWidget {
+/** A pinned identity is shared by the single-item view and each side of a comparison. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicItemIdentity : public UCommonUserWidget {
     GENERATED_BODY()
 
 public:
-    /** Updates this row from the tooltip VM's compatibility wrapper. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Affixes")
-    void SetFromAffixDisplayData(const FAffixDisplayData &InDisplayData);
+    void Present(const UMythicItemInstance *Item, const FText &Location, bool bAlignPair = false);
 
-    /**
-     * Atomically presents one ordinary or baseline-only affix row and its zero-or-more inline stat-channel deltas.
-     * Multi-channel rows retain each typed diff for Blueprint layouts that can render independent chips.
-     */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Affixes|Comparison")
-    void SetPresentation(const FMythicAffixRowPresentation &InPresentation);
+    void FitText(float Width);
 
-    /** Clears all transient comparison text, color, glyph, and accessibility state while retaining the affix row. */
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Affixes|Comparison")
-    void ClearDeltaPresentation();
-
-    /** Canonical, identity-safe data available to Blueprint presentation logic. */
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Transient, Category = "Mythic|Affixes")
-    FMythicAffixViewData ViewData;
-
-    /** Last complete ordinary/baseline-only row projection consumed by this pooled widget. */
-    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Transient, Category = "Mythic|Affixes|Comparison")
-    FMythicAffixRowPresentation Presentation;
+    /** The slot may be marked or unmarked while the player is still inspecting this card. */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Inventory")
+    void SetJunkMark(bool bMarked);
 
 protected:
-    /** Player-facing affix name/template, with the legacy attribute label as a one-release fallback. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Attribute;
-
-    /** Rolled value, or labelled values for a multi-channel affix. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Roll;
-
-    /** Authored roll range, or labelled ranges for a multi-channel affix. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> RollRange;
-
-    /** Optional compact signed delta; collapsed for equal and one-sided rows. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes|Comparison", meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> DeltaText;
-
-    /** Legacy optional movement binding; kept collapsed because signed numbers already communicate direction. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes|Comparison", meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> MovementIcon;
-
-    /** Optional non-color comparison summary available to accessible/native fallback layouts. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes|Comparison", meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> ComparisonAccessibleText;
-
-    /** Called after the canonical data and optional CommonTextBlock bindings have been updated. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Affixes",
-              meta = (DisplayName = "On Affix Presentation Updated"))
-    void OnAffixPresentationUpdated(const FMythicAffixViewData &InViewData);
-
-    /** Called after all typed comparison data and optional native fallback bindings are updated. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Affixes|Comparison",
-              meta = (DisplayName = "On Affix Comparison Updated"))
-    void OnAffixComparisonUpdated(const FMythicAffixRowPresentation &InPresentation);
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> Portrait;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LocationLabel;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ItemTitle;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Tier;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ItemLevel;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> RarityWash;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> JunkMark;
 
 private:
-    FSlateColor DefaultRollColor;
-    bool bHasCapturedDefaultRollColor = false;
-    uint32 PresentationMutationSerial = 0;
+    TWeakObjectPtr<const UMythicItemInstance> Painted;
+};
+
+/** One reading of a fact. A measure, a named attribute and an effect have distinct designer layouts. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicItemValue : public UCommonUserWidget {
+    GENERATED_BODY()
+
+public:
+    void Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare, const FSlateBrush *GemArt);
+    bool NeedsOwnLine(float AvailableWidth) const;
+    void SeparateLabel();
+
+protected:
+    virtual void NativeOnInitialized() override;
+    FSlateColor RollInk;
+    FSlateColor MeasureInk;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> MeasureLine;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Property;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Measure;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> StoneGlyph;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Unit;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> MeasureChange;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> CompactLabel;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> FactName;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Attribute;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Roll;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> RollRange;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> InlineChange;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Change;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Narrative;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class URichTextBlock> PowerWords;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Modifier;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Perfect;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> RollDirection;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> MeasureDirection;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Strike;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PowerField;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> PowerName;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> PowerSource;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> PowerMark;
+
+    /** Painting used when a triggered effect has no illustration of its own. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details")
+    FSlateBrush DefaultPowerMark;
+};
+
+/** Condition, quantity and value belong to the foot of the item. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicItemCondition : public UCommonUserWidget {
+    GENERATED_BODY()
+
+public:
+    void Present(const UMythicItemInstance *Item, TOptional<int32> Quote);
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Wear;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Remaining;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UProgressBar> Integrity;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicGoldAmount> Value;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Stack;
 };

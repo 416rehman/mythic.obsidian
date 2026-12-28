@@ -254,6 +254,10 @@ namespace MythicStatDisplay {
     /** Formats a final/base stat value using its canonical StatDefinition presentation. */
     MYTHIC_API FText FormatValue(float Value, const FMythicStatNumberPresentation& Presentation);
 
+    /** Inclusive roll limits in the units of the displayed value. Print the unit once. */
+    MYTHIC_API FText FormatRollRange(float Lower, float Upper, bool bBonus,
+                                    const FMythicStatNumberPresentation& Presentation);
+
     /** Formats a signed current-minus-base delta. */
     MYTHIC_API FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation);
 

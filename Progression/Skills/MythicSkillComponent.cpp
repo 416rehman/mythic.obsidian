@@ -254,6 +254,13 @@ void UMythicSkillComponent::CancelWindows(bool bOnlyBeforeCommit) {
 
 FGameplayTag UMythicSkillComponent::GetSlotInputTag(int32 Slot) const { return CanonicalSlotInputTag(Slot); }
 bool UMythicSkillComponent::IsSlotUnlocked(int32 Slot) const { return Slot >= 0 && Slot < GetUnlockedSlots(); }
+int32 UMythicSkillComponent::FindEquippedSlot(const UMythicSkillDefinition *Skill) const {
+    if (!Skill) return INDEX_NONE;
+    return EquippedSkills.IndexOfByPredicate([Skill](const FMythicEquippedSkill &Entry) {
+        return Entry.Definition == Skill;
+    });
+}
+
 UMythicSkillDefinition* UMythicSkillComponent::GetSkillInSlot(int32 Slot) const { return EquippedSkills.IsValidIndex(Slot) ? EquippedSkills[Slot].Definition.Get() : nullptr; }
 bool UMythicSkillComponent::HasPermanentPrerequisite(const UMythicSkillDefinition* Skill) const {
     return Skill && HasPermanentFact(Skill->RequiredTag);
@@ -484,7 +491,8 @@ bool UMythicSkillComponent::IsActive(const UMythicSkillDefinition *Skill) const 
     return false;
 }
 EMythicAbilityResult UMythicSkillComponent::Preflight(EMythicAbilityAction Action,int32 Slot,const UMythicSkillDefinition* Skill,FName ModifierId,bool bActive) const {
-    if (Action!=EMythicAbilityAction::Equip && Action!=EMythicAbilityAction::Unequip && Action!=EMythicAbilityAction::Modifier) return EMythicAbilityResult::InvalidAbility;
+    if (Action!=EMythicAbilityAction::Equip && Action!=EMythicAbilityAction::Unequip && Action!=EMythicAbilityAction::Modifier &&
+        Action!=EMythicAbilityAction::Move) return EMythicAbilityResult::InvalidAbility;
     if (!IsReady()) return EMythicAbilityResult::NotReady;
     if (Action != EMythicAbilityAction::Modifier) {
         if (Slot < 0 || Slot >= SlotCount) return EMythicAbilityResult::InvalidSlot;
@@ -496,8 +504,16 @@ EMythicAbilityResult UMythicSkillComponent::Preflight(EMythicAbilityAction Actio
     if (!IsCatalogued(Skill) || !Skill->HasPayload()) return EMythicAbilityResult::InvalidAbility;
     if (!IsSkillUnlocked(Skill)) return EMythicAbilityResult::LockedAbility;
     if (IsActive(Skill)) return EMythicAbilityResult::ActiveAbility;
-    if (Action == EMythicAbilityAction::Equip) {
-        for (int32 i = 0; i < EquippedSkills.Num(); ++i) if (i != Slot && GetSkillInSlot(i) == Skill) return EMythicAbilityResult::EquippedElsewhere;
+    if (Action == EMythicAbilityAction::Equip || Action == EMythicAbilityAction::Move) {
+        const int32 From = FindEquippedSlot(Skill);
+        if (Action == EMythicAbilityAction::Equip) {
+            return From != INDEX_NONE && From != Slot ? EMythicAbilityResult::EquippedElsewhere : EMythicAbilityResult::Success;
+        }
+        if (From == INDEX_NONE || From == Slot) return EMythicAbilityResult::InvalidSlot;
+        if (!IsSlotUnlocked(From)) return EMythicAbilityResult::LockedSlot;
+        if (!GetSlotInputTag(From).IsValid() || !GetSlotInputTag(Slot).IsValid() || GetSlotInputTag(From) == GetSlotInputTag(Slot)) {
+            return EMythicAbilityResult::MissingInput;
+        }
         return EMythicAbilityResult::Success;
     }
     const int32 Index = Skill->FindModifier(ModifierId);
@@ -524,6 +540,15 @@ EMythicAbilityResult UMythicSkillComponent::ExecuteAction(EMythicAbilityAction A
         if (Had == bActive) return Result;
         if (bActive) Entry.ActiveModifierIds.Add(ModifierId); else Entry.ActiveModifierIds.Remove(ModifierId);
         MarkProgress(FSoftObjectPath(Skill));
+    } else if (Action == EMythicAbilityAction::Move) {
+        const int32 From = FindEquippedSlot(Skill);
+        // Invalidate pending loads and held presses on both keys before either window can call back.
+        ++SlotRequestSerial[From];
+        EquippedSkills.Swap(From, Slot);
+        EquippedSkills[From].Binding = ++NextBinding;
+        EquippedSkills[Slot].Binding = ++NextBinding;
+        RefreshWindow(From);
+        RefreshWindow(Slot);
     } else {
         auto *Replacement = Action == EMythicAbilityAction::Equip ? Skill : nullptr;
         if (GetSkillInSlot(Slot) == Replacement) return Result;
@@ -531,8 +556,13 @@ EMythicAbilityResult UMythicSkillComponent::ExecuteAction(EMythicAbilityAction A
     }
     Changed(); return Result;
 }
-void UMythicSkillComponent::ServerRequestAbilityAction_Implementation(FGuid Id,EMythicAbilityAction Action,int32 Slot,UMythicSkillDefinition* Skill,FName ModifierId,bool bActive) {
+void UMythicSkillComponent::ServerRequestAbilityAction_Implementation(FGuid Id, EMythicAbilityAction Action, int32 Slot,
+    UMythicSkillDefinition *Skill, FName ModifierId, bool bActive, int32 ExpectedRevision) {
     if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+    if (Action == EMythicAbilityAction::Move && ExpectedRevision != StateRevision) {
+        ClientAbilityActionResult(Id, EMythicAbilityResult::NotReady, StateRevision);
+        return;
+    }
     const auto Result = Preflight(Action,Slot,Skill,ModifierId,bActive);
     if (Result != EMythicAbilityResult::Success) { ClientAbilityActionResult(Id,Result,StateRevision); return; }
     if (Action != EMythicAbilityAction::Modifier) ++SlotRequestSerial[Slot];
@@ -548,10 +578,10 @@ void UMythicSkillComponent::ServerRequestAbilityAction_Implementation(FGuid Id,E
     }
     ClientAbilityActionResult(Id,ExecuteAction(Action,Slot,Skill,ModifierId,bActive),StateRevision);
 }
-void UMythicSkillComponent::ServerEquipSkill_Implementation(int32 Slot,UMythicSkillDefinition* Skill) { ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Equip,Slot,Skill,NAME_None,false); }
-void UMythicSkillComponent::ServerUnequipSkill_Implementation(int32 Slot) { ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Unequip,Slot,nullptr,NAME_None,false); }
+void UMythicSkillComponent::ServerEquipSkill_Implementation(int32 Slot,UMythicSkillDefinition* Skill) { ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Equip,Slot,Skill,NAME_None,false, StateRevision); }
+void UMythicSkillComponent::ServerUnequipSkill_Implementation(int32 Slot) { ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Unequip,Slot,nullptr,NAME_None,false, StateRevision); }
 void UMythicSkillComponent::ServerSetModifierActive_Implementation(UMythicSkillDefinition* Skill,int32 Index,bool bActive) {
-    ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Modifier,INDEX_NONE,Skill,Skill && Skill->Modifiers.IsValidIndex(Index) ? Skill->Modifiers[Index].ModifierId : NAME_None,bActive);
+    ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Modifier,INDEX_NONE,Skill,Skill && Skill->Modifiers.IsValidIndex(Index) ? Skill->Modifiers[Index].ModifierId : NAME_None,bActive, StateRevision);
 }
 void UMythicSkillComponent::ClientAbilityActionResult_Implementation(FGuid Id,EMythicAbilityResult Result,int32 Revision) { OnActionResult.Broadcast(Id,Result,Revision); }
 
@@ -808,7 +838,7 @@ FText UMythicSkillComponent::DescribeResult(EMythicAbilityResult Result) {
         case EMythicAbilityResult::NotReady:return NSLOCTEXT("Mythic","AbilityNotReady","Abilities are still loading.");
         case EMythicAbilityResult::LockedAbility:return NSLOCTEXT("Mythic","AbilityLocked","Earn this ability before equipping it.");
         case EMythicAbilityResult::LockedSlot:return NSLOCTEXT("Mythic","AbilitySlotLocked","This ability socket is still sealed.");
-        case EMythicAbilityResult::EquippedElsewhere:return NSLOCTEXT("Mythic","AbilityElsewhere","Unequip this ability from the other socket first.");
+        case EMythicAbilityResult::EquippedElsewhere:return NSLOCTEXT("Mythic","AbilityElsewhere","This ability is already assigned to another slot.");
         case EMythicAbilityResult::ActiveAbility:return NSLOCTEXT("Mythic","AbilityActive","Wait for the active ability to end.");
         case EMythicAbilityResult::IncompatibleModifier:return NSLOCTEXT("Mythic","AbilityIncompatible","Remove the other behavior modifier first.");
         case EMythicAbilityResult::Capacity:return NSLOCTEXT("Mythic","AbilityCapacity","No modifier capacity remains.");

@@ -20,16 +20,21 @@ bool UMythicContextActionDefinition::IsUsable() const {
         && (!bNeedsRange || MaximumRangeCentimeters > 0.f);
 }
 
+bool UMythicContextActionDefinition::IsInRange(double DistanceSquared) const {
+    if (!FMath::IsFinite(DistanceSquared) || DistanceSquared < 0.) return false;
+    return RangePolicy != EMythicContextActionRangePolicy::DefinitionRange
+        || (FMath::IsFinite(MaximumRangeCentimeters) && MaximumRangeCentimeters > 0.f
+            && DistanceSquared <= FMath::Square(double(MaximumRangeCentimeters)));
+}
+
 FText UMythicContextActionDefinition::DescribeRefusal(const UMythicContextActionDefinition *Definition, const FGameplayTag Reason) {
+    if (Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE) return FText::GetEmpty();
     const FText *Override = Definition ? Definition->UnavailableReasonTextOverrides.Find(Reason) : nullptr;
     if (Override && !Override->IsEmpty()) {
         return *Override;
     }
     if (Reason == CONTEXT_ACTION_REASON_INVENTORY_FULL) {
         return LOCTEXT("InventoryFull", "Inventory is full");
-    }
-    if (Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE) {
-        return LOCTEXT("OutOfRange", "Move closer");
     }
     if (Reason == CONTEXT_ACTION_REASON_OBSTRUCTED) {
         return LOCTEXT("Obstructed", "Something is in the way");

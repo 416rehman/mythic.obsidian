@@ -3,19 +3,18 @@
 #include "Animation/WidgetAnimation.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
-#include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/RichTextBlock.h"
-#include "Components/UniformGridPanel.h"
-#include "Components/UniformGridSlot.h"
+#include "Components/ListView.h"
+#include "System/MythicAssetManager.h"
+#include "UI/Widgets/MythicCollectionBar.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "InputAction.h"
-#include "ICommonInputModule.h"
 #include "TimerManager.h"
 
 #include "Mythic/Mythic.h"
@@ -24,21 +23,22 @@
 #include "Progression/MythicUnlockRuleSet.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "Settings/MythicValuesSettings.h"
-#include "UI/Menu/MythicCharacterPageWidget.h"
+#include "UI/Menu/MythicLoadoutPage.h"
 #include "UI/Menu/MythicRuneSocketWidget.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/ViewModels/MythicRuneDescriber.h"
-#include "CommonActionWidget.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicSectionHeader.h"
 
 namespace {
 FText RunePicker_SocketName(int32 SlotIndex) {
-    return FText::Format(NSLOCTEXT("Mythic", "RunePickerSocketName", "Socket {0}"), FText::AsNumber(SlotIndex + 1));
+    return FText::Format(NSLOCTEXT("Mythic", "RunePickerSocketName", "Rune {0}"), FText::AsNumber(SlotIndex + 1));
 }
 
 FText RunePicker_SealedNotice(const FText &Deed) {
-    return FText::Format(NSLOCTEXT("Mythic", "RunePickerSealed", "Sealed - earn {0}"), Deed);
+    return Deed.IsEmpty() ? FText() : FText::Format(NSLOCTEXT("Mythic", "RunePickerSealed", "Earn {0}"), Deed);
 }
 
 FText RunePicker_SealedLine(int32 SlotIndex, FText &OutDeed) {
@@ -52,38 +52,22 @@ FText RunePicker_SealedLine(int32 SlotIndex, FText &OutDeed) {
 void UMythicRunePickerWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
-    // At initialise, not construct: the picker is in no tree until it opens, and a pool built on the first
-    // click is a frame spike on the first click.
     BuildLibrary();
     BuildStrip();
-    BuildCells();
+    PrepareCells();
+    CollectionBar->Connect(*RuneList);
+    CollectionBar->OnFilterChanged.BindUObject(this, &ThisClass::FilterCells);
+    CollectionBar->OnControlsFocusChanged.BindUObject(this, &ThisClass::RefreshPrompts);
+    RuneList->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectRune);
+    for (UMythicRuneSocketWidget *Socket : StripSockets) {
+        if (auto *Hit = Socket->GetFocusWidget()) Hit->SetNavigationRuleExplicit(EUINavigation::Down, RuneList);
+    }
 
     if (DetailSocket) {
         DetailSocket->SetInteractive(false);
     }
     if (Dismiss) {
         Dismiss->OnClicked.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleDismissClicked);
-    }
-    if (CloseButton) {
-        CloseButton->OnClicked().AddWeakLambda(this, [this]() { Close(); });
-    }
-    if (FooterCloseButton) {
-        FooterCloseButton->OnClicked().AddWeakLambda(this, [this]() { Close(); });
-    }
-    if (UnequipButton) {
-        UnequipButton->OnClicked().AddWeakLambda(this, [this]() { UnequipCurrent(); });
-    }
-    if (Glyph_Select) {
-        Glyph_Select->SetEnhancedInputAction(PrimaryAction.LoadSynchronous());
-    }
-    if (Glyph_Actions) {
-        Glyph_Actions->SetEnhancedInputAction(ActionsAction.LoadSynchronous());
-    }
-    if (Glyph_Back) {
-        Glyph_Back->SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
-    }
-    if (Lbl_Back) {
-        Lbl_Back->SetText(NSLOCTEXT("Mythic", "RunePickerBack", "Back"));
     }
     if (OpenAnim) {
         FWidgetAnimationDynamicEvent Finished;
@@ -114,10 +98,14 @@ void UMythicRunePickerWidget::BuildLibrary() {
         return A.Name.ToString() < B.Name.ToString();
     });
 
-    // Twelve never-streamed UI textures, loaded once here and held by the array so no redraw pays for them.
-    PreloadedIcons.Reset(Library.Num());
-    for (const UMythicRuneDefinition *Rune : Library) {
-        PreloadedIcons.Add(Rune->Icon.LoadSynchronous());
+}
+
+void UMythicRunePickerWidget::PrepareCells() {
+    CellState.Reserve(Library.Num());
+    while (CellState.Num() < Library.Num()) {
+        auto *Choice = NewObject<UMythicRuneListItem>(this);
+        Choice->Index = CellState.Num();
+        CellState.Add(Choice);
     }
 }
 
@@ -125,7 +113,6 @@ void UMythicRunePickerWidget::BuildStrip() {
     if (!SocketStrip || !SocketClass || StripSockets.Num() > 0) {
         return;
     }
-    const float Gap = FMythicUIStyle::Get().SpaceL;
     const int32 Count = FMath::Clamp(StripSocketCount, 1, 8);
     for (int32 i = 0; i < Count; ++i) {
         UMythicRuneSocketWidget *Socket = CreateWidget<UMythicRuneSocketWidget>(this, SocketClass);
@@ -135,47 +122,19 @@ void UMythicRunePickerWidget::BuildStrip() {
         Socket->SetSlotIndex(i);
         Socket->SetInteractive(true);
         Socket->OnPressed.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleStripPressed);
-        Socket->OnHoverChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleStripHoverChanged);
         Socket->OnFocusChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleStripFocusChanged);
         if (UHorizontalBoxSlot *CellSlot = Cast<UHorizontalBoxSlot>(SocketStrip->AddChild(Socket))) {
             CellSlot->SetVerticalAlignment(VAlign_Center);
-            CellSlot->SetPadding(FMargin(i == 0 ? 0.0f : Gap, 0.0f, 0.0f, 0.0f));
         }
         StripSockets.Add(Socket);
     }
-    StripLastDrawn.SetNum(StripSockets.Num());
-    StripLastUnlocked.SetNum(StripSockets.Num());
 }
 
-void UMythicRunePickerWidget::BuildCells() {
-    if (!CellGrid || !CellClass || Cells.Num() > 0) {
-        return;
-    }
-    const int32 Columns = FMath::Max(GridColumns, 1);
-    // One tile more than there are runes: the first is "No Rune", which empties the socket.
-    for (int32 i = 0; i < Library.Num() + 1; ++i) {
-        UMythicRunePickerCellWidget *Cell = CreateWidget<UMythicRunePickerCellWidget>(this, CellClass);
-        if (!Cell) {
-            continue;
-        }
-        const int32 Index = Cells.Num();
-        Cell->SetCellIndex(Index);
-        Cell->OnPressed.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleCellPressed);
-        Cell->OnHoverChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleCellHoverChanged);
-        Cell->OnFocusChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleCellFocusChanged);
-        if (UUniformGridSlot *GridSlot = CellGrid->AddChildToUniformGrid(Cell, Index / Columns, Index % Columns)) {
-            GridSlot->SetHorizontalAlignment(HAlign_Fill);
-            GridSlot->SetVerticalAlignment(VAlign_Fill);
-        }
-        Cells.Add(Cell);
-    }
-    CellState.SetNum(Cells.Num());
-}
-
-void UMythicRunePickerWidget::OpenForSlot(int32 SlotIndex, UMythicCharacterPageWidget *InPage) {
+void UMythicRunePickerWidget::OpenForSlot(int32 SlotIndex, UMythicLoadoutPage *InPage) {
     Page = InPage;
     bClosing = false;
-    HoveredCell = FocusedCell = HoveredStrip = FocusedStrip = INDEX_NONE;
+    FocusedCell = FocusedStrip = INDEX_NONE;
+    CollectionBar->Reset();
     // The first draw after opening records state; only later changes animate the strip.
     bStripDrawn = false;
 
@@ -192,6 +151,8 @@ void UMythicRunePickerWidget::OpenForSlot(int32 SlotIndex, UMythicCharacterPageW
 
 void UMythicRunePickerWidget::SelectSocket(int32 SlotIndex) {
     SelectedSlot = SlotIndex;
+    RuneList->ClearSelection();
+    FocusedCell = INDEX_NONE;
     SortCells();
     RefreshAll();
 }
@@ -236,32 +197,37 @@ void UMythicRunePickerWidget::NativeOnDeactivated() {
     Super::NativeOnDeactivated();
 }
 
+FReply UMythicRunePickerWidget::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (CollectionBar && CollectionBar->PreviewShortcut(Event)) return FReply::Handled();
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
+}
+
 bool UMythicRunePickerWidget::NativeOnHandleBackAction() {
+    if (CollectionBar->HandleBack()) return true;
     Close();
     return true;
 }
 
-UWidget *UMythicRunePickerWidget::NativeGetDesiredFocusTarget() const {
+int32 UMythicRunePickerWidget::OpeningCell() const {
     int32 FirstUnlocked = INDEX_NONE;
-    for (int32 i = 0; i < Cells.Num() && i < CellState.Num(); ++i) {
-        if (!Cells[i]) {
-            continue;
-        }
-        // The clear tile is never the opening focus: a pad press on it would only shake an already-empty socket.
-        if (CellState[i].bClear) {
-            continue;
-        }
-        if (CellState[i].Worn == EMythicRuneWorn::Here) {
-            if (UWidget *Hit = Cells[i]->GetFocusWidget()) {
-                return Hit;
-            }
-        }
-        if (FirstUnlocked == INDEX_NONE && CellState[i].bUnlocked && Cells[i]->GetFocusWidget()) {
-            FirstUnlocked = i;
-        }
+    for (int32 Index = 0; Index < CellState.Num(); ++Index) {
+        const auto &Entry = *CellState[Index];
+        if (!Entry.bUnlocked) continue;
+        if (Entry.Worn == EMythicRuneWorn::Here) return Index;
+        if (FirstUnlocked == INDEX_NONE) FirstUnlocked = Index;
     }
-    if (FirstUnlocked != INDEX_NONE) {
-        return Cells[FirstUnlocked]->GetFocusWidget();
+    return FirstUnlocked;
+}
+
+UWidget *UMythicRunePickerWidget::NativeGetDesiredFocusTarget() const {
+    if (CollectionBar) {
+        if (UWidget *Control = CollectionBar->FocusedControl()) return Control;
+    }
+    if (FocusedCell != INDEX_NONE) {
+        if (const auto *Cell = GetCellWidget(FocusedCell)) {
+            if (auto *Hit = Cell->GetFocusWidget()) return Hit;
+        }
+        return RuneList;
     }
     if (UMythicRuneSocketWidget *Socket = GetStripSocket(SelectedSlot)) {
         if (UWidget *Hit = Socket->GetFocusWidget()) {
@@ -323,9 +289,9 @@ void UMythicRunePickerWidget::ReturnFocusToPage() {
     if (!World) {
         return;
     }
-    TWeakObjectPtr<UMythicCharacterPageWidget> WeakPage = Page;
+    TWeakObjectPtr<UMythicLoadoutPage> WeakPage = Page;
     World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [WeakPage]() {
-        UMythicCharacterPageWidget *Owner = WeakPage.Get();
+        UMythicLoadoutPage *Owner = WeakPage.Get();
         UMythicRuneSocketWidget *Socket = Owner ? Owner->GetSocketWidget(Owner->LastOpenedSocket) : nullptr;
         UWidget *Hit = Socket ? Socket->GetFocusWidget() : nullptr;
         if (Hit) {
@@ -338,30 +304,20 @@ void UMythicRunePickerWidget::HandleDismissClicked() {
     Close();
 }
 
+UMythicRunePickerWidget::FChoice UMythicRunePickerWidget::CurrentChoice() const {
+    if (FocusedStrip != INDEX_NONE) return {INDEX_NONE, FocusedStrip};
+    return {FocusedCell, INDEX_NONE};
+}
+
 void UMythicRunePickerWidget::HandlePrimaryAction() {
-    const int32 Cell = FocusedCell != INDEX_NONE ? FocusedCell : HoveredCell;
-    if (Cell != INDEX_NONE) {
-        ActivateCell(Cell);
-        return;
-    }
-    if (FocusedStrip != INDEX_NONE) {
-        HandleStripPressed(FocusedStrip);
-        return;
-    }
-    // The binding consumes pad Accept before Slate routes it, so a focused footer button never hears its own click.
-    auto IsFocused = [](const UCommonButtonBase *Button) {
-        return Button && (Button->HasAnyUserFocus() || Button->HasFocusedDescendants());
-    };
-    if (IsFocused(UnequipButton)) {
-        UnequipCurrent();
-    }
-    else if (IsFocused(CloseButton) || IsFocused(FooterCloseButton)) {
-        Close();
-    }
+    if (CollectionBar->HandleAccept()) return;
+    const auto [Cell, Strip] = CurrentChoice();
+    if (Strip != INDEX_NONE) HandleStripPressed(Strip);
+    else if (UMythicCollectionBar::IsInView(*RuneList, ChoiceFor(Cell))) ActivateCell(Cell);
 }
 
 void UMythicRunePickerWidget::HandleActionsAction() {
-    UnequipCurrent();
+    if (!CollectionBar->HasControlsFocus() && (FocusedStrip == INDEX_NONE || FocusedStrip == SelectedSlot)) UnequipCurrent();
 }
 
 void UMythicRunePickerWidget::ShowOnLayer() {
@@ -407,6 +363,7 @@ void UMythicRunePickerWidget::BindRunes() {
         UnbindRunes();
     }
     Runes->OnRunesChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleRunesChanged);
+    Runes->OnRuneHudStateChanged.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleRuneStateChanged);
     Runes->OnRuneRefused.AddUniqueDynamic(this, &UMythicRunePickerWidget::HandleRuneRefused);
     BoundRunes = Runes;
 }
@@ -414,6 +371,7 @@ void UMythicRunePickerWidget::BindRunes() {
 void UMythicRunePickerWidget::UnbindRunes() {
     if (UMythicRuneComponent *Runes = BoundRunes.Get()) {
         Runes->OnRunesChanged.RemoveDynamic(this, &UMythicRunePickerWidget::HandleRunesChanged);
+        Runes->OnRuneHudStateChanged.RemoveDynamic(this, &UMythicRunePickerWidget::HandleRuneStateChanged);
         Runes->OnRuneRefused.RemoveDynamic(this, &UMythicRunePickerWidget::HandleRuneRefused);
     }
     BoundRunes.Reset();
@@ -421,6 +379,11 @@ void UMythicRunePickerWidget::UnbindRunes() {
 
 void UMythicRunePickerWidget::HandleRunesChanged() {
     RefreshAll();
+}
+
+void UMythicRunePickerWidget::HandleRuneStateChanged() {
+    RefreshDetail();
+    RefreshPrompts();
 }
 
 void UMythicRunePickerWidget::HandleRuneRefused(int32 SlotIndex, EMythicRuneRefusal Reason) {
@@ -442,22 +405,18 @@ void UMythicRunePickerWidget::RefreshAll() {
     RefreshPrompts();
 }
 
-int32 UMythicRunePickerWidget::FindWornSlot(const UMythicRuneComponent *Runes,
-                                            const UMythicRuneDefinition *Rune) const {
-    if (!Runes || !Rune) {
-        return INDEX_NONE;
-    }
-    for (int32 SocketIndex = 0; SocketIndex < Runes->MaxSlots; ++SocketIndex) {
-        if (Runes->GetRuneInSlot(SocketIndex) == Rune) {
-            return SocketIndex;
-        }
-    }
-    return INDEX_NONE;
+EMythicRuneRefusal UMythicRunePickerWidget::CheckChoice(const UMythicRuneListItem &Choice) const {
+    const auto *Runes = FindRuneComponent();
+    if (!Runes) return EMythicRuneRefusal::NoAbilitySystem;
+    if (Choice.Worn == EMythicRuneWorn::Here) return Runes->CanRemoveRune(SelectedSlot);
+    if (Choice.Worn == EMythicRuneWorn::Elsewhere) return Runes->CanMoveRune(Choice.WornSlot, SelectedSlot);
+    int32 Other = INDEX_NONE;
+    return Runes->CanEquipRune(SelectedSlot, Choice.Rune, Other);
 }
 
 void UMythicRunePickerWidget::RefreshStrip() {
     const UMythicRuneComponent *Runes = FindRuneComponent();
-    const UMythicCharacterPageWidget *Owner = Page.Get();
+    const UMythicLoadoutPage *Owner = Page.Get();
 
     for (int32 i = 0; i < StripSockets.Num(); ++i) {
         UMythicRuneSocketWidget *Socket = StripSockets[i];
@@ -466,38 +425,15 @@ void UMythicRunePickerWidget::RefreshStrip() {
         }
         const bool bUnlocked = Runes && Runes->IsSlotUnlocked(i);
         const UMythicRuneDefinition *Worn = Runes ? Runes->GetRuneInSlot(i) : nullptr;
-        const FSoftObjectPath Now = Worn ? FSoftObjectPath(Worn) : FSoftObjectPath();
-        const EMythicRuneSocketState State = !bUnlocked ? EMythicRuneSocketState::Sealed
-                                             : Worn      ? EMythicRuneSocketState::Filled
-                                                         : EMythicRuneSocketState::Empty;
-        Socket->SetState(State, FindPreloadedIcon(Worn),
-                         Owner ? Owner->RuneCategoryColour(Worn) : FLinearColor::White);
+        Socket->PresentBinding(bUnlocked, Worn, FindPreloadedIcon(Worn),
+            Owner ? Owner->RuneCategoryColour(Worn) : FLinearColor::White, bStripDrawn && !bClosing && IsActivated() && Runes);
         Socket->SetSelected(i == SelectedSlot);
-
-        // Same diff the page runs, so a landing plays here and on the plinth from one broadcast.
-        if (bStripDrawn && StripLastDrawn.IsValidIndex(i)) {
-            if (bUnlocked && !StripLastUnlocked[i]) {
-                Socket->PlayUnseal();
-            }
-            if (Now != StripLastDrawn[i]) {
-                if (Now.IsValid()) {
-                    Socket->PlayLand();
-                }
-                else if (StripLastDrawn[i].IsValid()) {
-                    Socket->PlayUnland();
-                }
-            }
-        }
-        if (StripLastDrawn.IsValidIndex(i)) {
-            StripLastDrawn[i] = Now;
-            StripLastUnlocked[i] = bUnlocked;
-        }
     }
     bStripDrawn = StripSockets.Num() > 0;
 }
 
 int32 UMythicRunePickerWidget::CategoryRank(const UMythicRuneDefinition *Rune) const {
-    const UMythicCharacterPageWidget *Owner = Page.Get();
+    const UMythicLoadoutPage *Owner = Page.Get();
     if (!Owner || !Rune) {
         return MAX_int32;
     }
@@ -530,7 +466,7 @@ void UMythicRunePickerWidget::SortCells() {
         Key.LibraryIndex = i;
         Key.Category = CategoryRank(Rune);
         const bool bUnlocked = Runes && Runes->IsRuneUnlocked(Rune);
-        Key.Band = FindWornSlot(Runes, Rune) == SelectedSlot && SelectedSlot != INDEX_NONE ? 0 : bUnlocked ? 1 : 2;
+        Key.Band = Runes && SelectedSlot != INDEX_NONE && Runes->FindSlotOfRune(Rune) == SelectedSlot ? 0 : bUnlocked ? 1 : 2;
         Key.Name = Rune->Name.ToString();
         Keys.Add(MoveTemp(Key));
     }
@@ -544,75 +480,90 @@ void UMythicRunePickerWidget::SortCells() {
         return A.Name < B.Name;
     });
 
-    // Cells keep their place in the grid and are re-pointed, because reordering children is the most expensive
-    // thing a widget tree can do. The order then holds until the target changes: a re-sort on every
-    // OnRunesChanged would move the rune out from under pad focus and the pointer, and the next press would
-    // equip its neighbour.
-    for (int32 CellIndex = 0; CellIndex < CellState.Num(); ++CellIndex) {
-        // Tile 0 is always "No Rune", so the way to empty a socket sits in the same place every time.
-        const bool bClearTile = CellIndex == 0;
-        const int32 KeyIndex = CellIndex - 1;
-        CellState[CellIndex].bClear = bClearTile;
-        CellState[CellIndex].Rune = !bClearTile && Keys.IsValidIndex(KeyIndex)
-            ? Library[Keys[KeyIndex].LibraryIndex]
-            : nullptr;
+    for (int32 Index = 0; Index < Keys.Num(); ++Index) {
+        CellState[Index]->Rune = Library[Keys[Index].LibraryIndex];
     }
 }
 
+UObject *UMythicRunePickerWidget::ChoiceFor(int32 Index) const {
+    return CellState.IsValidIndex(Index) ? CellState[Index].Get() : nullptr;
+}
+
+int32 UMythicRunePickerWidget::CellFor(const UObject *Choice) const {
+    const auto *Row = Cast<UMythicRuneListItem>(Choice);
+    return Row && Row->GetOuter() == this ? Row->Index : INDEX_NONE;
+}
+
 void UMythicRunePickerWidget::RefreshCells() {
-    const UMythicRuneComponent *Runes = FindRuneComponent();
-    const UMythicCharacterPageWidget *Owner = Page.Get();
-
-    for (int32 CellIndex = 0; CellIndex < Cells.Num(); ++CellIndex) {
-        UMythicRunePickerCellWidget *Cell = Cells[CellIndex];
-        if (!Cell || !CellState.IsValidIndex(CellIndex)) {
-            continue;
-        }
-        FMythicRuneCellEntry &Entry = CellState[CellIndex];
-        if (Entry.bClear) {
-            const bool bSocketEmpty = Runes && SelectedSlot != INDEX_NONE && !Runes->GetRuneInSlot(SelectedSlot);
-            Entry.bUnlocked = true;
-            Entry.WornSlot = INDEX_NONE;
-            // Reads as the socket's current choice while it stands empty, the same as a worn rune does.
-            Entry.Worn = bSocketEmpty ? EMythicRuneWorn::Here : EMythicRuneWorn::None;
-
-            FMythicRuneCellState ClearState;
-            ClearState.Name = NSLOCTEXT("Mythic", "RunePickerNoRune", "No Rune");
-            ClearState.Icon = nullptr;
-            ClearState.Tint = FLinearColor::White;
-            ClearState.bUnlocked = true;
-            ClearState.bClear = true;
-            ClearState.Worn = Entry.Worn;
-            ClearState.WornSlot = INDEX_NONE;
-            Cell->SetCellState(ClearState);
-            Cell->SetRenderOpacity(1.0f);
-            Cell->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-            continue;
-        }
-        UMythicRuneDefinition *Rune = Entry.Rune;
-        if (!Rune) {
-            Entry = FMythicRuneCellEntry();
-            Cell->SetVisibility(ESlateVisibility::Collapsed);
-            continue;
-        }
+    const auto *Runes = FindRuneComponent();
+    TArray<FMythicCollectionChoice> Choices;
+    Choices.Reserve(CellState.Num());
+    for (int32 Index = 0; Index < CellState.Num(); ++Index) {
+        auto &Entry = *CellState[Index];
+        auto *Rune = Entry.Rune.Get();
+        if (!Rune) continue;
         Entry.bUnlocked = Runes && Runes->IsRuneUnlocked(Rune);
-        Entry.WornSlot = FindWornSlot(Runes, Rune);
+        Entry.WornSlot = Runes ? Runes->FindSlotOfRune(Rune) : INDEX_NONE;
         Entry.Worn = Entry.WornSlot == INDEX_NONE ? EMythicRuneWorn::None
-                     : Entry.WornSlot == SelectedSlot ? EMythicRuneWorn::Here
-                                                      : EMythicRuneWorn::Elsewhere;
-
-        FMythicRuneCellState State;
-        State.Name = Rune->Name;
-        State.Icon = FindPreloadedIcon(Rune);
-        State.Tint = Owner ? Owner->RuneCategoryColour(Rune) : FLinearColor::White;
-        State.bUnlocked = Entry.bUnlocked;
-        State.Worn = Entry.Worn;
-        State.WornSlot = Entry.WornSlot;
-        Cell->SetCellState(State);
-        // Faded, never disabled: a locked rune must still answer hover and pad focus with its deed.
-        Cell->SetRenderOpacity(Entry.bUnlocked ? 1.0f : LockedCellOpacity);
-        Cell->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+            : Entry.WornSlot == SelectedSlot ? EMythicRuneWorn::Here : EMythicRuneWorn::Elsewhere;
+        auto &Choice = Choices.Emplace_GetRef(&Entry, Rune->Name, Entry.bUnlocked);
+        Choice.Tags = Rune->CategoryTags;
+        Choice.Include(Rune->Description);
     }
+    CollectionBar->Present(MoveTemp(Choices));
+    FilterCells();
+}
+
+void UMythicRunePickerWidget::FilterCells() {
+    const auto &Choices = CollectionBar->Matches();
+    UObject *Keep = ChoiceFor(FocusedCell);
+    if (!Choices.Contains(Keep)) Keep = CollectionBar->PreviousChoice();
+    if (!Keep && !CollectionBar->IsFiltered()) Keep = ChoiceFor(OpeningCell());
+    if (!Choices.Contains(Keep)) {
+        Keep = nullptr;
+        for (auto *Choice : Choices) {
+            const int32 Index = CellFor(Choice);
+            if (IsCellUnlocked(Index)) { Keep = Choice; break; }
+        }
+        if (!Keep && CollectionBar->IsFiltered() && !Choices.IsEmpty()) Keep = Choices[0];
+    }
+    RuneList->SetListItems(Choices);
+    NoChoices->SetVisibility(Choices.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    FocusedCell = CellFor(Keep);
+    if (Keep) {
+        CollectionBar->Reveal(Keep);
+    } else {
+        RuneList->ClearSelection();
+    }
+    for (UUserWidget *Entry : RuneList->GetDisplayedEntryWidgets()) {
+        auto *Cell = CastChecked<UMythicRunePickerCellWidget>(Entry);
+        PresentCell(*Cell, Cell->GetListItem<UObject>());
+    }
+    RefreshDetail();
+    RefreshPrompts();
+}
+
+void UMythicRunePickerWidget::PresentCell(UMythicRunePickerCellWidget &Cell, UObject *Choice) {
+    const int32 Index = CellFor(Choice);
+    if (!CellState.IsValidIndex(Index)) return;
+    const auto &Entry = *CellState[Index];
+    Cell.SetCellIndex(Index);
+    Cell.OnPressed.AddUniqueDynamic(this, &ThisClass::HandleCellPressed);
+    Cell.OnFocusChanged.AddUniqueDynamic(this, &ThisClass::HandleCellFocusChanged);
+    FMythicRuneCellState State;
+    State.bUnlocked = Entry.bUnlocked;
+    State.Worn = Entry.Worn;
+    State.WornSlot = Entry.WornSlot;
+    State.Name = Entry.Rune->Name;
+    State.Icon = FindPreloadedIcon(Entry.Rune);
+    State.Tint = Page.IsValid() && Entry.Rune ? Page->RuneCategoryColour(Entry.Rune) : FLinearColor::White;
+    Cell.SetCellState(State);
+    Cell.SetRenderOpacity(Entry.bUnlocked ? 1.f : LockedCellOpacity);
+}
+
+void UMythicRunePickerWidget::SelectRune(UObject *Choice) {
+    const int32 Index = CellFor(Choice);
+    if (Index != INDEX_NONE) HandleCellFocusChanged(Index, true);
 }
 
 FText UMythicRunePickerWidget::SocketCountText(const UMythicRuneComponent *Runes) const {
@@ -621,33 +572,20 @@ FText UMythicRunePickerWidget::SocketCountText(const UMythicRuneComponent *Runes
     for (int32 SocketIndex = 0; SocketIndex < Open; ++SocketIndex) {
         WornCount += Runes->GetRuneInSlot(SocketIndex) ? 1 : 0;
     }
-    return FText::Format(NSLOCTEXT("Mythic", "SocketCount", "{0} / {1} sockets"), FText::AsNumber(WornCount),
+    return FText::Format(NSLOCTEXT("Mythic", "RunesWorn", "{0} / {1} set"), FText::AsNumber(WornCount),
                          FText::AsNumber(Open));
 }
 
 void UMythicRunePickerWidget::RefreshHeaders() {
     const UMythicRuneComponent *Runes = FindRuneComponent();
-    if (TitleHeader) {
-        TitleHeader->SetHeader(NSLOCTEXT("Mythic", "RunePickerTitle", "Runes"), FText::GetEmpty(),
-                               TitleEmblem.LoadSynchronous());
-    }
     SetSocketHeaderTrailing(SocketCountText(Runes));
-    if (GridHeader) {
-        int32 Earned = 0;
-        for (const UMythicRuneDefinition *Rune : Library) {
-            Earned += (Runes && Runes->IsRuneUnlocked(Rune)) ? 1 : 0;
-        }
-        GridHeader->SetHeader(NSLOCTEXT("Mythic", "RunePickerGridHeading", "Available runes"),
-                              FText::Format(NSLOCTEXT("Mythic", "RunePickerEarned", "{0} / {1} earned"),
-                                            FText::AsNumber(Earned), FText::AsNumber(Library.Num())),
-                              nullptr);
-    }
+
 }
 
 void UMythicRunePickerWidget::SetSocketHeaderTrailing(const FText &Trailing) {
-    if (SocketHeader) {
-        SocketHeader->SetHeader(NSLOCTEXT("Mythic", "RunePickerSocketHeading", "Choose a rune socket"), Trailing,
-                                nullptr);
+    if (TitleHeader) {
+        TitleHeader->SetHeader(NSLOCTEXT("Mythic", "RunePickerTitle", "Runes"), Trailing,
+                               TitleEmblem.LoadSynchronous());
     }
 }
 
@@ -658,13 +596,14 @@ void UMythicRunePickerWidget::ShowSealedNotice(int32 SlotIndex) {
 }
 
 void UMythicRunePickerWidget::RefreshDetail() {
-    // Hover wins over focus so the mouse reads what it is over; with nothing under either, the selected socket.
-    const int32 Cell = HoveredCell != INDEX_NONE ? HoveredCell : FocusedCell;
-    if (Cell != INDEX_NONE && CellState.IsValidIndex(Cell) && CellState[Cell].Rune) {
-        ShowDetailForRune(CellState[Cell].Rune, CellState[Cell].bUnlocked);
+    const auto [Cell, Strip] = CurrentChoice();
+    const bool bNoMatches = Strip == INDEX_NONE && CollectionBar->IsFiltered() && CollectionBar->Matches().IsEmpty();
+    DetailCard->SetVisibility(bNoMatches ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+    if (bNoMatches) return;
+    if (Cell != INDEX_NONE && CellState.IsValidIndex(Cell) && CellState[Cell]->Rune) {
+        ShowDetailForRune(CellState[Cell]->Rune, CellState[Cell]->bUnlocked);
         return;
     }
-    const int32 Strip = HoveredStrip != INDEX_NONE ? HoveredStrip : FocusedStrip;
     ShowDetailForSocket(Strip != INDEX_NONE ? Strip : SelectedSlot);
 }
 
@@ -672,7 +611,7 @@ void UMythicRunePickerWidget::ShowDetailForRune(const UMythicRuneDefinition *Run
     if (!Rune) {
         return;
     }
-    const UMythicCharacterPageWidget *Owner = Page.Get();
+    const UMythicLoadoutPage *Owner = Page.Get();
     const FLinearColor Tint = Owner ? Owner->RuneCategoryColour(Rune) : FLinearColor::White;
 
     if (DetailSocket) {
@@ -682,18 +621,34 @@ void UMythicRunePickerWidget::ShowDetailForRune(const UMythicRuneDefinition *Run
     if (DetailName) {
         DetailName->SetText(Rune->Name);
     }
-    // The category is already read by the cell's colour, so spelling it out here says it twice. Rolled numbers come
-    // from this owner's roll set, so two players wearing the same rune read their own values.
+    const auto *Runes = FindRuneComponent();
     if (DetailCategory) {
-        DetailCategory->SetVisibility(ESlateVisibility::Collapsed);
+        FText Placement;
+        if (Runes && bUnlocked && FocusedStrip == INDEX_NONE && CellState.IsValidIndex(FocusedCell)
+            && CheckChoice(*CellState[FocusedCell]) == EMythicRuneRefusal::None) {
+            const auto *Current = Runes->GetRuneInSlot(SelectedSlot);
+            Placement = UMythicLoadoutPage::DescribePlacement(Runes->FindSlotOfRune(Rune), SelectedSlot,
+                Current ? Current->Name : FText());
+        }
+        DetailCategory->SetText(Placement);
+        DetailCategory->SetVisibility(Placement.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     }
     if (DetailDescription) {
-        DetailDescription->SetText(UMythicRuneDescriber::DescribeBehaviour(Rune, FindRuneComponent()));
+        const auto *Settings = UMythicUserSettings::Get();
+        DetailDescription->SetText(FMythicItemFacts::FormatEffect(
+            UMythicRuneDescriber::DescribeBehaviour(Rune, Runes),
+            Settings && Settings->GetShowItemRollRanges()));
     }
     if (DetailHint) {
-        DetailHint->SetText(Rune->Hint);
-        DetailHint->SetVisibility(bUnlocked || Rune->Hint.IsEmpty() ? ESlateVisibility::Collapsed
-                                                                    : ESlateVisibility::HitTestInvisible);
+        FText Hint;
+        if (!bUnlocked) Hint = Rune->Hint;
+        else if (FocusedStrip == INDEX_NONE && CellState.IsValidIndex(FocusedCell)) {
+            const auto &Choice = *CellState[FocusedCell];
+            const auto Reason = CheckChoice(Choice);
+            if (Reason != EMythicRuneRefusal::None) Hint = UMythicRuneComponent::DescribeRefusal(Reason, Choice.WornSlot);
+        }
+        DetailHint->SetText(Hint);
+        DetailHint->SetVisibility(Hint.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     }
 }
 
@@ -707,7 +662,7 @@ void UMythicRunePickerWidget::ShowDetailForSocket(int32 SlotIndex) {
 
     FText Deed;
     const FText Body = bUnlocked
-        ? FText::Format(NSLOCTEXT("Mythic", "RunePickerChoose", "Choose a rune for socket {0}"),
+        ? FText::Format(NSLOCTEXT("Mythic", "RunePickerChoose", "Choose rune {0}"),
                         FText::AsNumber(SlotIndex + 1))
         : RunePicker_SealedLine(SlotIndex, Deed);
 
@@ -758,77 +713,52 @@ void UMythicRunePickerWidget::RefreshPrompts() {
     const UMythicRuneComponent *Runes = FindRuneComponent();
     const bool bFilled = Runes && Runes->GetRuneInSlot(SelectedSlot) != nullptr;
 
-    FText Select = NSLOCTEXT("Mythic", "RunePickerSelect", "Select");
+    const auto &Style = FMythicUIStyle::Get();
+    FText Select = Style.SelectLabel;
     bool bPrimaryUnequips = false;
-    const int32 Cell = FocusedCell != INDEX_NONE ? FocusedCell : HoveredCell;
-    if (Cell != INDEX_NONE && CellState.IsValidIndex(Cell) && CellState[Cell].bClear) {
-        Select = NSLOCTEXT("Mythic", "RunePickerClear", "Empty the socket");
-        bPrimaryUnequips = true;
-    }
-    else if (Cell != INDEX_NONE && CellState.IsValidIndex(Cell) && CellState[Cell].Rune) {
-        switch (CellState[Cell].Worn) {
+    const auto [Cell, Strip] = CurrentChoice();
+    if (CellState.IsValidIndex(Cell)) {
+        switch (CellState[Cell]->Worn) {
         case EMythicRuneWorn::Here:
-            Select = NSLOCTEXT("Mythic", "RunePickerUnequip", "Unequip");
+            Select = Style.UnequipLabel;
             bPrimaryUnequips = true;
             break;
         case EMythicRuneWorn::Elsewhere:
-            Select = NSLOCTEXT("Mythic", "RunePickerMove", "Move here");
+            Select = bFilled ? NSLOCTEXT("MythicLoadout", "SwapRune", "Swap") : NSLOCTEXT("MythicLoadout", "MoveRune", "Move");
             break;
         default:
-            Select = NSLOCTEXT("Mythic", "RunePickerEquip", "Equip");
+            Select = Style.EquipLabel;
             break;
         }
     }
-    const FText Unequip = NSLOCTEXT("Mythic", "RunePickerUnequip", "Unequip");
 
-    if (Lbl_Select) {
-        Lbl_Select->SetText(Select);
-    }
-    if (PrimaryBinding.Handle.IsValid()) {
+    if (PrimaryBinding.Handle.IsValid() && !CollectionBar->PresentControlAction(PrimaryBinding.Handle)) {
+        const auto *Target = GetStripSocket(Strip);
+        const bool bCanUse = CellState.IsValidIndex(Cell)
+            ? CheckChoice(*CellState[Cell]) == EMythicRuneRefusal::None
+            : Target && Target->GetState() != EMythicRuneSocketState::Sealed;
         PrimaryBinding.Handle.SetDisplayName(Select);
+        PrimaryBinding.Handle.SetDisplayInActionBar(bCanUse);
     }
-    // One verb never appears twice in the action bar: while the primary action already reads Unequip, the
-    // dedicated binding is dropped, which is the only way its prompt leaves the bar.
-    const bool bShowActions = bFilled && !bPrimaryUnequips;
-    SetActionsBindingActive(bShowActions);
-    if (Lbl_Actions) {
-        Lbl_Actions->SetText(Unequip);
-        Lbl_Actions->SetVisibility(bShowActions ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    if (Glyph_Actions) {
-        Glyph_Actions->SetVisibility(bShowActions ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
+    const bool bShowClear = !bPrimaryUnequips && !CollectionBar->HasControlsFocus() && bFilled
+        && (Strip == INDEX_NONE || Strip == SelectedSlot) && Runes->CanRemoveRune(SelectedSlot) == EMythicRuneRefusal::None;
+    SetActionsBindingActive(bShowClear);
     if (ActionsBinding.Handle.IsValid()) {
-        ActionsBinding.Handle.SetDisplayName(Unequip);
-    }
-    if (UnequipButton) {
-        UnequipButton->SetIsEnabled(bFilled);
+        ActionsBinding.Handle.SetDisplayName(NSLOCTEXT("MythicLoadout", "ClearRune", "Clear slot"));
     }
 }
 
 void UMythicRunePickerWidget::HandleCellPressed(int32 CellIndex) {
-    ActivateCell(CellIndex);
-}
-
-void UMythicRunePickerWidget::HandleCellHoverChanged(int32 CellIndex, bool bOn) {
-    if (bOn) {
-        HoveredCell = CellIndex;
-    }
-    else if (HoveredCell == CellIndex) {
-        HoveredCell = INDEX_NONE;
-    }
-    RefreshDetail();
-    RefreshPrompts();
+    if (CollectionBar->Matches().Contains(ChoiceFor(CellIndex))) ActivateCell(CellIndex);
 }
 
 void UMythicRunePickerWidget::HandleCellFocusChanged(int32 CellIndex, bool bOn) {
-    if (bOn) {
-        FocusedCell = CellIndex;
-        FocusedStrip = INDEX_NONE;
-    }
-    else if (FocusedCell == CellIndex) {
-        FocusedCell = INDEX_NONE;
-    }
+    if (!bOn) return;
+    auto *Choice = ChoiceFor(CellIndex);
+    if (!Choice || !CollectionBar->Matches().Contains(Choice)) return;
+    FocusedCell = CellIndex;
+    FocusedStrip = INDEX_NONE;
+    if (RuneList->GetSelectedItem() != Choice) RuneList->SetSelectedItem(Choice);
     RefreshDetail();
     RefreshPrompts();
 }
@@ -858,20 +788,9 @@ void UMythicRunePickerWidget::NoticeStrip(int32 SlotIndex, bool bOn) {
     RefreshDetail();
 }
 
-void UMythicRunePickerWidget::HandleStripHoverChanged(int32 SlotIndex, bool bOn) {
-    if (bOn) {
-        HoveredStrip = SlotIndex;
-    }
-    else if (HoveredStrip == SlotIndex) {
-        HoveredStrip = INDEX_NONE;
-    }
-    NoticeStrip(SlotIndex, bOn);
-}
-
 void UMythicRunePickerWidget::HandleStripFocusChanged(int32 SlotIndex, bool bOn) {
     if (bOn) {
         FocusedStrip = SlotIndex;
-        FocusedCell = INDEX_NONE;
     }
     else if (FocusedStrip == SlotIndex) {
         FocusedStrip = INDEX_NONE;
@@ -891,52 +810,32 @@ void UMythicRunePickerWidget::ActivateCell(int32 CellIndex) {
     if (!CellState.IsValidIndex(CellIndex)) {
         return;
     }
-    if (CellState[CellIndex].bClear) {
-        UnequipCurrent();
+    if (!CellState[CellIndex]->Rune) {
         return;
     }
-    if (!CellState[CellIndex].Rune) {
-        return;
-    }
-    const FMythicRuneCellEntry &Entry = CellState[CellIndex];
+    const auto &Entry = *CellState[CellIndex];
     UMythicRuneComponent *Runes = FindRuneComponent();
     if (!Runes) {
         UE_LOG(Myth, Warning, TEXT("Runes: picker has no rune component to equip into."));
         return;
     }
-    if (!Entry.bUnlocked) {
-        RefuseLocally(CellIndex, EMythicRuneRefusal::DeedMissing, INDEX_NONE);
-        ShowDetailForRune(Entry.Rune, false);
+    const auto Reason = CheckChoice(Entry);
+    if (Reason != EMythicRuneRefusal::None) {
+        RefuseLocally(CellIndex, Reason, Entry.WornSlot);
+        ShowDetailForRune(Entry.Rune, Entry.bUnlocked);
         return;
     }
 
-    // The same gate the server runs, asked first so a refused click shakes at once instead of waiting a round
-    // trip; the server still re-runs it and owns the answer.
     switch (Entry.Worn) {
     case EMythicRuneWorn::Here:
         Runes->ServerUnequipRune(SelectedSlot);
-        return;
-    case EMythicRuneWorn::Elsewhere: {
-        int32 Other = INDEX_NONE;
-        const EMythicRuneRefusal Reason = Runes->CanEquipRune(SelectedSlot, Entry.Rune, Other);
-        const bool bOnlyWornWhereExpected = Reason == EMythicRuneRefusal::WornElsewhere && Other == Entry.WornSlot;
-        if (Reason != EMythicRuneRefusal::None && !bOnlyWornWhereExpected) {
-            RefuseLocally(CellIndex, Reason, Other);
-            return;
-        }
-        Runes->ServerMoveRune(Entry.WornSlot, SelectedSlot);
-        return;
-    }
-    default: {
-        int32 Other = INDEX_NONE;
-        const EMythicRuneRefusal Reason = Runes->CanEquipRune(SelectedSlot, Entry.Rune, Other);
-        if (Reason != EMythicRuneRefusal::None) {
-            RefuseLocally(CellIndex, Reason, Other);
-            return;
-        }
+        break;
+    case EMythicRuneWorn::Elsewhere:
+        Runes->MoveRune(Entry.WornSlot, SelectedSlot);
+        break;
+    default:
         Runes->ServerEquipRune(SelectedSlot, Entry.Rune);
-        return;
-    }
+        break;
     }
 }
 
@@ -951,16 +850,31 @@ void UMythicRunePickerWidget::UnequipCurrent() {
     }
 }
 
-UTexture2D *UMythicRunePickerWidget::FindPreloadedIcon(const UMythicRuneDefinition *Rune) const {
-    if (!Rune) {
-        return nullptr;
-    }
-    const int32 Index = Library.IndexOfByKey(Rune);
-    return PreloadedIcons.IsValidIndex(Index) ? PreloadedIcons[Index].Get() : nullptr;
+UTexture2D *UMythicRunePickerWidget::FindPreloadedIcon(const UMythicRuneDefinition *Rune) {
+    if (!Rune || Rune->Icon.IsNull()) return nullptr;
+    const auto Path = Rune->Icon.ToSoftObjectPath();
+    if (const auto *Loaded = IconCache.Find(Path)) return Loaded->Get();
+    if (auto *Texture = Rune->Icon.Get()) return Texture;
+    if (PendingIcons.Contains(Path)) return nullptr;
+    PendingIcons.Add(Path);
+    UMythicAssetManager::LoadAsync(this, Rune->Icon, [this, Path](UTexture2D *Texture) {
+        PendingIcons.Remove(Path);
+        IconCache.Add(Path, Texture);
+        if (!IsActivated() || bClosing) return;
+        for (UUserWidget *Entry : RuneList->GetDisplayedEntryWidgets()) {
+            auto *Cell = CastChecked<UMythicRunePickerCellWidget>(Entry);
+            const auto *Rune = GetCellRune(Cell->GetCellIndex());
+            if (Rune && Rune->Icon.ToSoftObjectPath() == Path) PresentCell(*Cell, Cell->GetListItem<UObject>());
+        }
+        RefreshStrip();
+        RefreshDetail();
+    });
+    return nullptr;
 }
 
 UMythicRunePickerCellWidget *UMythicRunePickerWidget::GetCellWidget(int32 CellIndex) const {
-    return Cells.IsValidIndex(CellIndex) ? Cells[CellIndex].Get() : nullptr;
+    auto *Choice = ChoiceFor(CellIndex);
+    return Choice ? RuneList->GetEntryWidgetFromItem<UMythicRunePickerCellWidget>(Choice) : nullptr;
 }
 
 UMythicRuneSocketWidget *UMythicRunePickerWidget::GetStripSocket(int32 SlotIndex) const {
@@ -968,17 +882,13 @@ UMythicRuneSocketWidget *UMythicRunePickerWidget::GetStripSocket(int32 SlotIndex
 }
 
 const UMythicRuneDefinition *UMythicRunePickerWidget::GetCellRune(int32 CellIndex) const {
-    return CellState.IsValidIndex(CellIndex) ? CellState[CellIndex].Rune.Get() : nullptr;
+    return CellState.IsValidIndex(CellIndex) ? CellState[CellIndex]->Rune.Get() : nullptr;
 }
 
 bool UMythicRunePickerWidget::IsCellUnlocked(int32 CellIndex) const {
-    return CellState.IsValidIndex(CellIndex) && CellState[CellIndex].bUnlocked;
-}
-
-bool UMythicRunePickerWidget::IsCellClear(int32 CellIndex) const {
-    return CellState.IsValidIndex(CellIndex) && CellState[CellIndex].bClear;
+    return CellState.IsValidIndex(CellIndex) && CellState[CellIndex]->bUnlocked;
 }
 
 EMythicRuneWorn UMythicRunePickerWidget::GetCellWorn(int32 CellIndex) const {
-    return CellState.IsValidIndex(CellIndex) ? CellState[CellIndex].Worn : EMythicRuneWorn::None;
+    return CellState.IsValidIndex(CellIndex) ? CellState[CellIndex]->Worn : EMythicRuneWorn::None;
 }

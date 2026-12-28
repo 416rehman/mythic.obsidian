@@ -20,6 +20,7 @@
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/InventoryProviderInterface.h"
@@ -531,7 +532,8 @@ UMythicAffixApplicationComponent::BuildAuthoritativeCandidateSet(
 namespace {
 using FAffixRefs = TArray<const FRolledAffix *, TInlineAllocator<8>>;
 
-bool CollectSockets(TConstArrayView<FMythicReplicatedSocketItem> Sockets, FAffixRefs &Snapshots) {
+bool CollectSockets(TConstArrayView<FMythicReplicatedSocketItem> Sockets,
+                    TConstArrayView<FTalentSpec> Powers, FAffixRefs &Snapshots) {
     if (Sockets.Num() > MythicSocketSerialization::MaxSocketsPerItem) return false;
     for (const auto &Socket : Sockets) {
         if (!Socket.bFilled) {
@@ -542,7 +544,8 @@ bool CollectSockets(TConstArrayView<FMythicReplicatedSocketItem> Sockets, FAffix
             continue;
         }
         if (!Socket.SocketGuid.IsValid() || !Socket.SourceGemItemGuid.IsValid()
-            || !Socket.SocketedGemType.IsValid() || Socket.SocketedAffixSnapshots.IsEmpty()
+            || !Socket.SocketedGemType.IsValid()
+            || (Socket.SocketedAffixSnapshots.IsEmpty() && !FTalentSpec::ContainsSocket(Powers, Socket.SocketGuid))
             || Socket.SocketedAffixSnapshots.Num() > MythicSocketSerialization::MaxAffixesPerSocket) {
             return false;
         }
@@ -586,7 +589,7 @@ bool FMythicAppliedAffixState::Collect(const FMythicItemRoll &Item, const UMythi
     FAffixRefs Snapshots;
     for (const auto &Roll : Item.Affixes) Snapshots.Add(&Roll);
     for (const auto &Roll : Item.Grants) Snapshots.Add(&Roll);
-    return CollectSockets(Item.Sockets, Snapshots)
+    return CollectSockets(Item.Sockets, Item.Talents, Snapshots)
         && ResolveSnapshots(Snapshots, Item.Id, nullptr, Item.Tags, Registry, Add);
 }
 
@@ -632,7 +635,10 @@ bool FMythicAppliedAffixState::Collect(UMythicItemInstance &SourceItem, const UM
         }
     }
     if (const USocketsFragment *Sockets = SourceItem.GetFragment<USocketsFragment>()) {
-        if (!CollectSockets(Sockets->SocketStates.Items, Snapshots)) return false;
+        const auto *Talents = SourceItem.GetFragment<UTalentFragment>();
+        TConstArrayView<FTalentSpec> Powers;
+        if (Talents) Powers = Talents->TalentRuntimeReplicatedData.RolledTalents;
+        if (!CollectSockets(Sockets->SocketStates.Items, Powers, Snapshots)) return false;
     }
     return ResolveSnapshots(Snapshots, SourceItem.GetItemInstanceGuid(), &SourceItem, SourceItem.GetItemTags(),
         Registry, Add, bOutDeferred);

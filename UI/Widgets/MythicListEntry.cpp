@@ -1,0 +1,227 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#include "UI/Widgets/MythicListEntry.h"
+
+#include "UI/Controls/MythicUIActionRouter.h"
+#include "Components/Image.h"
+#include "Components/ListView.h"
+#include "Components/TileView.h"
+#include "Components/VerticalBox.h"
+#include "Components/SizeBoxSlot.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/SBoxPanel.h"
+#include "Components/PanelWidget.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "MVVMSubsystem.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "View/MVVMView.h"
+#include "UI/Widgets/MythicClothImage.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+
+namespace {
+class SMythicRowWindow final : public SBox {
+public:
+    FSimpleDelegate SizeChanged;
+    mutable FVector2f LastSize = FVector2f::ZeroVector;
+    float Extent = 0.f;
+    EOrientation Axis = Orient_Vertical;
+    float Gap = 0.f;
+
+    void OnArrangeChildren(const FGeometry &Geometry, FArrangedChildren &Children) const override {
+        FVector2f Size = Geometry.GetLocalSize();
+        float &Space = Axis == Orient_Horizontal ? Size.X : Size.Y;
+        if (Extent > 0.f && Space >= Extent) {
+            const int32 Count = FMath::FloorToInt((Space + Gap) / (Extent + Gap));
+            Space = Count * Extent + (Count - 1) * Gap;
+        }
+        SBox::OnArrangeChildren(Geometry.MakeChild(Size, FSlateLayoutTransform()), Children);
+        if (!Size.Equals(LastSize) && Size.X > 0.f && Size.Y > 0.f) {
+            LastSize = Size;
+            SizeChanged.ExecuteIfBound();
+        }
+    }
+};
+}
+
+TSharedRef<SWidget> UMythicRowWindow::RebuildWidget() {
+    auto Window = SNew(SMythicRowWindow);
+    MySizeBox = Window;
+    if (!IsDesignTime()) Window->SizeChanged.BindUObject(this, &ThisClass::ReframeSelection);
+    if (GetChildrenCount()) CastChecked<USizeBoxSlot>(GetContentSlot())->BuildSlot(MySizeBox.ToSharedRef());
+    if (const auto *Grid = Cast<UTileView>(GetContent())) {
+        if (Grid->GetOrientation() == Orient_Horizontal) FitEntries(Grid->GetEntryWidth(), Grid->GetHorizontalEntrySpacing(), Orient_Horizontal);
+        else FitEntries(Grid->GetEntryHeight(), Grid->GetVerticalEntrySpacing(), Orient_Vertical);
+    }
+    return MySizeBox.ToSharedRef();
+}
+
+void UMythicRowWindow::FitRows(int32 ResultCount) {
+    const auto *Tiles = Cast<UTileView>(GetContent());
+    if (!Tiles || Tiles->GetOrientation() != Orient_Vertical || IsDesignTime()) return;
+    const float Width = Tiles->GetCachedGeometry().GetLocalSize().X;
+    const float Pitch = Tiles->GetEntryWidth() + Tiles->GetHorizontalEntrySpacing();
+    if (Width <= 0.f || Pitch <= 0.f) return;
+
+    // Limit empty space below the final row without moving the search controls.
+    UWidget *Area = this;
+    while (Area->GetParent() && !Area->GetParent()->IsA<UVerticalBox>()) Area = Area->GetParent();
+    auto *Column = Cast<UVerticalBox>(Area->GetParent());
+    if (!Column) return;
+    const auto Box = StaticCastSharedPtr<SVerticalBox>(Column->GetCachedWidget());
+    if (!Box) return;
+    const int32 Columns = FMath::Max(1, FMath::FloorToInt(Width / Pitch));
+    const int32 Rows = FMath::Max(1, FMath::DivideAndRoundUp(ResultCount, Columns));
+    const float Height = Rows * Tiles->GetEntryHeight() + (Rows - 1) * Tiles->GetVerticalEntrySpacing();
+    Box->GetSlot(Column->GetChildIndex(Area)).SetMaxHeight(Height);
+}
+
+void UMythicRowWindow::ReframeSelection() {
+    if (bReframing) return;
+    bReframing = true;
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::FinishLayout));
+}
+
+void UMythicRowWindow::FinishLayout() {
+    bReframing = false;
+    auto *List = Cast<UListView>(GetContent());
+    if (!MySizeBox || !List || !List->GetCachedWidget()) return;
+    List->SetScrollbarVisibility(ESlateVisibility::Collapsed);
+    OnReflow.ExecuteIfBound();
+
+    // Slate can restore the previous end offset while recycling the old rows.
+    const int32 Index = List->GetIndexForItem(List->GetSelectedItem());
+    if (Index == INDEX_NONE) return;
+    if (Index == 0) List->ScrollToTop();
+    else if (Index == List->GetNumItems() - 1) List->ScrollToBottom();
+    else List->ScrollIndexIntoView(Index);
+
+    // A resized cell may now represent a different item. Only restore focus if the list still owns it.
+    if (List->HasAnyUserFocus() || List->HasFocusedDescendants()) {
+        const auto *Selected = List->GetEntryWidgetFromItem(List->GetSelectedItem());
+        if (!Selected || (!Selected->HasAnyUserFocus() && !Selected->HasFocusedDescendants())) List->NavigateToIndex(Index);
+    }
+}
+
+void UMythicRowWindow::FitEntries(float Extent, float Spacing, EOrientation Orientation) {
+    if (!MySizeBox) return;
+    auto &Box = static_cast<SMythicRowWindow &>(*MySizeBox);
+    if (Box.Extent == Extent && Box.Gap == Spacing && Box.Axis == Orientation) return;
+    Box.Extent = Extent;
+    Box.Axis = Orientation;
+    Box.Gap = FMath::Max(0.f, Spacing);
+    Box.Invalidate(EInvalidateWidgetReason::Layout);
+}
+
+void UMythicListEntry::NativeOnListItemObjectSet(UObject *Object) {
+    IUserObjectListEntry::NativeOnListItemObjectSet(Object);
+    if (const auto *List = Cast<UListView>(GetOwningListView())) {
+        if (auto *Window = Cast<UMythicRowWindow>(List->GetParent()); Window && !List->IsA<UTileView>()) {
+            if (const auto *Cell = Cast<USizeBox>(GetRootWidget())) {
+                if (List->GetOrientation() == Orient_Horizontal) {
+                    Window->FitEntries(Cell->GetWidthOverride(), List->GetHorizontalEntrySpacing(), Orient_Horizontal);
+                } else {
+                    Window->FitEntries(Cell->GetHeightOverride(), List->GetVerticalEntrySpacing(), Orient_Vertical);
+                }
+            }
+        }
+    }
+    // Designer-authored entry views use a manual source named for their model class.
+    if (auto *View = UMVVMSubsystem::GetViewFromUserWidget(this); View && View->GetViewClass() && Object) {
+        BoundSource = Object->GetClass()->GetFName();
+        View->SetViewModel(BoundSource, TScriptInterface<INotifyFieldValueChanged>(Object));
+    }
+    ShowSelection(IsListItemSelected());
+    Press(false);
+}
+
+void UMythicListEntry::NativeOnItemSelectionChanged(bool bSelected) {
+    IUserObjectListEntry::NativeOnItemSelectionChanged(bSelected);
+    ShowSelection(bSelected);
+    auto *List = GetOwningListView();
+    if (bSelected && List && (List->HasAnyUserFocus() || List->HasFocusedDescendants())) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    }
+}
+
+FReply UMythicListEntry::NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Pointer) {
+    if (!Pointer.GetCursorDelta().IsNearlyZero() && !HoverLight->IsVisible() && !IsListItemSelected()) {
+        if (UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) {
+            UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::HitTestInvisible);
+            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+        }
+    }
+    return Super::NativeOnMouseMove(Geometry, Pointer);
+}
+
+void UMythicListEntry::NativeOnMouseLeave(const FPointerEvent &Pointer) {
+    Super::NativeOnMouseLeave(Pointer);
+    UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::Collapsed);
+    Press(false);
+}
+
+void UMythicListEntry::PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, FLinearColor Color, int32 Marks,
+                                   int32 Seed, bool bLoose, bool bOccupied) {
+    const auto &Style = FMythicUIStyle::Get();
+    const auto Hue = Color / FMath::Max(UE_SMALL_NUMBER, FMath::Max3(Color.R, Color.G, Color.B));
+    const auto Dye = FMath::Lerp(Hue, Style.Ink, Style.RarityInkMix).CopyWithNewOpacity(1.f);
+    if (auto *Surface = SurfaceImage.GetDynamicMaterial()) {
+        const auto *Settings = UMythicUserSettings::Get();
+        Surface->SetVectorParameterValue(TEXT("Pigment"), Hue.CopyWithNewOpacity(1.f));
+        Surface->SetScalarParameterValue(TEXT("Richness"), float(Marks) / float(EItemRarity::Mythic));
+        Surface->SetScalarParameterValue(TEXT("GrainOffset"), float(Seed));
+        Surface->SetScalarParameterValue(TEXT("Loose"), bLoose ? 1.f : 0.f);
+
+        Surface->SetScalarParameterValue(TEXT("Equipped"), bLoose && bOccupied ? 1.f : 0.f);
+        Surface->SetScalarParameterValue(TEXT("Motion"), Settings && Settings->GetReducedInterfaceMotion() ? 0.f : 1.f);
+    }
+    for (int32 Index = 0; Index < Badges.GetChildrenCount(); ++Index) {
+        auto *Mark = CastChecked<UImage>(Badges.GetChildAt(Index));
+        Mark->SetVisibility(Index < Marks ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (Index < Marks) Mark->SetColorAndOpacity(Dye);
+    }
+}
+
+void UMythicListEntry::ShowSelection(bool bSelected) {
+    UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::Collapsed);
+    const auto MarkVisibility = bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+    UMythicUIManagerSubsystem::Transition(SelectionMark, MarkVisibility);
+    if (RibbonTail) UMythicUIManagerSubsystem::Transition(RibbonTail, MarkVisibility);
+}
+
+void UMythicListEntry::Press(bool bPressed) {
+    if (RibbonTail) RibbonTail->SetPressed(bPressed);
+    if (auto *Cloth = Cast<UMythicClothImage>(SelectionMark)) Cloth->SetPressed(bPressed);
+    if (bPressed) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
+}
+
+FReply UMythicListEntry::NativeOnMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) {
+    if (Event.GetEffectingButton() == EKeys::LeftMouseButton) Press(true);
+    return Super::NativeOnMouseButtonDown(Geometry, Event);
+}
+
+FReply UMythicListEntry::NativeOnMouseButtonUp(const FGeometry &Geometry, const FPointerEvent &Event) {
+    Press(false);
+    return Super::NativeOnMouseButtonUp(Geometry, Event);
+}
+
+void UMythicListEntry::NativeOnEntryReleased() {
+    Press(false);
+    if (RibbonTail) {
+        UMythicUIManagerSubsystem::CancelTransition(RibbonTail);
+        RibbonTail->SetVisibility(ESlateVisibility::Collapsed);
+    }
+    UMythicUIManagerSubsystem::CancelTransition(SelectionMark);
+    UMythicUIManagerSubsystem::CancelTransition(HoverLight);
+    SelectionMark->SetVisibility(ESlateVisibility::Collapsed);
+    HoverLight->SetVisibility(ESlateVisibility::Collapsed);
+    if (!BoundSource.IsNone()) {
+        if (auto *View = UMVVMSubsystem::GetViewFromUserWidget(this); View && View->GetViewClass()) {
+            View->SetViewModel(BoundSource, nullptr);
+        }
+        BoundSource = NAME_None;
+    }
+    IUserObjectListEntry::NativeOnEntryReleased();
+}

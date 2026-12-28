@@ -352,11 +352,11 @@ void UMythicStationInventory::HandleAlarm() {
     if (const auto Crafter = FindCrafter(); Crafter && !IsOpen()) {
         if (bTrayFull && !bWasFull) {
             Crafter->Tell(LOCTEXT("TrayFull", "Your tray is full"), EMythicNews::Report,
-                FText::Format(LOCTEXT("TrayFullDetail", "Work at the {0} has stopped until you make room."), GetPlaceName()));
+                FText::Format(LOCTEXT("TrayFullDetail", "Work at the {0} has stopped until you make room."), GetPlaceName()), &GetLocation());
         } else if (Completed) {
             const auto *Product = Completed->Products.IsEmpty() ? nullptr : Completed->Products[0].GetDefinition();
-            Crafter->Tell(FText::Format(LOCTEXT("Finished", "Finished: {0}"), Product ? Product->Name : Completed->DisplayName), EMythicNews::Report,
-                FText::Format(LOCTEXT("FinishedDetail", "It is in your tray at the {0}."), GetPlaceName()));
+            Crafter->Tell(FText::Format(LOCTEXT("ProductReady", "{0} ready"), Product ? Product->Name : Completed->DisplayName), EMythicNews::Report,
+                FText::Format(LOCTEXT("CollectProduct", "Collect at the {0}"), GetPlaceName()), &GetLocation());
         }
     }
     PutAwayIfUnused();

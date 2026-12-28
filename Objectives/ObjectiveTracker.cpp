@@ -1,6 +1,8 @@
 #include "Objectives/ObjectiveTracker.h"
 
 #include "Objectives/ObjectiveDefinition.h"
+#include "Settings/MythicDirectorSettings.h"
+#include "UI/HUD/MythicHudNotice.h"
 #include "Mythic.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/MythicCombatComponent.h"
@@ -229,39 +231,54 @@ FGameplayTagContainer UObjectiveTracker::GatherOwnedStoryTags() const {
     return Owned;
 }
 
-FText UObjectiveTracker::BuildObjectiveNotificationText(const FText &DisplayText, EObjectiveNotifyCategory Category,
-                                                        EObjectiveOfferResult OfferResult, int32 Current, int32 Required,
-                                                        bool bRewardSucceeded, bool bRewardDroppedNearby) {
-    const FString Text = DisplayText.ToString();
-    switch (Category) {
-    case EObjectiveNotifyCategory::Assignment:
-        if (OfferResult == EObjectiveOfferResult::OutOfRange) {
-            return FText::FromString(FString::Printf(TEXT("Objective Out of Range: %s"), *Text));
-        }
-        if (OfferResult == EObjectiveOfferResult::PrerequisitesNotMet ||
-            OfferResult == EObjectiveOfferResult::PreconditionNotMet) {
-            return FText::FromString(FString::Printf(TEXT("Objective Locked: %s"), *Text));
-        }
-        if (OfferResult == EObjectiveOfferResult::Invalid) {
-            return FText::FromString(FString::Printf(TEXT("Objective Unavailable: %s"), *Text));
-        }
-        return FText::FromString(FString::Printf(TEXT("Objective Assigned: %s"), *Text));
-    case EObjectiveNotifyCategory::Duplicate:
-        if (OfferResult == EObjectiveOfferResult::AlreadyCompleted) {
-            return FText::FromString(FString::Printf(TEXT("Objective Already Completed: %s"), *Text));
-        }
-        return FText::FromString(FString::Printf(TEXT("Objective Already Active: %s %d/%d"), *Text, Current, Required));
-    case EObjectiveNotifyCategory::Progress:
-        return FText::FromString(FString::Printf(TEXT("%s %d/%d"), *Text, Current, Required));
-    case EObjectiveNotifyCategory::Completed:
-        return FText::FromString(FString::Printf(TEXT("Objective Complete: %s"), *Text));
-    case EObjectiveNotifyCategory::RewardResult:
-        if (!bRewardSucceeded) {
-            return FText::FromString(TEXT("Reward Delivery Failed"));
-        }
-        return FText::FromString(bRewardDroppedNearby ? TEXT("Reward Dropped Nearby") : TEXT("Rewards Granted"));
-    default:
-        return DisplayText;
+FMythicHudNotice UObjectiveTracker::BuildObjectiveNotice(const FText &DisplayText,
+    EObjectiveNotifyCategory Category, EObjectiveOfferResult Offer, int32 Current, int32 Required,
+    uint32 TrackingId, const FText &QuestTitle, FMythicRewardReceipt Reward) {
+    if (Offer == EObjectiveOfferResult::OutOfRange) return {};
+    const auto &Words = UMythicDirectorSettings::Get().ObjectiveMessages;
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Receipt;
+    if (Category == EObjectiveNotifyCategory::RewardResult) {
+        if (!Reward.bSucceeded) Notice.Kind = EMythicNoticeKind::Warning;
+        Notice.Text = Reward.bSucceeded ? (Reward.bDroppedNearby ? Words.Dropped : Words.Delivered)
+                                        : (Reward.bDroppedNearby ? Words.Partial : Words.Failed);
+        return Notice;
+    }
+    if (Category == EObjectiveNotifyCategory::Abandoned) {
+        Notice.Text = FText::Format(Words.Abandoned, DisplayText);
+        return Notice;
+    }
+    if (Offer == EObjectiveOfferResult::AlreadyActive || Offer == EObjectiveOfferResult::AlreadyCompleted) {
+        Notice.Text = Offer == EObjectiveOfferResult::AlreadyCompleted
+            ? FText::Format(Words.Finished, DisplayText)
+            : FText::Format(Words.Active, DisplayText, FText::AsNumber(Current), FText::AsNumber(Required));
+        return Notice;
+    }
+    if (Offer != EObjectiveOfferResult::Assigned) {
+        Notice.Kind = EMythicNoticeKind::Warning;
+        const bool bLocked = Offer == EObjectiveOfferResult::PrerequisitesNotMet || Offer == EObjectiveOfferResult::PreconditionNotMet;
+        Notice.Text = FText::Format(bLocked ? Words.Locked : Words.Unavailable, DisplayText);
+        return Notice;
+    }
+    Notice.Kind = EMythicNoticeKind::Objective;
+    Notice.ObjectiveId = TrackingId;
+    Notice.Detail = QuestTitle;
+    Notice.Count = Current;
+    Notice.Total = Required;
+    Notice.bTerminal = Category == EObjectiveNotifyCategory::Completed;
+    const FText &Format = Notice.bTerminal ? Words.Completed
+        : Category == EObjectiveNotifyCategory::Assignment ? Words.Assigned : Words.Progress;
+    Notice.Text = FText::Format(Format, DisplayText);
+    return Notice;
+}
+
+void UObjectiveTracker::ReportOffer(const UObjectiveDefinition &Definition,
+    const FObjectiveProgress &Progress, EObjectiveOfferResult Result) const {
+    if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
+        const auto Notice = BuildObjectiveNotice(Definition.GetCalloutText(Progress.bCompleted),
+            EObjectiveNotifyCategory::Assignment, Result, Progress.CurrentCount, Definition.RequiredCount,
+            Progress.TrackingId, QuestTitleForTask(Player, &Definition));
+        if (!Notice.Text.IsEmpty()) Player->ClientRaiseHudNotice(Notice);
     }
 }
 
@@ -274,7 +291,6 @@ void UObjectiveTracker::HandleGameplayEvent(const FMythicEventData *Payload) {
         return;
     }
 
-    int32 NotifyIndex = 0;
     const AMythicPlayerState *Player = PC->GetPlayerState<AMythicPlayerState>();
     const UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr;
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
@@ -310,11 +326,11 @@ void UObjectiveTracker::HandleGameplayEvent(const FMythicEventData *Payload) {
         }
 
         AdvanceObjectiveProgress(Prog, Prog.Definition->bCountByEventMagnitude, Payload->EventMagnitude, PC,
-                                 Payload->EventTag, Payload->TargetTags, PendingCompletions, NotifyIndex);
+                                 Payload->EventTag, Payload->TargetTags, PendingCompletions);
     }
 
     const bool bAnyCompleted = PendingCompletions.Num() > 0;
-    ProcessChainAdvance(PC, PendingCompletions, NotifyIndex);
+    ProcessChainAdvance(PendingCompletions);
     if (bAnyCompleted) {
         OnObjectivesChanged.Broadcast();
     }
@@ -345,7 +361,6 @@ UObjectiveTracker::ConsumeHarvestCompletionCredit(
         return EMythicHarvestQuestCreditConsumeResult::Rejected;
     }
 
-    int32 NotifyIndex = 0;
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     bool bAdvancedAny = false;
     for (FObjectiveProgress &Progress : ActiveObjectives) {
@@ -357,11 +372,10 @@ UObjectiveTracker::ConsumeHarvestCompletionCredit(
         bAdvancedAny = true;
         AdvanceObjectiveProgress(
             Progress, true, static_cast<float>(CreditCount), PC,
-            FGameplayTag(), FGameplayTagContainer(), PendingCompletions,
-            NotifyIndex);
+            FGameplayTag(), FGameplayTagContainer(), PendingCompletions);
     }
 
-    ProcessChainAdvance(PC, PendingCompletions, NotifyIndex);
+    ProcessChainAdvance(PendingCompletions);
     if (bAdvancedAny) {
         OnObjectivesChanged.Broadcast();
     }
@@ -373,8 +387,7 @@ UObjectiveTracker::ConsumeHarvestCompletionCredit(
 void UObjectiveTracker::AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool bCountByMagnitude, float Magnitude,
                                                  APlayerController *PC, const FGameplayTag &CompletingEventTag,
                                                  const FGameplayTagContainer &CompletingPayloadTags,
-                                                 TArray<FMythicPendingObjectiveCompletion> &PendingCompletions,
-                                                 int32 &NotifyIndex) {
+                                                 TArray<FMythicPendingObjectiveCompletion> &PendingCompletions) {
     if (!Prog.Definition) {
         return;
     }
@@ -383,6 +396,7 @@ void UObjectiveTracker::AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool 
     ComputeObjectiveProgress(Prog.CurrentCount, bCountByMagnitude, Magnitude, Prog.Definition->RequiredCount, NewCount,
                              bJustCompleted);
     Prog.CurrentCount = NewCount;
+    auto *Player = Cast<AMythicPlayerController>(PC);
     if (bJustCompleted) {
         Prog.bCompleted = true;
         Prog.CompletedTimeSeconds = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0f;
@@ -396,32 +410,27 @@ void UObjectiveTracker::AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool 
         UE_LOG(Myth, Verbose, TEXT("ObjectiveTracker: '%s' completed as outcome=%d (achievedTag=%s)"),
                *Prog.Definition->DisplayText.ToString(), static_cast<int32>(ClassifyOutcome(CompletingEventTag)),
                *Pending.AchievedOutcome.ToString());
-        const bool bRewardSucceeded = Prog.Definition->Rewards.Give(PC);
-        UE_LOG(Myth, Log, TEXT("ObjectiveTracker: objective '%s' completed (%d/%d); rewards granted to %s."),
-               *Prog.Definition->DisplayText.ToString(), Prog.CurrentCount, Prog.Definition->RequiredCount,
-               *GetNameSafe(PC));
-        if (AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PC)) {
-            MythicPC->ClientNotifyObjectiveResult(Prog.Definition->GetCalloutText(true),
-                                                  EObjectiveNotifyCategory::RewardResult,
-                                                  EObjectiveOfferResult::Assigned,
-                                                  Prog.CurrentCount, Prog.Definition->RequiredCount,
-                                                  bRewardSucceeded, false, NotifyIndex);
-        }
     }
-    if (AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PC)) {
-        MythicPC->ClientNotifyObjective(Prog.Definition->GetCalloutText(bJustCompleted), Prog.CurrentCount,
-                                        Prog.Definition->RequiredCount, bJustCompleted, NotifyIndex++,
-                                        QuestTitleForTask(PC, Prog.Definition));
+    const UObjectiveDefinition &Definition = *Prog.Definition;
+    if (Player) {
+        const auto Event = bJustCompleted ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress;
+        Player->ClientRaiseHudNotice(BuildObjectiveNotice(Definition.GetCalloutText(bJustCompleted), Event,
+            EObjectiveOfferResult::Assigned, Prog.CurrentCount, Definition.RequiredCount, Prog.TrackingId,
+            QuestTitleForTask(Player, &Definition)));
+    }
+    if (bJustCompleted && Definition.Rewards.HasAny()) {
+        if (Player) {
+            const auto Receipt = Definition.Rewards.GiveToPack(*Player);
+            Player->ClientRaiseHudNotice(BuildObjectiveNotice({}, EObjectiveNotifyCategory::RewardResult,
+                EObjectiveOfferResult::Assigned, 0, 0, 0, {}, Receipt));
+        } else {
+            Definition.Rewards.Give(PC);
+        }
     }
 }
 
-void UObjectiveTracker::ProcessChainAdvance(APlayerController *PC,
-                                            TArray<FMythicPendingObjectiveCompletion> &PendingCompletions,
-                                            int32 &NotifyIndex) {
-    if (PendingCompletions.Num() == 0) {
-        return;
-    }
-    AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PC);
+void UObjectiveTracker::ProcessChainAdvance(TArray<FMythicPendingObjectiveCompletion> &PendingCompletions) {
+    if (PendingCompletions.IsEmpty()) return;
     UMythicNarrativeStateComponent *Narrative = ResolveNarrativeComponent();
 
     for (const FMythicPendingObjectiveCompletion &Pending : PendingCompletions) {
@@ -451,10 +460,7 @@ void UObjectiveTracker::ProcessChainAdvance(APlayerController *PC,
 
         for (UObjectiveDefinition *Next : ToAssign) {
             FObjectiveProgress OutProg;
-            if (ServerTryAddObjective(Next, OutProg) == EObjectiveOfferResult::Assigned && MythicPC) {
-                MythicPC->ClientNotifyObjective(Next->GetCalloutText(false), OutProg.CurrentCount, Next->RequiredCount,
- false, NotifyIndex++, QuestTitleForTask(PC, Next));
-            }
+            ServerTryAddObjective(Next, OutProg);
         }
     }
 }
@@ -472,7 +478,6 @@ void UObjectiveTracker::ServerTurnInDeliveriesTo(const FGameplayTag &NpcTag, UMy
         return;
     }
 
-    int32 NotifyIndex = 0;
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     for (FObjectiveProgress &Prog : ActiveObjectives) {
         if (Prog.bCompleted || !Prog.Definition || !Prog.Definition->IsDeliveryObjective()) {
@@ -489,11 +494,11 @@ void UObjectiveTracker::ServerTurnInDeliveriesTo(const FGameplayTag &NpcTag, UMy
         }
         PlayerInventory->ServerRemoveItemByDefinition(Wanted, Consume);
         AdvanceObjectiveProgress(Prog, true, static_cast<float>(Consume), PC, FGameplayTag(),
-                                 FGameplayTagContainer(), PendingCompletions, NotifyIndex);
+                                 FGameplayTagContainer(), PendingCompletions);
     }
 
     const bool bAnyCompleted = PendingCompletions.Num() > 0;
-    ProcessChainAdvance(PC, PendingCompletions, NotifyIndex);
+    ProcessChainAdvance(PendingCompletions);
     if (bAnyCompleted) {
         OnObjectivesChanged.Broadcast();
     }
@@ -580,6 +585,7 @@ void UObjectiveTracker::ServerAddObjective(UObjectiveDefinition *Definition) {
     Prog.Definition = Definition;
     SetObjectiveReplicationFields(Prog);
     ActiveObjectives.Add(Prog);
+    ReportOffer(*Definition, Prog, EObjectiveOfferResult::Assigned);
 
     if (!Definition->IsHarvestObjective()) {
         EnsureSubscribedToTag(Definition->TriggerEventTag);
@@ -621,6 +627,7 @@ EObjectiveOfferResult UObjectiveTracker::ServerTryAddObjective(UObjectiveDefinit
                     EnsureSubscribedToTag(Definition->TriggerEventTag);
                 }
                 OutProgress = Existing;
+                ReportOffer(*Definition, OutProgress, EObjectiveOfferResult::Assigned);
                 UE_LOG(Myth, Log, TEXT("ObjectiveTracker: RE-assigned repeatable objective '%s' to %s."),
                        *Definition->DisplayText.ToString(), *GetNameSafe(GetOwner()));
                 return EObjectiveOfferResult::Assigned;
@@ -629,11 +636,13 @@ EObjectiveOfferResult UObjectiveTracker::ServerTryAddObjective(UObjectiveDefinit
     }
 
     if (Result != EObjectiveOfferResult::Assigned) {
+        if (IsValid(Definition)) ReportOffer(*Definition, OutProgress, Result);
         return Result;
     }
 
     SetObjectiveReplicationFields(OutProgress);
     ActiveObjectives.Add(OutProgress);
+    ReportOffer(*Definition, OutProgress, Result);
 
     if (!Definition->IsHarvestObjective()) {
         EnsureSubscribedToTag(Definition->TriggerEventTag);
@@ -760,26 +769,32 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
         if (UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr) {
             Journal->HandleTaskAbandoned(Def);
         }
+        if (auto *OwnerPC = Cast<AMythicPlayerController>(PC)) {
+            OwnerPC->ClientRaiseHudNotice(BuildObjectiveNotice(ObjectiveName, EObjectiveNotifyCategory::Abandoned,
+                EObjectiveOfferResult::Assigned, 0, 0, TrackingId));
+        }
         OnObjectivesChanged.Broadcast();
     }
-    ClientNotifyObjectiveAbandoned(ObjectiveName);
 }
 
 void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, int32 Done) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Declined.Contains(&Definition)) return;
     auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
-    if (Row && Row->CurrentCount == Done) return;
+    const int32 Count = FMath::Clamp(Done, 0, Definition.RequiredCount);
+    if (Row && (Row->bCompleted || Row->CurrentCount == Count)) return;
     if (!Row) {
         Row = &ActiveObjectives.AddDefaulted_GetRef();
         Row->Definition = &Definition;
         SetObjectiveReplicationFields(*Row);
     }
-    Row->CurrentCount = FMath::Min(Done, Definition.RequiredCount);
-    Row->bCompleted = Done >= Definition.RequiredCount;
+    Row->CurrentCount = Count;
+    Row->bCompleted = Count == Definition.RequiredCount;
     if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
     if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
-        Player->ClientNotifyObjective(Definition.DisplayText, Row->CurrentCount, Definition.RequiredCount,
-            Row->bCompleted, 0, QuestTitleForTask(Player, &Definition));
+        const auto Event = Row->bCompleted ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress;
+        Player->ClientRaiseHudNotice(BuildObjectiveNotice(Definition.GetCalloutText(Row->bCompleted), Event,
+            EObjectiveOfferResult::Assigned, Row->CurrentCount, Definition.RequiredCount, Row->TrackingId,
+            QuestTitleForTask(Player, &Definition)));
     }
     OnObjectivesChanged.Broadcast();
 }
@@ -787,7 +802,7 @@ void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, in
 void UObjectiveTracker::DropSharedObjective(const UObjectiveDefinition &Definition) {
     Declined.Remove(&Definition);
     const auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
-    if (!Row) return;
+    if (!Row || Row->bCompleted) return;
     AbandonTrackedObjective(Row->TrackingId, false);
     OnObjectivesChanged.Broadcast();
 }
@@ -831,10 +846,6 @@ int32 UObjectiveTracker::GetCompletedCount() const {
         }
     }
     return Count;
-}
-
-void UObjectiveTracker::ClientNotifyObjectiveAbandoned_Implementation(const FText& ObjectiveName) {
-    UE_LOG(Myth, Log, TEXT("ObjectiveTracker: objective '%s' abandoned."), *ObjectiveName.ToString());
 }
 
 void UObjectiveTracker::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

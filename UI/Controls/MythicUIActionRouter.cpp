@@ -1,8 +1,9 @@
 #include "UI/Controls/MythicUIActionRouter.h"
 
-#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "CommonInputSubsystem.h"
+#include "UI/Widgets/MythicCollectionBar.h"
 #include "CommonLocalPlayer.h"
-#include "Components/NamedSlot.h"
+#include "Widgets/CommonActivatableWidgetContainer.h"
 #include "EnhancedInputSubsystems.h"
 #include "Input/CommonAnalogCursor.h"
 #include "Framework/Application/SlateApplication.h"
@@ -12,29 +13,33 @@
 #include "NativeGameplayTags.h"
 #include "PrimaryGameLayout.h"
 #include "UI/MythicActivatableWidget.h"
-#include "UI/MythicHUDLayout.h"
 
 namespace {
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackGameLayer, "UI.Layer.Game");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackModalLayer, "UI.Layer.Modal");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackMenuLayer, "UI.Layer.Menu");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackGameMenuLayer, "UI.Layer.GameMenu");
 
-const FName HUDMenuSlots[] = {TEXT("SupplementarySlot"), TEXT("InventorySlot")};
 
 class FMythicAnalogCursor final : public FCommonAnalogCursor {
 public:
     explicit FMythicAnalogCursor(const UCommonUIActionRouterBase& Router)
         : FCommonAnalogCursor(Router) {}
 
+    // Layout changes generate synthetic mouse moves. Only physical input runs the preprocessor.
+    virtual bool HandleMouseMoveEvent(FSlateApplication& Slate, const FPointerEvent& Event) override {
+        if (int32(Event.GetUserIndex()) == GetOwnerUserIndex() && !Event.IsTouchEvent() && !Event.GetCursorDelta().IsNearlyZero()) {
+            MouseFrame = ActionRouter.GetInputSubsystem().GetCurrentInputType() == ECommonInputType::MouseAndKeyboard
+                ? GFrameCounter : MAX_uint64;
+        }
+        return FCommonAnalogCursor::HandleMouseMoveEvent(Slate, Event);
+    }
+
+    bool HasPointerMove() const { return MouseFrame == GFrameCounter; }
+
     virtual bool HandleKeyDownEvent(FSlateApplication& Slate, const FKeyEvent& Event) override {
+        if (int32(Event.GetUserIndex()) == GetOwnerUserIndex()) MouseFrame = MAX_uint64;
         const auto KeepAlive = AsShared();
         if (bDeinitializing) return false;
-        if (Event.GetUserIndex() == GetOwnerUserIndex()
-            && static_cast<const UMythicUIActionRouter &>(ActionRouter).TryRouteViewportMenuBack(
-                Event.GetKey(), Event.IsRepeat() ? IE_Repeat : IE_Pressed)) {
-            return true;
-        }
         if (IsAccept(Event) && !Event.IsRepeat() && FCommonAnalogCursor::IsRelevantInput(Event)) {
             // A new non-repeat edge retires an earlier edge whose physical up was lost.
             const uint64 BeforeRelease = NextSerial;
@@ -128,11 +133,26 @@ private:
     mutable TOptional<FMousePress> MousePress;
     TOptional<FKeyEvent> ForcedRelease;
     bool bDeinitializing = false;
+    uint64 MouseFrame = MAX_uint64;
     uint64 NextSerial = 0;
 };
 }
 
+bool UMythicUIActionRouter::IsPointerMoving(ULocalPlayer *Local) {
+    const auto *Router = Local ? Local->GetSubsystem<UMythicUIActionRouter>() : nullptr;
+    if (!Router) return false;
+    const auto Cursor = StaticCastSharedPtr<FMythicAnalogCursor>(Router->GetCommonAnalogCursor());
+    return Cursor && Cursor->HasPointerMove();
+}
+
+void UMythicUIActionRouter::SetCollection(UMythicCollectionBar *Bar) {
+    Collection = Bar;
+}
+
 ERouteUIInputResult UMythicUIActionRouter::ProcessInput(FKey Key, EInputEvent InputEvent) const {
+    // Text goes to Slate first. A query containing R, F or a rebound key cannot touch the bag.
+    if (const auto *Bar = Collection.Get(); Bar && Bar->IsSearching() && !Key.IsGamepadKey()
+        && !Key.IsMouseButton() && !IsBackKey(Key)) return ERouteUIInputResult::BlockGameInput;
     const ERouteUIInputResult Result = Super::ProcessInput(Key, InputEvent);
     if (Result == ERouteUIInputResult::Handled || (InputEvent != IE_Pressed && InputEvent != IE_Repeat)) {
         return Result;
@@ -162,68 +182,6 @@ bool UMythicUIActionRouter::IsBackKey(const FKey &Key) const {
     const UEnhancedInputLocalPlayerSubsystem *EnhancedInput = LocalPlayer
         ? LocalPlayer->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
     return BackAction && EnhancedInput && EnhancedInput->QueryKeysMappedToAction(BackAction).Contains(Key);
-}
-
-bool UMythicUIActionRouter::TryRouteViewportMenuBack(const FKey &Key, EInputEvent InputEvent) const {
-    if (!IsBackKey(Key)) {
-        return false;
-    }
-    APlayerController *Controller = GetLocalPlayer()->GetPlayerController(GetWorld());
-    UMythicHUDLayout *HUDMenuHost = nullptr;
-    UWidget *Menu = Controller ? FindUnstackedMenu(*Controller, HUDMenuHost) : nullptr;
-    if (!Menu) {
-        return false;
-    }
-
-    if (InputEvent == IE_Pressed) {
-        if (HUDMenuHost && HUDMenuHost->PreEscapeMenuOpen()) {
-            return true;
-        }
-        UCommonActivatableWidget *Activatable = Cast<UCommonActivatableWidget>(Menu);
-        if (Activatable && Activatable->IsActivated()) {
-            if (UMythicActivatableWidget *MythicMenu = Cast<UMythicActivatableWidget>(Menu)) {
-                MythicMenu->RequestBack();
-            } else {
-                Activatable->DeactivateWidget();
-            }
-            if (Activatable->IsActivated()) {
-                return true;
-            }
-        }
-        Menu->RemoveFromParent();
-        UMythicUIActionRouter *Router = const_cast<UMythicUIActionRouter *>(this);
-        Router->RefreshUIInputConfig();
-        Router->RefreshActiveRootFocus();
-    }
-    return true;
-}
-
-UWidget *UMythicUIActionRouter::FindUnstackedMenu(APlayerController &Controller, UMythicHUDLayout *&HUDMenuHost) const {
-    if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(Cast<UCommonLocalPlayer>(GetLocalPlayer()))) {
-        const UCommonActivatableWidgetContainerBase *GameLayer = Layout->GetLayerWidget(TAG_MythicBackGameLayer);
-        UMythicHUDLayout *HUD = GameLayer ? Cast<UMythicHUDLayout>(GameLayer->GetActiveWidget()) : nullptr;
-        if (HUD && IsWidgetInActiveRoot(HUD)) {
-            for (const FName SlotName : HUDMenuSlots) {
-                const UNamedSlot *Slot = Cast<UNamedSlot>(HUD->GetWidgetFromName(SlotName));
-                UWidget *Screen = Slot && Slot->IsVisible() ? Slot->GetContent() : nullptr;
-                if (Screen && Screen->IsVisible()) {
-                    HUDMenuHost = HUD;
-                    return Screen;
-                }
-            }
-        }
-    }
-
-    TArray<UUserWidget *> ViewportWidgets;
-    UWidgetBlueprintLibrary::GetAllWidgetsOfClass(&Controller, ViewportWidgets, UCommonActivatableWidget::StaticClass());
-    for (UUserWidget *Widget : ViewportWidgets) {
-        UCommonActivatableWidget *Menu = Cast<UCommonActivatableWidget>(Widget);
-        if (Menu && Menu->IsActivated() && Menu->IsVisible() && Menu->GetOwningLocalPlayer() == GetLocalPlayer()
-            && (Menu->HasUserFocus(&Controller) || Menu->HasUserFocusedDescendants(&Controller))) {
-            return Menu;
-        }
-    }
-    return nullptr;
 }
 
 UCommonActivatableWidget *UMythicUIActionRouter::FindActiveMenu() const {

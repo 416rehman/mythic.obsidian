@@ -453,7 +453,8 @@ bool FMythicAmbientKindsTest::RunTest(const FString&) {
         if (!World->IsNetMode(NM_DedicatedServer)) {
             TestEqual(TEXT("A first sighting reaches only its viewer once"), Notices->NoticeCount, bFacing ? 1 : 0);
             if (bFacing) TestTrue(TEXT("The HUD identifies the page"), Notices->LastNotice.Kind == EMythicNoticeKind::Progression
-                && Notices->LastNotice.StackKey == Key.GetTagName() && !Notices->LastNotice.Text.IsEmpty());
+                && Notices->LastNotice.bFirstSighting && Notices->LastNotice.StackKey == Key.GetTagName()
+                && !Notices->LastNotice.Text.IsEmpty());
         }
         Viewer->ServerRequestContextActionOfferRefresh({});
         Viewer->GetPawn()->Destroy();

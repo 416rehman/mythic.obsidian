@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Engine/OverlapResult.h"
+#include "Mass/EntityHandle.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "Tickable.h"
 #include "UI/Nameplate/MythicEntityInspectTypes.h"
@@ -11,6 +11,8 @@
 
 class AMythicPlayerState;
 class APawn;
+class UMythicHarvestFocusComponent;
+struct FSceneViewProjectionData;
 class APlayerController;
 class UMythicContextActionDefinition;
 class UMythicEntityActionGrantComponent;
@@ -156,6 +158,7 @@ public:
 
 private:
     friend struct FMythicControlsInteractionTestAccess;
+    friend class FMythicDiscoveryDensityTest;
 
     struct FPendingLocalContextActionHold {
         FMythicEntityPresentationInstance Subject;
@@ -250,6 +253,9 @@ private:
         int32 HarvestInstanceIndex = INDEX_NONE;
         /** A chest, a stall or an item on the ground, which has no actor. */
         bool bSite = false;
+
+        static bool Nearer(const FInteractableMarkerSource &A, const FInteractableMarkerSource &B);
+        static void Offer(TArray<FInteractableMarkerSource> &Sources, const FInteractableMarkerSource &Candidate, int32 Limit);
     };
 
     struct FInteractableMarkerVisibility {
@@ -294,10 +300,14 @@ private:
     void RestoreWorldInteractionPrompts() const;
     bool ExecuteProjectedContextAction(FMythicEntityPresentationInstance Subject,
                                        FMythicNameplateActionProjection Action);
-    void ScanInteractableMarkers(APlayerController &Controller, const APawn &Pawn,
+    static bool HasMarkerSpace(const FVector2D &Position, float Spacing, TConstArrayView<FBox2D> Plates,
+                               TConstArrayView<FMythicInteractableMarker> Markers);
+    void ScanInteractableMarkers(const APawn &Pawn, const UMythicHarvestFocusComponent *Harvest,
+                                 const FSceneViewProjectionData &View, const FMatrix &Projection,
                                  const FVector &CameraLocation, double NowSeconds, float MarkerRange);
-    void UpdateInteractableMarkers(UMythicNameplateLayer &Layer, APlayerController &Controller,
-                                   const FVector &CameraLocation, double NowSeconds);
+    void UpdateInteractableMarkers(UMythicNameplateLayer &Layer, const APawn &Pawn,
+                                   const UMythicHarvestFocusComponent *Harvest, const FVector &CameraLocation,
+                                   double NowSeconds, TConstArrayView<FBox2D> Occupied, float PixelScale);
     void PublishProjectionRevision();
     void RebuildInspectProjection();
     bool BuildInspectProjection(FMythicEntityInspectProjection &OutProjection);
@@ -395,7 +405,9 @@ private:
     FDelegateHandle InspectPageDeactivatedHandle;
 
     TArray<FProjectionEntry> ActiveEntries;
-    TArray<FOverlapResult> MarkerOverlapScratch;
+    TSet<FMythicEntityPresentationInstance> MarkerSubjects;
+    TArray<FMassEntityHandle> NearbySites;
+    TArray<int32> SightOrder;
     TArray<FInteractableMarkerSource> InteractableMarkerSources;
     TArray<FMythicInteractableMarker> InteractableMarkers;
     TMap<FInteractableMarkerKey, FInteractableMarkerVisibility> InteractableMarkerVisibility;
@@ -418,6 +430,7 @@ private:
     double PendingAmbientWhisperChallengerSinceSeconds = 0.0;
     double LastInteractableMarkerScanSeconds = -DBL_MAX;
     double ActionRailExpansionStartSeconds = 0.0;
+    bool bShowingDetails = false;
     bool bProjectionRefreshRequested = true;
     bool bPresentationLayerNeedsFullSync = false;
     TWeakObjectPtr<AMythicLivingWorldReplicator> FactionLabels;

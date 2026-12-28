@@ -1,30 +1,20 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicCharacterPageWidget.h"
+#include "MythicLoadoutPage.h"
+#include "MythicRuneSocketWidget.h"
 
-
-#include "GAS/MythicCombatComponent.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Components/HorizontalBox.h"
 #include "UI/MythicUIKit.h"
-#include "Progression/Runes/MythicRuneComponent.h"
-#include "Progression/Runes/MythicRuneDefinition.h"
-#include "UI/Menu/MythicRunePickerWidget.h"
-#include "UI/Menu/MythicAbilityPickerWidget.h"
 #include "UI/Menu/MythicAppearanceWidget.h"
-#include "UI/Menu/MythicRuneSocketWidget.h"
-#include "UI/ViewModels/MythicRuneDescriber.h"
-#include "UI/Inventory/MythicSocketRowWidget.h"
-#include "UI/Widgets/MythicSectionHeader.h"
+#include "UI/Inventory/MythicBackpackWidget.h"
+#include "Player/MythicLocalPlayer.h"
 #include "UI/MythicUIStyle.h"
 #include "Components/RichTextBlock.h"
 #include "Components/TextBlock.h"
 #include "Engine/Texture2D.h"
 #include "Mythic/Mythic.h"
-#include "Progression/MythicAchievementSet.h"
-#include "Progression/MythicUnlockRuleSet.h"
-#include "Settings/MythicValuesSettings.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "CommonButtonBase.h"
@@ -33,13 +23,13 @@
 #include "Blueprint/WidgetTree.h"
 #include "Blueprint/IUserObjectListEntry.h"
 #include "TimerManager.h"
+#include "Misc/App.h"
 #include "CommonActivatableWidget.h"
 #include "CommonTextBlock.h"
 #include "INotifyFieldValueChanged.h"
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/HorizontalBoxSlot.h"
-#include "Components/SizeBox.h"
 #include "Components/TileView.h"
 #include "Components/TreeView.h"
 #include "Components/PanelWidget.h"
@@ -68,8 +58,6 @@
 #include "View/MVVMView.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
-#include "GAS/MythicStatComponent.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -77,18 +65,13 @@
 #include "UI/MythicHUDLayout.h"
 #include "UI/Inventory/MythicInventoryInteractionCoordinator.h"
 #include "UI/Inventory/MythicItemDetailsWidget.h"
+#include "UI/Inventory/MythicSocketRowWidget.h"
+#include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
-#include "Stats/MythicTags_Stats.h"
-#include "Player/Proficiency/MythicProficiencyLevels.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
 namespace {
-const FName Char_Percent(TEXT("Percent"));
-const FName Char_ChipPercent(TEXT("ChipPercent"));
-const FName Char_FillStart(TEXT("FillColorStart"));
-const FName Char_FillEnd(TEXT("FillColorEnd"));
-constexpr float InventoryModalWidth = 460.0f;
-constexpr float DropPanelWidth = 300.0f;
-
 bool CanDropOrMarkJunk(const UItemSlotVM *SlotVM, const UMythicInventoryComponent *Inventory) {
     const UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
     const UItemDefinition *Definition = Item ? Item->GetItemDefinition() : nullptr;
@@ -97,181 +80,25 @@ bool CanDropOrMarkJunk(const UItemSlotVM *SlotVM, const UMythicInventoryComponen
         && Inventory->CanPlayerTakeFromSlot(SlotVM->GetAbsoluteIndex());
 }
 
-/** The words of a rich-text line with every <Style> and </> dropped, for a block that cannot draw markup. */
-FText CharacterPage_PlainText(const FText &Rich) {
-    const FString Source = Rich.ToString();
-    FString Plain;
-    Plain.Reserve(Source.Len());
-    bool bInTag = false;
-    for (const TCHAR Char : Source) {
-        if (Char == TEXT('<')) {
-            bInTag = true;
-        }
-        else if (Char == TEXT('>') && bInTag) {
-            bInTag = false;
-        }
-        else if (!bInTag) {
-            Plain.AppendChar(Char);
-        }
-    }
-    return FText::FromString(Plain);
-}
 }
 
-void UMythicInventoryActionClickProxy::HandleClicked() {
-    if (UMythicCharacterPageWidget *CharacterPage = Page.Get()) {
-        CharacterPage->ExecuteInventoryUICommand(Command);
-    }
-}
-
-void UMythicCharacterPageWidget::NativeConstruct() {
-    // Pool before Super: activation can fire inside it, and a refresh must find these already built.
-    BuildBagChrome();
-    if (!AbilityPicker && AbilityPickerClass && GetOwningLocalPlayer()) AbilityPicker=CreateWidget<UMythicAbilityPickerWidget>(GetOwningPlayer(),AbilityPickerClass);
-    BuildAbilitySockets();
-    if (!RunePicker && RunePickerClass && GetOwningLocalPlayer()) {
-        RunePicker = CreateWidget<UMythicRunePickerWidget>(GetOwningPlayer(), RunePickerClass);
-    }
-
-    Super::NativeConstruct();
-    BuildInventoryInteractionChrome();
-
-    if (BagCard) {
-        FSlateBrush NoDraw;
-        NoDraw.DrawAs = ESlateBrushDrawType::NoDrawType;
-        BagCard->SetBrush(NoDraw);
-        BagCard->SetPadding(FMargin(0.0f));
-    }
-
-    // The character's name heads this column, so the shared panel's own "STATS" eyebrow is redundant here.
-    if (WidgetTree) {
-        if (UUserWidget *Panel = Cast<UUserWidget>(WidgetTree->FindWidget(TEXT("StatPanel")))) {
-            if (Panel->WidgetTree) {
-                if (UWidget *PanelTitle = Panel->WidgetTree->FindWidget(TEXT("TitleText"))) {
-                    PanelTitle->SetVisibility(ESlateVisibility::Collapsed);
-                }
-            }
-        }
-    }
-
-    if (Img_XpBar && XpBarMaterial) {
-        FSlateBrush Brush;
-        Brush.SetResourceObject(XpBarMaterial);
-        Brush.ImageSize = FVector2D(320.0f, 3.0f);
-        Img_XpBar->SetBrush(Brush);
-        XpBarMID = Img_XpBar->GetDynamicMaterial();
-        if (XpBarMID) {
-            XpBarMID->SetVectorParameterValue(Char_FillStart, XpFillStart);
-            XpBarMID->SetVectorParameterValue(Char_FillEnd, XpFillEnd);
-        }
-    }
-}
-
-void UMythicCharacterPageWidget::BindProgression() {
-    if (bProgressionBound) {
-        return;
-    }
-    const APlayerController *PC = GetOwningPlayer();
-    if (!PC) {
-        return;
-    }
-    auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState));
-    if (!Stats) {
-        return;
-    }
-
-    Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
-    bProgressionBound = true;
-}
-
-void UMythicCharacterPageWidget::UnbindProgression() {
-    if (!bProgressionBound) {
-        return;
-    }
-    if (const APlayerController *PC = GetOwningPlayer()) {
-        if (auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState))) {
-            Stats->OnStatChanged.RemoveAll(this);
-        }
-    }
-    bProgressionBound = false;
-}
-
-void UMythicCharacterPageWidget::HandleStatChanged(const FMythicStat &Stat, float, float) {
-    if (Stat == STAT_OVERALL_XP || Stat == STAT_OVERALL_XP_MAX) RefreshHeader();
-}
-
-void UMythicCharacterPageWidget::RefreshHeader() {
-    const AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer());
-    if (!PC) {
-        return;
-    }
-
-    if (Txt_CharacterName) {
-        const APlayerState *PS = PC->PlayerState;
-        FString PlayerName = PS ? PS->GetPlayerName() : FString();
-
-        // A default PlayerState name leaks the OS identity - either the machine name or the login user.
-        const FString MachineName = FPlatformProcess::ComputerName();
-        const FString OsUserName = FPlatformProcess::UserName();
-        const bool bLeakedOsName =
-            (!MachineName.IsEmpty() && PlayerName.StartsWith(MachineName)) ||
-            (!OsUserName.IsEmpty() && PlayerName.StartsWith(OsUserName));
-        if (PlayerName.IsEmpty() || bLeakedOsName) {
-            Txt_CharacterName->SetText(NSLOCTEXT("Mythic", "UnnamedCharacter", "Unnamed"));
-        }
-        else {
-            Txt_CharacterName->SetText(FText::FromString(PlayerName));
-        }
-    }
-
-    const int32 Level = PC->GetPlayerLevel();
-    if (Txt_Level && Level != LastShownLevel) {
-        LastShownLevel = Level;
-        Txt_Level->SetText(FText::Format(NSLOCTEXT("Mythic", "CharLevel", "Level {0}"), FText::AsNumber(Level)));
-    }
-
-    float Current = 0.0f;
-    float Max = 0.0f;
-    if (const APlayerState *PS = PC->PlayerState) {
-        if (const UMythicCombatComponent *ASC = UMythicCombatComponent::Find(
-                const_cast<APlayerState *>(PS))) {
-            Current = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP);
-            Max = UMythicStatComponent::Read(ASC, STAT_OVERALL_XP_MAX);
-        }
-    }
-
-    const bool bProgressionLive = Max > 0.0f;
-    const float Fraction = bProgressionLive ? FMath::Clamp(PC->GetPlayerLevelProgress(), 0.0f, 1.0f) : 0.0f;
-
-    if (Img_XpBar) {
-        Img_XpBar->SetVisibility(bProgressionLive ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    if (XpBarMID && bProgressionLive) {
-        XpBarMID->SetScalarParameterValue(Char_Percent, Fraction);
-        XpBarMID->SetScalarParameterValue(Char_ChipPercent, Fraction);
-    }
-
-    if (Txt_XpValue) {
-        if (bProgressionLive) {
-            // Progress through THIS level, not lifetime totals - "45 / 127929" tells a player nothing.
-            int32 WindowLevel = 1;
-            float IntoLevel = 0.0f;
-            float LevelSpan = 0.0f;
-            MythicProficiencyLevels::GetLevelXpWindow(Current, Max, WindowLevel, IntoLevel, LevelSpan);
-            Txt_XpValue->SetVisibility(ESlateVisibility::HitTestInvisible);
-            Txt_XpValue->SetText(FText::Format(NSLOCTEXT("Mythic", "CharXp", "{0} / {1}"),
-                                               FText::AsNumber(FMath::FloorToInt(LevelSpan > 0.0f ? IntoLevel : Current)),
-                                               FText::AsNumber(FMath::CeilToInt(LevelSpan > 0.0f ? LevelSpan : Max))));
-        }
-        else {
-            Txt_XpValue->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
+void UMythicCharacterPageWidget::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    const auto Bind = [this](UMythicBoundActionButton &Button, const FText &Label, EMythicInventoryUICommand Command) {
+        Button.SetActionBarPromptOnly(false);
+        Button.SetLabelOverride(Label);
+        Button.OnClicked().AddUObject(this, &ThisClass::ExecuteInventoryUICommand, Command);
+    };
+    Bind(*KeepStack, NSLOCTEXT("MythicInventory", "CancelDrop", "Cancel"), EMythicInventoryUICommand::Cancel);
+    Bind(*DropStack, NSLOCTEXT("MythicInventory", "Drop", "Drop"), EMythicInventoryUICommand::ConfirmQuantity);
+    Bind(*OneLess, NSLOCTEXT("MythicInventory", "OneLess", "−"), EMythicInventoryUICommand::QuantityDecrease);
+    Bind(*OneMore, NSLOCTEXT("MythicInventory", "OneMore", "+"), EMythicInventoryUICommand::QuantityIncrease);
 }
 
 void UMythicCharacterPageWidget::NativeOnActivated() {
     Super::NativeOnActivated();
     BuildDetailsCard();
+    bKitFocus = false;
     BorrowInventory();
     BindSlotSelection();
     // Observe the owning Slate user while the HUD inventory is borrowed by this page.
@@ -284,46 +111,30 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
         Coordinator->SetFeedbackShownInWindow(true);
     }
     BindInventoryInputs();
-    BindProgression();
-    BindRunes();
-    BuildAbilitySockets();
-    RefreshAbilitySockets();
-    RefreshHeader();
-    BuildSockets();
-    // Whatever changed while the page was away is state to record, not a landing to replay on entry.
-    bSocketsDrawn = false;
-    RefreshSockets();
     RestoreSelectionByGuid(true);
     RefreshInventoryActionBar();
 
-    // Focus one tick late: at activation the borrowed strips are not yet in a visible Slate path, and
-    // SetFocus on a widget without one fails silently.
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimerForNextTick(
-            FTimerDelegate::CreateUObject(this, &UMythicCharacterPageWidget::FocusInitialSlot));
-    }
+    // The borrowed grids need a live Slate path before their entries can receive focus.
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::FocusInitialSlot));
 }
 
 UWidget *UMythicCharacterPageWidget::NativeGetDesiredFocusTarget() const {
-    if (AbilitySockets.IsValidIndex(LastOpenedAbilitySocket)) if (auto* Hit=AbilitySockets[LastOpenedAbilitySocket]->GetFocusWidget()) return Hit;
-    // The picker hands focus back to the socket it was opened from, not to whatever the bag last selected.
-    if (UMythicRuneSocketWidget *Socket = GetSocketWidget(LastOpenedSocket)) {
-        if (UWidget *Hit = Socket->GetFocusWidget()) {
-            return Hit;
-        }
+    if (IsFitting()) {
+        if (InventoryPageState == EInventoryPageState::ChoosingWell && DetailsCard) return DetailsCard->FirstSocket();
+        if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) return Pack->GetPackGrid();
+    }
+    if (HasInventoryModal()) return KeepStack;
+    if (FieldKit && bKitFocus) {
+        if (auto *Focused = FieldKit->FocusedControl()) return Focused;
     }
     if (const UItemSlotVM *Selected = GetSelectedSlot()) {
         for (const TWeakObjectPtr<UListViewBase> &WeakList : BoundSlotLists) {
             if (UListView *List = Cast<UListView>(WeakList.Get())) {
-                if (UUserWidget *Entry = List->GetEntryWidgetFromItem(const_cast<UItemSlotVM *>(Selected))) {
-                    return Entry;
-                }
+                if (List->GetIndexForItem(const_cast<UItemSlotVM *>(Selected)) != INDEX_NONE) return List;
             }
         }
     }
-    if (UListView *Strip = WeaponStrip.Get()) {
-        return Strip;
-    }
+    if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) return Pack->GetPackGrid();
     return Super::NativeGetDesiredFocusTarget();
 }
 
@@ -335,9 +146,6 @@ void UMythicCharacterPageWidget::FocusInitialSlot() {
     // Rebind against the now-populated lists and derive the authoritative VM from the first physical slot.
     BindSlotSelection();
     BindBagViewModel();
-    // A client's PlayerState can arrive after activation; a second bind is a no-op on the host.
-    BindRunes();
-    RefreshSockets();
     if (BoundInventoryVM.IsValid()) {
         RestoreSelectionByGuid(true);
     }
@@ -347,7 +155,6 @@ void UMythicCharacterPageWidget::FocusInitialSlot() {
     BindInventoryEvents();
     const auto* Router = GetOwningLocalPlayer()->GetSubsystem<UCommonUIActionRouterBase>();
     if (!Router || !Router->IsWidgetInActiveRoot(this)
-        || (AbilityPicker && AbilityPicker->IsOnLayer()) || (RunePicker && RunePicker->IsActivated())
         || InventoryPageState != EInventoryPageState::Browsing || !GetOwningPlayer()
         || !FSlateApplication::IsInitialized() || FSlateApplication::Get().GetActiveModalWindow()) return;
     const auto* LocalPlayer = GetOwningLocalPlayer();
@@ -357,13 +164,24 @@ void UMythicCharacterPageWidget::FocusInitialSlot() {
     FWidgetPath FocusPath;
     FSlateApplication::Get().GeneratePathToWidgetUnchecked(User->GetFocusedWidget().ToSharedRef(), FocusPath);
     if (!FocusPath.ContainsWidget(Viewport.Get())) return;
-    // Preserve selection while honoring the socket focus chosen by the page and its pickers.
     if (UWidget* Target = NativeGetDesiredFocusTarget()) Target->SetUserFocus(GetOwningPlayer());
 }
 
 bool UMythicCharacterPageWidget::TryHandleNestedBackAction() {
+    if (IsFitting()) {
+        FinishFitting(true);
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+        return true;
+    }
     if (AppearanceEditor && AppearanceEditor->IsOnLayer()) { AppearanceEditor->Close(); return true; }
-    if (AbilityPicker && AbilityPicker->IsOnLayer()) { AbilityPicker->Close(); return true; }
+    // Gear is one page. Only a picker, stat sheet or the wells add a level to back out of.
+    if (bKitFocus && FieldKit && FieldKit->TryHandleNestedBackAction()) return true;
+    if (InventoryPageState == EInventoryPageState::Browsing && DetailsCard &&
+        DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())) {
+        ScheduleRestoreSelection(true);
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+        return true;
+    }
     if (InventoryPageState != EInventoryPageState::Browsing) {
         CloseInventoryModal(true);
         return true;
@@ -374,11 +192,13 @@ bool UMythicCharacterPageWidget::TryHandleNestedBackAction() {
 FReply UMythicCharacterPageWidget::NativeOnAnalogValueChanged(
     const FGeometry &InGeometry,
     const FAnalogInputEvent &InAnalogEvent) {
+    const auto &Style = FMythicUIStyle::Get();
     if (InAnalogEvent.GetKey() == EKeys::Gamepad_RightY
-        && FMath::Abs(InAnalogEvent.GetAnalogValue()) >= 0.18f
-        && DetailsCard
-        && DetailsCard->ScrollDetailsBy(-InAnalogEvent.GetAnalogValue() * 56.0f)) {
-        return FReply::Handled();
+        && FMath::Abs(InAnalogEvent.GetAnalogValue()) >= Style.DetailStickThreshold) {
+        const float Amount = -InAnalogEvent.GetAnalogValue() * Style.DetailScrollSpeed * float(FApp::GetDeltaTime());
+        if (InventoryPageState == EInventoryPageState::Browsing && DetailsCard && DetailsCard->ScrollDetailsBy(Amount)) {
+            return FReply::Handled();
+        }
     }
     return Super::NativeOnAnalogValueChanged(InGeometry, InAnalogEvent);
 }
@@ -386,6 +206,11 @@ FReply UMythicCharacterPageWidget::NativeOnAnalogValueChanged(
 FReply UMythicCharacterPageWidget::NativeOnPreviewMouseButtonDown(
     const FGeometry &InGeometry,
     const FPointerEvent &InMouseEvent) {
+    if (HasInventoryModal() && InventoryModalLayer && InMouseEvent.GetEventPath()
+        && !InMouseEvent.GetEventPath()->ContainsWidget(InventoryModalLayer->GetCachedWidget().Get())) {
+        CloseInventoryModal();
+        return FReply::Handled();
+    }
     if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton
         && IsActivated() && InventoryPageState == EInventoryPageState::MoveTarget) {
         if (const FWidgetPath *HitPath = InMouseEvent.GetEventPath()) {
@@ -407,131 +232,19 @@ FReply UMythicCharacterPageWidget::NativeOnPreviewMouseButtonDown(
             }
         }
     }
-    // WBP_InventoryItemSlot legitimately captures the left press to begin drag detection. Pin the hovered item
-    // during the tunnel phase so that drag handling cannot prevent an ordinary click from opening its details.
-    if (InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton
+    if (UnderCursor.IsValid() && (InMouseEvent.GetEffectingButton() == EKeys::RightMouseButton
+        || InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)) FollowPointer();
+    if ((InMouseEvent.GetEffectingButton() == EKeys::RightMouseButton || InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)
         && InventoryPageState == EInventoryPageState::Browsing
         && HoveredItemGuid.IsValid()) {
         UItemSlotVM *HoveredSlot = DisplayedDetailsSlot.Get();
         UMythicItemInstance *HoveredItem = HoveredSlot ? HoveredSlot->TryGetItemInstance() : nullptr;
         if (HoveredItem && HoveredItem->GetItemInstanceGuid() == HoveredItemGuid) {
+            PinnedDetailsGuid = HoveredItemGuid;
             SetSelectedSlot(HoveredSlot, FindListContaining(HoveredSlot));
         }
     }
     return Super::NativeOnPreviewMouseButtonDown(InGeometry, InMouseEvent);
-}
-
-void UMythicCharacterPageWidget::BuildInventoryInteractionChrome() {
-    if (!WidgetTree) {
-        return;
-    }
-
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-    UPanelWidget *PageStack = Cast<UPanelWidget>(WidgetTree->FindWidget(TEXT("PageStack")));
-    if (!InventoryFeedback && PageStack) {
-        InventoryFeedback = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-        InventoryFeedback->SetVisibility(ESlateVisibility::Collapsed);
-        PageStack->AddChild(InventoryFeedback);
-    }
-    if (!InventoryActionBar && PageStack) {
-        InventoryActionBar = WidgetTree->ConstructWidget<UHorizontalBox>(
-            UHorizontalBox::StaticClass(), TEXT("InventoryActionBar_Runtime"));
-        PageStack->AddChild(InventoryActionBar);
-    }
-    BuildInventoryActionBar();
-
-    if (InventoryModalLayer) {
-        return;
-    }
-    UOverlay *PageOverlay = Cast<UOverlay>(WidgetTree->FindWidget(TEXT("PageOverlay")));
-    if (!PageOverlay) {
-        return;
-    }
-
-    InventoryModalLayer = WidgetTree->ConstructWidget<UBorder>(
-        UBorder::StaticClass(), TEXT("InventoryModalLayer_Runtime"));
-    InventoryModalLayer->SetBrushColor(
-        FLinearColor(Style.Surface.R, Style.Surface.G, Style.Surface.B, 0.97f));
-    InventoryModalLayer->SetPadding(FMargin(Style.SpaceL));
-    InventoryModalLayer->SetVisibility(ESlateVisibility::Collapsed);
-
-    USizeBox *ModalWidth = WidgetTree->ConstructWidget<USizeBox>();
-    ModalWidth->SetWidthOverride(InventoryModalWidth);
-    InventoryModalLayer->AddChild(ModalWidth);
-
-    UVerticalBox *Column = WidgetTree->ConstructWidget<UVerticalBox>();
-    ModalWidth->AddChild(Column);
-
-    InventoryModalTitle = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
-    Column->AddChild(InventoryModalTitle);
-    InventoryModalBody = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    if (UVerticalBoxSlot *BodySlot = Cast<UVerticalBoxSlot>(Column->AddChild(InventoryModalBody))) {
-        BodySlot->SetPadding(FMargin(0.0f, Style.SpaceS, 0.0f, Style.SpaceM));
-    }
-    InventoryModalOptions = WidgetTree->ConstructWidget<UVerticalBox>();
-    Column->AddChild(InventoryModalOptions);
-
-    if (UOverlaySlot *ModalSlot = Cast<UOverlaySlot>(PageOverlay->AddChildToOverlay(InventoryModalLayer))) {
-        ModalSlot->SetHorizontalAlignment(HAlign_Right);
-        ModalSlot->SetVerticalAlignment(VAlign_Center);
-        ModalSlot->SetPadding(FMargin(Style.SpaceL));
-    }
-}
-
-UMythicBoundActionButton *UMythicCharacterPageWidget::CreateInventoryActionButton(
-    TSubclassOf<UCommonButtonStyle> StyleClass) {
-    if (!InventoryActionBar || !WidgetTree) {
-        return nullptr;
-    }
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-    UClass *ButtonClass = Style.ActionButtonClass.IsNull()
-        ? nullptr
-        : Style.ActionButtonClass.LoadSynchronous();
-    if (!ButtonClass || !ButtonClass->IsChildOf(UMythicBoundActionButton::StaticClass())) {
-        UE_LOG(Myth, Error, TEXT("Character inventory requires an interactive Mythic action-button class."));
-        return nullptr;
-    }
-
-    UMythicBoundActionButton *Button = WidgetTree->ConstructWidget<UMythicBoundActionButton>(ButtonClass);
-    if (StyleClass) {
-        Button->SetStyle(StyleClass);
-    }
-    Button->SetMinDimensions(FMath::RoundToInt(Style.ActionButtonMinWidth),
-                             FMath::RoundToInt(Style.ActionButtonMinHeight));
-    Button->SetIsSelectable(true);
-    Button->SetIsInteractableWhenSelected(true);
-    Button->SetShouldSelectUponReceivingFocus(true);
-    Button->bNavigateToNextWidgetOnDisable = true;
-    if (UHorizontalBoxSlot *ButtonSlot = Cast<UHorizontalBoxSlot>(InventoryActionBar->AddChild(Button))) {
-        ButtonSlot->SetVerticalAlignment(VAlign_Center);
-        ButtonSlot->SetPadding(FMargin(InventoryActionBar->GetChildrenCount() > 1 ? Style.ActionButtonGap : 0.0f,
-                                       0.0f, 0.0f, 0.0f));
-    }
-    Button->SetActionBarPromptOnly(false);
-    return Button;
-}
-
-void UMythicCharacterPageWidget::BuildInventoryActionBar() {
-    if (!InventoryActionBar || PrimaryActionButton) {
-        return;
-    }
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-    PrimaryActionButton = CreateInventoryActionButton(Style.PrimaryActionButtonStyle.LoadSynchronous());
-    MoveActionButton = CreateInventoryActionButton(Style.SecondaryActionButtonStyle.LoadSynchronous());
-    JunkActionButton = CreateInventoryActionButton(Style.SecondaryActionButtonStyle.LoadSynchronous());
-    DropActionButton = CreateInventoryActionButton(Style.SecondaryActionButtonStyle.LoadSynchronous());
-    TargetActionButton = CreateInventoryActionButton(Style.SecondaryActionButtonStyle.LoadSynchronous());
-    SortActionButton = CreateInventoryActionButton(Style.QuietActionButtonStyle.LoadSynchronous());
-    CustomizeButton = CreateInventoryActionButton(Style.QuietActionButtonStyle.LoadSynchronous());
-    if (CustomizeButton) {
-        CustomizeButton->SetActionBarPromptOnly(false);
-        CustomizeButton->SetLabelOverride(NSLOCTEXT("Appearance","Customize","Customize"));
-        CustomizeButton->OnClicked().AddUObject(this,&ThisClass::OpenAppearance);
-    }
-
-    if (DropActionButton) {
-        DropActionButton->SetLabelOverride(NSLOCTEXT("MythicInventory", "Drop", "Drop"));
-    }
 }
 
 void UMythicCharacterPageWidget::BindInventoryInputs() {
@@ -547,6 +260,7 @@ void UMythicCharacterPageWidget::BindInventoryInputs() {
         Callback.BindUFunction(this, FunctionName);
         RegisterInputActionBinding(Action, IE_Pressed, Callback, false, OutHandle);
         if (Button && OutHandle.Handle.IsValid()) {
+            Button->SetActionBarPromptOnly(false);
             Button->SetRepresentedAction(OutHandle.Handle);
             Button->SetGlyphEnhancedAction(Action);
         }
@@ -554,27 +268,24 @@ void UMythicCharacterPageWidget::BindInventoryInputs() {
     Bind(InventoryPrimaryInputAction,
          GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandlePrimaryInventoryAction), PrimaryBinding, PrimaryActionButton);
     Bind(InventoryActionsInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleUnequipFocusedRuneSocket), RuneUnequipBinding);
-    Bind(InventoryJunkInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleToggleInventoryJunk), JunkBinding, JunkActionButton);
+         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleToggleInventoryJunk), JunkBinding, JunkButton);
     Bind(InventoryMoveInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleMoveInventoryAction), MoveBinding, MoveActionButton);
+         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleMoveInventoryAction), MoveBinding, MoveButton);
+    if (DetailsCard) {
+        Bind(InventorySocketInputAction, GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleSocketInventoryAction),
+            SocketBinding, DetailsCard->GetSocketButton());
+        if (auto *Button = DetailsCard->GetSocketButton()) Button->SetIsFocusable(false);
+    }
     Bind(InventoryDropInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleDropInventoryAction), DropBinding, DropActionButton);
+         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleDropInventoryAction), DropBinding, DropButton);
     Bind(InventoryCompareInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleCycleInventoryTarget), CompareBinding, TargetActionButton);
-    Bind(InventoryPreviousCategoryInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandlePreviousInventoryCategory), PreviousCategoryBinding);
-    Bind(InventoryNextCategoryInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleNextInventoryCategory), NextCategoryBinding);
-    Bind(InventorySortInputAction,
-         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleSortInventoryAction), SortBinding, SortActionButton);
+         GET_FUNCTION_NAME_CHECKED(UMythicCharacterPageWidget, HandleCompare), CompareBinding, TargetActionButton);
 }
 
 void UMythicCharacterPageWidget::ReleaseInventoryInputs() {
     FInputActionBindingHandle *const Handles[] = {
-        &PrimaryBinding, &RuneUnequipBinding, &JunkBinding, &MoveBinding, &DropBinding,
-        &CompareBinding, &PreviousCategoryBinding, &NextCategoryBinding, &SortBinding
+        &PrimaryBinding, &JunkBinding, &MoveBinding, &DropBinding,
+        &CompareBinding, &SocketBinding
     };
     for (FInputActionBindingHandle *Handle : Handles) {
         if (Handle->Handle.IsValid()) {
@@ -612,29 +323,11 @@ void UMythicCharacterPageWidget::ReleaseInventoryEvents() {
     }
 }
 
-void UMythicCharacterPageWidget::HandlePreviousInventoryCategory() {
-    if (InventoryPageState == EInventoryPageState::Quantity && QuantityMaximum > 1) {
-        ExecuteInventoryUICommand(EMythicInventoryUICommand::QuantityDecreaseLarge);
-    }
-    else if (InventoryPageState == EInventoryPageState::Browsing) {
-        CycleBagCategoryBack();
-    }
-}
-
-void UMythicCharacterPageWidget::HandleNextInventoryCategory() {
-    if (InventoryPageState == EInventoryPageState::Quantity && QuantityMaximum > 1) {
-        ExecuteInventoryUICommand(EMythicInventoryUICommand::QuantityIncreaseLarge);
-    }
-    else if (InventoryPageState == EInventoryPageState::Browsing) {
-        CycleBagCategoryForward();
-    }
-}
-
 void UMythicCharacterPageWidget::NativeOnDeactivated() {
+    FinishFitting(false);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnFocusChanging().Remove(DetailsFocusHandle);
     DetailsFocusHandle.Reset();
     if (AppearanceEditor) AppearanceEditor->ForceClose();
-    UnbindSkills();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
         Coordinator->SetFeedbackShownInWindow(false);
     }
@@ -644,16 +337,19 @@ void UMythicCharacterPageWidget::NativeOnDeactivated() {
     ReleaseInventoryEvents();
     UnbindSlotSelection();
     ReturnInventory();
-    UnbindProgression();
-    UnbindRunes();
     Super::NativeOnDeactivated();
 }
 
+void UMythicCharacterPageWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    CharacterPool.ReleaseAllSlateResources();
+}
+
 void UMythicCharacterPageWidget::NativeDestruct() {
+    FinishFitting(false);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnFocusChanging().Remove(DetailsFocusHandle);
     DetailsFocusHandle.Reset();
     if (AppearanceEditor) AppearanceEditor->ForceClose();
-    UnbindSkills();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
         Coordinator->SetFeedbackShownInWindow(false);
     }
@@ -663,8 +359,6 @@ void UMythicCharacterPageWidget::NativeDestruct() {
     ReleaseInventoryEvents();
     UnbindSlotSelection();
     ReturnInventory();
-    UnbindProgression();
-    UnbindRunes();
     Super::NativeDestruct();
 }
 
@@ -677,46 +371,19 @@ void UMythicCharacterPageWidget::ResetInventoryInteractionState() {
     bSelectionRestoreFocus = false;
     HoveredItemGuid.Invalidate();
     DisplayedDetailsSlot.Reset();
+    FTSTicker::RemoveTicker(PointerDwell);
+    UnderCursor.Reset();
     HoveredDetailsSlot.Reset(); NavigatedDetailsSlot.Reset(); bDetailsFromNavigation = false;
-    ++DetailsPositionSerial;
+    PinnedDetailsGuid.Invalidate();
     ActionSourceGuid.Invalidate();
     ActionSourceSlotIndex = INDEX_NONE;
 }
 
-void UMythicCharacterPageWidget::CollectSlotLists(UUserWidget *Root, TArray<UListViewBase *> &Out) {
-    if (!Root || !Root->WidgetTree) {
-        return;
-    }
-
-    Root->WidgetTree->ForEachWidget([&Out](UWidget *Widget) {
-        if (UListViewBase *List = Cast<UListViewBase>(Widget)) {
-            Out.AddUnique(List);
-        }
-        else if (UUserWidget *Nested = Cast<UUserWidget>(Widget)) {
-            CollectSlotLists(Nested, Out);
-        }
-    });
-}
-
 void UMythicCharacterPageWidget::BindSlotSelection() {
-    if (!DetailsCard) {
-        return;
-    }
-
-    UUserWidget *Inventory = Cast<UUserWidget>(BorrowedInventory.Get());
-    if (!Inventory) {
-        return;
-    }
-
-    TArray<UListViewBase *> Lists;
-    CollectSlotLists(Inventory, Lists);
-
-    for (UListViewBase *List : Lists) {
-        if (!List || BoundSlotLists.Contains(List)) {
-            continue;
-        }
-        // Bind before MVVM's delayed SetListItems runs. Category-list events are harmless because every handler
-        // is type-gated to UItemSlotVM, and ClearOtherListSelections preserves non-item selections.
+    auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
+    if (!Pack || !DetailsCard) return;
+    for (UTileView *List : Pack->GetSlotViews()) {
+        if (!List || BoundSlotLists.Contains(List)) continue;
         if (ITypedUMGListView<UObject *> *Typed = AsTypedList(List)) {
             Typed->OnItemSelectionChanged().AddUObject(this, &UMythicCharacterPageWidget::HandleSlotSelectionChanged);
             Typed->OnItemClicked().AddUObject(this, &UMythicCharacterPageWidget::HandleSlotClicked);
@@ -777,29 +444,28 @@ void UMythicCharacterPageWidget::UnbindSlotSelection() {
     SelectedList.Reset();
     HoveredItemGuid.Invalidate();
     DisplayedDetailsSlot.Reset();
+    FTSTicker::RemoveTicker(PointerDwell);
+    UnderCursor.Reset();
     HoveredDetailsSlot.Reset(); NavigatedDetailsSlot.Reset(); bDetailsFromNavigation = false;
-    ++DetailsPositionSerial;
+    PinnedDetailsGuid.Invalidate();
     ShowDetailsFor(nullptr);
 }
 
 void UMythicCharacterPageWidget::HandleSlotSelectionChanged(UObject *Item) {
     UItemSlotVM *SlotVM = Cast<UItemSlotVM>(Item);
-    if (bSynchronizingSelection) {
+    if (IsFitting() && !bSynchronizingSelection) return PickGem(SlotVM);
+    if (bSynchronizingSelection || (InventoryPageState != EInventoryPageState::Browsing
+        && InventoryPageState != EInventoryPageState::MoveTarget)) {
         return;
     }
-    if (!SlotVM) { if (bDetailsFromNavigation) ShowDetailsFor(nullptr); return; }
-    LastOpenedSocket = INDEX_NONE;
+    if (!SlotVM) {
+        if (bDetailsFromNavigation) ShowDetailsFor(nullptr);
+        return;
+    }
 
     UListViewBase *SourceList = FindListSelecting(Item);
     if (!SourceList) {
         SourceList = FindListContaining(Item);
-    }
-    // Quantity and sort are modal transactions over the item or group captured when they opened.
-    // Ignore focus leakage into the borrowed inventory so mouse and controller navigation cannot silently
-    // retarget a destructive command while its original labels and confirmation affordance remain visible.
-    if (InventoryPageState == EInventoryPageState::Quantity
-        || InventoryPageState == EInventoryPageState::Sort) {
-        return;
     }
     if (InventoryPageState == EInventoryPageState::MoveTarget) {
         FText RejectionReason;
@@ -810,16 +476,14 @@ void UMythicCharacterPageWidget::HandleSlotSelectionChanged(UObject *Item) {
         else {
             ActiveTargetSlotIndex = SlotVM->GetAbsoluteIndex();
             SetFeedback(FText::Format(
-                NSLOCTEXT("MythicInventory", "MoveTargetSelected", "Move to {0} — press Move Here to confirm"),
+                NSLOCTEXT("MythicInventory", "MoveTargetSelected", "Move to {0}"),
                 GetSlotDisplayName(ActiveTargetSlotIndex)));
         }
         RefreshInventoryActionBar();
         return;
     }
 
-    if (UMythicItemInstance *ItemInstance = SlotVM->TryGetItemInstance()) {
-        SetSelectedSlot(SlotVM, SourceList);
-    } else if (bDetailsFromNavigation) ShowDetailsFor(nullptr);
+    SetSelectedSlot(SlotVM, SourceList);
 }
 
 void UMythicCharacterPageWidget::HandleSlotClicked(UObject *Item) {
@@ -830,6 +494,7 @@ void UMythicCharacterPageWidget::HandleSlotClicked(UObject *Item) {
 
     if (InventoryPageState == EInventoryPageState::MoveTarget) {
         HandleSlotSelectionChanged(Item);
+        if (ActiveTargetSlotIndex == SlotVM->GetAbsoluteIndex()) ConfirmMoveTarget();
         return;
     }
     UMythicItemInstance *ItemInstance = SlotVM->TryGetItemInstance();
@@ -837,66 +502,123 @@ void UMythicCharacterPageWidget::HandleSlotClicked(UObject *Item) {
         return;
     }
 
+    SetKitFocus(false);
     // Clicking pins the exact physical item even when a particular list's selection mode is disabled or the
     // item was already selected. Hover remains a preview only; all inventory actions continue to use this pin.
     HoveredDetailsSlot = SlotVM;
     HoveredItemGuid = ItemInstance->GetItemInstanceGuid();
+    PinnedDetailsGuid = HoveredItemGuid;
     SetSelectedSlot(SlotVM, FindListContaining(Item));
 }
 
 void UMythicCharacterPageWidget::HandleSlotHoverChanged(UObject *Item, const bool bIsHovered) {
-    // CommonUI moves its virtual cursor with gamepad focus; those hover events do not own previews.
-    const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
-    if (Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad) return;
-    UItemSlotVM *SlotVM = Cast<UItemSlotVM>(Item);
-    if (!SlotVM) {
-        return;
-    }
-    // A leave still belongs to the row when its physical item has been removed or replaced.
-    if (!bIsHovered) {
+    auto *SlotVM = Cast<UItemSlotVM>(Item);
+    if (!SlotVM) return;
+    if (bIsHovered) {
+        // Resizing a window can put a different row under a stationary mouse.
+        UnderCursor = SlotVM;
+    } else {
+        if (UnderCursor.Get() == SlotVM) UnderCursor.Reset();
         if (HoveredDetailsSlot.Get() != SlotVM) return;
         HoveredDetailsSlot.Reset();
         HoveredItemGuid.Invalidate();
-        if (UWorld *World = GetWorld()) {
-            // Allow the same pointer event to enter the card's socket controls before dismissing it.
-            World->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this,
-                [this]() { RefreshPointerDetails(); }));
-        } else RefreshPointerDetails();
+        if (!bDetailsFromNavigation) {
+            if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) Pack->HighlightEquipment({});
+        }
+        // Let this pointer event enter the socket controls before dismissing the card.
+        UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::RefreshPointerDetails));
+    }
+}
+
+bool UMythicCharacterPageWidget::OnSocketPath() const {
+    if (!DetailsCard || !DisplayedDetailsSlot.IsValid() || !FSlateApplication::IsInitialized()) return false;
+    auto *Source = DisplayedDetailsSlot.Get();
+    auto *List = Cast<UListView>(FindListContaining(Source));
+    const auto *Entry = List ? List->GetEntryWidgetFromItem(Source) : nullptr;
+    return Entry && DetailsCard->OnSocketPath(Entry->GetCachedGeometry(), FSlateApplication::Get().GetCursorPos());
+}
+
+bool UMythicCharacterPageWidget::DeferPointer(UMythicLoadoutChoice *Choice) {
+    if (bKitFocus || InventoryPageState != EInventoryPageState::Browsing || !OnSocketPath()) return false;
+
+    // The route to a socket can cross equipment and runes. Give the pointer time to reach the card.
+    bDetailsFromNavigation = false;
+    if (!Choice && !UnderCursor.IsValid()) return true;
+    FTSTicker::RemoveTicker(PointerDwell);
+    const TWeakObjectPtr<UMythicLoadoutChoice> Mark = Choice;
+    PointerDwell = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this,
+        [this, Mark, Target = UnderCursor, Source = DisplayedDetailsSlot](float) {
+            PointerDwell.Reset();
+            if (!IsActivated() || bDetailsFromNavigation || bKitFocus || InventoryPageState != EInventoryPageState::Browsing
+                || Source != DisplayedDetailsSlot || FSlateApplication::Get().IsDragDropping()) return false;
+            const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+            if (Input && Input->GetCurrentInputType() != ECommonInputType::MouseAndKeyboard) return false;
+            if (auto *Control = Mark.Get()) Control->FocusUnderPointer();
+            else if (Target.IsValid() && Target == UnderCursor) FollowPointer();
+            return false;
+        }), FMythicUIStyle::Get().RetireSeconds);
+    return true;
+}
+
+void UMythicCharacterPageWidget::FollowPointer() {
+    FTSTicker::RemoveTicker(PointerDwell);
+    if (FSlateApplication::Get().IsDragDropping()) return;
+    auto *SlotVM = UnderCursor.Get();
+    if (IsFitting()) {
+        if (SlotVM && SlotVM->TryGetItemInstance() != Stone.ExpectedItem.Get()) PickGem(SlotVM);
         return;
     }
     if (InventoryPageState != EInventoryPageState::Browsing) return;
     bDetailsFromNavigation = false;
     NavigatedDetailsSlot.Reset();
+    if (!SlotVM) return RefreshPointerDetails();
+    if (HoveredDetailsSlot == UnderCursor && !bKitFocus) return;
+    auto *List = Cast<UListView>(FindListContaining(SlotVM));
+    if (!List) return;
+    SetKitFocus(false);
     HoveredDetailsSlot = SlotVM;
-    UMythicItemInstance *ItemInstance = SlotVM->TryGetItemInstance();
-    HoveredItemGuid = ItemInstance ? ItemInstance->GetItemInstanceGuid() : FGuid();
-    if (HoveredItemGuid.IsValid()) {
-        SetSelectedSlot(SlotVM, FindListContaining(Item));
-    } else ShowDetailsFor(nullptr);
+    const auto *Item = SlotVM->TryGetItemInstance();
+    HoveredItemGuid = Item ? Item->GetItemInstanceGuid() : FGuid();
+    // A controller connected after a pointer preview must act on the visible item.
+    if (UUserWidget *Entry = List->GetEntryWidgetFromItem(SlotVM)) {
+        TGuardValue<bool> SelectionGuard(bSynchronizingSelection, true);
+        Entry->SetUserFocus(GetOwningPlayer());
+    }
+    if (HoveredItemGuid.IsValid()) SetSelectedSlot(SlotVM, List);
+    else ShowDetailsFor(nullptr);
 }
 
 bool UMythicCharacterPageWidget::IsPointerOverDetails() const {
-    return DetailsSurface && DetailsSurface->IsVisible() && FSlateApplication::IsInitialized()
-        && DetailsSurface->GetCachedGeometry().IsUnderLocation(FSlateApplication::Get().GetCursorPos());
+    return DetailsCard && FSlateApplication::IsInitialized()
+        && DetailsCard->ContainsPointer(FSlateApplication::Get().GetCursorPos());
 }
 
 void UMythicCharacterPageWidget::RefreshPointerDetails() {
-    if (InventoryPageState != EInventoryPageState::Browsing || bDetailsFromNavigation) return;
-    if (!HoveredDetailsSlot.IsValid() && !IsPointerOverDetails()) ShowDetailsFor(nullptr);
+    if (bKitFocus || InventoryPageState != EInventoryPageState::Browsing || bDetailsFromNavigation) return;
+    if (HoveredDetailsSlot.IsValid() || IsPointerOverDetails() || OnSocketPath()) return;
+    if (PinnedDetailsGuid.IsValid()) {
+        auto *View = BoundInventoryVM.Get();
+        if (auto *Pinned = View ? View->FindSlotByItemGuid(PinnedDetailsGuid) : nullptr; Pinned && FindListContaining(Pinned)) {
+            if (DisplayedDetailsSlot.Get() != Pinned) SetSelectedSlot(Pinned, FindListContaining(Pinned));
+            return;
+        }
+        PinnedDetailsGuid.Invalidate();
+    }
+    if (DisplayedDetailsSlot.IsValid()) ShowDetailsFor(nullptr);
 }
 
 FReply UMythicCharacterPageWidget::NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Event) {
     const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     if ((!Input || Input->GetCurrentInputType() != ECommonInputType::Gamepad) && !Event.GetCursorDelta().IsNearlyZero()) {
-        bDetailsFromNavigation = false;
-        NavigatedDetailsSlot.Reset();
-        RefreshPointerDetails();
+        if (!DeferPointer(nullptr)) FollowPointer();
     }
     return Super::NativeOnMouseMove(Geometry, Event);
 }
 
 void UMythicCharacterPageWidget::NativeOnMouseLeave(const FPointerEvent &Event) {
     Super::NativeOnMouseLeave(Event);
+    UnderCursor.Reset();
+    if (bDetailsFromNavigation) return;
     const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     if (Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad) return;
     HoveredDetailsSlot.Reset(); HoveredItemGuid.Invalidate(); bDetailsFromNavigation = false;
@@ -908,13 +630,20 @@ void UMythicCharacterPageWidget::HandleOwnerFocusChanging(const FFocusEvent &Eve
     const FWeakWidgetPath &PreviousPath, const TSharedPtr<SWidget> &PreviousWidget,
     const FWidgetPath &NewPath, const TSharedPtr<SWidget> &NewWidget) {
     const bool bMoving = InventoryPageState == EInventoryPageState::MoveTarget;
-    if (!IsActivated() || bSynchronizingSelection
-        || (!bMoving && InventoryPageState != EInventoryPageState::Browsing)) return;
+    if (!IsActivated() || bSynchronizingSelection || HasInventoryModal()) return;
     const auto* LocalPlayer = GetOwningLocalPlayer();
     const auto User = LocalPlayer ? LocalPlayer->GetSlateUser() : nullptr;
     if (!User || User->GetUserIndex() != Event.GetUser()) return;
+    if (!bMoving && InventoryPageState != EInventoryPageState::Browsing) return;
+    if (!bMoving && FieldKit && FieldKit->OwnsFocus(NewPath)) {
+        SetKitFocus(true);
+        // OnFocusChanging runs before CommonUI assigns the new button its focus.
+        UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::RefreshInventoryActionBar));
+        return;
+    }
     const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     const bool bNavigation = Event.GetCause() == EFocusCause::Navigation
+        || (bKitFocus && Event.GetCause() != EFocusCause::Mouse)
         || (Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad);
     for (const auto& WeakList : BoundSlotLists) if (auto* List = Cast<UListView>(WeakList.Get())) {
         for (auto* Entry : List->GetDisplayedEntryWidgets()) {
@@ -928,22 +657,30 @@ void UMythicCharacterPageWidget::HandleOwnerFocusChanging(const FFocusEvent &Eve
                 }
                 return;
             }
+            SetKitFocus(false);
             if (bNavigation) {
+                PinnedDetailsGuid.Invalidate();
                 HoveredDetailsSlot.Reset(); HoveredItemGuid.Invalidate(); bDetailsFromNavigation = true;
                 NavigatedDetailsSlot = FocusedSlotVM;
-                if (FocusedSlotVM->TryGetItemInstance()) {
-                    SetSelectedSlot(FocusedSlotVM, List);
-                } else {
-                    ShowDetailsFor(nullptr);
-                    RefreshInventoryActionBar();
-                }
+                SetSelectedSlot(FocusedSlotVM, List);
+            }
+            // Focus is still on the socket well until Slate completes the move back.
+            if (DetailsCard && DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())) {
+                UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(
+                    this, &ThisClass::RefreshInventoryActionBar));
             }
             return;
         }
     }
     if (bMoving) return;
+    for (const auto *Action : {PrimaryActionButton.Get(), JunkButton.Get(), TargetActionButton.Get(), MoveButton.Get(), DropButton.Get()}) {
+        if (Action && NewPath.ContainsWidget(Action->GetCachedWidget().Get())) return;
+    }
     const auto Card = DetailsSurface ? DetailsSurface->GetCachedWidget() : nullptr;
-    if (Card && NewPath.ContainsWidget(Card.Get())) return;
+    if (Card && (NewPath.ContainsWidget(Card.Get()) || DetailsCard->HasUserFocusedDescendants(GetOwningPlayer()))) {
+        UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::RefreshInventoryActionBar));
+        if (NewPath.ContainsWidget(Card.Get())) return;
+    }
     bDetailsFromNavigation = false;
     NavigatedDetailsSlot.Reset();
     RefreshPointerDetails();
@@ -973,20 +710,6 @@ UListViewBase *UMythicCharacterPageWidget::FindListContaining(UObject *Item) con
     return nullptr;
 }
 
-UUserWidget *UMythicCharacterPageWidget::FindEntryWidgetForItem(UObject *Item) const {
-    if (!Item) {
-        return nullptr;
-    }
-    for (const TWeakObjectPtr<UListViewBase> &WeakList : BoundSlotLists) {
-        if (UListView *List = Cast<UListView>(WeakList.Get()); List) {
-            if (UUserWidget *Entry = List->GetEntryWidgetFromItem(Item)) {
-                return Entry;
-            }
-        }
-    }
-    return nullptr;
-}
-
 void UMythicCharacterPageWidget::ClearOtherListSelections(UListViewBase *Except) {
     TGuardValue<bool> SelectionGuard(bSynchronizingSelection, true);
     for (const TWeakObjectPtr<UListViewBase> &WeakList : BoundSlotLists) {
@@ -998,10 +721,9 @@ void UMythicCharacterPageWidget::ClearOtherListSelections(UListViewBase *Except)
 }
 
 void UMythicCharacterPageWidget::SetSelectedSlot(UItemSlotVM *SlotVM, UListViewBase *SourceList) {
-    UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
-    if (!Item || !Item->GetItemInstanceGuid().IsValid()) {
-        return;
-    }
+    if (!SlotVM || bKitFocus) return;
+    UMythicItemInstance *Item = SlotVM->TryGetItemInstance();
+    if (Item && !Item->GetItemInstanceGuid().IsValid()) return;
     BindBagViewModel(SlotVM->GetParentInventoryVM());
     BindInventoryEvents();
     ClearOtherListSelections(SourceList);
@@ -1011,7 +733,9 @@ void UMythicCharacterPageWidget::SetSelectedSlot(UItemSlotVM *SlotVM, UListViewB
         List->SetSelectedItem(SlotVM);
     }
     SelectedList = SourceList;
-    SelectedItemGuid = Item->GetItemInstanceGuid();
+    const FGuid Guid = Item ? Item->GetItemInstanceGuid() : FGuid();
+    SelectedItemGuid = Guid;
+    if (!Item) PinnedDetailsGuid.Invalidate();
     LastSelectedSlotIndex = SlotVM->GetAbsoluteIndex();
     ActionSourceGuid.Invalidate();
     ActionSourceSlotIndex = INDEX_NONE;
@@ -1023,7 +747,7 @@ void UMythicCharacterPageWidget::SetSelectedSlot(UItemSlotVM *SlotVM, UListViewB
             VM->SelectionVM->SetSelectedSlotVM(SlotVM);
         }
     }
-    SetFeedback(FText::GetEmpty());
+    if (!FeedbackLifetime.IsValid()) SetFeedback(FText::GetEmpty());
     RefreshInventoryActionBar();
 }
 
@@ -1037,12 +761,12 @@ UItemSlotVM *UMythicCharacterPageWidget::GetSelectedSlot() const {
 }
 
 UItemSlotVM *UMythicCharacterPageWidget::GetBrowsingActionSlot() const {
+    if (bKitFocus) return nullptr;
     return bDetailsFromNavigation ? NavigatedDetailsSlot.Get() : GetSelectedSlot();
 }
 
 UItemSlotVM *UMythicCharacterPageWidget::SelectInventoryShortcutSlot() {
     if (!IsActivated() || InventoryPageState != EInventoryPageState::Browsing || IsMutationPending()
-        || (AbilityPicker && AbilityPicker->IsOnLayer()) || (RunePicker && RunePicker->IsActivated())
         || (AppearanceEditor && AppearanceEditor->IsOnLayer())) {
         return nullptr;
     }
@@ -1066,7 +790,7 @@ void UMythicCharacterPageWidget::ScheduleRestoreSelection(bool bRestoreFocus) {
         return;
     }
     bSelectionRestoreScheduled = true;
-    GetWorld()->GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [this]() {
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this]() {
         bSelectionRestoreScheduled = false;
         const bool bFocus = bSelectionRestoreFocus;
         bSelectionRestoreFocus = false;
@@ -1084,7 +808,23 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
         return;
     }
 
+    if (bKitFocus) return;
     UItemSlotVM *SlotToSelect = VM->FindSlotByItemGuid(SelectedItemGuid);
+    // An empty pocket has no item identity. Keep its address when changing pages or leaving the socket strip.
+    if (!SelectedItemGuid.IsValid() && VM->AbsoluteIndexToSlotVM.IsValidIndex(LastSelectedSlotIndex)) {
+        auto *Empty = VM->AbsoluteIndexToSlotVM[LastSelectedSlotIndex].Get();
+        if (Empty && FindListContaining(Empty)) SlotToSelect = Empty;
+    }
+    if (!SlotToSelect && VM->SelectionVM) {
+        const auto *Tab = VM->SelectionVM->GetSelectedTabVM();
+        if (Tab) {
+            const auto *First = Tab->Slots.FindByPredicate([](const UItemSlotVM *SlotVM) {
+                return SlotVM && SlotVM->TryGetItemInstance();
+            });
+            if (First) SlotToSelect = First->Get();
+            else if (!Tab->Slots.IsEmpty()) SlotToSelect = Tab->Slots[0];
+        }
+    }
     if (!SlotToSelect) {
         int32 BestDistance = MAX_int32;
         for (UItemSlotVM *Candidate : VM->AbsoluteIndexToSlotVM) {
@@ -1108,6 +848,11 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
         return;
     }
 
+    auto *Item = SlotToSelect->TryGetItemInstance();
+    const FGuid Guid = Item ? Item->GetItemInstanceGuid() : FGuid();
+    if (bRestoreFocus && Guid.IsValid()) {
+        if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) Pack->RevealItem(Guid);
+    }
     for (const TWeakObjectPtr<UListViewBase> &WeakList : BoundSlotLists) {
         UListView *List = Cast<UListView>(WeakList.Get());
         if (List && List->GetListItems().Contains(SlotToSelect)) {
@@ -1118,17 +863,21 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
                 Typed->RequestNavigateToItem(SlotToSelect);
             }
             SelectedList = List;
-            SelectedItemGuid = SlotToSelect->TryGetItemInstance()->GetItemInstanceGuid();
+            SelectedItemGuid = Guid;
             LastSelectedSlotIndex = SlotToSelect->GetAbsoluteIndex();
             ResolveActiveEquipmentTarget();
+            if (bRestoreFocus) PinnedDetailsGuid = SelectedItemGuid;
+            if (bRestoreFocus || bDetailsFromNavigation) NavigatedDetailsSlot = SlotToSelect;
             ShowDetailsFor(SlotToSelect);
             RefreshInventoryActionBar();
-            if (UWorld *World = GetWorld(); World && bRestoreFocus) {
+            if (bRestoreFocus) {
                 TWeakObjectPtr<UListView> WeakResolvedList = List;
                 TWeakObjectPtr<UItemSlotVM> WeakSlot = SlotToSelect;
-                World->GetTimerManager().SetTimerForNextTick(
-                    FTimerDelegate::CreateWeakLambda(this, [this, WeakResolvedList, WeakSlot]() {
+                UMythicUIManagerSubsystem::NextFrame(
+                    FSimpleDelegate::CreateWeakLambda(this, [this, WeakResolvedList, WeakSlot]() {
                         if (!IsActivated() || InventoryPageState != EInventoryPageState::Browsing) return;
+                        if (bKitFocus || !WeakSlot.IsValid() || LastSelectedSlotIndex != WeakSlot->GetAbsoluteIndex()) return;
+                        if (SelectedItemGuid.IsValid() && GetSelectedSlot() != WeakSlot.Get()) return;
                         if (UListView *ResolvedList = WeakResolvedList.Get()) {
                             if (UUserWidget *Entry = ResolvedList->GetEntryWidgetFromItem(WeakSlot.Get())) {
                                 Entry->SetFocus();
@@ -1144,11 +893,11 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
 bool UMythicCharacterPageWidget::BuildSourceLocator(FMythicInventorySourceLocator &OutSource) const {
     UItemSlotVM *SlotVM = GetSelectedSlot();
     UMythicInventoryComponent *Inventory = GetInventoryComponent();
-    if (!Inventory || !SlotVM) {
+    if (!Inventory || !SlotVM || (ActionSourceGuid.IsValid() && SlotVM->GetAbsoluteIndex() != ActionSourceSlotIndex)) {
         return false;
     }
     OutSource = Inventory->LocateItem(SlotVM->GetAbsoluteIndex());
-    return OutSource.IsStructurallyValid();
+    return OutSource.IsStructurallyValid() && OutSource.ExpectedItem == SlotVM->TryGetItemInstance();
 }
 
 bool UMythicCharacterPageWidget::BuildTargetLocator(
@@ -1195,34 +944,8 @@ bool UMythicCharacterPageWidget::CanMoveSelectionToSlot(
 }
 
 FText UMythicCharacterPageWidget::GetSlotDisplayName(int32 SlotIndex) const {
-    UMythicInventoryComponent *Inventory = GetInventoryComponent();
-    if (!Inventory) {
-        return NSLOCTEXT("MythicInventory", "UnknownSlot", "Unknown Slot");
-    }
-    FMythicInventorySlotEntry Entry;
-    if (!Inventory->GetSlotEntry(SlotIndex, Entry) || !Entry.SlotDefinition) {
-        return FText::Format(NSLOCTEXT("MythicInventory", "SlotNumber", "Slot {0}"),
-                             FText::AsNumber(SlotIndex + 1));
-    }
-
-    int32 TotalMatching = 0;
-    int32 Ordinal = 0;
-    for (int32 Index = 0; Index < Inventory->GetAllSlots().Num(); ++Index) {
-        const FMythicInventorySlotEntry &Candidate = Inventory->GetAllSlots()[Index];
-        if (Candidate.SlotDefinition == Entry.SlotDefinition) {
-            ++TotalMatching;
-            if (Index <= SlotIndex) {
-                ++Ordinal;
-            }
-        }
-    }
-    const FText BaseName = Entry.SlotDefinition->DisplayName.IsEmpty()
-        ? FText::FromString(Entry.GroupTag.ToString())
-        : Entry.SlotDefinition->DisplayName;
-    return TotalMatching > 1
-        ? FText::Format(NSLOCTEXT("MythicInventory", "RepeatedSlotName", "{0} {1}"),
-                        BaseName, FText::AsNumber(Ordinal))
-        : BaseName;
+    const auto *Inventory = GetInventoryComponent();
+    return Inventory ? FMythicItemFacts::SlotLabel(*Inventory, SlotIndex) : FText();
 }
 
 TArray<UMythicCharacterPageWidget::FEquipmentTarget>
@@ -1350,52 +1073,6 @@ void UMythicCharacterPageWidget::ResolveActiveEquipmentTarget() {
     }
 }
 
-void UMythicCharacterPageWidget::CycleActiveEquipmentTarget() {
-    UItemSlotVM *SlotVM = GetSelectedSlot();
-    UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
-    if (!Item || !Item->GetItemDefinition()) {
-        return;
-    }
-
-    TArray<FEquipmentTarget> Targets = BuildEquipmentTargets();
-    if (Targets.Num() < 2) {
-        return;
-    }
-    // Cycle in canonical authored order, independent of the sticky-first presentation sort.
-    Targets.Sort([](const FEquipmentTarget &A, const FEquipmentTarget &B) {
-        if (A.bExpectEmpty != B.bExpectEmpty) {
-            return A.bExpectEmpty;
-        }
-        if (A.GroupDisplayOrder != B.GroupDisplayOrder) {
-            return A.GroupDisplayOrder < B.GroupDisplayOrder;
-        }
-        if (A.Key.GroupTag != B.Key.GroupTag) {
-            return A.Key.GroupTag.ToString() < B.Key.GroupTag.ToString();
-        }
-        if (A.Key.EntryIndex != B.Key.EntryIndex) {
-            return A.Key.EntryIndex < B.Key.EntryIndex;
-        }
-        const FString ADefinition = A.Key.SlotDefinitionId.ToString();
-        const FString BDefinition = B.Key.SlotDefinitionId.ToString();
-        if (ADefinition != BDefinition) {
-            return ADefinition < BDefinition;
-        }
-        if (A.Key.RepetitionOrdinal != B.Key.RepetitionOrdinal) {
-            return A.Key.RepetitionOrdinal < B.Key.RepetitionOrdinal;
-        }
-        return A.SlotIndex < B.SlotIndex;
-    });
-    int32 CurrentIndex = Targets.IndexOfByPredicate([this](const FEquipmentTarget &Target) {
-        return Target.SlotIndex == ActiveTargetSlotIndex;
-    });
-    CurrentIndex = CurrentIndex == INDEX_NONE ? 0 : (CurrentIndex + 1) % Targets.Num();
-    const FEquipmentTarget &Next = Targets[CurrentIndex];
-    ActiveTargetSlotIndex = Next.SlotIndex;
-    StickyEquipmentTargetKeys.Add(Item->GetItemDefinition()->ItemType, Next.Key);
-    RefreshDetailsForSelection();
-    RefreshInventoryActionBar();
-}
-
 int32 UMythicCharacterPageWidget::FindUnequipDestination() const {
     UMythicInventoryComponent *Inventory = GetInventoryComponent();
     UItemSlotVM *SourceSlot = GetSelectedSlot();
@@ -1454,8 +1131,59 @@ bool UMythicCharacterPageWidget::IsMutationPending() const {
     return Coordinator && Coordinator->IsMutationPending();
 }
 
+void UMythicCharacterPageWidget::SetKitFocus(bool bFocused) {
+    if (bKitFocus == bFocused) return;
+    bKitFocus = bFocused;
+    if (bFocused) {
+        ClearOtherListSelections(nullptr);
+        bDetailsFromNavigation = false;
+        NavigatedDetailsSlot.Reset();
+        HoveredDetailsSlot.Reset();
+        HoveredItemGuid.Invalidate();
+        ShowDetailsFor(nullptr);
+    } else if (FieldKit) {
+        FieldKit->LeaveAttributes();
+        FieldKit->DismissPreview();
+    }
+    RefreshInventoryActionBar();
+}
+
+void UMythicCharacterPageWidget::KitChanged() {
+    if (!IsActivated() || IsFitting()) return;
+    if (FieldKit->IsReading() || FieldKit->HasPicker() || FieldKit->IsPreviewing()) SetKitFocus(true);
+    else if (bKitFocus && !FieldKit->HasControlFocus()) SetKitFocus(false);
+    RefreshInventoryActionBar();
+}
+
+void UMythicCharacterPageWidget::SetPrompt(UMythicBoundActionButton *Button, bool bVisible, const FText &Label, bool bEnabled) {
+    if (!Button) return;
+    Button->SetIsEnabled(bVisible && bEnabled);
+    if (bVisible) Button->SetLabelOverride(Label);
+    UMythicUIManagerSubsystem::Transition(Button, bVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+}
+
+void UMythicCharacterPageWidget::ShowKitActions() {
+    const bool bReading = FieldKit->IsReading();
+    const FText Label = FieldKit->FocusLabel();
+    SetPrompt(PrimaryActionButton, !bReading && !FieldKit->IsSealed() && !Label.IsEmpty(), Label);
+    SetPrompt(JunkButton, !bReading && FieldKit->CanRemove(), NSLOCTEXT("MythicLoadout", "Remove", "Remove"));
+    SetPrompt(TargetActionButton, false, {});
+    SetPrompt(MoveButton, false, {});
+    SetPrompt(DropButton, false, {});
+}
+
 void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
     const bool bBrowsing = InventoryPageState == EInventoryPageState::Browsing;
+    if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) {
+        Pack->AllowSorting(bBrowsing && !IsMutationPending() && !(FieldKit && (FieldKit->HasPicker() || FieldKit->IsReading())));
+    }
+    if (InventoryActionBar) {
+        const bool bPicker = FieldKit && FieldKit->HasPicker();
+        UMythicUIManagerSubsystem::Transition(InventoryActionBar,
+            bPicker ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+    }
+    if (IsFitting()) return ShowGemActions();
+    if (bBrowsing && bKitFocus && FieldKit) return ShowKitActions();
     UItemSlotVM *SlotVM = bBrowsing ? GetBrowsingActionSlot() : GetSelectedSlot();
     UMythicInventoryComponent *Inventory = GetInventoryComponent();
     UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
@@ -1463,9 +1191,15 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
     const bool bMoveTarget = InventoryPageState == EInventoryPageState::MoveTarget;
     const bool bPending = IsMutationPending();
     const bool bCanMove = bBrowsing && bHasItem && Inventory && Inventory->CanPlayerTakeFromSlot(SlotVM->GetAbsoluteIndex());
-    const bool bCanDropOrJunk = bBrowsing && CanDropOrMarkJunk(SlotVM, Inventory);
     const TArray<FEquipmentTarget> EquipmentTargets =
-        bHasItem && !SlotVM->GetIsEquipped() ? BuildEquipmentTargets() : TArray<FEquipmentTarget>();
+        bHasItem && !SlotVM->GetIsEquipped() ? BuildEquipmentTargets(SlotVM) : TArray<FEquipmentTarget>();
+    if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) {
+        TArray<int32, TInlineAllocator<4>> Positions;
+        if (bMoveTarget || ((bDetailsFromNavigation || HoveredDetailsSlot.IsValid()) && DisplayedDetailsSlot.Get() == SlotVM)) {
+            for (const FEquipmentTarget &Target : EquipmentTargets) Positions.Add(Target.SlotIndex);
+        }
+        Pack->HighlightEquipment(Positions);
+    }
 
     if (PrimaryActionButton) {
         FText Label;
@@ -1477,6 +1211,11 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
             bEnabled = ActiveTargetSlotIndex != INDEX_NONE
                 && CanMoveSelectionToSlot(ActiveTargetSlotIndex) && !bPending;
         }
+        else if (bBrowsing && DetailsCard && DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())) {
+            Label = NSLOCTEXT("MythicInventory", "ChooseSetting", "Socket");
+            bRelevant = true;
+            bEnabled = !bPending;
+        }
         else if (bBrowsing && bHasItem) {
             if (SlotVM->GetIsEquipped()) {
                 Label = NSLOCTEXT("MythicInventory", "UnequipAction", "Unequip");
@@ -1484,7 +1223,9 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
                 bEnabled = FindUnequipDestination() != INDEX_NONE && !bPending;
             }
             else if (EquipmentTargets.Num() > 0) {
-                Label = NSLOCTEXT("MythicInventory", "EquipAction", "Equip");
+                Label = EquipmentTargets.Num() > 1 && ActiveTargetSlotIndex != INDEX_NONE
+                    ? FText::Format(NSLOCTEXT("MythicInventory", "EquipIn", "Equip · {0}"), GetSlotDisplayName(ActiveTargetSlotIndex))
+                    : NSLOCTEXT("MythicInventory", "EquipAction", "Equip");
                 bRelevant = true;
                 bEnabled = ActiveTargetSlotIndex != INDEX_NONE && !bPending;
             }
@@ -1499,77 +1240,73 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
                 bEnabled = !bPending;
             }
         }
-        PrimaryActionButton->SetVisibility(
-            bRelevant ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-        PrimaryActionButton->SetLabelOverride(Label);
-        PrimaryActionButton->SetIsEnabled(bEnabled);
+        SetPrompt(PrimaryActionButton, bRelevant, Label, bEnabled);
     }
-    if (JunkActionButton) {
-        JunkActionButton->SetVisibility(bCanDropOrJunk ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-        JunkActionButton->SetIsEnabled(bCanDropOrJunk && !bPending);
-        JunkActionButton->SetLabelOverride(bHasItem && SlotVM->GetIsManuallyMarkedJunk()
-            ? NSLOCTEXT("MythicInventory", "UnmarkJunk", "Unmark Junk")
-            : NSLOCTEXT("MythicInventory", "MarkJunk", "Mark as Junk"));
+    const bool bOnItem = bBrowsing && bHasItem && !(DetailsCard && DetailsCard->HasUserFocusedDescendants(GetOwningPlayer()));
+    const bool bUnworn = bOnItem && CanDropOrMarkJunk(SlotVM, Inventory);
+    const bool bCanCompare = bOnItem && EquipmentTargets.ContainsByPredicate(
+        [](const FEquipmentTarget &Target) { return !Target.bExpectEmpty; });
+    SetPrompt(TargetActionButton, bCanCompare, NSLOCTEXT("MythicInventory", "ShowComparison", "Show Comparison"), !bPending);
+    SetPrompt(MoveButton, bOnItem && bCanMove, NSLOCTEXT("MythicInventory", "MoveItem", "Move"), !bPending);
+    if (DetailsCard) {
+        SetPrompt(DetailsCard->GetSocketButton(), bOnItem && DetailsCard->FirstSocket(),
+            NSLOCTEXT("MythicInventory", "SetGem", "Socket"), !bPending);
     }
-    if (MoveActionButton) {
-        const bool bShowMove = bCanMove || bMoveTarget;
-        MoveActionButton->SetVisibility(bShowMove ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-        MoveActionButton->SetIsEnabled(bShowMove && !bPending);
-        MoveActionButton->SetLabelOverride(
-            bMoveTarget ? NSLOCTEXT("MythicInventory", "CancelMoveAction", "Cancel Move")
-                        : NSLOCTEXT("MythicInventory", "MoveAction", "Move"));
-    }
-    if (DropActionButton) {
-        DropActionButton->SetVisibility(bCanDropOrJunk ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-        DropActionButton->SetIsEnabled(bCanDropOrJunk && !bPending);
-    }
-    if (TargetActionButton) {
-        const bool bCanCycle = bBrowsing && bHasItem && !SlotVM->GetIsEquipped()
-            && EquipmentTargets.Num() > 1;
-        TargetActionButton->SetLabelOverride(NSLOCTEXT("MythicInventory", "TargetAction", "Target"));
-        TargetActionButton->SetVisibility(
-            bCanCycle ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-        TargetActionButton->SetIsEnabled(bCanCycle);
-    }
-    if (SortActionButton) {
-        SortActionButton->SetLabelOverride(NSLOCTEXT("MythicInventory", "SortAction", "Sort"));
-        bool bCanSort = false;
-        if (bBrowsing && Inventory && SlotVM) {
-            FMythicInventorySlotEntry Entry;
-            bCanSort = Inventory->GetSlotEntry(SlotVM->GetAbsoluteIndex(), Entry) && !Entry.IsGearSlot();
-        }
-        SortActionButton->SetIsEnabled(bCanSort && !bPending);
-    }
+    SetPrompt(JunkButton, bUnworn, bUnworn && SlotVM->GetIsManuallyMarkedJunk()
+        ? NSLOCTEXT("MythicInventory", "Keep", "Keep")
+        : NSLOCTEXT("MythicInventory", "MarkJunk", "Mark as junk"), !bPending);
+    SetPrompt(DropButton, bUnworn, NSLOCTEXT("MythicInventory", "Drop", "Drop"), !bPending);
 }
 
 void UMythicCharacterPageWidget::HandlePrimaryInventoryAction() {
-    if (!IsActivated() || (AbilityPicker && AbilityPicker->IsOnLayer())
-        || (RunePicker && RunePicker->IsActivated()) || (AppearanceEditor && AppearanceEditor->IsOnLayer())) {
+    if (!IsActivated() || (AppearanceEditor && AppearanceEditor->IsOnLayer())) {
         return;
     }
+    if (IsFitting()) return ConfirmGem();
     if (InventoryPageState == EInventoryPageState::MoveTarget) {
         ConfirmMoveTarget();
-        return;
-    }
-    if (InventoryPageState != EInventoryPageState::Browsing) {
         return;
     }
     const auto HasOwnFocus = [this](const UWidget* Widget) {
         return Widget && GetOwningPlayer() && (Widget->HasUserFocus(GetOwningPlayer()) || Widget->HasUserFocusedDescendants(GetOwningPlayer()));
     };
-    // Confirm belongs to the focused region, not the previously selected inventory item.
-    for (int32 Index=0; Index<AbilitySockets.Num(); ++Index) {
-        if (HasOwnFocus(AbilitySockets[Index])) { OpenAbilityPicker(Index); return; }
-    }
-    for (const auto& Socket : Sockets) {
-        if (HasOwnFocus(Socket.Widget)) { HandleSocketPressed(Socket.SlotIndex); return; }
-    }
-    if (IsMutationPending()) {
-        SetFeedback(NSLOCTEXT("MythicInventory", "RequestAlreadyPending", "Finish syncing the current inventory change first."));
+    if (HasInventoryModal()) {
+        if (HasOwnFocus(OneLess)) return ExecuteInventoryUICommand(EMythicInventoryUICommand::QuantityDecrease);
+        if (HasOwnFocus(OneMore)) return ExecuteInventoryUICommand(EMythicInventoryUICommand::QuantityIncrease);
+        if (HasOwnFocus(DropStack)) return ExecuteInventoryUICommand(EMythicInventoryUICommand::ConfirmQuantity);
+        if (HasOwnFocus(KeepStack)) return ExecuteInventoryUICommand(EMythicInventoryUICommand::Cancel);
         return;
     }
+    if (HasOwnFocus(MoveButton)) return HandleMoveInventoryAction();
+    if (DetailsCard && HasOwnFocus(DetailsCard->GetSocketButton())) return HandleSocketInventoryAction();
+    if (HasOwnFocus(DropButton)) return HandleDropInventoryAction();
+    if (DetailsCard && HasOwnFocus(DetailsCard)) {
+        DetailsCard->ChooseSocket();
+        return;
+    }
+    if (HasOwnFocus(JunkButton)) return HandleToggleInventoryJunk();
+    if (HasOwnFocus(TargetActionButton)) {
+        HandleCompare();
+        return;
+    }
+    if (InventoryPageState != EInventoryPageState::Browsing) return;
+    if (FieldKit && (bKitFocus || (!HoveredDetailsSlot.IsValid() && FieldKit->HasControlFocus()))) {
+        return FieldKit->ConfirmChoice();
+    }
+    if (IsMutationPending()) return;
+    ActivateItem(GetBrowsingActionSlot());
+}
 
-    UItemSlotVM *SlotVM = GetBrowsingActionSlot();
+void UMythicCharacterPageWidget::ActivateItem(UItemSlotVM *SlotVM) {
+    if (IsFitting()) {
+        if (InventoryPageState == EInventoryPageState::ChoosingGem && SlotVM && SlotVM->TryGetItemInstance()
+            && SlotVM->TryGetOwningInventoryComponent() && SlotVM->TryGetItemInstance() != GemHost.ExpectedItem) {
+            PlaceStone(SlotVM->TryGetOwningInventoryComponent()->LocateItem(SlotVM->GetAbsoluteIndex()), ChosenWell);
+        }
+        return;
+    }
+    if (!IsActivated() || InventoryPageState != EInventoryPageState::Browsing || IsMutationPending()) return;
+    SetKitFocus(false);
     UMythicInventoryComponent *Inventory = GetInventoryComponent();
     UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
     if (!Item || !Item->GetItemDefinition() || !Inventory) {
@@ -1612,21 +1349,22 @@ void UMythicCharacterPageWidget::HandlePrimaryInventoryAction() {
     }
 }
 
-void UMythicCharacterPageWidget::HandleUnequipFocusedRuneSocket() {
-    if (!IsActivated() || (AbilityPicker && AbilityPicker->IsOnLayer())
-        || (RunePicker && RunePicker->IsActivated()) || (AppearanceEditor && AppearanceEditor->IsOnLayer())) {
+void UMythicCharacterPageWidget::HandleToggleInventoryJunk() {
+    if (bKitFocus && FieldKit) {
+        if (!FieldKit->IsReading() && FieldKit->CanRemove()) FieldKit->RemoveRune();
         return;
     }
-    if (InventoryPageState == EInventoryPageState::Browsing && FocusedSocket != INDEX_NONE) {
-        HandleSocketAltPressed(FocusedSocket);
-    }
-}
-
-void UMythicCharacterPageWidget::HandleToggleInventoryJunk() {
     const UItemSlotVM *SlotVM = SelectInventoryShortcutSlot();
     if (CanDropOrMarkJunk(SlotVM, GetInventoryComponent())) {
         SubmitSetJunk();
     }
+}
+
+void UMythicCharacterPageWidget::HandleSocketInventoryAction() {
+    UItemSlotVM *Candidate = SelectInventoryShortcutSlot();
+    if (!Candidate || Candidate != DisplayedDetailsSlot.Get() || !DetailsCard || !DetailsCard->FirstSocket()) return;
+    PinnedDetailsGuid = SelectedItemGuid;
+    DetailsCard->StartSocketSelection();
 }
 
 void UMythicCharacterPageWidget::HandleMoveInventoryAction() {
@@ -1647,100 +1385,36 @@ void UMythicCharacterPageWidget::HandleDropInventoryAction() {
     if (!CanDropOrMarkJunk(SlotVM, GetInventoryComponent())) {
         return;
     }
-    if (SlotVM->TryGetItemInstance()->GetStacks() > 1) {
-        OpenDropQuantityPanel();
-        return;
-    }
-    SubmitDrop(1);
+    OpenDropQuantityPanel();
 }
 
-void UMythicCharacterPageWidget::HandleCycleInventoryTarget() {
-    if (InventoryPageState != EInventoryPageState::Browsing || !GetSelectedSlot()
-        || GetSelectedSlot()->GetIsEquipped()) {
-        return;
+TArray<int32, TInlineAllocator<4>> UMythicCharacterPageWidget::ComparisonSlots(UItemSlotVM *Source) const {
+    TArray<int32, TInlineAllocator<4>> Slots;
+    if (Source && !Source->GetIsEquipped()) {
+        for (const auto &Target : BuildEquipmentTargets(Source)) {
+            if (!Target.bExpectEmpty) Slots.Add(Target.SlotIndex);
+        }
     }
-    CycleActiveEquipmentTarget();
+    return Slots;
 }
 
-void UMythicCharacterPageWidget::HandleSortInventoryAction() {
-    if (InventoryPageState == EInventoryPageState::Browsing
-        && GetSelectedSlot() && !IsMutationPending()) {
-        OpenSortMenu();
-    }
-}
-
-void UMythicCharacterPageWidget::ClearModalOptions() {
-    InventoryClickProxies.Reset();
-    if (InventoryModalOptions) {
-        InventoryModalOptions->ClearChildren();
-    }
-}
-
-UWidget *UMythicCharacterPageWidget::AddModalCommand(
-    const FText &Label, EMythicInventoryUICommand Command) {
-    if (!InventoryModalOptions) {
-        return nullptr;
-    }
-    UCommonTextBlock *LabelWidget = nullptr;
-    UWidget *Button = FMythicUIStyle::MakeButton(this, EMythicTextRole::Body, LabelWidget);
-    if (!Button) {
-        return nullptr;
-    }
-    if (LabelWidget) {
-        LabelWidget->SetText(Label);
-    }
-    if (UCommonButtonBase *CommonButton = Cast<UCommonButtonBase>(Button)) {
-        CommonButton->SetRequiresHold(false);
-    }
-
-    UMythicInventoryActionClickProxy *Proxy = NewObject<UMythicInventoryActionClickProxy>(this);
-    Proxy->Page = this;
-    Proxy->Command = Command;
-    InventoryClickProxies.Add(Proxy);
-    FMythicUIStyle::BindButtonClicked(
-        Button, Proxy, GET_FUNCTION_NAME_CHECKED(UMythicInventoryActionClickProxy, HandleClicked));
-
-    if (UVerticalBoxSlot *OptionSlot = Cast<UVerticalBoxSlot>(InventoryModalOptions->AddChild(Button))) {
-        OptionSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, FMythicUIStyle::Get().SpaceS));
-    }
-    return Button;
-}
-
-void UMythicCharacterPageWidget::OpenSortMenu() {
-    UItemSlotVM *SlotVM = GetSelectedSlot();
-    UMythicInventoryComponent *Inventory = GetInventoryComponent();
-    if (!SlotVM || !Inventory || !InventoryModalLayer || IsMutationPending()) {
-        return;
-    }
-    FMythicInventorySlotEntry Entry;
-    if (!Inventory->GetSlotEntry(SlotVM->GetAbsoluteIndex(), Entry) || Entry.IsGearSlot()) {
-        SetFeedback(NSLOCTEXT("MythicInventory", "SortEquipmentDenied", "Equipment slots keep their authored order."), true);
-        return;
-    }
-    if (UMythicItemInstance *Item = SlotVM->TryGetItemInstance()) {
-        ActionSourceGuid = Item->GetItemInstanceGuid();
-        ActionSourceSlotIndex = SlotVM->GetAbsoluteIndex();
-    }
-    InventoryPageState = EInventoryPageState::Sort;
-    ClearModalOptions();
-    InventoryModalTitle->SetText(NSLOCTEXT("MythicInventory", "SortTitle", "Sort Category"));
-    InventoryModalBody->SetText(NSLOCTEXT("MythicInventory", "SortHint", "Choose how this carried-item group is ordered."));
-    InventoryModalBody->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "SortRarity", "Rarity"), EMythicInventoryUICommand::SortByRarity);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "SortType", "Type"), EMythicInventoryUICommand::SortByType);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "SortName", "Name"), EMythicInventoryUICommand::SortByName);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "SortValue", "Value"), EMythicInventoryUICommand::SortByValue);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "SortWeight", "Weight"), EMythicInventoryUICommand::SortByWeight);
-    InventoryModalLayer->SetVisibility(ESlateVisibility::Visible);
-    PositionInventoryModal(nullptr);
-    InventoryModalOptions->GetChildAt(0)->SetFocus();
+void UMythicCharacterPageWidget::HandleCompare() {
+    auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    if (!Local) return;
+    const auto Occupied = ComparisonSlots(SelectInventoryShortcutSlot());
+    if (Occupied.IsEmpty()) return;
+    Local->GearComparison.Advance(Occupied);
+    PinnedDetailsGuid = SelectedItemGuid;
+    RefreshDetailsForSelection();
     RefreshInventoryActionBar();
+    UMythicInterfaceAudioSubsystem::Respond(this, Local->GearComparison.IsEnabled()
+        ? EMythicInterfaceSound::Change : EMythicInterfaceSound::Back);
 }
 
 void UMythicCharacterPageWidget::OpenDropQuantityPanel() {
     UItemSlotVM *SlotVM = GetSelectedSlot();
     UMythicItemInstance *Item = SlotVM ? SlotVM->TryGetItemInstance() : nullptr;
-    if (!Item || !Item->GetItemInstanceGuid().IsValid() || Item->GetStacks() <= 1
+    if (!Item || !Item->GetItemInstanceGuid().IsValid() || Item->GetStacks() < 1
         || !InventoryModalLayer || IsMutationPending()) {
         return;
     }
@@ -1749,53 +1423,65 @@ void UMythicCharacterPageWidget::OpenDropQuantityPanel() {
     QuantityMaximum = Item->GetStacks();
     QuantityValue = QuantityMaximum;
     InventoryPageState = EInventoryPageState::Quantity;
-    ClearModalOptions();
-    InventoryModalBody->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "CancelDrop", "Cancel"), EMythicInventoryUICommand::Cancel);
-    InventoryModalTitle->SetText(NSLOCTEXT("MythicInventory", "DropQuantityTitle", "Drop Quantity"));
-    InventoryModalBody->SetText(FText::Format(
-        NSLOCTEXT("MythicInventory", "QuantityReadout", "Quantity: {0} / {1}"),
+    InventoryModalTitle->SetText(FText::Format(NSLOCTEXT("MythicInventory", "ConfirmDrop", "Drop {0}?"), SlotVM->GetItemName()));
+    StackStepper->SetVisibility(QuantityMaximum > 1 ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (QuantityMaximum > 1) AdjustDropQuantity(0);
+    ShowInventoryModal();
+}
+
+void UMythicCharacterPageWidget::AdjustDropQuantity(int32 Delta) {
+    const int32 Previous = QuantityValue;
+    QuantityValue = FMath::Clamp(QuantityValue + Delta, 1, QuantityMaximum);
+    OneLess->SetRenderOpacity(QuantityValue > 1 ? 1.f : .45f);
+    OneMore->SetRenderOpacity(QuantityValue < QuantityMaximum ? 1.f : .45f);
+    if (Previous != QuantityValue) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
+    InventoryModalBody->SetText(FText::Format(NSLOCTEXT("MythicInventory", "StackCount", "{0} of {1}"),
         FText::AsNumber(QuantityValue), FText::AsNumber(QuantityMaximum)));
-    AddModalCommand(NSLOCTEXT("MythicInventory", "QuantityDecrease", "−  Decrease"),
-                    EMythicInventoryUICommand::QuantityDecrease);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "QuantityIncrease", "+  Increase"),
-                    EMythicInventoryUICommand::QuantityIncrease);
-    AddModalCommand(NSLOCTEXT("MythicInventory", "Drop", "Drop"),
-                    EMythicInventoryUICommand::ConfirmQuantity);
-    InventoryModalLayer->SetVisibility(ESlateVisibility::Visible);
-    PositionInventoryModal(SlotVM);
-    if (UWidget *First = InventoryModalOptions->GetChildAt(0)) {
-        First->SetUserFocus(GetOwningPlayer());
+}
+
+bool UMythicCharacterPageWidget::HasInventoryModal() const {
+    return InventoryPageState == EInventoryPageState::Quantity;
+}
+
+void UMythicCharacterPageWidget::ShowInventoryModal() {
+    ShowDetailsFor(nullptr);
+    UMythicUIManagerSubsystem::Transition(InventoryModalLayer, ESlateVisibility::Visible);
+    using Nav = EUINavigation;
+    const auto Row = [](UWidget &Left, UWidget &Right) {
+        for (const auto Direction : {Nav::Left, Nav::Right, Nav::Next, Nav::Previous}) {
+            Left.SetNavigationRuleExplicit(Direction, &Right);
+            Right.SetNavigationRuleExplicit(Direction, &Left);
+        }
+    };
+    Row(*KeepStack, *DropStack);
+    Row(*OneLess, *OneMore);
+    for (const auto Direction : {Nav::Up, Nav::Down}) {
+        if (QuantityMaximum > 1) {
+            KeepStack->SetNavigationRuleExplicit(Direction, OneLess);
+            DropStack->SetNavigationRuleExplicit(Direction, OneMore);
+            OneLess->SetNavigationRuleExplicit(Direction, KeepStack);
+            OneMore->SetNavigationRuleExplicit(Direction, DropStack);
+        } else {
+            KeepStack->SetNavigationRuleBase(Direction, EUINavigationRule::Stop);
+            DropStack->SetNavigationRuleBase(Direction, EUINavigationRule::Stop);
+        }
     }
+    KeepStack->SetFocus();
     RefreshInventoryActionBar();
 }
 
-void UMythicCharacterPageWidget::PositionInventoryModal(UItemSlotVM *AnchorSlot) {
-    if (USizeBox *Width = Cast<USizeBox>(InventoryModalLayer->GetContent())) {
-        Width->SetWidthOverride(AnchorSlot ? DropPanelWidth : InventoryModalWidth);
-    }
-    if (UOverlaySlot *OverlaySlot = Cast<UOverlaySlot>(InventoryModalLayer->Slot)) {
-        OverlaySlot->SetHorizontalAlignment(HAlign_Right);
-        OverlaySlot->SetVerticalAlignment(VAlign_Center);
-        OverlaySlot->SetPadding(FMargin(FMythicUIStyle::Get().SpaceL));
-    }
-    if (AnchorSlot) {
-        InventoryModalLayer->ForceLayoutPrepass();
-        PositionBesideSlot(InventoryModalLayer, AnchorSlot, FVector2D(DropPanelWidth, 240.0f),
-            FMythicUIStyle::Get().SpaceS);
-    }
+void UMythicCharacterPageWidget::HideInventoryModal() {
+    UMythicUIManagerSubsystem::Transition(InventoryModalLayer, ESlateVisibility::Collapsed);
 }
 
 void UMythicCharacterPageWidget::CloseInventoryModal(bool bRestoreSourceSelection) {
-    if (InventoryModalLayer) {
-        InventoryModalLayer->SetVisibility(ESlateVisibility::Collapsed);
-    }
-    ClearModalOptions();
+    HideInventoryModal();
     ActiveTargetSlotIndex = INDEX_NONE;
     InventoryPageState = EInventoryPageState::Browsing;
-    if (bRestoreSourceSelection && ActionSourceGuid.IsValid()) {
-        SelectedItemGuid = ActionSourceGuid;
-        ScheduleRestoreSelection(true);
+    if (bRestoreSourceSelection) {
+        if (ActionSourceGuid.IsValid()) SelectedItemGuid = ActionSourceGuid;
+        if (SelectedItemGuid.IsValid()) ScheduleRestoreSelection(true);
+        else if (auto *Bag = NativeGetDesiredFocusTarget()) Bag->SetFocus();
     }
     ActionSourceGuid.Invalidate();
     ActionSourceSlotIndex = INDEX_NONE;
@@ -1809,12 +1495,22 @@ void UMythicCharacterPageWidget::SetFeedback(const FText &Message, bool bIsError
     if (!InventoryFeedback) {
         return;
     }
+    FTSTicker::RemoveTicker(FeedbackLifetime);
+    FeedbackLifetime.Reset();
+    if (Message.IsEmpty()) {
+        UMythicUIManagerSubsystem::Transition(InventoryFeedback, ESlateVisibility::Collapsed);
+        return;
+    }
     InventoryFeedback->SetText(Message);
     InventoryFeedback->SetColorAndOpacity(FSlateColor(
         bIsError ? FMythicUIStyle::Get().Negative : FMythicUIStyle::Get().InkSubtle));
-    InventoryFeedback->SetVisibility(Message.IsEmpty()
-        ? ESlateVisibility::Collapsed
-        : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(InventoryFeedback, ESlateVisibility::HitTestInvisible);
+    // Inventory may be paused. Expire the receipt on the same real-time clock as its fade.
+    FeedbackLifetime = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float) {
+        FeedbackLifetime.Reset();
+        UMythicUIManagerSubsystem::Transition(InventoryFeedback, ESlateVisibility::Collapsed);
+        return false;
+    }), FMythicUIStyle::Get().RefusalSeconds);
 }
 
 void UMythicCharacterPageWidget::BeginMoveTargetSelection() {
@@ -1831,12 +1527,11 @@ void UMythicCharacterPageWidget::BeginMoveTargetSelection() {
     ActionSourceSlotIndex = Source.SlotIndex;
     ActiveTargetSlotIndex = INDEX_NONE;
     InventoryPageState = EInventoryPageState::MoveTarget;
-    if (InventoryModalLayer) {
-        InventoryModalLayer->SetVisibility(ESlateVisibility::Collapsed);
-    }
+    HideInventoryModal();
+    if (UWidget *SourceWidget = NativeGetDesiredFocusTarget()) SourceWidget->SetFocus();
     SetFeedback(NSLOCTEXT(
         "MythicInventory", "ChooseMoveTarget",
-        "Choose a destination slot, then press Move Here. Back cancels without dropping the item."));
+        "Choose a destination"));
     RefreshInventoryActionBar();
 }
 
@@ -1847,53 +1542,27 @@ void UMythicCharacterPageWidget::ConfirmMoveTarget() {
 }
 
 void UMythicCharacterPageWidget::ExecuteInventoryUICommand(EMythicInventoryUICommand Command) {
+    if (!HasInventoryModal()) return;
+    UItemSlotVM *Source = GetSelectedSlot();
+    if (ActionSourceGuid.IsValid() && (!Source || Source->GetAbsoluteIndex() != ActionSourceSlotIndex
+        || (InventoryPageState == EInventoryPageState::Quantity
+            && (!Source->TryGetItemInstance() || Source->TryGetItemInstance()->GetStacks() != QuantityMaximum)))) {
+        CloseInventoryModal();
+        SetFeedback(NSLOCTEXT("MythicInventory", "SlotChanged", "Item changed"), true);
+        return;
+    }
     switch (Command) {
-    case EMythicInventoryUICommand::SortByRarity:
-        SubmitSort(static_cast<int32>(ESortMode::ByRarity));
-        break;
-    case EMythicInventoryUICommand::SortByType:
-        SubmitSort(static_cast<int32>(ESortMode::ByType));
-        break;
-    case EMythicInventoryUICommand::SortByName:
-        SubmitSort(static_cast<int32>(ESortMode::ByName));
-        break;
-    case EMythicInventoryUICommand::SortByValue:
-        SubmitSort(static_cast<int32>(ESortMode::ByValue));
-        break;
-    case EMythicInventoryUICommand::SortByWeight:
-        SubmitSort(static_cast<int32>(ESortMode::ByWeight));
-        break;
     case EMythicInventoryUICommand::QuantityDecrease:
-        QuantityValue = FMath::Clamp(QuantityValue - 1, 1, QuantityMaximum);
-        if (InventoryModalBody) {
-            InventoryModalBody->SetText(FText::Format(
-                NSLOCTEXT("MythicInventory", "QuantityReadout", "Quantity: {0} / {1}"),
-                FText::AsNumber(QuantityValue), FText::AsNumber(QuantityMaximum)));
-        }
+        AdjustDropQuantity(-1);
         break;
     case EMythicInventoryUICommand::QuantityIncrease:
-        QuantityValue = FMath::Clamp(QuantityValue + 1, 1, QuantityMaximum);
-        if (InventoryModalBody) {
-            InventoryModalBody->SetText(FText::Format(
-                NSLOCTEXT("MythicInventory", "QuantityReadout", "Quantity: {0} / {1}"),
-                FText::AsNumber(QuantityValue), FText::AsNumber(QuantityMaximum)));
-        }
+        AdjustDropQuantity(1);
         break;
     case EMythicInventoryUICommand::QuantityDecreaseLarge:
-        QuantityValue = FMath::Clamp(QuantityValue - 10, 1, QuantityMaximum);
-        if (InventoryModalBody) {
-            InventoryModalBody->SetText(FText::Format(
-                NSLOCTEXT("MythicInventory", "QuantityReadout", "Quantity: {0} / {1}"),
-                FText::AsNumber(QuantityValue), FText::AsNumber(QuantityMaximum)));
-        }
+        AdjustDropQuantity(-10);
         break;
     case EMythicInventoryUICommand::QuantityIncreaseLarge:
-        QuantityValue = FMath::Clamp(QuantityValue + 10, 1, QuantityMaximum);
-        if (InventoryModalBody) {
-            InventoryModalBody->SetText(FText::Format(
-                NSLOCTEXT("MythicInventory", "QuantityReadout", "Quantity: {0} / {1}"),
-                FText::AsNumber(QuantityValue), FText::AsNumber(QuantityMaximum)));
-        }
+        AdjustDropQuantity(10);
         break;
     case EMythicInventoryUICommand::ConfirmQuantity:
         SubmitDrop(QuantityValue);
@@ -1902,6 +1571,46 @@ void UMythicCharacterPageWidget::ExecuteInventoryUICommand(EMythicInventoryUICom
         CloseInventoryModal(true);
         break;
     }
+}
+
+bool UMythicCharacterPageWidget::CanDragTo(const FMythicInventorySourceLocator &Source, int32 Destination) const {
+    if (!IsActivated() || (!IsFitting() && InventoryPageState != EInventoryPageState::Browsing) || IsMutationPending()
+        || !Source.IsStructurallyValid() || Source.Inventory != GetInventoryComponent()) return false;
+    if (IsGemTarget(Source, Destination)) return CanPlaceStone(Source, Destination);
+    if (IsFitting()) return false;
+    if (Destination == INDEX_NONE) {
+        const auto *VM = BoundInventoryVM.Get();
+        const auto *Entry = VM && IsValid(Source.ExpectedItem)
+            ? VM->FindSlotByItemGuid(Source.ExpectedItem->GetItemInstanceGuid()) : nullptr;
+        return Entry && Entry->GetAbsoluteIndex() == Source.SlotIndex
+            && Source.ExpectedItem->GetStacks() == Source.ExpectedQuantity && CanDropOrMarkJunk(Entry, Source.Inventory);
+    }
+    FMythicInventoryTargetLocator Target;
+    return BuildTargetLocator(Destination, Target)
+        && Source.Inventory->ValidatePlayerMoveItem(Source, Target) == EMythicInventoryActionResult::Succeeded;
+}
+
+void UMythicCharacterPageWidget::DropOnSlot(const FMythicInventorySourceLocator &Source, int32 TargetSlotIndex) {
+    if (!IsActivated() || IsMutationPending() || (!IsFitting() && InventoryPageState != EInventoryPageState::Browsing)
+        || Source.SlotIndex == TargetSlotIndex) return;
+    if (!Source.IsStructurallyValid() || Source.Inventory != GetInventoryComponent()
+        || Source.Inventory->GetItem(Source.SlotIndex) != Source.ExpectedItem
+        || !IsValid(Source.ExpectedItem) || Source.ExpectedItem->GetStacks() != Source.ExpectedQuantity) {
+        SetFeedback(NSLOCTEXT("MythicInventory", "DragChanged", "That stack changed. Choose it again."), true);
+        return;
+    }
+    if (IsGemTarget(Source, TargetSlotIndex)) return DropStone(Source, TargetSlotIndex);
+    if (IsFitting()) return;
+    SetKitFocus(false);
+    SelectedItemGuid = Source.ExpectedItem->GetItemInstanceGuid();
+    LastSelectedSlotIndex = Source.SlotIndex;
+    if (!CanDragTo(Source, TargetSlotIndex)) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        ScheduleRestoreSelection(false);
+        return;
+    }
+    if (TargetSlotIndex == INDEX_NONE) OpenDropQuantityPanel();
+    else SubmitMoveToSlot(TargetSlotIndex);
 }
 
 void UMythicCharacterPageWidget::SubmitMoveToSlot(int32 TargetSlotIndex) {
@@ -1953,20 +1662,6 @@ void UMythicCharacterPageWidget::SubmitSetJunk() {
         Source, !SlotVM->GetIsManuallyMarkedJunk()));
 }
 
-void UMythicCharacterPageWidget::SubmitSort(int32 SortModeValue) {
-    UItemSlotVM *SlotVM = GetSelectedSlot();
-    UMythicInventoryComponent *Inventory = GetInventoryComponent();
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer());
-    FMythicInventorySlotEntry Entry;
-    if (!SlotVM || !Inventory || !PC
-        || !Inventory->GetSlotEntry(SlotVM->GetAbsoluteIndex(), Entry) || Entry.IsGearSlot()) {
-        SetFeedback(NSLOCTEXT("MythicInventory", "SortSourceChanged", "That category cannot be sorted."), true);
-        return;
-    }
-    const ESortMode Mode = static_cast<ESortMode>(SortModeValue);
-    HandleSubmittedRequest(PC->SubmitInventorySort(Inventory, Entry.GroupTag, Mode));
-}
-
 void UMythicCharacterPageWidget::HandleSubmittedRequest(const int64 RequestId) {
     if (RequestId <= 0) {
         SetFeedback(
@@ -1979,15 +1674,10 @@ void UMythicCharacterPageWidget::HandleSubmittedRequest(const int64 RequestId) {
     }
 
     InventoryPageState = EInventoryPageState::Browsing;
-    if (InventoryModalLayer) {
-        InventoryModalLayer->SetVisibility(ESlateVisibility::Collapsed);
-    }
-    ClearModalOptions();
+    HideInventoryModal();
+    ScheduleRestoreSelection(true);
     ActionSourceGuid.Invalidate();
     ActionSourceSlotIndex = INDEX_NONE;
-    if (IsMutationPending()) {
-        SetFeedback(NSLOCTEXT("MythicInventory", "RequestPending", "Updating inventory..."));
-    }
     RefreshInventoryActionBar();
 }
 
@@ -2012,7 +1702,9 @@ void UMythicCharacterPageWidget::HandleInventoryPendingChanged(
 
 void UMythicCharacterPageWidget::HandleInventoryActionReceipt(
     const FMythicInventoryActionReceipt &Receipt) {
-    (void)Receipt;
+    if (Receipt.Action == EMythicInventoryAction::Sort && Receipt.WasSuccessful()) {
+        SetFeedback(NSLOCTEXT("MythicInventory", "SortComplete", "Sorted"));
+    }
     InventoryPageState = EInventoryPageState::Browsing;
     ActionSourceGuid.Invalidate();
     ActionSourceSlotIndex = INDEX_NONE;
@@ -2029,34 +1721,30 @@ void UMythicCharacterPageWidget::BuildDetailsCard() {
         return;
     }
 
-    DetailsCard = CreateWidget<UMythicItemDetailsWidget>(GetOwningPlayer(), ItemDetailsClass);
+    DetailsCard = CharacterPool.GetOrCreateInstance<UMythicItemDetailsWidget>(ItemDetailsClass);
     if (!DetailsCard) {
         return;
     }
 
-    DetailsHost->AddChild(DetailsCard);
+    if (auto *Cell = Cast<UVerticalBoxSlot>(DetailsHost->AddChild(DetailsCard))) {
+        Cell->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+    }
     DetailsCard->SetVisibility(ESlateVisibility::Collapsed);
+    DetailsCard->OnReadingChanged.BindUObject(this, &ThisClass::RefreshInventoryActionBar);
+    DetailsCard->OnLastSocketFilled.BindWeakLambda(this, [this] {
+        if (IsActivated() && !bKitFocus && InventoryPageState == EInventoryPageState::Browsing &&
+            DisplayedDetailsSlot.IsValid() && DisplayedDetailsSlot.Get() == GetSelectedSlot()) ScheduleRestoreSelection(true);
+    });
+    if (auto *Row = DetailsCard->GetSocketRow()) Row->OnChoose.BindUObject(this, &ThisClass::ChooseWell);
     DetailsSurface = DetailsHost->GetParent();
     if (!DetailsSurface) {
         DetailsSurface = DetailsHost.Get();
     }
     DetailsSurface->SetVisibility(ESlateVisibility::Collapsed);
-    // The socket row takes an item instance, which no view model hands it. Found by class rather than by
-    // name so renaming the widget on the card cannot quietly stop the row updating.
-    if (DetailsCard->WidgetTree) {
-        TArray<UWidget *> Children;
-        DetailsCard->WidgetTree->GetAllWidgets(Children);
-        for (UWidget *Child : Children) {
-            if (UMythicSocketRowWidget *Row = Cast<UMythicSocketRowWidget>(Child)) {
-                SocketRow = Row;
-                break;
-            }
-        }
-    }
 }
 
 void UMythicCharacterPageWidget::ShowDetailsFor(UObject *SlotVM) {
-    UItemSlotVM *SelectedSlot = Cast<UItemSlotVM>(SlotVM);
+    UItemSlotVM *SelectedSlot = bKitFocus ? nullptr : Cast<UItemSlotVM>(SlotVM);
     // Focus can move to an empty row while action selection still names the last occupied row.
     // Later inventory refreshes must follow the actual navigation owner, just like pointer previews.
     if (SelectedSlot && InventoryPageState == EInventoryPageState::Browsing && bDetailsFromNavigation
@@ -2065,325 +1753,90 @@ void UMythicCharacterPageWidget::ShowDetailsFor(UObject *SlotVM) {
     // deferred selection restore must not reopen the card merely because that action selection still exists.
     if (SelectedSlot && InventoryPageState == EInventoryPageState::Browsing && !bDetailsFromNavigation
         && HoveredDetailsSlot.Get() != SelectedSlot
-        && !(DisplayedDetailsSlot.Get() == SelectedSlot && IsPointerOverDetails())) SelectedSlot = nullptr;
+        && !(SelectedSlot->TryGetItemInstance() && PinnedDetailsGuid == SelectedSlot->TryGetItemInstance()->GetItemInstanceGuid())
+        && !(DisplayedDetailsSlot.Get() == SelectedSlot && (IsPointerOverDetails() || OnSocketPath()))) SelectedSlot = nullptr;
     UMythicItemInstance *SelectedItem = SelectedSlot
         ? SelectedSlot->TryGetItemInstance() : nullptr;
-    const bool bHasItem = SelectedItem != nullptr && DetailsCard != nullptr;
-
-    if (DetailsCard) {
-        if (UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(DetailsCard); View && View->GetViewClass()) {
-            static const FName SlotSource(TEXT("ItemSlotVM"));
-            UItemSlotVM *PresentedSlot = bHasItem ? SelectedSlot : nullptr;
-            if (View->GetViewModel(SlotSource).GetObject() != PresentedSlot) {
-                View->SetViewModel(SlotSource, TScriptInterface<INotifyFieldValueChanged>(PresentedSlot));
-            }
+    const bool bHasItem = SelectedItem && DetailsCard && (InventoryPageState == EInventoryPageState::Browsing || IsFitting());
+    if (!bHasItem) {
+        DisplayedDetailsSlot.Reset();
+        if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) Pack->HighlightEquipment({});
+        if (DetailsSurface) {
+            UMythicUIManagerSubsystem::Transition(DetailsSurface, ESlateVisibility::Collapsed,
+                FSimpleDelegate::CreateUObject(this, &ThisClass::ClearDetailsSource));
+        } else {
+            ClearDetailsSource();
         }
-        if (bHasItem) {
-            FMythicItemDetailsComparisonContext Context;
-            if (!SelectedSlot->GetIsEquipped()) {
-                const TArray<FEquipmentTarget> Targets = BuildEquipmentTargets(SelectedSlot);
-                const bool bPinnedSelection = SelectedItemGuid == SelectedItem->GetItemInstanceGuid();
-                const int32 PreferredTarget = bPinnedSelection ? ActiveTargetSlotIndex : INDEX_NONE;
-                const FEquipmentTarget *Target = Targets.FindByPredicate([PreferredTarget](const FEquipmentTarget &Candidate) {
-                    return Candidate.SlotIndex == PreferredTarget;
-                });
-                if (!Target && Targets.Num() > 0) {
-                    Target = &Targets[0];
-                    if (bPinnedSelection) {
-                        ActiveTargetSlotIndex = Target->SlotIndex;
-                    }
-                }
-                if (Target) {
-                    Context.bComparisonActive = true;
-                    Context.bTargetEmpty = Target->bExpectEmpty;
-                    Context.TargetSlotIndex = Target->SlotIndex;
-                    Context.bCanCycleTarget = Targets.Num() > 1;
-                    Context.TargetLabel = Target->DisplayName;
-                    if (Target->bExpectEmpty) {
-                        Context.BaselineItem = nullptr;
-                    }
-                    else {
-                        FMythicInventorySlotEntry Entry;
-                        if (UMythicInventoryComponent *Inventory = GetInventoryComponent();
-                            Inventory && Inventory->GetSlotEntry(Target->SlotIndex, Entry)
-                            && Entry.SlottedItemInstance) {
-                            Context.BaselineItem = Entry.SlottedItemInstance;
-                            Context.ExpectedBaselineGuid =
-                                Entry.SlottedItemInstance->GetItemInstanceGuid();
-                        }
-                    }
-                }
-            }
-            DetailsCard->PresentItemStatSections(SelectedItem, Context);
-            DisplayedDetailsSlot = SelectedSlot;
-            ScheduleDetailsPosition(SelectedSlot);
+        return;
+    }
+    UMythicUIManagerSubsystem::Transition(DetailsSurface, ESlateVisibility::SelfHitTestInvisible);
+    DetailsCard->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    if (UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(DetailsCard); View && View->GetViewClass()) {
+        const FName SlotSource = UItemSlotVM::StaticClass()->GetFName();
+        if (View->GetViewModel(SlotSource).GetObject() != SelectedSlot) {
+            View->SetViewModel(SlotSource, TScriptInterface<INotifyFieldValueChanged>(SelectedSlot));
         }
-        else {
-            DetailsCard->ClearPresentedItem();
-            DisplayedDetailsSlot.Reset();
-            ++DetailsPositionSerial;
+    }
+    FMythicItemDetailsComparisonContext Context;
+    if (const auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && Local->GearComparison.IsEnabled() && !IsFitting()) {
+        const auto Occupied = ComparisonSlots(SelectedSlot);
+        const int32 Target = Local->GearComparison.Resolve(Occupied);
+        FMythicInventorySlotEntry Entry;
+        auto *Inventory = GetInventoryComponent();
+        if (Target != INDEX_NONE && Inventory && Inventory->GetSlotEntry(Target, Entry) && Entry.SlottedItemInstance) {
+            Context.bComparisonActive = true;
+            Context.bTargetEmpty = false;
+            Context.TargetSlotIndex = Target;
+            Context.bCanCycleTarget = Occupied.Num() > 1;
+            Context.TargetLabel = GetSlotDisplayName(Target);
+            Context.BaselineItem = Entry.SlottedItemInstance;
+            Context.ExpectedBaselineGuid = Entry.SlottedItemInstance->GetItemInstanceGuid();
         }
-        DetailsCard->SetVisibility(bHasItem ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     }
+    DisplayedDetailsSlot = SelectedSlot;
+    DetailsCard->PresentItemStatSections(SelectedItem, Context);
+    if (UWidget *Socket = DetailsCard->FirstSocket(); Socket && SelectedList.IsValid()) {
+        Socket->SetNavigationRuleExplicit(EUINavigation::Left, SelectedList.Get());
+    }
+}
 
-    if (DetailsSurface) {
-        DetailsSurface->SetVisibility(
-            bHasItem ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+void UMythicCharacterPageWidget::ClearDetailsSource() {
+    if (!DetailsCard) return;
+    if (UMVVMView *View = UMVVMSubsystem::GetViewFromUserWidget(DetailsCard); View && View->GetViewClass()) {
+        const FName SlotSource = UItemSlotVM::StaticClass()->GetFName();
+        if (View->GetViewModel(SlotSource).GetObject()) {
+            View->SetViewModel(SlotSource, TScriptInterface<INotifyFieldValueChanged>());
+        }
     }
-
-    if (SocketRow) {
-        SocketRow->SetItem(bHasItem ? SelectedItem : nullptr);
-    }
-
-    if (DetailsPlaceholder) {
-        DetailsPlaceholder->SetVisibility(ESlateVisibility::Collapsed);
-    }
+    DetailsCard->ClearPresentedItem();
+    DetailsCard->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 void UMythicCharacterPageWidget::RefreshDetailsForSelection() {
     ShowDetailsFor(GetSelectedSlot());
 }
 
-void UMythicCharacterPageWidget::ScheduleDetailsPosition(UItemSlotVM *SlotVM) {
-    if (!SlotVM || !DetailsSurface) {
-        return;
-    }
-
-    const uint32 PositionSerial = ++DetailsPositionSerial;
-    PositionDetailsBeside(SlotVM);
-    if (UWorld *World = GetWorld()) {
-        const TWeakObjectPtr<UMythicCharacterPageWidget> WeakThis(this);
-        const TWeakObjectPtr<UItemSlotVM> WeakSlot(SlotVM);
-        World->GetTimerManager().SetTimerForNextTick(
-            FTimerDelegate::CreateLambda([WeakThis, WeakSlot, PositionSerial]() {
-                UMythicCharacterPageWidget *Page = WeakThis.Get();
-                UItemSlotVM *ResolvedSlot = WeakSlot.Get();
-                if (Page && ResolvedSlot && Page->DetailsPositionSerial == PositionSerial
-                    && Page->DisplayedDetailsSlot.Get() == ResolvedSlot) {
-                    Page->PositionDetailsBeside(ResolvedSlot);
-                }
-            }));
-    }
-}
-
-void UMythicCharacterPageWidget::PositionDetailsBeside(UItemSlotVM *SlotVM) {
-    // Keep the interactive socket card reachable during a slow pointer transfer.
-    PositionBesideSlot(DetailsSurface, SlotVM, FVector2D(380.0f, 520.0f), 0.0f);
-}
-
-void UMythicCharacterPageWidget::PositionBesideSlot(UWidget *Surface, UItemSlotVM *SlotVM,
-    const FVector2D FallbackSize, const float Gap) const {
-    UUserWidget *EntryWidget = FindEntryWidgetForItem(SlotVM);
-    UOverlaySlot *SurfaceSlot = Surface ? Cast<UOverlaySlot>(Surface->Slot) : nullptr;
-    const UPanelWidget *Overlay = Surface ? Surface->GetParent() : nullptr;
-    if (!EntryWidget || !SurfaceSlot || !Overlay) {
-        return;
-    }
-
-    const FGeometry PageGeometry = Overlay->GetCachedGeometry();
-    const FGeometry EntryGeometry = EntryWidget->GetCachedGeometry();
-    const FVector2D PageSize = PageGeometry.GetLocalSize();
-    if (PageSize.X <= 1.0f || PageSize.Y <= 1.0f) {
-        return;
-    }
-
-    const FVector2D EntryTopLeft = PageGeometry.AbsoluteToLocal(EntryGeometry.GetAbsolutePosition());
-    const FVector2D EntryBottomRight = PageGeometry.AbsoluteToLocal(
-        EntryGeometry.LocalToAbsolute(EntryGeometry.GetLocalSize()));
-    FVector2D CardSize = Surface->GetDesiredSize();
-    if (CardSize.X <= 1.0f) {
-        CardSize.X = FallbackSize.X;
-    }
-    if (CardSize.Y <= 1.0f) {
-        CardSize.Y = FallbackSize.Y;
-    }
-
-    constexpr float EdgePadding = 16.0f;
-    const float RightX = EntryBottomRight.X + Gap;
-    const float LeftX = EntryTopLeft.X - CardSize.X - Gap;
-    const bool bFitsRight = RightX + CardSize.X <= PageSize.X - EdgePadding;
-    const bool bFitsLeft = LeftX >= EdgePadding;
-    float X = RightX;
-    if (!bFitsRight && bFitsLeft) {
-        X = LeftX;
-    }
-    else if (!bFitsRight && !bFitsLeft) {
-        const float SpaceRight = PageSize.X - EntryBottomRight.X;
-        const float SpaceLeft = EntryTopLeft.X;
-        X = SpaceRight >= SpaceLeft ? RightX : LeftX;
-    }
-    X = FMath::Clamp(X, EdgePadding, FMath::Max(EdgePadding, PageSize.X - CardSize.X - EdgePadding));
-    const float Y = FMath::Clamp(
-        EntryTopLeft.Y,
-        EdgePadding,
-        FMath::Max(EdgePadding, PageSize.Y - CardSize.Y - EdgePadding));
-
-    SurfaceSlot->SetHorizontalAlignment(HAlign_Left);
-    SurfaceSlot->SetVerticalAlignment(VAlign_Top);
-    SurfaceSlot->SetPadding(FMargin(FMath::RoundToFloat(X), FMath::RoundToFloat(Y), 0.0f, 0.0f));
-}
-
 UMythicHUDLayout *UMythicCharacterPageWidget::FindHUDLayout() const {
-    if (UMythicHUDLayout *Cached = Lender.Get()) {
-        return Cached;
-    }
-
-    const APlayerController *PC = GetOwningPlayer();
-    if (!PC) {
-        return nullptr;
-    }
-
-    for (TObjectIterator<UMythicHUDLayout> It; It; ++It) {
-        UMythicHUDLayout *Layout = *It;
-        if (!IsValid(Layout) || Layout->HasAnyFlags(RF_ClassDefaultObject)) {
-            continue;
-        }
-        if (Layout->GetOwningPlayer() == PC) {
-            return Layout;
-        }
-    }
-    return nullptr;
+    if (auto *Cached = Lender.Get()) return Cached;
+    auto *Player = GetOwningPlayer<AMythicPlayerController>();
+    return Player ? Player->FindLocalHUDLayout() : nullptr;
 }
 
-void UMythicCharacterPageWidget::WrapBorrowedBag(UWidget *Inventory) {
-    /**
-     * Make the bag wrap onto new rows; leave the equipment strips alone.
-     *
-     * One asset serves both jobs. The five equipment strips are single rows and want the shipped horizontal
-     * orientation; the bag has to reflow as the window changes, which is the vertical one - UE names these by
-     * the SCROLL axis, so "vertical" is the mode where items flow left to right and wrap onto a new row.
-     *
-     * UListView exposes Orientation as a property with a getter but no setter, so it is set through
-     * reflection, on the borrowed instance, before the widget is rebuilt in its new parent. The asset keeps
-     * shipping horizontal; the named flank strips are stood up below and restored on return.
-     */
-    UUserWidget *Root = Cast<UUserWidget>(Inventory);
-    if (!Root) {
-        return;
-    }
-
-    UUserWidget *BagHost = Cast<UUserWidget>(Root->GetWidgetFromName(BagWidgetName));
-    if (!BagHost || !BagHost->WidgetTree) {
-        UE_LOG(Myth, Warning, TEXT("CharacterPage: no bag widget named '%s'; the grid keeps the HUD's layout."),
-               *BagWidgetName.ToString());
-        return;
-    }
-
-    UTileView *Bag = nullptr;
-    BagHost->WidgetTree->ForEachWidget([&Bag](UWidget *Widget) {
-        if (UTileView *Tile = Cast<UTileView>(Widget)) {
-            Bag = Tile;
-        }
-    });
-    if (!Bag) {
-        return;
-    }
-
-    FByteProperty *Prop = FindFProperty<FByteProperty>(UListView::StaticClass(), TEXT("Orientation"));
-    if (!Prop) {
-        UE_LOG(Myth, Warning, TEXT("CharacterPage: UListView has no Orientation property; the bag will not wrap."));
-        return;
-    }
-    Prop->SetPropertyValue_InContainer(Bag, Orient_Vertical);
-
-    /**
-     * A wrapping tile view asks for the width of ONE cell, because it can always wrap. So every Automatic
-     * ancestor between it and the page squeezes it back to a single column. It needs exactly one ancestor
-     * that fills, and that ancestor is whichever one sits in a horizontal box.
-     */
-    for (UWidget *Node = Bag; Node; Node = Node->GetParent()) {
-        if (UHorizontalBoxSlot *RowSlot = Cast<UHorizontalBoxSlot>(Node->Slot)) {
-            RowSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-            break;
-        }
-    }
-
-    /**
-     * The crossing edges of the focus graph.
-     *
-     * Analog navigation picks by geometry, and across the spine's gutter it picks wrong - focus falls off
-     * the bag's left edge instead of landing on the equipment lists. One explicit rule each way makes the
-     * crossing deterministic: left from the bag reaches the gear, right from any equipment strip reaches
-     * the bag. Everything inside a list still navigates itself.
-     */
-    TArray<UListViewBase *> Lists;
-    CollectSlotLists(Root, Lists);
-    TArray<UListView *> Strips;
-    for (UListViewBase *ListBase : Lists) {
-        UListView *List = Cast<UListView>(ListBase);
-        if (!List || List == Bag) {
-            continue;
-        }
-        Strips.Add(List);
-
-        /**
-         * The Armor and Accessories strips stand up as columns on this page only - the paper doll hangs
-         * them down the figure's flanks. Same per-instance reflection write as the bag above; the shared
-         * asset still ships horizontal, and ReturnInventory lays these back down for the HUD.
-         */
-        if (ChainHasName(List, VerticalStripNames)) {
-            Prop->SetPropertyValue_InContainer(List, Orient_Vertical);
-            ReorientedStrips.AddUnique(List);
-            // The slots widget's SetInventoryHeight drives its own SizeBox from SlotsPerRow on every
-            // entry generation, so the box cannot be pinned from outside - the column count is the one
-            // input it respects.
-            if (UUserWidget *SlotsWidget = List->GetTypedOuter<UUserWidget>()) {
-                if (FIntProperty *PerRow = FindFProperty<FIntProperty>(SlotsWidget->GetClass(), TEXT("SlotsPerRow"))) {
-                    PerRow->SetPropertyValue_InContainer(SlotsWidget, 1);
-                }
-                if (UFunction *Recompute = SlotsWidget->FindFunction(FName(TEXT("SetInventoryHeight")))) {
-                    TArray<uint8> Parms;
-                    Parms.AddZeroed(Recompute->ParmsSize);
-                    SlotsWidget->ProcessEvent(Recompute, Parms.GetData());
-                }
-            }
-            // The rail SizeBoxes author the single-column width (96-110); the tile only columns to it if
-            // every horizontal-box ancestor on the way up fills.
-            for (UWidget *Node = List; Node; Node = Node->GetParent() ? Node->GetParent()
-                                                                      : Cast<UWidget>(Node->GetTypedOuter<UUserWidget>())) {
-                if (Node->GetFName().ToString().EndsWith(TEXT("Rail"))) {
-                    break;
-                }
-                if (UHorizontalBoxSlot *RowSlot = Cast<UHorizontalBoxSlot>(Node->Slot)) {
-                    RowSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-                }
-            }
-        }
-        if (!WeaponStrip.IsValid() && !WeaponStripName.IsNone() &&
-            ChainHasName(List, TArray<FName>{WeaponStripName})) {
-            WeaponStrip = List;
-        }
-        List->SetNavigationRuleExplicit(EUINavigation::Right, Bag);
-    }
-    if (!WeaponStrip.IsValid() && Strips.Num() > 0) {
-        WeaponStrip = Strips[0];
-    }
-    for (int32 i = 0; i + 1 < Strips.Num(); ++i) {
-        Strips[i]->SetNavigationRuleExplicit(EUINavigation::Down, Strips[i + 1]);
-        Strips[i + 1]->SetNavigationRuleExplicit(EUINavigation::Up, Strips[i]);
-    }
-    if (Strips.Num() > 0) {
-        Bag->SetNavigationRuleExplicit(EUINavigation::Left, Strips[0]);
-    }
-    if (StatSheetHost) {
-        Bag->SetNavigationRuleExplicit(EUINavigation::Right, StatSheetHost);
-    }
-    ConnectInventoryFooter(Bag, Strips.IsEmpty() ? nullptr : Strips.Last());
-}
-
-void UMythicCharacterPageWidget::ConnectInventoryFooter(UWidget *Bag, UWidget *LastEquipmentStrip) {
+void UMythicCharacterPageWidget::ConnectInventoryFooter(UWidget *Bag) {
     RestoreInventoryFooterNavigation();
-    if (!Bag || !CustomizeButton) {
-        return;
+    if (!Bag || !MoveButton) return;
+    const auto Connect = [this](UWidget *From, UWidget *To) {
+        if (!From || !To) return;
+        BorrowedFooterDownRules.Add(From, From->Navigation ? From->Navigation->Down : FWidgetNavigationData{});
+        From->SetNavigationRuleExplicit(EUINavigation::Down, To);
+    };
+    auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
+    if (Pack && FieldKit && FieldKit->AbilityFocus() && FieldKit->RuneFocus()) {
+        Connect(Bag, FieldKit->AbilityFocus());
+    } else {
+        Connect(Bag, MoveButton);
     }
-    // Lists handle movement between their own entries; this rule is used only when Down leaves the list.
-    for (UWidget *List : {Bag, LastEquipmentStrip}) {
-        if (List && !BorrowedFooterDownRules.Contains(List)) {
-            BorrowedFooterDownRules.Add(List, List->Navigation ? List->Navigation->Down : FWidgetNavigationData{});
-            List->SetNavigationRuleExplicit(EUINavigation::Down, CustomizeButton);
-        }
-    }
-    CustomizeButton->SetNavigationRuleExplicit(EUINavigation::Up, Bag);
+    MoveButton->SetNavigationRuleExplicit(EUINavigation::Up, Bag);
 }
 
 void UMythicCharacterPageWidget::RestoreInventoryFooterNavigation() {
@@ -2394,29 +1847,7 @@ void UMythicCharacterPageWidget::RestoreInventoryFooterNavigation() {
         }
     }
     BorrowedFooterDownRules.Reset();
-    if (CustomizeButton) {
-        CustomizeButton->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
-    }
-}
-
-bool UMythicCharacterPageWidget::ChainHasName(UWidget *Leaf, const TArray<FName> &Names) {
-    if (Names.Num() == 0) {
-        return false;
-    }
-    int32 Guard = 64;
-    for (UWidget *Node = Leaf; Node && Guard-- > 0;) {
-        if (Names.Contains(Node->GetFName())) {
-            return true;
-        }
-        UWidget *Next = Node->GetParent();
-        if (!Next) {
-            // Crossing a widget-tree boundary: the owning user widget is itself a widget in an outer tree.
-            UUserWidget *Owner = Node->GetTypedOuter<UUserWidget>();
-            Next = (Owner && Owner != Node) ? static_cast<UWidget *>(Owner) : nullptr;
-        }
-        Node = Next;
-    }
-    return false;
+    if (MoveButton) MoveButton->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
 }
 
 void UMythicCharacterPageWidget::BorrowInventory() {
@@ -2443,611 +1874,99 @@ void UMythicCharacterPageWidget::BorrowInventory() {
         Activatable->DeactivateWidget();
     }
 
-    // The title belongs to the satchel column, directly over its tabs and grid; falling back to the card
-    // host only when the borrowed asset has no header seat.
-    if (BagHeader) {
-        UPanelWidget *HeaderSeat = nullptr;
-        if (UUserWidget *InventoryWidget = Cast<UUserWidget>(Inventory)) {
-            HeaderSeat = Cast<UPanelWidget>(InventoryWidget->GetWidgetFromName(TEXT("BagHeaderHost")));
-        }
-        if (!HeaderSeat) {
-            HeaderSeat = InventoryHost;
-        }
-        if (BagHeader->GetParent() != HeaderSeat) {
-            BagHeader->RemoveFromParent();
-            HeaderSeat->AddChild(BagHeader);
-        }
-    }
-
-    // Content-hugging: the card ends where the grid ends instead of stretching a void to the page floor.
     if (UPanelSlot *Added = InventoryHost->AddChild(Inventory)) {
         if (UVerticalBoxSlot *V = Cast<UVerticalBoxSlot>(Added)) {
             V->SetHorizontalAlignment(HAlign_Fill);
-            V->SetVerticalAlignment(VAlign_Top);
-            V->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+            V->SetVerticalAlignment(VAlign_Fill);
+            V->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
         }
     }
 
-    Inventory->SetVisibility(ESlateVisibility::Visible);
-    WrapBorrowedBag(Inventory);
+    Inventory->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     BindBagViewModel();
 
-    // Opening onto an empty category reads as a broken bag; land on the first tab that holds anything.
-    if (UInventoryVM *VM = BoundInventoryVM.Get()) {
-        if (UInventorySelectionVM *Selection = BoundSelectionVM.Get()) {
-            auto TabOccupied = [](const UInventoryTabVM *Tab) {
-                if (!Tab) {
-                    return false;
-                }
-                for (const UItemSlotVM *SlotVM : Tab->GetSlots()) {
-                    if (SlotVM && (SlotVM->GetQuantity() > 0 || SlotVM->GetIcon() != nullptr)) {
-                        return true;
-                    }
-                }
-                return false;
-            };
-            if (!TabOccupied(Selection->GetSelectedTabVM())) {
-                for (UInventoryTabVM *Tab : VM->InventoryTabs) {
-                    if (TabOccupied(Tab)) {
-                        Selection->SetSelectedTabVM(Tab);
-                        break;
-                    }
-                }
-            }
-            // The tab rail is a list with its own selection; left unsynced it highlights a different
-            // category than the grid shows.
-            if (UUserWidget *RootWidget = Cast<UUserWidget>(Inventory)) {
-                if (UListView *TabsList = Cast<UListView>(RootWidget->GetWidgetFromName(TEXT("Tabs")))) {
-                    if (UInventoryTabVM *ActiveTab = Selection->GetSelectedTabVM()) {
-                        TabsList->SetSelectedItem(ActiveTab);
-                    }
-                }
-            }
+    if (auto *Pack = Cast<UMythicBackpackWidget>(Inventory)) {
+        Pack->Present();
+        if (FieldKit) {
+            FieldKit->OnChanged.BindUObject(this, &ThisClass::KitChanged);
+            FieldKit->OnCustomize.BindUObject(this, &ThisClass::OpenAppearance);
+            FieldKit->Present(*Pack, TDelegate<bool(UMythicLoadoutChoice *)>::CreateUObject(this, &ThisClass::DeferPointer));
         }
+        ConnectInventoryFooter(Pack->GetPackGrid());
+        Pack->OnMove.BindUObject(this, &ThisClass::DropOnSlot);
+        Pack->OnActivateItem.BindUObject(this, &ThisClass::ActivateItem);
+        Pack->OnCheckMove.BindUObject(this, &ThisClass::CanDragTo);
+        Pack->OnStepCategory.BindUObject(this, &ThisClass::CycleBagCategory);
+        Pack->OnChooseCategory.BindUObject(this, &ThisClass::BrowseCategory);
     }
-    RefreshBagHeader();
-
     if (Activatable && GetOwningLocalPlayer()) {
         Activatable->ActivateWidget();
     }
 }
 
 void UMythicCharacterPageWidget::ReturnInventory() {
+    if (FieldKit) FieldKit->Disconnect();
+    bKitFocus = false;
     RestoreInventoryFooterNavigation();
     UWidget *Inventory = BorrowedInventory.Get();
     BorrowedInventory.Reset();
-    UnbindBagViewModel();
-    WeaponStrip.Reset();
-    if (!Inventory) {
-        ReorientedStrips.Reset();
-        return;
+    BoundInventoryVM.Reset();
+    if (!Inventory) return;
+    if (auto *Pack = Cast<UMythicBackpackWidget>(Inventory)) {
+        Pack->OnMove.Unbind();
+        Pack->OnActivateItem.Unbind();
+        Pack->OnCheckMove.Unbind();
+        Pack->HighlightEquipment({});
+        Pack->OnStepCategory.Unbind();
+        Pack->OnChooseCategory.Unbind();
+        Pack->GetAccessories()->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Escape);
     }
-
-    // Lay the columned strips back down before the HUD rebuilds them.
-    if (FByteProperty *Prop = FindFProperty<FByteProperty>(UListView::StaticClass(), TEXT("Orientation"))) {
-        for (const TWeakObjectPtr<UListView> &Weak : ReorientedStrips) {
-            if (UListView *List = Weak.Get()) {
-                Prop->SetPropertyValue_InContainer(List, Orient_Horizontal);
-                // Hand SlotsPerRow back to the template's value and let the widget recompute its own box.
-                if (UUserWidget *SlotsWidget = List->GetTypedOuter<UUserWidget>()) {
-                    if (FIntProperty *PerRow = FindFProperty<FIntProperty>(SlotsWidget->GetClass(), TEXT("SlotsPerRow"))) {
-                        const UObject *Template = SlotsWidget->GetArchetype();
-                        const int32 Shipped = Template ? PerRow->GetPropertyValue_InContainer(Template)
-                                                       : PerRow->GetPropertyValue_InContainer(SlotsWidget);
-                        PerRow->SetPropertyValue_InContainer(SlotsWidget, FMath::Max(1, Shipped));
-                    }
-                    if (UFunction *Recompute = SlotsWidget->FindFunction(FName(TEXT("SetInventoryHeight")))) {
-                        TArray<uint8> Parms;
-                        Parms.AddZeroed(Recompute->ParmsSize);
-                        SlotsWidget->ProcessEvent(Recompute, Parms.GetData());
-                    }
-                }
-                for (UWidget *Node = List; Node; Node = Node->GetParent() ? Node->GetParent()
-                                                                          : Cast<UWidget>(Node->GetTypedOuter<UUserWidget>())) {
-                    if (Node->GetFName().ToString().EndsWith(TEXT("Rail"))) {
-                        break;
-                    }
-                    if (UHorizontalBoxSlot *RowSlot = Cast<UHorizontalBoxSlot>(Node->Slot)) {
-                        RowSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-                    }
-                }
-            }
-        }
-    }
-    ReorientedStrips.Reset();
 
     if (UCommonActivatableWidget *Activatable = Cast<UCommonActivatableWidget>(Inventory)) {
         Activatable->DeactivateWidget();
     }
-    // The header rides in the borrowed tree while the page is open; it must not ship back to the HUD.
-    if (BagHeader && BagHeader->GetParent() && BagHeader->GetParent() != InventoryHost) {
-        BagHeader->RemoveFromParent();
-    }
-    if (InventoryHost) {
-        InventoryHost->RemoveChild(Inventory);
-        if (BagEmptyState && BagEmptyState->GetParent() == InventoryHost) {
-            InventoryHost->RemoveChild(BagEmptyState);
-        }
-    }
+    if (InventoryHost) InventoryHost->RemoveChild(Inventory);
     if (UMythicHUDLayout *Layout = Lender.Get()) {
         Layout->ReturnInventoryWidget(Inventory);
     }
 }
 
-
-void UMythicCharacterPageWidget::BuildBagChrome() {
-    if (!InventoryHost || !WidgetTree) {
-        return;
-    }
-
-    if (!BagHeader && BagHeaderClass && GetOwningPlayer()) {
-        BagHeader = CreateWidget<UMythicSectionHeader>(GetOwningPlayer(), BagHeaderClass);
-        if (BagHeader) {
-            BagHeader->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-    }
-
-    if (!BagEmptyState) {
-        const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-
-        BagEmptyState = WidgetTree->ConstructWidget<UVerticalBox>();
-
-        BagEmptyGlyph = WidgetTree->ConstructWidget<UImage>();
-        if (const UMythicUIKit *Kit = UMythicUIKit::Get()) {
-            BagEmptyGlyph->SetBrush(Kit->MakeBrush(BagEmptyGlyphId, EMythicUIState::Normal, FVector2D(48.0, 48.0)));
-        }
-        BagEmptyGlyph->SetColorAndOpacity(
-            FLinearColor(Style.InkSubtle.R, Style.InkSubtle.G, Style.InkSubtle.B, 0.45f));
-        if (UVerticalBoxSlot *GlyphSlot = Cast<UVerticalBoxSlot>(BagEmptyState->AddChild(BagEmptyGlyph))) {
-            GlyphSlot->SetHorizontalAlignment(HAlign_Center);
-            GlyphSlot->SetPadding(FMargin(0.0f, Style.SpaceL, 0.0f, Style.SpaceS));
-        }
-
-        BagEmptyLine = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-        if (BagEmptyLine) {
-            BagEmptyLine->SetText(NSLOCTEXT("Mythic", "BagEmptyLine",
-                                            "Nothing here yet - the world is generous to the thorough"));
-            if (UVerticalBoxSlot *LineSlot = Cast<UVerticalBoxSlot>(BagEmptyState->AddChild(BagEmptyLine))) {
-                LineSlot->SetHorizontalAlignment(HAlign_Center);
-                LineSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, Style.SpaceL));
-            }
-        }
-
-        BagEmptyState->SetVisibility(ESlateVisibility::Collapsed);
-    }
-}
-
-UInventoryVM *UMythicCharacterPageWidget::ResolveInventoryVM() const {
-    UUserWidget *Inventory = Cast<UUserWidget>(BorrowedInventory.Get());
-    if (!Inventory) {
-        return nullptr;
-    }
-    TArray<UListViewBase *> Lists;
-    CollectSlotLists(Inventory, Lists);
-    for (UListViewBase *ListBase : Lists) {
-        UListView *List = Cast<UListView>(ListBase);
-        if (!List) {
-            continue;
-        }
-        for (UObject *Item : List->GetListItems()) {
-            if (const UItemSlotVM *SlotVM = Cast<UItemSlotVM>(Item)) {
-                if (UInventoryVM *VM = SlotVM->GetParentInventoryVM()) {
-                    return VM;
-                }
-            }
-        }
-    }
-    return nullptr;
-}
-
 void UMythicCharacterPageWidget::BindBagViewModel(UInventoryVM *PreferredVM) {
-    if (BoundSelectionVM.IsValid()) {
-        return;
-    }
-    UInventoryVM *VM = PreferredVM ? PreferredVM : ResolveInventoryVM();
-    if (!VM || !VM->SelectionVM) {
-        return;
-    }
-    BoundInventoryVM = VM;
-    BoundSelectionVM = VM->SelectionVM;
-
-    const INotifyFieldValueChanged::FFieldValueChangedDelegate Delegate =
-        INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateUObject(
-            this, &UMythicCharacterPageWidget::HandleBagFieldChanged);
-    using FDesc = UInventorySelectionVM::FFieldNotificationClassDescriptor;
-    BagTabHandle = VM->SelectionVM->AddFieldValueChangedDelegate(FDesc::SelectedTabVM, Delegate);
+    if (BoundInventoryVM.IsValid()) return;
+    const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
+    BoundInventoryVM = PreferredVM ? PreferredVM : (Pack ? Pack->GetInventory() : nullptr);
 }
 
-void UMythicCharacterPageWidget::UnbindBagViewModel() {
-    if (UInventorySelectionVM *Selection = BoundSelectionVM.Get()) {
-        if (BagTabHandle.IsValid()) {
-            using FDesc = UInventorySelectionVM::FFieldNotificationClassDescriptor;
-            Selection->RemoveFieldValueChangedDelegate(FDesc::SelectedTabVM, BagTabHandle);
-        }
-    }
-    BagTabHandle.Reset();
-    BoundSelectionVM = nullptr;
-    BoundInventoryVM = nullptr;
-}
-
-void UMythicCharacterPageWidget::HandleBagFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId) {
-    RefreshBagHeader();
-}
-
-void UMythicCharacterPageWidget::RefreshBagHeader() {
-    UInventoryVM *VM = BoundInventoryVM.Get();
-    UInventoryTabVM *Tab = BoundSelectionVM.IsValid() ? BoundSelectionVM->GetSelectedTabVM() : nullptr;
-    if (!Tab && VM) {
-        for (UInventoryTabVM *Candidate : VM->InventoryTabs) {
-            if (Candidate) {
-                Tab = Candidate;
-                break;
-            }
-        }
-    }
-    if (!Tab) {
-        if (BagEmptyState) {
-            BagEmptyState->SetVisibility(ESlateVisibility::Collapsed);
-        }
-        return;
-    }
-
-    int32 Occupied = 0;
-    const TArray<TObjectPtr<UItemSlotVM>> Slots = Tab->GetSlots();
-    for (const UItemSlotVM *SlotVM : Slots) {
-        if (SlotVM && (SlotVM->GetQuantity() > 0 || SlotVM->GetIcon() != nullptr)) {
-            ++Occupied;
-        }
-    }
-
-    if (BagHeader) {
-        BagHeader->SetHeader(Tab->GetTabName(),
-                             FText::Format(NSLOCTEXT("Mythic", "BagCapacity", "{0} / {1}"),
-                                           FText::AsNumber(Occupied), FText::AsNumber(Slots.Num())),
-                             Tab->GetTabIcon());
-    }
-    // The all-capacity grid is its own empty state; the prose line never earns space on this page.
-    if (BagEmptyState) {
-        BagEmptyState->SetVisibility(ESlateVisibility::Collapsed);
-    }
-}
-
-void UMythicCharacterPageWidget::CycleBagCategoryForward() {
-    CycleBagCategory(1);
-}
-
-void UMythicCharacterPageWidget::CycleBagCategoryBack() {
-    CycleBagCategory(-1);
+void UMythicCharacterPageWidget::BrowseCategory() {
+    if (InventoryPageState != EInventoryPageState::Browsing) return;
+    SetKitFocus(false);
+    PinnedDetailsGuid.Invalidate();
+    SelectedItemGuid.Invalidate();
+    LastSelectedSlotIndex = INDEX_NONE;
+    HoveredDetailsSlot.Reset();
+    HoveredItemGuid.Invalidate();
+    NavigatedDetailsSlot.Reset();
+    bDetailsFromNavigation = false;
+    ClearOtherListSelections(nullptr);
+    if (auto *VM = BoundInventoryVM.Get(); VM && VM->SelectionVM) VM->SelectionVM->SetSelectedSlotVM(nullptr);
+    ShowDetailsFor(nullptr);
+    RefreshInventoryActionBar();
 }
 
 void UMythicCharacterPageWidget::CycleBagCategory(int32 Direction) {
-    UInventoryVM *VM = BoundInventoryVM.Get();
-    UInventorySelectionVM *Selection = BoundSelectionVM.Get();
-    if (!VM || !Selection) {
-        return;
+    if (InventoryPageState == EInventoryPageState::Quantity && QuantityMaximum > 1) {
+        ExecuteInventoryUICommand(Direction < 0 ? EMythicInventoryUICommand::QuantityDecreaseLarge
+                                              : EMythicInventoryUICommand::QuantityIncreaseLarge);
+    } else if (InventoryPageState == EInventoryPageState::Browsing) {
+        SetKitFocus(false);
+        if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) Pack->CycleCategory(Direction);
     }
-    TArray<UInventoryTabVM *> Tabs;
-    for (UInventoryTabVM *Tab : VM->InventoryTabs) {
-        if (Tab) {
-            Tabs.Add(Tab);
-        }
-    }
-    if (Tabs.Num() == 0) {
-        return;
-    }
-    const int32 Current = Tabs.IndexOfByKey(Selection->GetSelectedTabVM());
-    const int32 Next = Current == INDEX_NONE
-                           ? (Direction >= 0 ? 0 : Tabs.Num() - 1)
-                           : (Current + Direction + Tabs.Num()) % Tabs.Num();
-    // Through the setter so FieldNotify fires and every bound surface re-filters.
-    Selection->SetSelectedTabVM(Tabs[Next]);
-}
-
-void UMythicCharacterPageWidget::BuildSockets() {
-    if (!SocketStrip || Sockets.Num() > 0 || !GetOwningPlayer()) {
-        return;
-    }
-    if (!SocketClass) {
-        UE_LOG(Myth, Warning, TEXT("Runes: %s has no SocketClass; the socket strip stays empty."), *GetName());
-        return;
-    }
-    const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-
-    if (SocketHeaderClass) {
-        SocketHeader = CreateWidget<UMythicSectionHeader>(GetOwningPlayer(), SocketHeaderClass);
-        if (SocketHeader) {
-            SocketHeader->SetHeader(NSLOCTEXT("Mythic", "SocketStripHeading", "Runes"), SocketCountText(),
-                                    SocketEmblem.LoadSynchronous());
-            SocketHeader->SetVisibility(ESlateVisibility::HitTestInvisible);
-            UPanelWidget *HeaderHome = SocketHeaderHost ? SocketHeaderHost.Get() : SocketStrip.Get();
-            if (UHorizontalBoxSlot *HeaderSlot = Cast<UHorizontalBoxSlot>(HeaderHome->AddChild(SocketHeader))) {
-                HeaderSlot->SetVerticalAlignment(VAlign_Center);
-                HeaderSlot->SetPadding(FMargin(0.0f, 0.0f, Style.SpaceL, 0.0f));
-            }
-            else if (UVerticalBoxSlot *StackSlot = Cast<UVerticalBoxSlot>(SocketHeader->Slot)) {
-                StackSlot->SetHorizontalAlignment(HAlign_Fill);
-                StackSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, Style.SectionHeadingGap));
-            }
-        }
-    }
-
-    for (int32 i = 0; i < FMath::Clamp(SocketCount, 1, 8); ++i) {
-        UMythicRuneSocketWidget *Widget = CreateWidget<UMythicRuneSocketWidget>(GetOwningPlayer(), SocketClass);
-        if (!Widget) {
-            continue;
-        }
-        FMythicRuneSocket Socket;
-        Socket.SlotIndex = i;
-        Socket.Widget = Widget;
-        Widget->SetSlotIndex(i);
-        Widget->SetInteractive(true);
-        Widget->OnPressed.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleSocketPressed);
-        Widget->OnAltPressed.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleSocketAltPressed);
-        Widget->OnFocusChanged.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleSocketFocusChanged);
-        Widget->OnHoverChanged.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleSocketHoverChanged);
-
-        if (SocketTooltipClass) {
-            Socket.Tip = CreateWidget<UUserWidget>(Widget, SocketTooltipClass);
-            if (Socket.Tip) {
-                Widget->SetToolTip(Socket.Tip);
-            }
-        }
-
-        if (UHorizontalBoxSlot *CellSlot = Cast<UHorizontalBoxSlot>(SocketStrip->AddChild(Widget))) {
-            CellSlot->SetVerticalAlignment(VAlign_Center);
-            CellSlot->SetPadding(FMargin(i == 0 ? 0.0f : Style.SpaceS, 0.0f, 0.0f, 0.0f));
-        }
-        Sockets.Add(Socket);
-    }
-    bSocketsDrawn = false;
-    RefreshSockets();
-}
-
-void UMythicCharacterPageWidget::RefreshSockets() {
-    const UMythicRuneComponent *Runes = FindRuneComponent();
-
-    for (FMythicRuneSocket &Socket : Sockets) {
-        if (!Socket.Widget) {
-            continue;
-        }
-        const bool bUnlocked = Runes && Runes->IsSlotUnlocked(Socket.SlotIndex);
-        const UMythicRuneDefinition *Worn = Runes ? Runes->GetRuneInSlot(Socket.SlotIndex) : nullptr;
-        const FSoftObjectPath Now = Worn ? FSoftObjectPath(Worn) : FSoftObjectPath();
-
-        const EMythicRuneSocketState State = !bUnlocked ? EMythicRuneSocketState::Sealed
-                                             : Worn      ? EMythicRuneSocketState::Filled
-                                                         : EMythicRuneSocketState::Empty;
-        Socket.Widget->SetState(State, Worn ? ResolveRuneIcon(Worn) : nullptr, RuneCategoryColour(Worn));
-
-        // The delegate carries no payload, so the motion keys off what changed since the last draw. Host and
-        // client both go through here, so both see the same landing.
-        if (bSocketsDrawn) {
-            if (bUnlocked && !Socket.bLastUnlocked) {
-                Socket.Widget->PlayUnseal();
-            }
-            if (Now != Socket.LastDrawn) {
-                if (Now.IsValid()) {
-                    Socket.Widget->PlayLand();
-                }
-                else if (Socket.LastDrawn.IsValid()) {
-                    Socket.Widget->PlayUnland();
-                }
-            }
-        }
-        Socket.LastDrawn = Now;
-        Socket.bLastUnlocked = bUnlocked;
-
-        FText Line;
-        switch (State) {
-        case EMythicRuneSocketState::Sealed: {
-            FText Deed;
-            Line = SealedSocketLine(Socket.SlotIndex, Deed);
-            break;
-        }
-        case EMythicRuneSocketState::Empty:
-            Line = NSLOCTEXT("Mythic", "SocketEmptyTip", "Empty socket - choose a rune");
-            break;
-        case EMythicRuneSocketState::Filled:
-            Line = FText::Format(NSLOCTEXT("Mythic", "SocketFilledTip", "{0}\n{1}"), Worn->Name,
-                                 UMythicRuneDescriber::DescribeBehaviour(Worn, Runes));
-            break;
-        }
-        SetSocketTip(Socket, Line);
-    }
-    bSocketsDrawn = Sockets.Num() > 0;
-
-    if (FocusedSocket == INDEX_NONE) {
-        RestoreSocketHeader();
-    }
-}
-
-void UMythicCharacterPageWidget::SetSocketTip(const FMythicRuneSocket &Socket, const FText &Line) {
-    if (!Socket.Tip) {
-        return;
-    }
-    UWidget *Target = Socket.Tip->GetWidgetFromName(SocketTooltipTextName);
-    if (URichTextBlock *Rich = Cast<URichTextBlock>(Target)) {
-        Rich->SetText(Line);
-    }
-    else if (UTextBlock *Text = Cast<UTextBlock>(Target)) {
-        // A plain block would print the <Roll> markup the describer emits, so it gets the words alone.
-        Text->SetText(CharacterPage_PlainText(Line));
-    }
-}
-
-FText UMythicCharacterPageWidget::SealedSocketLine(int32 SlotIndex, FText &OutDeedName) const {
-    const UMythicValuesSettings *Settings = GetDefault<UMythicValuesSettings>();
-    const UMythicUnlockRuleSet *Rules = Settings ? Settings->DefaultUnlockRuleSet.LoadSynchronous() : nullptr;
-    const UMythicAchievementSet *Deeds = Settings ? Settings->DefaultAchievementSet.LoadSynchronous() : nullptr;
-    return UMythicRuneDescriber::DescribeSealedSocket(SlotIndex, Rules, Deeds, OutDeedName);
-}
-
-UTexture2D *UMythicCharacterPageWidget::ResolveRuneIcon(const UMythicRuneDefinition *Rune) const {
-    if (!Rune) {
-        return nullptr;
-    }
-    if (RunePicker) {
-        if (UTexture2D *Preloaded = RunePicker->FindPreloadedIcon(Rune)) {
-            return Preloaded;
-        }
-    }
-    return Rune->Icon.LoadSynchronous();
-}
-
-FText UMythicCharacterPageWidget::SocketCountText() const {
-    const UMythicRuneComponent *Runes = FindRuneComponent();
-    const int32 Open = Runes ? Runes->GetUnlockedSlots() : 0;
-    int32 WornCount = 0;
-    for (int32 SocketIndex = 0; SocketIndex < Open; ++SocketIndex) {
-        WornCount += Runes->GetRuneInSlot(SocketIndex) ? 1 : 0;
-    }
-    return FText::Format(NSLOCTEXT("Mythic", "SocketCount", "{0} / {1} sockets"), FText::AsNumber(WornCount),
-                         FText::AsNumber(Open));
-}
-
-void UMythicCharacterPageWidget::SetSocketHeaderTrailing(const FText &Trailing) {
-    if (SocketHeader) {
-        SocketHeader->SetHeader(NSLOCTEXT("Mythic", "SocketStripHeading", "Runes"), Trailing,
-                                SocketEmblem.LoadSynchronous());
-    }
-}
-
-void UMythicCharacterPageWidget::RestoreSocketHeader() {
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(RefusalNoticeTimer);
-    }
-    SetSocketHeaderTrailing(SocketCountText());
-}
-
-FLinearColor UMythicCharacterPageWidget::RuneCategoryColour(const UMythicRuneDefinition *Rune) const {
-    if (Rune) {
-        for (const FMythicRuneCategoryColour &Entry : RuneCategoryColours) {
-            if (Entry.Category.IsValid() && Rune->CategoryTags.HasTag(Entry.Category)) {
-                return Entry.Colour;
-            }
-        }
-    }
-    return FLinearColor::White;
-}
-
-UMythicRuneSocketWidget *UMythicCharacterPageWidget::GetSocketWidget(int32 SlotIndex) const {
-    return Sockets.IsValidIndex(SlotIndex) ? Sockets[SlotIndex].Widget.Get() : nullptr;
-}
-
-UMythicRuneComponent *UMythicCharacterPageWidget::FindRuneComponent() const {
-    const APlayerController *PC = GetOwningPlayer();
-    const AMythicPlayerState *PS = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
-    return PS ? PS->GetRuneComponent() : nullptr;
-}
-
-void UMythicCharacterPageWidget::BindRunes() {
-    UMythicRuneComponent *Runes = FindRuneComponent();
-    if (!Runes) {
-        return;
-    }
-    if (BoundRunes.IsValid() && BoundRunes.Get() != Runes) {
-        UnbindRunes();
-    }
-    Runes->OnRunesChanged.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleRunesChanged);
-    Runes->OnRuneRefused.AddUniqueDynamic(this, &UMythicCharacterPageWidget::HandleRuneRefused);
-    BoundRunes = Runes;
-}
-
-void UMythicCharacterPageWidget::UnbindRunes() {
-    if (UMythicRuneComponent *Runes = BoundRunes.Get()) {
-        Runes->OnRunesChanged.RemoveDynamic(this, &UMythicCharacterPageWidget::HandleRunesChanged);
-        Runes->OnRuneRefused.RemoveDynamic(this, &UMythicCharacterPageWidget::HandleRuneRefused);
-    }
-    BoundRunes.Reset();
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(RefusalNoticeTimer);
-    }
-}
-
-void UMythicCharacterPageWidget::HandleRunesChanged() {
-    RefreshSockets();
-}
-
-void UMythicCharacterPageWidget::HandleRuneRefused(int32 SlotIndex, EMythicRuneRefusal Reason) {
-    if (UMythicRuneSocketWidget *Socket = GetSocketWidget(SlotIndex)) {
-        Socket->PlayRefuse();
-    }
-    SetSocketHeaderTrailing(UMythicRuneComponent::DescribeRefusal(Reason, INDEX_NONE));
-    if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().SetTimer(
-            RefusalNoticeTimer,
-            FTimerDelegate::CreateUObject(this, &UMythicCharacterPageWidget::RestoreSocketHeader),
-            RefusalNoticeSeconds, false);
-    }
-}
-
-void UMythicCharacterPageWidget::HandleSocketPressed(int32 SlotIndex) {
-    UMythicRuneSocketWidget *Socket = GetSocketWidget(SlotIndex);
-    if (!Socket) {
-        return;
-    }
-    // A sealed socket answers the click with the deed that opens it, never with silence.
-    if (Socket->GetState() == EMythicRuneSocketState::Sealed) {
-        Socket->PlayRefuse();
-        FText Deed;
-        SealedSocketLine(SlotIndex, Deed);
-        SetSocketHeaderTrailing(FText::Format(NSLOCTEXT("Mythic", "SocketSealedTrailing", "Sealed - earn {0}"), Deed));
-        return;
-    }
-    LastOpenedSocket = SlotIndex;
-    OpenSocketPicker(SlotIndex);
-}
-
-void UMythicCharacterPageWidget::HandleSocketAltPressed(int32 SlotIndex) {
-    UMythicRuneSocketWidget *Socket = GetSocketWidget(SlotIndex);
-    UMythicRuneComponent *Runes = FindRuneComponent();
-    if (!Socket || !Runes || Socket->GetState() != EMythicRuneSocketState::Filled) {
-        return;
-    }
-    // A request, not the decision: the strip redraws from OnRunesChanged when the server answers.
-    Runes->ServerUnequipRune(SlotIndex);
-}
-
-void UMythicCharacterPageWidget::HandleSocketFocusChanged(int32 SlotIndex, bool bOn) {
-    if (bOn) {
-        FocusedSocket = SlotIndex;
-    }
-    else if (FocusedSocket == SlotIndex) {
-        FocusedSocket = INDEX_NONE;
-    }
-    HandleSocketHoverChanged(SlotIndex, bOn);
-}
-
-void UMythicCharacterPageWidget::HandleSocketHoverChanged(int32 SlotIndex, bool bOn) {
-    UMythicRuneSocketWidget *Socket = GetSocketWidget(SlotIndex);
-    if (!Socket) {
-        return;
-    }
-    // Tooltips are mouse-only, so the header trailing is how a pad reads the deed behind a sealed socket.
-    if (bOn && Socket->GetState() == EMythicRuneSocketState::Sealed) {
-        FText Deed;
-        SealedSocketLine(SlotIndex, Deed);
-        SetSocketHeaderTrailing(FText::Format(NSLOCTEXT("Mythic", "SocketSealedTrailing", "Sealed - earn {0}"), Deed));
-        return;
-    }
-    if (!bOn && !RefusalNoticeTimer.IsValid()) {
-        RestoreSocketHeader();
-    }
-}
-
-void UMythicCharacterPageWidget::OpenSocketPicker(int32 SlotIndex) {
-    LastOpenedAbilitySocket=INDEX_NONE;
-    if (!RunePicker) {
-        UE_LOG(Myth, Warning, TEXT("Runes: socket %d has no rune picker to open."), SlotIndex);
-        return;
-    }
-    RunePicker->ConfigureMenuDismissAction();
-    RunePicker->OpenForSlot(SlotIndex, this);
 }
 
 void UMythicCharacterPageWidget::OpenAppearance() {
+    if (IsFitting()) return;
     if (IsMutationPending() || !GetOwningPlayer()) return;
     CloseInventoryModal(false);
-    if (!AppearanceEditor) AppearanceEditor=CreateWidget<UMythicAppearanceWidget>(GetOwningPlayer(),UMythicAppearanceWidget::StaticClass());
-    if (AppearanceEditor) AppearanceEditor->Open(this,CustomizeButton);
+    if (!AppearanceEditor) AppearanceEditor=CharacterPool.GetOrCreateInstance<UMythicAppearanceWidget>(UMythicAppearanceWidget::StaticClass());
+    if (AppearanceEditor) AppearanceEditor->Open(this, FieldKit ? FieldKit->EditFocus() : nullptr);
 }

@@ -41,13 +41,7 @@ public:
     UMythicSettingsCatalog *GetCatalog() const;
 
 protected:
-    /**
-     * Apply and Restore Defaults are real CommonUI actions, not buttons with words next to them.
-     *
-     * Bound with ShowInActionBar, so the shell's CommonBoundActionBar draws them with the correct glyph for
-     * whatever the player is holding, and the same press works on a pad without a cursor ever existing. A
-     * hand-typed legend cannot do either, and goes stale the moment a key is rebound.
-     */
+    /** The local action bar and the controller use the same CommonUI bindings. */
     UFUNCTION()
     void HandleApplyAction();
 
@@ -237,6 +231,13 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> RowList;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Backdrop;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CameraWashes;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> StandardColumns;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CameraColumns;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> LensRows;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LensHelp;
+
     /** Authored footer host; C++ fills it with bound buttons after action handles are registered. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UHorizontalBox> ActionBar;
@@ -289,6 +290,10 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UMythicSettingRowBase>> ActiveRows;
 
+    // Becoming host can reorder the settings. Keep the source for restoring focus.
+    TMap<FGameplayTag, FName> LastSettingByCategory;
+    TWeakObjectPtr<UMythicSettingRowBase> CategoryEntry;
+
     /** Session-rule rows across every tab. They follow the GameState, so a collapsed tab's rows redraw too. */
     UPROPERTY()
     TArray<TObjectPtr<UMythicSettingRowBase>> SessionRows;
@@ -334,6 +339,8 @@ private:
 
     UPROPERTY() TObjectPtr<UMythicControlsPage> ControlsPage;
     int32 ControlsCategory = INDEX_NONE;
+    int32 PreviewCategory = INDEX_NONE;
+    void RefreshPausedCamera() const;
     bool bLeavingSettings = false;
     void HandleControlsCapture(bool bCapturing);
     void HandleControlsFocusHelp(const FText& Title,const FText& Body);

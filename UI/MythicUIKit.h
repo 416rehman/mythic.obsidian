@@ -4,10 +4,75 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
+#include "GameplayTagContainer.h"
 #include "Styling/SlateBrush.h"
 #include "MythicUIKit.generated.h"
 
 class UMaterialInterface;
+class UTexture2D;
+class UItemDefinition;
+class USoundBase;
+class USoundMix;
+
+UENUM(BlueprintType)
+enum class EMythicInterfaceSound : uint8 {
+    Silent,
+    Focus,
+    FocusSoft,
+    FocusLow,
+    Press,
+    Accept,
+    Back,
+    Change,
+    Open,
+    Close,
+    Page,
+    Denied,
+    Receipt,
+    Equip,
+    HoldBrief,
+    Hold,
+    HoldLong
+};
+
+/** The UI kit keeps these short recordings resident together. No disk access on a button event. */
+USTRUCT(BlueprintType)
+struct FMythicInterfaceAudio {
+    GENERATED_BODY()
+
+    /** Menu-only balance for continuous ambience. Keep combat, directional cues and speech at their normal levels. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")
+    TObjectPtr<USoundMix> ReadingMix;
+
+    /** Sound per gesture. Choose one short UI recording for each action except Silent. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")
+    TMap<EMythicInterfaceSound, TObjectPtr<USoundBase>> Cues;
+
+    /** Shortest gap between movement cues in seconds. Raise to soften rapid scanning. */
+    UPROPERTY(EditAnywhere, Category = "Sound", meta = (ClampMin = "0", Units = "s"))
+    float MovementInterval = 0.f;
+
+    /** Quiet navigation for this many seconds after switching layers or hearing a result. */
+    UPROPERTY(EditAnywhere, Category = "Sound", meta = (ClampMin = "0", Units = "s"))
+    float RestoreInterval = 0.f;
+
+    /** Fade in seconds after starting halfway through a gesture. Larger values round off the attack. */
+    UPROPERTY(EditAnywhere, Category = "Sustained", meta = (ClampMin = "0", Units = "s"))
+    float Attack = 0.f;
+
+    /** Fade in seconds on letting go early. Raise for a gentler cancellation. */
+    UPROPERTY(EditAnywhere, Category = "Sustained", meta = (ClampMin = "0", Units = "s"))
+    float Release = 0.f;
+
+    /** Length of the natural finish after the peak of each recording in seconds. Excluded from the progress rise. */
+    UPROPERTY(EditAnywhere, Category = "Sustained", meta = (ClampMin = "0", Units = "s"))
+    float Tail = 0.f;
+
+    /** Slowest and fastest playback rates allowed to match a gesture. One plays at the recorded pitch. */
+    UPROPERTY(EditAnywhere, Category = "Sustained")
+    FVector2D RateRange = FVector2D::UnitVector;
+};
+
 
 /** The interaction states a component can be asked for. Not every component answers all of them. */
 UENUM(BlueprintType)
@@ -68,8 +133,24 @@ class MYTHIC_API UMythicUIKit : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
+    /** Local feedback for all screens, menus, prompts and receipts. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    FMythicInterfaceAudio Audio;
+
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TArray<FMythicUIComponent> Components;
+
+    /** Painted regions for existing item and category icons. Unlisted icons use their original texture. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    TMap<TSoftObjectPtr<UTexture2D>, FSlateBrush> Illustrations;
+
+    /** Paintings for named items that share their source texture with another member of the family. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    TMap<TSoftObjectPtr<UItemDefinition>, FSlateBrush> ItemPortraits;
+
+    /** Localised nouns for item types and socketable families. A more specific tag takes priority. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Itemization.Type,Itemization.Gem"))
+    TMap<FGameplayTag, FText> ItemKinds;
 
     /** Folder the catalogue is generated from and validated against. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")

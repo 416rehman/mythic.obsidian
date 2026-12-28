@@ -18,6 +18,11 @@ class MYTHIC_API UMythicControlGlyph : public UUserWidget {
 public:
     UFUNCTION(BlueprintCallable) void SetControl(EMythicControl InControl);
     void SetDisplayInputType(ECommonInputType Type);
+    /** Show a remapped gameplay chord even while a menu owns its keys. */
+    void SetBindingHint(bool bPreview);
+
+    /** Keeps the extra rim on the committing key through device changes. Guard completes it only when accepted. */
+    void SetGesture(bool bSustained, bool bActive);
     UPROPERTY(EditAnywhere,BlueprintReadWrite) float GlyphHeight=22;
 
     /** A remapping screen can preview a key before it belongs to an Enhanced Input action. */
@@ -30,8 +35,11 @@ protected:
 private:
     void Refresh();
     void DeviceChanged(ECommonInputType);
+    bool bSustainedPress = false;
+    bool bGestureActive = false;
     EMythicControl Control=EMythicControl::Count;
     TOptional<ECommonInputType> DisplayInputType;
+    bool bBindingHint = false;
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;
     FDelegateHandle DeviceHandle;

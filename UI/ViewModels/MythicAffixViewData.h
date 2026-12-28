@@ -33,6 +33,12 @@ struct MYTHIC_API FMythicAffixValueViewData {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
     FText FormattedRange;
 
+    /** True only at the best attainable endpoint of a variable tier. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
+    bool bPerfectRoll = false;
+
+    void SetRollBand(float Minimum, float Maximum);
+
     /** Permanent-stat operation currently authored by the live Affix Definition. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
     EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;

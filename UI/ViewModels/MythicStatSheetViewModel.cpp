@@ -17,7 +17,7 @@
 #include "Stats/MythicStatCategoryDefinition.h"
 #include "Stats/MythicStatDefinition.h"
 #include "System/MythicAssetManager.h"
-#include "TimerManager.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Stats/MythicTags_Stats.h"
 
 void UMythicStatSheetViewModel::InitializeForASC(UMythicCombatComponent* InASC) {
@@ -142,21 +142,10 @@ void UMythicStatSheetViewModel::ScheduleRebuild() {
         return;
     }
 
-    UWorld* World = nullptr;
-    if (const UMythicCombatComponent* AbilitySystem = ASC.Get()) {
-        if (const AActor* Owner = AbilitySystem->GetOwner()) {
-            World = Owner->GetWorld();
-        }
-    }
-
-    if (!World) {
-        Rebuild();
-        return;
-    }
-
     bRebuildScheduled = true;
-    World->GetTimerManager().SetTimerForNextTick(
-        FTimerDelegate::CreateUObject(this, &UMythicStatSheetViewModel::Rebuild));
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this] {
+        if (bRebuildScheduled) Rebuild();
+    }));
 }
 
 void UMythicStatSheetViewModel::Refresh() {

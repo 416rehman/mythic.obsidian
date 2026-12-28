@@ -9,6 +9,10 @@
 #include "GAS/MythicEffectContext.h"
 #include "GAS/MythicTags_GAS.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Abilities/MythicAbilityActionTypes.h"
+#include "GAS/Abilities/MythicDamageAction.h"
+#include "Stats/MythicTags_Stats.h"
+#include "Settings/MythicCombatSettings.h"
 #include "MassEntitySubsystem.h"
 #include "MassEntityView.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -53,6 +57,76 @@ const FMythicTriggerParty *FMythicTriggerParty::ResolveTarget(const FMythicTrigg
     return Origin.IsPresent() ? &Origin : nullptr;
 }
 
+FMythicTalentBurst::FMythicTalentBurst(const UTalentDefinition &Definition)
+    : Damage(Definition.Reservoir.Capacity * Definition.Reservoir.Multiplier), Radius(Definition.Reservoir.Radius),
+      Roll{FGuid::NewGuid()}, Source(&Definition) {}
+
+void FMythicTalentBurst::Gather(UWorld &World, const FMythicTriggerParty &Owner, TArray<FMythicCombatQueryHit> &Out) const {
+    FMythicCombatQueryFilter Filter;
+    Filter.SourceActor = Owner.Contact.Actor.Get();
+    Filter.SourceEntityId = Owner.Contact.EntityId;
+    Filter.bFilterByHarm = true;
+    Filter.bSpareBystanders = true;
+    Filter.bExcludeDowned = true;
+    Filter.bRequireAbilityTarget = true;
+    Filter.bRequireLineOfSight = true;
+    FMythicCombatQueryResolver::QuerySphere(World, Owner.Contact.ImpactPoint, Radius, Filter, Out);
+}
+
+void FMythicTalentBurst::Release(UMythicCombatComponent &Owner) const {
+    auto *Body = Owner.GetAvatarActor();
+    if (!IsValid(Body) || !Body->HasAuthority() || !Source.IsValid()) return;
+    auto &World = *Body->GetWorld();
+    FMythicTriggerParty Wearer;
+    Wearer.ReadActor(*Body);
+    TArray<FMythicCombatQueryHit> Hits;
+    Gather(World, Wearer, Hits);
+    if (Hits.IsEmpty()) return;
+
+    // A reaction from the first enemy must not alter the damage to the next.
+    const auto Stats = Owner.GetStats();
+    if (!Stats) return;
+    auto From = MakeShared<FMythicAbilityActionSource>();
+    From->StateTags = Wearer.Tags;
+    if (!From->CaptureCombatStats(*Stats)) return;
+    From->ControlDamageMultiplier = UMythicStatusRegistry::GetControlReductionMultiplier(
+        &Owner, GAS_DEBUFF_WEAKENED, GetDefault<UMythicCombatSettings>()->WeakenedDamagePenalty);
+    auto Action = MakeShared<FMythicAbilityActionSnapshot>();
+    Action->Source = From;
+    Action->RolledDamage = Damage;
+    Action->ActionId = Source->GetFName();
+    FMythicMassDamageSource Packet;
+    Packet.Capture(Owner, {});
+    auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    auto *Mass = World.GetSubsystem<UMassEntitySubsystem>();
+    for (const auto &Hit : Hits) {
+        if (!IsValid(Body) || Owner.GetAvatarActor() != Body) break;
+        auto Handle = Owner.MakeEffectContext();
+        Handle.AddSourceObject(Source.Get());
+        const auto Trace = Hit.ToHitResult(Wearer.Contact.ImpactPoint);
+        Handle.AddHitResult(Trace);
+        auto *Context = Handle.Get();
+        if (!Context) break;
+        Context->ActionSnapshot = Action;
+        Context->ActionShare = 1.f;
+        Context->ActionId = Action->ActionId;
+        Context->SourceRolls = Roll;
+        Context->SourceActivationId = Roll.IncidentId;
+        Context->DamageOrigin = GAS_HIT_TALENT;
+        if (Hit.Kind == EMythicCombatQueryHitKind::MassEntity && Living && Mass) {
+            MythicCombat::ApplyMassContact(Living->MassCombat(), Mass->GetMutableEntityManager(),
+                {{Hit.MassEntity, Hit.EntityId}, Trace}, Wearer.Contact.EntityId, {}, Owner, Handle, Packet);
+        } else if (auto *Other = Hit.Actor.Get()) {
+            MythicCombat::ApplyActorContact(Owner, *Other, Handle, Packet);
+        }
+    }
+}
+
+bool FMythicTriggerState::CanStore(FGameplayTag Origin) {
+    return Origin == GAS_HIT_DIRECTWEAPON || Origin == GAS_HIT_NATURALATTACK || Origin == GAS_HIT_SKILL
+        || Origin == GAS_HIT_PERIODIC || Origin.MatchesTag(GAS_HIT_RUNE);
+}
+
 void FMythicTriggerParty::ReadActor(AActor &Actor) {
     Contact.Actor = &Actor;
     Contact.EntityId = UMythicCombatRelationshipLibrary::ResolveEntityId(&Actor);
@@ -64,10 +138,117 @@ void FMythicTriggerParty::ReadActor(AActor &Actor) {
     Health = FMythicHealthBandRules::FractionOf(ASC->GetHealth(), ASC->GetStat(STAT_MAX_HEALTH));
 }
 
-bool FMythicTriggerState::Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent) {
-    if (!Definition.HasSharedRules()) return false;
+struct FMythicPowerState {
+    FMythicTalentMeter Meter;
+    FGuid Well;
+    float Fraction = 0.f;
+    TArray<TWeakObjectPtr<UTalentDefinition>> Eligible;
+    TSharedPtr<FMythicTriggerState> Active;
+    bool bDraws = false;
+
+    bool Resume(FGuid Item, TConstArrayView<FMythicTalentProgress> Progress) {
+        Active.Reset();
+        if (Meter.Borrowed.IsNull()) return true;
+        const auto *Power = Meter.Borrowed.Get();
+        if (!Power || !Eligible.Contains(Power)) return false;
+        const auto Amount = [this](FGameplayTag Tag, float Default) { return Meter.Draw.Resolve(Tag, Default); };
+        auto Next = MakeShared<FMythicTriggerState>();
+        if (!Next->Bind(Power->Triggers, Power->GetPathName(), Amount, Item, Progress)) return false;
+        Active = MoveTemp(Next);
+        return true;
+    }
+};
+
+bool FMythicTriggerState::Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent,
+        TConstArrayView<FTalentSpec> Peers, const FGameplayTagContainer *ItemTags) {
+    if (!Definition.HasSharedRules() || Talent.bSuppressed) return false;
     const auto Resolve = [&Talent](FGameplayTag Parameter, float Default) { return Talent.Resolve(Parameter, Default); };
-    return Bind(Definition.Triggers, Definition.GetPathName(), Resolve, Item, Talent.Progress);
+    if (!Bind(Definition.Triggers, Definition.GetPathName(), Resolve, Item, Talent.Progress)) return false;
+    if (Definition.Draw.KillsPerDraw || Definition.Reservoir.IsValid()) {
+        PowerState = MakeShared<FMythicPowerState>();
+        auto &State = *PowerState;
+        State.Meter = Talent.Meter;
+        State.Well = Talent.SourceSocketGuid;
+        State.bDraws = Definition.Draw.KillsPerDraw > 0;
+        if (State.Meter.Kills < 0 || !FMath::IsFinite(State.Meter.Stored) || State.Meter.Stored < 0.f) return false;
+        if (Definition.Reservoir.IsValid()) {
+            State.Fraction = Resolve(Definition.Reservoir.FractionParameter, Definition.Reservoir.Fraction);
+            if (!(State.Fraction > 0.f && State.Fraction <= 1.f)) return false;
+            State.Meter.Stored = FMath::Min(State.Meter.Stored, Definition.Reservoir.Capacity);
+            return State.Meter.Borrowed.IsNull();
+        }
+        for (UTalentDefinition *Choice : Definition.Draw.Choices) {
+            if (ItemTags && !UTalentFragment::IsTalentAllowedOnItem(Choice->AllowedItemTypes, *ItemTags)) continue;
+            if (Peers.ContainsByPredicate([Choice](const auto &Copy) { return Copy.TalentDef.Get() == Choice; })) continue;
+            State.Eligible.Add(Choice);
+        }
+        return State.Resume(Item, Talent.Progress);
+    }
+    return true;
+}
+
+const UTalentDefinition *FMythicTriggerState::Borrowed() const {
+    return PowerState ? PowerState->Meter.Borrowed.Get() : nullptr;
+}
+
+bool FMythicTriggerState::ListensFor(FGameplayTag Tag) const {
+    if (PowerState && PowerState->bDraws) {
+        return Tag == GAS_EVENT_KILL || (PowerState->Active && PowerState->Active->ListensFor(Tag));
+    }
+    return Listeners.ContainsByPredicate([Tag](const auto &Listener) { return Listener.Event == Tag; });
+}
+
+bool FMythicTriggerState::IsDirty() const {
+    return bDirty || (PowerState && PowerState->Active && PowerState->Active->IsDirty());
+}
+
+void FMythicTriggerState::Saved() {
+    bDirty = false;
+    if (PowerState && PowerState->Active) PowerState->Active->Saved();
+}
+
+bool FMythicTriggerState::CountKill(const UTalentDefinition &Power, TFunctionRef<bool(const UTalentDefinition *)> InUse) {
+    if (!PowerState || !PowerState->bDraws || Power.Draw.KillsPerDraw <= 0) return false;
+    auto &State = *PowerState;
+    auto &Meter = State.Meter;
+    bDirty = true;
+    if (Meter.Kills == MAX_int64) Meter.Kills = 0;
+    if (++Meter.Kills % Power.Draw.KillsPerDraw) return false;
+
+    TArray<UTalentDefinition *, TInlineAllocator<8>> Options;
+    for (const auto &Candidate : State.Eligible) {
+        auto *Choice = Candidate.Get();
+        if (Choice && Choice != Borrowed() && !InUse(Choice)) Options.Add(Choice);
+    }
+    const uint32 Seed = HashCombine(HashCombine(Branch, GetTypeHash(State.Well)), GetTypeHash(Meter.Kills));
+    FRandomStream Random(Seed);
+    Meter.Borrowed = nullptr;
+    Meter.Draw = {};
+    if (!Options.IsEmpty()) {
+        auto *Next = Options[Random.RandRange(0, Options.Num() - 1)];
+        Meter.Borrowed = Next;
+        Meter.Draw = FAbilityRollSpec(Next->AbilityDef, Random);
+    }
+    // Even an exhausted pool retires its previous grant. No cooldown or counter transfers to the new power.
+    if (!State.Resume(Grant.Source, {})) Meter.Borrowed.Reset();
+    if (State.Active) State.Active->bDirty = true;
+    return true;
+}
+
+bool FMythicTriggerState::Absorb(const UTalentDefinition &Power, float &Damage) {
+    const auto &Rule = Power.Reservoir;
+    if (!PowerState || !Rule.IsValid() || !FMath::IsFinite(Damage) || Damage <= 0.f) return false;
+    auto &Stored = PowerState->Meter.Stored;
+    const float Room = FMath::Max(0.f, Rule.Capacity - Stored);
+    const float Taken = FMath::Min(Damage * PowerState->Fraction, Room);
+    Damage -= Taken;
+    bDirty = true;
+    if (Taken < Room) {
+        Stored += Taken;
+        return false;
+    }
+    Stored = 0.f;
+    return true;
 }
 
 bool FMythicTriggerState::Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path,
@@ -94,8 +275,12 @@ bool FMythicTriggerState::Bind(TConstArrayView<FMythicTriggerSpec> Rules, const 
 }
 
 bool FMythicTriggerState::Save(FTalentSpec &Talent) const {
-    if (!bDirty) return true;
+    if (!IsDirty()) return true;
     if (Depth) return false;
+    if (PowerState) {
+        Talent.Meter = PowerState->Meter;
+        if (PowerState->Active) return PowerState->Active->Save(Talent);
+    }
     Talent.Progress.Reset(Listeners.Num());
     for (const auto &Listener : Listeners) {
         const auto *Current = Grants.Inspect(Listener.Grant, Listener.Event);
@@ -141,7 +326,8 @@ void FMythicTriggerParty::ReadOther(const FMythicEventData &Event) {
 }
 
 void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UMythicCombatComponent &SourceASC,
-        const FMythicEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound) {
+        const FMythicEventData *Payload, FGameplayTag EventTag, TFunctionRef<bool()> IsBound,
+        TFunctionRef<bool(const UTalentDefinition *)> InUse) {
     const auto *Incoming = Payload ? Payload->ContextHandle.Get() : nullptr;
     const FGuid Activation = Incoming ? Incoming->SourceActivationId : FGuid();
     const auto Reactions = Incoming ? Incoming->GetReactions() : FMythicReactionPath{};
@@ -164,14 +350,29 @@ void FMythicTriggerState::Dispatch(const UTalentDefinition &Talent, UMythicComba
     Source.Activation = Activation;
     const auto ParentBranch = Incoming ? Incoming->RollBranch : 0u;
     const auto Active = [&] { return IsBound() && SourceASC.GetAvatarActor() == Owner; };
-    for (int32 Index = 0; Index < Talent.Triggers.Num() && Active(); ++Index) {
-        if (Talent.Triggers[Index].TriggerEvent != EventTag) continue;
-        if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
-        const FMythicTriggerEvent Event{*World, EventTag, Tags, Wearer, Other, EventKey, ParentBranch, bPeriodic, Reactions};
-        if (Trigger(Index, Talent, Event, Source, Active) && Active()) {
-            UMythicStatusRegistry::PlayStatusCue(&SourceASC, TAG_GameplayCue_Affix_Proc);
-        }
+    if (!EventKey.IsValid()) EventKey = MythicCombat::ReserveHit(nullptr, Owner);
+    const FMythicTriggerEvent Event{*World, EventTag, Tags, Wearer, Other, EventKey, ParentBranch, bPeriodic, Reactions};
+    if (React(Talent, Event, Source, Active, InUse) && Active()) {
+        UMythicStatusRegistry::PlayStatusCue(&SourceASC, TAG_GameplayCue_Affix_Proc);
     }
+}
+
+bool FMythicTriggerState::React(const UTalentDefinition &Power, const FMythicTriggerEvent &Event,
+        MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound, TFunctionRef<bool(const UTalentDefinition *)> InUse) {
+    if (!IsBound() || !Event.Key.IsValid()) return false;
+    if (PowerState && PowerState->bDraws) {
+        // An incoming kill can retire an effect. Never deliver that same kill to the new draw.
+        if (Event.Tag == GAS_EVENT_KILL && CountKill(Power, InUse)) return Borrowed() != nullptr;
+        const auto Active = PowerState->Active;
+        const auto *Selected = Borrowed();
+        return Active && Selected && Active->React(*Selected, Event, Source,
+            [&] { return IsBound() && PowerState->Active == Active; }, InUse);
+    }
+    bool bApplied = false;
+    for (int32 Index = 0; Index < Power.Triggers.Num() && IsBound(); ++Index) {
+        if (Power.Triggers[Index].TriggerEvent == Event.Tag) bApplied |= Trigger(Index, Power, Event, Source, IsBound);
+    }
+    return bApplied;
 }
 
 bool FMythicTriggerState::Trigger(int32 Index, const UTalentDefinition &Talent, const FMythicTriggerEvent &Event,

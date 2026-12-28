@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MythicInventoryActionTypes.h"
 #include "MythicTrade.generated.h"
 
 UENUM(BlueprintType)
@@ -19,7 +20,23 @@ enum class EMythicTradeResult : uint8 {
     VendorCannotPay,
     NothingToRepair,
     InvalidRequest,
+    Changed,
     RequiresStation
+};
+
+/** What the player actually saw. The server resolves identity, price and access again before buying or selling. */
+USTRUCT()
+struct MYTHIC_API FMythicVendorOffer {
+    GENERATED_BODY()
+
+    UPROPERTY() FMythicInventorySourceLocator Source;
+    UPROPERTY() int32 Quantity = 0;
+    UPROPERTY() int32 Gold = 0;
+    UPROPERTY() uint8 Visit = 0;
+
+    bool IsComplete() const {
+        return Source.IsStructurallyValid() && Quantity > 0 && Quantity <= Source.ExpectedQuantity && Gold > 0;
+    }
 };
 
 struct FMythicTradePlan {
@@ -43,5 +60,6 @@ namespace MythicTrade {
 
     MYTHIC_API bool IsFailureWorthShowing(EMythicTradeResult Result);
 
+    MYTHIC_API FText DescribeReceipt(const FMythicTradePlan &Plan, const FText &Item, bool bPurchase);
     MYTHIC_API FText DescribeResult(EMythicTradeResult Result);
 }

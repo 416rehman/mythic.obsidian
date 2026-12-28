@@ -1,9 +1,14 @@
 
 #include "UI/Settings/MythicSettingsScreenBase.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 #include "UI/Controls/MythicControlsPage.h"
 #include "Input/MythicControlsComponent.h"
 #include "GameFramework/PlayerController.h"
-#include "Engine/LocalPlayer.h"
+#include "Kismet/GameplayStatics.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicTags_UI.h"
+#include "Player/MythicLocalPlayer.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "Input/CommonUIInputTypes.h"
 #include "CommonActionWidget.h"
@@ -45,7 +50,8 @@ UMythicSettingsScreenBase::UMythicSettingsScreenBase(const FObjectInitializer &O
     static const ConstructorHelpers::FObjectFinder<UInputAction> NextAction(
         TEXT("/Game/Mythic/Player/Input/Actions/UI/IA_UI_NextCategory.IA_UI_NextCategory"));
     InputMapping = CategoryMapping.Object;
-    InputMappingPriority = 100;
+    // Menu inputs must win over the remappable gameplay context, including Interact on gamepad X.
+    InputMappingPriority = 1100;
     PreviousCategoryAction = PreviousAction.Object;
     NextCategoryAction = NextAction.Object;
 }
@@ -79,13 +85,13 @@ TArray<FMythicSettingCategory> UMythicSettingsScreenBase::GetCategories() const 
 void UMythicSettingsScreenBase::NativeOnInitialized() {
     Super::NativeOnInitialized();
     // Resolve the scroll host through the bound content instead of a designer widget name.
-    int32 ParentDepth=0;
-    for (UWidget* Parent=RowList; Parent && ParentDepth++<32; Parent=Parent->GetParent()) {
-        if (auto* Scroll=Cast<UScrollBox>(Parent)) {
-            // SScrollBox observes actual descendant focus without assigning focus itself.
-            Scroll->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::InstantScroll);
-            Scroll->SetNavigationDestination(EDescendantScrollDestination::IntoView);
-            break;
+    for (UWidget *Host : {RowList.Get(), LensRows.Get()}) {
+        for (UWidget *Parent = Host; Parent; Parent = Parent->GetParent()) {
+            if (auto *Scroll = Cast<UScrollBox>(Parent)) {
+                Scroll->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::AnimatedScroll);
+                Scroll->SetNavigationDestination(EDescendantScrollDestination::IntoView);
+                break;
+            }
         }
     }
     BuildScreen();
@@ -102,6 +108,7 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
     BuildScreen();
     ApplyCategoryVisibility();
     Super::NativeOnActivated();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
 
     // This widget instance can be popped and pushed repeatedly without being destroyed. Activation owns
     // these handles, so clean up any stale pair before registering the new routing epoch.
@@ -177,16 +184,12 @@ void UMythicSettingsScreenBase::BuildScreen() {
             TabButtons.Add(Button);
         }
 
-        /**
-         * One full-width column per category, and the list scrolls.
-         *
-         * The owner's call (2026-08-24): full-width controls, no columnar packing. Two balanced columns kept
-         * every setting on screen at once, but squeezed rows until labels collided with their values at the
-         * 10-foot type sizes. Full width gives the label and the control all the room they need, and the
-         * settings screen is the sanctioned scrolling surface.
-         */
-        UVerticalBox *Container = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-        RowList->AddChild(Container);
+        // Use the world behind the lens controls when the player has a pawn. Title settings retain the help column.
+        if (LensRows && GetOwningPlayerPawn() && Cats[CatIndex].Id == SETTINGS_CATEGORY_CAMERA) {
+            PreviewCategory = CatIndex;
+        }
+        auto *Container = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+        (CatIndex == PreviewCategory ? LensRows : RowList)->AddChild(Container);
         CategoryContainers.Add(Container);
 
         if (Cats[CatIndex].Id==FGameplayTag::RequestGameplayTag(TEXT("Settings.Category.Controls"))) {
@@ -259,6 +262,7 @@ void UMythicSettingsScreenBase::PushChrome() {
 
     const bool bControlHelp=bControlsFocusHelp && ActiveCategory==ControlsCategory;
     const bool bHasFocus = !FocusedRow.Label.IsEmpty();
+    if (LensHelp && ActiveCategory == PreviewCategory) LensHelp->SetText(FocusedRow.Description);
     if (Text_DetailTitle) {
         Text_DetailTitle->SetText(bControlHelp ? ControlsFocusTitle : (bHasFocus ? FocusedRow.Label : FText::GetEmpty()));
     }
@@ -326,13 +330,9 @@ UMythicBoundActionButton *UMythicSettingsScreenBase::CreateActionButton(
     }
     Button->SetMinDimensions(FMath::RoundToInt(Style.ActionButtonMinWidth),
                              FMath::RoundToInt(Style.ActionButtonMinHeight));
-    Button->SetIsSelectable(true);
-    Button->SetIsInteractableWhenSelected(true);
-    Button->SetShouldSelectUponReceivingFocus(true);
+    Button->SetIsSelectable(false);
+    Button->SetShouldSelectUponReceivingFocus(false);
     Button->bNavigateToNextWidgetOnDisable = true;
-    Button->OnFocusLost().AddWeakLambda(Button, [Button]() {
-        Button->ClearSelection();
-    });
 
     if (UPanelSlot *Added = ActionBar->AddChild(Button)) {
         if (UHorizontalBoxSlot *FooterSlot = Cast<UHorizontalBoxSlot>(Added)) {
@@ -413,16 +413,17 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
     }
     for (int32 Index = 0; Index < EnabledButtons.Num(); ++Index) {
         UMythicBoundActionButton *Button = EnabledButtons[Index];
-        Button->SetNavigationRuleExplicit(
-            EUINavigation::Left,
-            EnabledButtons[(Index - 1 + EnabledButtons.Num()) % EnabledButtons.Num()]);
-        Button->SetNavigationRuleExplicit(
-            EUINavigation::Right, EnabledButtons[(Index + 1) % EnabledButtons.Num()]);
+        if (Index > 0) Button->SetNavigationRuleExplicit(EUINavigation::Left, EnabledButtons[Index - 1]);
+        else Button->SetNavigationRuleBase(EUINavigation::Left, EUINavigationRule::Stop);
+        if (Index + 1 < EnabledButtons.Num()) Button->SetNavigationRuleExplicit(EUINavigation::Right, EnabledButtons[Index + 1]);
+        else Button->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
+        Button->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Stop);
     }
 
     UMythicSettingRowBase *LastSetting = nullptr;
     for (int32 Index = ActiveRows.Num() - 1; Index >= 0; --Index) {
-        if (ActiveRows[Index] && !IsGroupHeading(ActiveRows[Index]->GetDefinition())) {
+        if (ActiveRows[Index] && ActiveRows[Index]->GetIsEnabled() && ActiveRows[Index]->IsVisible()
+            && !IsGroupHeading(ActiveRows[Index]->GetDefinition())) {
             LastSetting = ActiveRows[Index];
             break;
         }
@@ -437,7 +438,25 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
     }
 }
 
+void UMythicSettingsScreenBase::RefreshPausedCamera() const {
+    // Level tick normally skips cameras while solo play is paused. Refresh only the local view.
+    auto *Player = GetOwningPlayer();
+    if (PreviewCategory != INDEX_NONE && Player && Player->IsLocalController() && UGameplayStatics::IsGamePaused(this)) {
+        Player->UpdateCameraManager(0.f);
+    }
+}
+
 void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
+    const bool bPreview = PreviewCategory != INDEX_NONE && ActiveCategory == PreviewCategory;
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->SetCameraPreview(*this, bPreview);
+    const auto Show = [](UWidget *Panel, bool bVisible, ESlateVisibility Visible) {
+        UMythicUIManagerSubsystem::Transition(Panel, bVisible ? Visible : ESlateVisibility::Collapsed);
+    };
+    Show(Backdrop, !bPreview, ESlateVisibility::HitTestInvisible);
+    Show(CameraWashes, bPreview, ESlateVisibility::HitTestInvisible);
+    Show(LensHelp, bPreview, ESlateVisibility::HitTestInvisible);
+    Show(StandardColumns, !bPreview, ESlateVisibility::SelfHitTestInvisible);
+    Show(CameraColumns, bPreview, ESlateVisibility::SelfHitTestInvisible);
     bControlsFocusHelp=ActiveCategory==ControlsCategory;
     ControlsFocusTitle=NSLOCTEXT("Mythic","ControlsFocusTitle","Bindings");
     ControlsFocusBody=NSLOCTEXT("Mythic","ControlsFocusHint","Choose a keyboard or controller binding. Review changes before applying them.");
@@ -484,34 +503,26 @@ void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
         RailGroup->SelectButtonAtIndex(ActiveCategory, false);
     }
 
-    /**
-     * Move the detail panel to this tab's first real setting.
-     *
-     * FocusedRow survived a tab change, so the panel went on describing a setting from the tab you had
-     * just left - Controls open, the panel explaining Always Show HUD. Headings are skipped for the same
-     * reason focus skips them: a heading has nothing to say about a value.
-     */
     FocusedRow = FMythicSettingDefinition();
     UMythicSettingRowBase *FirstSetting = nullptr;
+    UMythicSettingRowBase *Previous = nullptr;
     for (UMythicSettingRowBase *Row : ActiveRows) {
-        if (Row && !IsGroupHeading(Row->GetDefinition())) {
-            FocusedRow = Row->GetDefinition();
+        if (!Row || IsGroupHeading(Row->GetDefinition()) || !Row->IsVisible() || !Row->GetIsEnabled()) continue;
+        const auto &Def = Row->GetDefinition();
+        if (!FirstSetting || (!Def.SourceName.IsNone() && Def.SourceName == LastSettingByCategory.FindRef(Def.Category))) {
             FirstSetting = Row;
-            break;
+            FocusedRow = Def;
         }
+        if (Previous) {
+            Previous->SetNavigationRuleExplicit(EUINavigation::Next, Row);
+            Previous->SetNavigationRuleExplicit(EUINavigation::Down, Row);
+            Row->SetNavigationRuleExplicit(EUINavigation::Previous, Previous);
+            Row->SetNavigationRuleExplicit(EUINavigation::Up, Previous);
+        }
+        Previous = Row;
     }
+    CategoryEntry = FirstSetting;
 
-    /**
-     * Explicit rail <-> list navigation, because the geometric default cannot be trusted here.
-     *
-     * Slate picks the nearest widget in the pressed direction. The list scrolls, so "nearest" changes as
-     * you move through it, and the rows a tab away are still in the tree - a pad could land anywhere or
-     * nowhere. Right leaves the rail for this tab's first real setting; Left returns to the tab that is
-     * currently selected. Headings are skipped on the way in for the same reason focus skips them.
-     *
-     * Set here rather than in BuildScreen: both the rows and the tab buttons are built at runtime, and the
-     * target changes every time the category does.
-     */
     UCommonButtonBase *ActiveTab = TabButtons.IsValidIndex(ActiveCategory) ? TabButtons[ActiveCategory].Get() : nullptr;
     if (FirstSetting) {
         for (const TObjectPtr<UCommonButtonBase> &Tab : TabButtons) {
@@ -541,7 +552,12 @@ void UMythicSettingsScreenBase::SetActiveCategoryIndex(int32 Index) {
         return;
     }
     ActiveCategory = Index;
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
     ApplyCategoryVisibility();
+    if (IsActivated()) {
+        ClearFocusRestorationTarget();
+        if (UWidget *Entry = NativeGetDesiredFocusTarget()) Entry->SetUserFocus(GetOwningPlayer());
+    }
     OnCategoryChanged();
 }
 
@@ -564,6 +580,7 @@ UWidget *UMythicSettingsScreenBase::NativeGetDesiredFocusTarget() const {
     for (UMythicSettingRowBase* Row:ActiveRows) if (Row && Player && Row->GetIsEnabled() && Row->IsVisible()
         && (Row->HasUserFocus(Player) || Row->HasUserFocusedDescendants(Player))) return Row;
     if (ControlsPage && ActiveCategory==ControlsCategory) return ControlsPage->GetBindingFocus();
+    if (auto *Entry = CategoryEntry.Get(); Entry && Entry->IsVisible() && Entry->GetIsEnabled()) return Entry;
     // First real setting, never a heading: a heading takes focus but answers no input, so the pad feels dead.
     for (UMythicSettingRowBase *Row : ActiveRows) {
         if (Row && !IsGroupHeading(Row->GetDefinition())) {
@@ -653,6 +670,7 @@ TArray<FMythicSettingDefinition> UMythicSettingsScreenBase::GetRowsForCategory(i
 void UMythicSettingsScreenBase::SetFocusedRow(const FMythicSettingDefinition &Row) {
     bControlsFocusHelp=false;
     FocusedRow = Row;
+    if (!Row.SourceName.IsNone()) LastSettingByCategory.Add(Row.Category, Row.SourceName);
     // A generic setting now owns focus outside the embedded page. Yield the
     // CommonUI leaf to Settings; the page remains visible for ordinary Up return.
     auto* Player=GetOwningPlayer();
@@ -667,6 +685,7 @@ void UMythicSettingsScreenBase::SetFocusedRow(const FMythicSettingDefinition &Ro
 
 void UMythicSettingsScreenBase::MarkPendingApply() {
     const bool bWasPending = bPendingApply;
+    if (PreviewCategory == ActiveCategory) RefreshPausedCamera();
     bPendingApply = UMythicSettingAccess::HasStagedChanges();
     PushChrome();
     if (bWasPending != bPendingApply) {
@@ -675,17 +694,17 @@ void UMythicSettingsScreenBase::MarkPendingApply() {
 }
 
 void UMythicSettingsScreenBase::NativeOnDeactivated() {
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->SetCameraPreview(*this, false);
     bLeavingSettings=true;
     if (ControlsPage) ControlsPage->DeactivateWidget();
-    // Leaving without applying puts everything back. A settings screen that keeps changes you walked away
-    // from is how players end up with a renderer they never chose and cannot retrace.
-    // Nothing was applied, so discarding is just forgetting - no restore pass to get wrong.
     ReleaseActionBindings();
     UnbindSessionRules();
     UMythicSettingAccess::RevertStaged();
+    RefreshPausedCamera();
     UMythicSettingAccess::ClearSessionContext(SessionContextController.Get());
     SessionContextController.Reset();
     bPendingApply = false;
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
 }
 
@@ -887,9 +906,12 @@ bool UMythicSettingsScreenBase::NeedsPvPConfirm() const {
 void UMythicSettingsScreenBase::OpenPvPConfirm() {
     auto *Prompt = FMythicUIStyle::PushConfirmPrompt(GetOwningLocalPlayer());
     if (!Prompt) {
-        // A missing prompt is a kit fault, not a reason to swallow the host's Apply.
-        UE_LOG(Myth, Warning, TEXT("Settings: PvP confirm prompt unavailable; applying without it"));
-        CommitApply();
+        if (Text_Status) {
+            Text_Status->SetText(NSLOCTEXT("MythicSettings", "PvPConfirmUnavailable",
+                "Couldn’t confirm PvP. Changes are still pending. Try again or cancel."));
+            Text_Status->SetVisibility(ESlateVisibility::HitTestInvisible);
+        }
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
         return;
     }
     Prompt->Ask(NSLOCTEXT("Mythic", "PvPPromptTitle", "Enable Player vs Player?"),
@@ -906,10 +928,22 @@ void UMythicSettingsScreenBase::OpenPvPConfirm() {
 }
 
 void UMythicSettingsScreenBase::CommitApply() {
+    auto *Settings = UMythicUserSettings::Get();
+    const FIntPoint Resolution = Settings ? Settings->GetScreenResolution() : FIntPoint::ZeroValue;
+    const auto WindowMode = Settings ? Settings->GetFullscreenMode() : EWindowMode::Windowed;
+    const bool bViewOnly = UMythicSettingAccess::OnlyCameraAndScaleChanged();
     UMythicSettingAccess::CommitStaged();
-    if (UMythicUserSettings *Settings = UMythicUserSettings::Get()) {
-        Settings->ApplySettings(false);
-        Settings->SaveSettings();
+    RefreshPausedCamera();
+    if (Settings) {
+        // The saved resolution may differ from the player's live window after a manual resize.
+        if (Resolution != Settings->GetScreenResolution() || WindowMode != Settings->GetFullscreenMode()) {
+            Settings->ApplySettings(false);
+        } else if (bViewOnly) {
+            Settings->ApplyComfort();
+        } else {
+            Settings->ApplyNonResolutionSettings();
+            Settings->SaveSettings();
+        }
     }
     bPendingApply = false;
     PushChrome();
@@ -919,6 +953,7 @@ void UMythicSettingsScreenBase::CommitApply() {
 
 void UMythicSettingsScreenBase::RestoreDefaults() {
     UMythicSettingAccess::RestoreDefaults(GetCatalog());
+    RefreshPausedCamera();
     bPendingApply = UMythicSettingAccess::HasStagedChanges();
     PushChrome();
     OnPendingApplyChanged();
@@ -983,6 +1018,7 @@ void UMythicSettingsScreenBase::BuildCategoryHints() {
         auto* HintRow=WidgetTree->ConstructWidget<UHorizontalBox>();
         CategoryHints->AddChild(HintRow);
         auto* Glyph=WidgetTree->ConstructWidget<UCommonActionWidget>(UCommonActionWidget::StaticClass(),Name);
+        FMythicActionRim::Attach(*Glyph);
         auto* Caption=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle);
         Caption->SetText(Label);
         for (UWidget* Child:{static_cast<UWidget*>(Glyph),static_cast<UWidget*>(Caption)}) {

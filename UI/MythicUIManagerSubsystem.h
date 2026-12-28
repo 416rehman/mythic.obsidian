@@ -4,6 +4,7 @@
 
 #include "CommonActivatableWidget.h"
 #include "Engine/TimerHandle.h"
+#include "Containers/Ticker.h"
 #include "GameUIManagerSubsystem.h"
 #include "GameplayTagContainer.h"
 #include "Components/SlateWrapperTypes.h"
@@ -37,6 +38,15 @@ public:
     virtual void NotifyPlayerAdded(UCommonLocalPlayer *NewLocalPlayer) override;
     virtual void NotifyPlayerRemoved(UCommonLocalPlayer *OldLocalPlayer) override;
     virtual void NotifyPlayerDestroyed(UCommonLocalPlayer *Player) override;
+
+    /** Reverses from the current opacity. Leaving content is inert immediately. A new target cancels the old completion. */
+    static void Transition(UWidget *Widget, ESlateVisibility Target, FSimpleDelegate Settled = {}, float ShownOpacity = 1.f);
+
+    /** Defers focus work until the next interface frame, including when the world is paused. */
+    static void NextFrame(FSimpleDelegate Task);
+
+    /** Drop a pending transition when reusing a pooled renderer with its own placement opacity. */
+    static void CancelTransition(UWidget *Widget);
 
     // Should pushing to modal layer modify the visibility of all other layers?
     UPROPERTY(EditDefaultsOnly, Category = "Mythic UI Manager")
@@ -84,6 +94,22 @@ public:
     static void SetColorOverride(ESlateColorOverride InColorOverride, FLinearColor InColor);
 
 private:
+    // Gear can open on the first playable frame. Keep its three measures resident across map travel.
+    UPROPERTY(Transient) TObjectPtr<class UMythicStatSummaryLibrary> StatSummaries;
+
+    struct FTransition {
+        float Start = 0.f;
+        float End = 0.f;
+        float Elapsed = 0.f;
+        float Duration = 0.f;
+        ESlateVisibility Target = ESlateVisibility::Collapsed;
+        FSimpleDelegate Settled;
+    };
+
+    bool AdvanceTransitions(float DeltaSeconds);
+    TMap<TWeakObjectPtr<UWidget>, FTransition> Transitions;
+    FTSTicker::FDelegateHandle TransitionTick;
+
     struct FPlayerModalWatch {
         TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Modal;
         TArray<TWeakObjectPtr<UCommonActivatableWidgetContainerBase>> Layers;

@@ -16,12 +16,69 @@
 
 class UObjectiveDefinition;
 
+USTRUCT()
+struct FMythicObjectiveWords {
+    GENERATED_BODY()
+
+    /** The task just accepted. {0} is its public objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Assigned;
+
+    /** An existing task. {0} is the objective, {1} is progress and {2} is required. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Active;
+
+    /** An offer the player has finished. {0} is the objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Finished;
+
+    /** An invalid or withdrawn offer. {0} is the objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Unavailable;
+
+    /** Shown when a prior task or story condition blocks the offer. {0} is the public objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Locked;
+
+    /** The tracker shows the count in its own column. {0} is the objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Progress;
+
+    /** Appears in the tracker after the last step succeeds. {0} is the public closing line. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Completed;
+
+    /** Confirms that the player removed a task from the journal. {0} is the public objective. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Abandoned;
+
+    /** A successful grant without overflow. Keep the receipt short. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Delivered;
+
+    /** Part or all of a reward fell at the player's feet. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Dropped;
+
+    /** A grant failed. The objective still shows its own result. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Failed;
+
+    /** At least one grant failed and some goods are on the ground. */
+    UPROPERTY(EditAnywhere, Category = "Objectives")
+    FText Partial;
+};
+
 UCLASS(Config = Game, DefaultConfig, meta = (DisplayName = "Mythic Director"))
 class MYTHIC_API UMythicDirectorSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
     static const UMythicDirectorSettings &Get() { return *GetDefault<UMythicDirectorSettings>(); }
+
+    /** Localized objective and delivery messages. Edits affect the owner's HUD and never alter quest outcomes. */
+    UPROPERTY(Config, EditAnywhere, Category = "Objectives")
+    FMythicObjectiveWords ObjectiveMessages;
 
     /** Clock row for server pacing. Choose a shorter interval for faster encounter reactions or a longer one to reduce sampling work. The interval in seconds must fit the memory window. */
     UPROPERTY(Config, EditAnywhere, Category = "Pacing")

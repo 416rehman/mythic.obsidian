@@ -79,6 +79,7 @@ void UMythicCodexComponent::NotifyDiscovery(const UMythicBestiaryEntry &Page, EM
     Notice.Kind = EMythicNoticeKind::Progression;
     Notice.StackKey = Page.CodexKey.GetTagName();
     if (Tier == EMythicCodexTier::Sighted) {
+        Notice.bFirstSighting = true;
         Notice.Text = FText::Format(NSLOCTEXT("Mythic", "BestiarySighting", "{0} sighted"), Page.DisplayName);
     } else if (Tier == EMythicCodexTier::Basic) {
         Notice.Text = FText::Format(NSLOCTEXT("Mythic", "BestiaryNotes", "Field notes on {0}"), Page.DisplayName);

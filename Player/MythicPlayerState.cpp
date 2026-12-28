@@ -1,4 +1,5 @@
 #include "MythicPlayerState.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Character/Appearance/MythicAppearanceComponent.h"
 #include "AI/Party/PartySubsystem.h"
@@ -102,6 +103,19 @@ void AMythicPlayerState::ServerWakeUp_Implementation() {
     if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
         Clock->Wake(*this);
     }
+}
+
+void AMythicPlayerState::SetPlayerName(const FString &Name) {
+    const bool bNew = GetPlayerName() != Name;
+    Super::SetPlayerName(Name);
+    if (bNew && GetWorld() && GetNetMode() != NM_DedicatedServer) {
+        if (auto *Game = GetWorld()->GetGameState<AMythicGameState>()) Game->OnRosterChanged.Broadcast();
+    }
+}
+
+void AMythicPlayerState::OnRep_PlayerName() {
+    Super::OnRep_PlayerName();
+    if (auto *Game = GetWorld()->GetGameState<AMythicGameState>()) Game->OnRosterChanged.Broadcast();
 }
 
 void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

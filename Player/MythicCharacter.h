@@ -166,8 +166,6 @@ public:
     void RemoveLocalEquipmentMesh(EInventorySlotType Slot);
     /** Configures authored modular body followers without adding gameplay or replicated state. */
     void InitializeModularBodyPresentation();
-    /** Applies the current owning camera's explicit head-occlusion policy locally. */
-    void RefreshModularBodyVisibility();
     /** Visible authored body and explicit equipped visuals; excludes hidden animation drivers and previews. */
     void GatherAbilityPoseMeshes(TArray<USkeletalMeshComponent*>& Out) const;
     /** Uses character relevancy; the persistent PlayerState ASC must not broadcast cosmetics to the whole server. */

@@ -1,0 +1,50 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#pragma once
+
+#include "UI/Widgets/MythicClothImage.h"
+#include "UI/MythicUIKit.h"
+#include "MythicButtonFeedback.generated.h"
+
+class UCommonButtonBase;
+class UCommonTextBlock;
+
+/** Place behind a CommonUI button's content. Its material tracks focus, hover, selection and activation separately. */
+UCLASS()
+class MYTHIC_API UMythicButtonFeedback : public UMythicClothImage {
+    GENERATED_BODY()
+
+public:
+    /** Use Silent when a transaction or layer owns this button's response. */
+    UPROPERTY(EditAnywhere, Category = "Button")
+    EMythicInterfaceSound ActivationSound = EMythicInterfaceSound::Accept;
+
+    virtual void SynchronizeProperties() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+
+    /** Optional name of this button's ribbon or cursor in its Widget Blueprint. Leave empty for a line alone. */
+    UPROPERTY(EditAnywhere, Category = "Button")
+    FName FocusMark;
+
+    /** Optional CommonTextBlock to brighten with the hovered text style on keyboard and controller focus. */
+    UPROPERTY(EditAnywhere, Category = "Button")
+    FName ChoiceLabel;
+
+    /** Reapply the visible state when a designer replaces the button style or its availability changes. */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Button")
+    void RefreshFeedback();
+
+private:
+    void FocusChanged(bool bInFocus);
+    void HoverChanged(bool bInHover);
+    void PressureChanged(bool bInPress);
+    void SelectionChanged(bool bSelected);
+    void Activated();
+
+    TWeakObjectPtr<UCommonButtonBase> OwnerButton;
+    TWeakObjectPtr<UWidget> Mark;
+    TWeakObjectPtr<UCommonTextBlock> Label;
+    bool bFocused = false;
+    bool bPointerOver = false;
+    bool bDown = false;
+};

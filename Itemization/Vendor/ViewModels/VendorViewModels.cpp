@@ -15,31 +15,16 @@
         }                                                        \
     }
 
-VENDOR_VM_SETTER(UVendorStockLineVM, UTexture2D *, StockIcon)
-VENDOR_VM_SETTER(UVendorStockLineVM, FText, BuyAllLabel)
-VENDOR_VM_SETTER(UVendorStockLineVM, bool, BuyHasStack)
 VENDOR_VM_SETTER(UVendorStockLineVM, bool, CanBuyAll)
 VENDOR_VM_SETTER(UVendorStockLineVM, FText, StockName)
 VENDOR_VM_SETTER(UVendorStockLineVM, FText, StockQtyText)
 VENDOR_VM_SETTER(UVendorStockLineVM, int32, Quantity)
 VENDOR_VM_SETTER(UVendorStockLineVM, int32, UnitPrice)
-VENDOR_VM_SETTER(UVendorStockLineVM, FText, PriceText)
 VENDOR_VM_SETTER(UVendorStockLineVM, bool, Affordable)
 VENDOR_VM_SETTER(UVendorStockLineVM, int32, Shortfall)
 VENDOR_VM_SETTER(UVendorStockLineVM, FLinearColor, RarityColor)
 VENDOR_VM_SETTER(UVendorStockLineVM, int32, SlotIndex)
 
-VENDOR_VM_SETTER(UVendorSellLineVM, UTexture2D *, SellIcon)
-VENDOR_VM_SETTER(UVendorSellLineVM, FText, SellName)
-VENDOR_VM_SETTER(UVendorSellLineVM, FText, SellQtyText)
-VENDOR_VM_SETTER(UVendorSellLineVM, FText, SellPriceText)
-VENDOR_VM_SETTER(UVendorSellLineVM, bool, Sellable)
-VENDOR_VM_SETTER(UVendorSellLineVM, FLinearColor, SellRarityColor)
-VENDOR_VM_SETTER(UVendorSellLineVM, FText, SellAllLabel)
-VENDOR_VM_SETTER(UVendorSellLineVM, bool, SellHasStack)
-VENDOR_VM_SETTER(UVendorSellLineVM, bool, CanSellAll)
-
-VENDOR_VM_SETTER(UVendorMenuVM, bool, SellEmpty)
 VENDOR_VM_SETTER(UVendorMenuVM, FText, VendorName)
 VENDOR_VM_SETTER(UVendorMenuVM, int32, Wallet)
 VENDOR_VM_SETTER(UVendorMenuVM, FText, WalletText)
@@ -54,48 +39,23 @@ void UVendorMenuVM::SetStockLines(TArray<TObjectPtr<UVendorStockLineVM>> In) {
     UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(StockLines);
 }
 
-void UVendorMenuVM::SetSellLines(TArray<TObjectPtr<UVendorSellLineVM>> In) {
-    SellLines = MoveTemp(In);
-    UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(SellLines);
-}
-
 #undef VENDOR_VM_SETTER
-
-void UVendorSellLineVM::RequestSellAll() {
-    RequestSell(StackCount);
-}
-
-void UVendorSellLineVM::RequestSell(int32 Count) {
-    UMythicVendorInventory *V = Vendor.Get();
-    AMythicPlayerController *PC = Patron.Get();
-    UMythicInventoryComponent *Inv = SourceInventory.Get();
-    if (!V || !PC || !Inv || SourceSlotIndex < 0 || Count <= 0) {
-        return;
-    }
-    PC->ServerVendorSell(V, Inv, SourceSlotIndex, Count);
-}
 
 void UVendorStockLineVM::RequestBuyAll() {
     RequestBuy(Quantity);
 }
 
 void UVendorStockLineVM::RequestBuy(int32 Count) {
-    UMythicVendorInventory *V = Vendor.Get();
-    AMythicPlayerController *PC = Patron.Get();
-    if (!V || !PC || SlotIndex < 0 || Count <= 0) {
-        return;
-    }
-    PC->ServerVendorBuy(V, SlotIndex, Count);
-}
-
-void UMythicVendorStockRowBase::NativeOnListItemObjectSet(UObject *ListItemObject) {
-    Line = Cast<UVendorStockLineVM>(ListItemObject);
-    OnLineAssigned(Line);
-}
-
-void UMythicVendorSellRowBase::NativeOnListItemObjectSet(UObject *ListItemObject) {
-    SellLine = Cast<UVendorSellLineVM>(ListItemObject);
-    OnSellLineAssigned(SellLine);
+    auto *Shop = Vendor.Get();
+    auto *Player = Patron.Get();
+    if (!Shop || !Player || Count <= 0 || Count > Quantity) return;
+    FMythicVendorOffer Offer;
+    Offer.Source = Snapshot;
+    Offer.Quantity = Count;
+    Offer.Visit = Visit;
+    Offer.Gold = Count == 1 ? UnitPrice : Count == Quantity ? TotalPrice
+        : Shop->GetBuyPriceForItem(Snapshot.ExpectedItem, Count, Shop->FindPatron(Player));
+    Player->ServerVendorBuy(Shop, Offer);
 }
 
 namespace {
@@ -123,22 +83,32 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
     SetCanSell(Vendor->ResolveCurrencyItemDefinition() != nullptr);
     SetCanRepair(Vendor->GetTerms().bCanRepair);
 
-    const auto *Customer = Patron && Vendor->GetFaction().IsValid() ? Patron->GetPlayerState<AMythicPlayerState>() : nullptr;
+    const auto *PlayerState = Patron && Vendor->GetFaction().IsValid() ? Patron->GetPlayerState<AMythicPlayerState>() : nullptr;
     FText Standing;
     FLinearColor Tint = StandingPlain;
-    if (Customer) {
-        const auto &Word = Customer->GetReputation()->GetWord(Vendor->GetFaction());
+    if (PlayerState) {
+        const auto &Word = PlayerState->GetReputation()->GetWord(Vendor->GetFaction());
         const int32 Change = FMath::RoundToInt32((Word.BuyMultiplier - 1.f) * 100.f);
-        const auto Prices = Change < 0 ? NSLOCTEXT("Vendor", "StandingCheaper", "{0}: {1}% off")
-            : Change > 0 ? NSLOCTEXT("Vendor", "StandingDearer", "{0}: {1}% more") : NSLOCTEXT("Vendor", "StandingUsual", "{0}: usual prices");
-        Standing = FText::Format(Prices, Word.Name, FMath::Abs(Change));
+        const auto Prices = Change < 0 ? NSLOCTEXT("Vendor", "StandingCheaper", "{0}  ·  {1}% off")
+            : NSLOCTEXT("Vendor", "StandingDearer", "{0}  ·  {1}% more");
+        Standing = Change ? FText::Format(Prices, Word.Name, FMath::Abs(Change)) : Word.Name;
         Tint = Change < 0 ? StandingGood : Change > 0 ? StandingBad : StandingPlain;
+    }
+    const auto Customer = Vendor->FindPatron(Patron);
+    if (Vendor->GetTerms().StoneRecoveryFee > 0) {
+        Standing = Standing.IsEmpty()
+            ? NSLOCTEXT("Vendor", "Jeweller", "Jeweller")
+            : FText::Format(NSLOCTEXT("Vendor", "JewellerStanding", "Jeweller  ·  {0}"), Standing);
     }
     SetStandingText(Standing);
     SetStandingColor(Tint);
 
-    TArray<TObjectPtr<UVendorStockLineVM>> Lines = MoveTemp(StockLines);
-    int32 Written = 0;
+    // Keep selection on the same physical item when another player empties a shelf before it.
+    TMap<UMythicItemInstance *, UVendorStockLineVM *> Previous;
+    Previous.Reserve(StockLines.Num());
+    for (UVendorStockLineVM *Line : StockLines) if (Line) Previous.Add(Line->Snapshot.ExpectedItem.Get(), Line);
+    TArray<TObjectPtr<UVendorStockLineVM>> Lines;
+    Lines.Reserve(StockLines.Num());
 
     const TArray<FMythicInventorySlotEntry> &Slots = Vendor->GetAllSlots();
     for (int32 i = 0; i < Slots.Num(); ++i) {
@@ -151,117 +121,31 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
             continue;
         }
 
-        UVendorStockLineVM *Line = Lines.IsValidIndex(Written) ? Lines[Written].Get() : nullptr;
-        if (!Line) {
-            Line = NewObject<UVendorStockLineVM>(this);
-            if (Lines.IsValidIndex(Written)) {
-                Lines[Written] = Line;
-            }
-            else {
-                Lines.Add(Line);
-            }
-        }
+        auto *Line = Previous.FindRef(Item);
+        if (!Line) Line = NewObject<UVendorStockLineVM>(this);
+        Lines.Add(Line);
 
-        const int32 Price = Vendor->GetBuyPriceForSlot(i, 1, Vendor->FindPatron(Patron));
+        const int32 Price = Vendor->GetBuyPriceForSlot(i, 1, Customer);
         const bool bAfford = Price > 0 && Purse >= Price;
 
         Line->Vendor = Vendor;
         Line->Patron = Patron;
+        Line->Snapshot = Vendor->LocateItem(i);
+        Line->Visit = Patron ? Patron->GetContainerVisit().Number : 0;
         Line->SetSlotIndex(i);
-        Line->SetStockIcon(Def->Icon2d.LoadSynchronous());
+        Line->Icon = Def->Icon2d;
         Line->SetStockName(Def->Name);
         Line->SetStockQtyText(FText::AsNumber(Item->GetStacks()));
         Line->SetQuantity(Item->GetStacks());
         Line->SetUnitPrice(Price);
-        Line->SetPriceText(FText::AsNumber(Price));
         Line->SetAffordable(bAfford);
         Line->SetShortfall(bAfford ? 0 : Price - Purse);
         Line->SetRarityColor(UItemDefinition::GetRarityColor(Def->Rarity));
         const int32 Stacks = Item->GetStacks();
-        Line->SetBuyHasStack(Stacks > 1);
-        const int32 Total = Stacks > 1 ? Vendor->GetBuyPriceForSlot(i, Stacks, Vendor->FindPatron(Patron)) : Price;
+        const int32 Total = Stacks > 1 ? Vendor->GetBuyPriceForSlot(i, Stacks, Customer) : Price;
+        Line->TotalPrice = Total;
         Line->SetCanBuyAll(Total > 0 && Purse >= Total);
-        Line->SetBuyAllLabel(FText::Format(NSLOCTEXT("Vendor", "StackTotal", "All ({0} gold)"), FText::AsNumber(Total)));
-        ++Written;
     }
-
-    if (Lines.Num() > Written) {
-        Lines.SetNum(Written);
-    }
+    SetStockEmpty(Lines.IsEmpty());
     SetStockLines(MoveTemp(Lines));
-    SetStockEmpty(Written == 0);
-
-    RebuildSellLines(Vendor, Patron);
-}
-
-void UVendorMenuVM::RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron) {
-    if (!Vendor || !Patron || !Vendor->ResolveCurrencyItemDefinition() || Vendor->GetTerms().SellRate <= 0.f) {
-        SetSellLines({});
-        SetSellEmpty(true);
-        return;
-    }
-
-    TArray<TObjectPtr<UVendorSellLineVM>> Lines = MoveTemp(SellLines);
-    int32 Written = 0;
-
-    for (UMythicInventoryComponent *Inv : Patron->GetInventoryView()) {
-        if (!Inv) {
-            continue;
-        }
-        const TArray<FMythicInventorySlotEntry> &Slots = Inv->GetAllSlots();
-        for (int32 i = 0; i < Slots.Num(); ++i) {
-            const FMythicInventorySlotEntry &Slot = Slots[i];
-            if (Slot.IsGearSlot() || !Slot.bCanPlayerTake) {
-                continue;
-            }
-            UMythicItemInstance *Item = Slot.SlottedItemInstance;
-            if (!Item) {
-                continue;
-            }
-            const UItemDefinition *Def = Item->GetItemDefinition();
-            if (!Def) {
-                continue;
-            }
-            if (Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) {
-                continue;
-            }
-
-            UVendorSellLineVM *Line = Lines.IsValidIndex(Written) ? Lines[Written].Get() : nullptr;
-            if (!Line) {
-                Line = NewObject<UVendorSellLineVM>(this);
-                if (Lines.IsValidIndex(Written)) {
-                    Lines[Written] = Line;
-                }
-                else {
-                    Lines.Add(Line);
-                }
-            }
-
-            const int32 Price = Vendor->GetSalePriceForItem(Item, 1, Vendor->FindPatron(Patron));
-
-            Line->Vendor = Vendor;
-            Line->Patron = Patron;
-            Line->SourceInventory = Inv;
-            Line->SourceSlotIndex = i;
-            Line->SetSellIcon(Def->Icon2d.LoadSynchronous());
-            Line->SetSellName(Def->Name);
-            Line->SetSellQtyText(FText::AsNumber(Item->GetStacks()));
-            Line->SetSellPriceText(FText::AsNumber(Price));
-            Line->SetSellable(Price > 0);
-            Line->SetSellRarityColor(UItemDefinition::GetRarityColor(Def->Rarity));
-            const int32 Stacks = Item->GetStacks();
-            Line->StackCount = FMath::Max(1, Stacks);
-            Line->SetSellHasStack(Stacks > 1);
-            const int32 Total = Stacks > 1 ? Vendor->GetSalePriceForItem(Item, Stacks, Vendor->FindPatron(Patron)) : Price;
-            Line->SetCanSellAll(Total > 0);
-            Line->SetSellAllLabel(FText::Format(NSLOCTEXT("Vendor", "StackTotal", "All ({0} gold)"), FText::AsNumber(Total)));
-            ++Written;
-        }
-    }
-
-    if (Lines.Num() > Written) {
-        Lines.SetNum(Written);
-    }
-    SetSellLines(MoveTemp(Lines));
-    SetSellEmpty(Written == 0);
 }

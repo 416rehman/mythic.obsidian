@@ -1,4 +1,7 @@
 #include "MythicPlayerController.h"
+#include "UI/FrontEnd/MythicArrivalScreen.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "AI/Mounts/MythicRiddenPawn.h"
 #include "Engine/World.h"
 #include "Input/MythicControlsComponent.h"
@@ -22,6 +25,7 @@
 #include "Player/MythicCharacter_Player.h"
 #include "Progression/MythicStatLedgerComponent.h"
 #include "Player/MythicCharacter.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicLocalPlayer.h"
 #include "TimerManager.h"
@@ -96,6 +100,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
+#include "Itemization/Vendor/MythicVendorInventory.h"
 #include "World/Entity/MythicEntityViewerKnowledgeComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentHazardComponent.h"
 #include "World/LivingWorld/Chronicle/MythicChronicleRelayComponent.h"
@@ -212,14 +217,9 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
         }
     }
 
-    if (Definition.RangePolicy == EMythicContextActionRangePolicy::DefinitionRange) {
-        if (!FMath::IsFinite(Definition.MaximumRangeCentimeters)
-            || Definition.MaximumRangeCentimeters <= 0.0f
-            || FVector::DistSquared(ViewerPawn->GetActorLocation(), SubjectLocation)
-                   > FMath::Square(Definition.MaximumRangeCentimeters)) {
-            OutFailureReason = CONTEXT_ACTION_REASON_OUT_OF_RANGE;
-            return false;
-        }
+    if (!Definition.IsInRange(FVector::DistSquared(ViewerPawn->GetActorLocation(), SubjectLocation))) {
+        OutFailureReason = CONTEXT_ACTION_REASON_OUT_OF_RANGE;
+        return false;
     }
 
     if (Definition.LineOfSightPolicy != EMythicContextActionLineOfSightPolicy::NotRequired) {
@@ -294,19 +294,6 @@ bool MythicValidateContextActionDiscovery(
         return false;
     }
     OutFailureReason = FGameplayTag();
-    return true;
-}
-
-/** False when the player should not see the offer from where they stand and look. */
-bool MythicFitContextActionOfferToView(
-    FMythicWorldActionOffer &Offer, AMythicPlayerController *Controller, const AActor *SubjectBody,
-    const FVector SubjectLocation, const FMythicContextActionProjectionRuntimePolicy &Policy) {
-    FGameplayTag Failure;
-    if (MythicValidateContextActionSpatialRules(Controller, SubjectBody, SubjectLocation, *Offer.Definition, Policy, Failure)) {
-        return true;
-    }
-    if (Failure == CONTEXT_ACTION_REASON_NOT_FOCUSED || !Offer.Definition->bExplainWhenUnavailable) return false;
-    Offer.Refuse(Failure);
     return true;
 }
 
@@ -518,14 +505,18 @@ void AMythicPlayerController::UpdateHiddenComponents(const FVector& ViewLocation
     const auto* Seat = Cast<AMythicRiddenPawn>(Driven);
     const auto* Rider = Seat ? Seat->GetOccupant().Rider.Get() : Cast<AMythicCharacter_Player>(Driven);
     if (!Rider) return;
+    const auto* Local = Cast<UMythicLocalPlayer>(GetLocalPlayer());
     const auto* Shape = Rider->GetCapsuleComponent();
+    const bool bFraming = Local && Local->IsFramingPlayer(*Driven);
+    const bool bFirstPerson = AbilityIntentComponent && AbilityIntentComponent->GetSelectedCameraMode().bHideOwnerHead;
+    if (bFraming && FVector::DistSquared(ViewLocation, Rider->GetPawnViewLocation()) >= FMath::Square(Shape->GetScaledCapsuleRadius())) return;
     const float Clearance = Shape->GetScaledCapsuleHalfHeight() + Shape->GetScaledCapsuleRadius();
-    if (FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)
-        || (AbilityIntentComponent && AbilityIntentComponent->GetSelectedCameraMode().bHideOwnerHead)) return;
+    if (!bFirstPerson && FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
 
-    // A cramped camera affects only its own view.
-    Rider->ForEachComponent<UMeshComponent>(true, [&Hidden](const UMeshComponent* Part) {
-        Hidden.Add(Part->GetPrimitiveSceneId());
+    // Filter this viewport only. Newly streamed hair and headwear follow the same rule immediately.
+    const FName HeadTag = GetDefault<UMythicAppearanceSettings>()->OwnerHeadTag;
+    Rider->ForEachComponent<UMeshComponent>(true, [&Hidden, bFirstPerson, HeadTag](const UMeshComponent* Part) {
+        if (!bFirstPerson || Part->ComponentHasTag(HeadTag)) Hidden.Add(Part->GetPrimitiveSceneId());
     });
 }
 
@@ -637,6 +628,9 @@ void AMythicPlayerController::ShowSessionFailure(const FText &Title, const FText
 void AMythicPlayerController::BeginPlay() {
     Super::BeginPlay();
     if (const auto* LocalPlayer=GetLocalPlayer()) {
+        if (UMythicAuthorityWorldSubsystem::IsPlayMap(*GetWorld())) {
+            NewObject<UMythicArrivalScreen>(this)->RegisterComponent();
+        }
         if (auto* Router=LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>()) {
             AbilityInputModeHandle=Router->OnActiveInputModeChanged().AddUObject(this,&ThisClass::HandleAbilityInputModeChanged);
         }
@@ -661,12 +655,11 @@ void AMythicPlayerController::BeginPlay() {
                                                ZoneCheckInterval, true);
     }
 
-    if (UMythicLocalPlayer* LocalPlayer = Cast<UMythicLocalPlayer>(GetLocalPlayer())) {
-        LocalPlayer->LoginToOnlineService();
-    }
 }
 
 void AMythicPlayerController::BindContextActionAttention() {
+    // Local player attention survives travel. The title controller has no world interaction policy.
+    if (!GetWorld() || !UMythicAuthorityWorldSubsystem::IsPlayMap(*GetWorld())) return;
     ULocalPlayer *LocalPlayer = GetLocalPlayer();
     UMythicEntityAttentionSubsystem *Attention =
         LocalPlayer
@@ -1055,9 +1048,11 @@ void AMythicPlayerController::AuthorityRefreshContextActionOffers() {
     const auto *Living = World->GetSubsystem<UMythicLivingWorldSubsystem>();
     TArray<FMythicWorldActionOffer> Offers;
     if (PS && Living) Living->GetWorldActions()->Gather(PS->GetPersistentEntityId(), Target, Offers);
-    Offers.RemoveAll([&](FMythicWorldActionOffer &Offer) {
+    Offers.RemoveAll([&](const FMythicWorldActionOffer &Offer) {
+        // Save sight line refusals for interrupted requests. A closed stall can still explain its hours.
+        FGameplayTag SpatialFailure;
         return Offer.Definition->WorldPresentationPolicy == EMythicContextActionWorldPresentationPolicy::Conversation
-            || !MythicFitContextActionOfferToView(Offer, this, Presentation.GetOwner(), SubjectLocation, Policy);
+            || !MythicValidateContextActionSpatialRules(this, Presentation.GetOwner(), SubjectLocation, *Offer.Definition, Policy, SpatialFailure);
     });
     Grants->AuthorityReplaceActionOffers(
         Subject, Offers, Policy.MaximumProjectedOffers,
@@ -1190,6 +1185,12 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     if (ContainerVisit.Container == &Container) return true;
     CloseContainer();
     ContainerVisit.Container = &Container;
+    ContainerVisit.Anchor = Container.GetLocation();
+    if (const auto *Shop = Cast<UMythicVendorInventory>(&Container)) {
+        if (const auto *People = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+            People->FindAuthorityInstance(Shop->GetKeeper(), ContainerVisit.Attendant);
+        }
+    }
     const auto Id = MythicCurrency::ResolveEntityId(this);
     const auto Keeper = Container.FindOwner();
     const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
@@ -1210,6 +1211,8 @@ void AMythicPlayerController::CloseContainer() {
     UMythicContainerInventory *Container = ContainerVisit.Container;
     if (!HasAuthority() || !Container) return;
     ContainerVisit.Container = nullptr;
+    ContainerVisit.Anchor = FVector::ZeroVector;
+    ContainerVisit.Attendant = {};
     MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
     if (USceneComponent *Body = VisitorBody.Get()) Body->TransformUpdated.RemoveAll(this);
     VisitorBody.Reset();
@@ -1839,7 +1842,7 @@ bool AMythicPlayerController::TryChargeCurrency(int32 Amount) {
 
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Combat;
-    Notice.Text = FText::Format(NSLOCTEXT("Mythic", "CurrencySpent", "-{0} gold"), FText::AsNumber(Charged));
+    Notice.Gold = -Charged;
     Notice.Accent = FLinearColor(0.85f, 0.70f, 0.30f);
     ClientRaiseHudNotice(Notice);
     return Remaining == 0;
@@ -1887,37 +1890,38 @@ int32 AMythicPlayerController::GrantCurrencyOfDefinition(UItemDefinition *Curren
 }
 
 
-bool AMythicPlayerController::ServerVendorBuy_Validate(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity) {
-    return Vendor != nullptr && StockSlotIndex >= 0 && Quantity > 0;
-}
-
-void AMythicPlayerController::ServerVendorBuy_Implementation(UMythicVendorInventory *Vendor, int32 StockSlotIndex, int32 Quantity) {
-    if (!HasAuthority() || !Vendor) {
+void AMythicPlayerController::ServerVendorBuy_Implementation(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer) {
+    if (!IsValid(Vendor) || !Vendor->MatchesOffer(*this, Offer, true)) {
+        ClientVendorReceipt(Offer.Visit, 0, MythicTrade::DescribeResult(EMythicTradeResult::Changed));
         return;
     }
-    const FMythicTradePlan Plan = Vendor->Server_ExecuteBuy(this, StockSlotIndex, Quantity);
-    if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
-        ClientNotifyTradeResult(Plan.Result);
-    }
+    const FText Name = Offer.Source.ExpectedItem->GetItemDefinition()->Name;
+    const auto Plan = Vendor->Server_ExecuteBuy(this, Offer.Source.SlotIndex, Offer.Quantity);
+    ClientVendorReceipt(Offer.Visit, Plan.Quantity > 0 ? -Plan.TotalPrice : 0, MythicTrade::DescribeReceipt(Plan, Name, true));
 }
 
-bool AMythicPlayerController::ServerVendorSell_Validate(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex,
-                                                        int32 Quantity) {
-    return Vendor != nullptr && PlayerInventory != nullptr && PlayerSlotIndex >= 0 && Quantity > 0;
+void AMythicPlayerController::ServerVendorSell_Implementation(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer) {
+    if (!IsValid(Vendor) || !Vendor->MatchesOffer(*this, Offer, false)) {
+        ClientVendorReceipt(Offer.Visit, 0, MythicTrade::DescribeResult(EMythicTradeResult::Changed));
+        return;
+    }
+    const FText Name = Offer.Source.ExpectedItem->GetItemDefinition()->Name;
+    const auto Plan = Vendor->Server_ExecuteSell(this, Offer.Source.Inventory, Offer.Source.SlotIndex, Offer.Quantity);
+    ClientVendorReceipt(Offer.Visit, Plan.Quantity > 0 ? Plan.TotalPrice : 0, MythicTrade::DescribeReceipt(Plan, Name, false));
 }
 
-void AMythicPlayerController::ServerVendorSell_Implementation(UMythicVendorInventory *Vendor, UMythicInventoryComponent *PlayerInventory,
-                                                              int32 PlayerSlotIndex, int32 Quantity) {
-    if (!HasAuthority() || !Vendor || !PlayerInventory) {
+void AMythicPlayerController::ClientVendorReceipt_Implementation(uint8 Visit, int32 WalletChange, const FText &Message) {
+    if (Visit == GetContainerVisit().Number && OnVendorReceipt.IsBound()) {
+        OnVendorReceipt.Broadcast(WalletChange, Message);
         return;
     }
-    if (!GetInventoryView().Contains(PlayerInventory)) {
-        return;
-    }
-    const FMythicTradePlan Plan = Vendor->Server_ExecuteSell(this, PlayerInventory, PlayerSlotIndex, Quantity);
-    if (MythicTrade::IsFailureWorthShowing(Plan.Result)) {
-        ClientNotifyTradeResult(Plan.Result);
-    }
+    FMythicHudNotice Notice;
+    const bool bTraded = WalletChange != 0;
+    Notice.Gold = WalletChange;
+    Notice.Kind = bTraded ? EMythicNoticeKind::Receipt : EMythicNoticeKind::Warning;
+    Notice.Text = Message;
+    Notice.Accent = bTraded ? FMythicUIStyle::Get().Ink : FMythicUIStyle::Get().Negative;
+    RaiseHudNotice(Notice);
 }
 
 void AMythicPlayerController::ServerStepStallPrice_Implementation(bool bUp) {
@@ -2574,6 +2578,7 @@ void AMythicPlayerController::ClientNotifyContextActionRejected_Implementation(
 void AMythicPlayerController::PresentContextActionRejection(
     const FMythicEntityPresentationInstance &Subject, const FGameplayTag ActionTag,
     const FText &Message, const FGameplayTag Reason, const bool bPrecheck) {
+    if (Message.IsEmpty()) return;
     if (OnContextActionRejected.IsBound()
         && OnContextActionRejected.Execute(Subject, ActionTag, Message, bPrecheck)) {
         return;
@@ -2591,14 +2596,7 @@ void AMythicPlayerController::RecordConversation(FGameplayTag NpcTag, UObjective
     if (!HasAuthority()) return;
     if (IsValid(Offer) && ObjectiveTracker) {
         FObjectiveProgress Progress;
-        const auto Result = ObjectiveTracker->ServerTryAddObjective(Offer, Progress);
-        if (Result == EObjectiveOfferResult::Assigned || Result == EObjectiveOfferResult::AlreadyActive
-            || Result == EObjectiveOfferResult::AlreadyCompleted || Result == EObjectiveOfferResult::PrerequisitesNotMet) {
-            const bool bDuplicate = Result == EObjectiveOfferResult::AlreadyActive || Result == EObjectiveOfferResult::AlreadyCompleted;
-            ClientNotifyObjectiveResult(Offer->GetCalloutText(Progress.bCompleted),
-                bDuplicate ? EObjectiveNotifyCategory::Duplicate : EObjectiveNotifyCategory::Assignment,
-                Result, Progress.CurrentCount, Offer->RequiredCount, true, false, 0);
-        }
+        ObjectiveTracker->ServerTryAddObjective(Offer, Progress);
     }
     if (NpcTag.IsValid()) {
         NotifyTalkedToNPC(NpcTag);
@@ -2695,10 +2693,6 @@ void AMythicPlayerController::ClientReceiveHarvestFeedback_Implementation(
             Message = NSLOCTEXT("MythicHarvest", "ClaimedByOther",
                                 "Another player is harvesting this resource");
             break;
-        case EMythicHarvestRejectReason::OutOfRange:
-            Message = NSLOCTEXT("MythicHarvest", "OutOfRange",
-                                "Move closer to harvest");
-            break;
         case EMythicHarvestRejectReason::NoLineOfSight:
             Message = NSLOCTEXT("MythicHarvest", "NoLineOfSight",
                                 "The resource is obstructed");
@@ -2739,27 +2733,21 @@ void AMythicPlayerController::ClientNotifyCompanionBetrayed_Implementation(const
     RaiseHudNotice(Notice);
 }
 
-void AMythicPlayerController::ClientNotifyObjective_Implementation(const FText &DisplayText, int32 Current, int32 Required, bool bCompleted, int32 StackIndex,
-                                                                   const FText &QuestTitle) {
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Objective;
-    Notice.Text = DisplayText;
-    Notice.Detail = QuestTitle;
-    Notice.Accent = FLinearColor(0.86f, 0.81f, 0.70f);
-    Notice.StackKey = FName(*DisplayText.ToString());
-    Notice.Count = Current;
-    Notice.Total = Required;
-    Notice.bTerminal = bCompleted;
-    RaiseHudNotice(Notice);
-}
-
-void AMythicPlayerController::ClientNotifyObjectiveResult_Implementation(const FText &DisplayText, EObjectiveNotifyCategory Category,
-                                                                         EObjectiveOfferResult OfferResult, int32 Current, int32 Required,
-                                                                         bool bRewardSucceeded, bool bRewardDroppedNearby, int32 StackIndex) {
-}
-
 void AMythicPlayerController::RaiseHudNotice(const FMythicHudNotice &Notice) {
+    if (Notice.Text.IsEmpty() && Notice.Detail.IsEmpty() && !Notice.Gold) return;
     OnHudNotice.Broadcast(Notice);
+    if (auto *Local = GetLocalPlayer()) {
+        if (auto *Audio = Local->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
+            using ESound = EMythicInterfaceSound;
+            switch (Notice.Kind) {
+            case EMythicNoticeKind::Receipt: Audio->Play(ESound::Receipt); break;
+            case EMythicNoticeKind::Objective: Audio->Play(Notice.bTerminal ? ESound::Receipt : ESound::Page); break;
+            case EMythicNoticeKind::Warning: Audio->Play(Notice.bTerminal ? ESound::Change : ESound::Denied); break;
+            case EMythicNoticeKind::Loot: Audio->Play(ESound::Change); break;
+            default: break;
+            }
+        }
+    }
 }
 
 void AMythicPlayerController::ClientRaiseHudNotice_Implementation(const FMythicHudNotice &Notice) {
@@ -2792,13 +2780,14 @@ UMythicHUDLayout *AMythicPlayerController::FindLocalHUDLayout() {
     return nullptr;
 }
 
-void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const FText &ItemName, int32 Quantity, FLinearColor RarityColor) {
+void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const FText &ItemName, int32 Quantity, FLinearColor RarityColor, bool bGold) {
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Loot;
-    Notice.Text = ItemName;
+    if (bGold) Notice.Gold = Quantity;
+    else Notice.Text = ItemName;
     Notice.Accent = RarityColor;
     Notice.Count = FMath::Max(1, Quantity);
-    Notice.StackKey = FName(*ItemName.ToString());
+    Notice.StackKey = bGold ? FName(TEXT("Currency.Gold")) : FName(*ItemName.ToString());
     RaiseHudNotice(Notice);
 }
 

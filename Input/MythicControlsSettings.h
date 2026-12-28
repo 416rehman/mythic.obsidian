@@ -14,7 +14,7 @@ enum class EMythicControl : uint8 {
     MoveForward, MoveBackward, MoveLeft, MoveRight,
     Primary, Secondary, Jump, Dash, Crouch, Interact,
     SkillQ, SkillE, SkillR, SkillT, AbilityLayer,
-    Heal, Utility UMETA(Hidden), LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu, Whistle,
+    Heal, Utility UMETA(Hidden), LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu, Whistle, ShowHUD, WorldMap, Journal,
     Count UMETA(Hidden)
 };
 
@@ -78,6 +78,10 @@ public:
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     const FMythicControlBinding* Find(EMythicControl Control) const;
     // Keep retired enum ordinals and saved mapping names stable, but never register or route them.
+    static bool UsesModifier(EMythicControl Control) {
+        const auto *Binding = GetDefault<UMythicControlsSettings>()->Find(Control);
+        return Binding && Binding->bGamepadAbilityLayer;
+    }
     static bool IsAvailable(EMythicControl Control) { return Control < EMythicControl::Count && Control != EMythicControl::Utility; }
     static FName MappingName(EMythicControl Control, bool bGamepad);
 };

@@ -11,6 +11,7 @@
 #include "World/Hunting/MythicSkinningRules.h"
 #include "MythicLootSettings.generated.h"
 
+class UDataTable;
 class UInventoryProfile;
 class UItemDefinition;
 class UMaterialInterface;
@@ -44,6 +45,10 @@ class MYTHIC_API UMythicLootSettings : public UDeveloperSettings {
 
 public:
     static const UMythicLootSettings &Get() { return *GetDefault<UMythicLootSettings>(); }
+
+    /** One row per item rarity. The sRGB colour tags loot, offers, equipment and comparisons. A brighter value increases contrast. */
+    UPROPERTY(Config, EditAnywhere, Category = "Inventory")
+    TSoftObjectPtr<UDataTable> RarityRepresentations;
 
     /** One stack per entry, granted together when a new character first arrives. Adding entries needs more free slots. */
     UPROPERTY(Config, EditAnywhere, Category = "Inventory", meta = (TitleProperty = "Definition"))
@@ -152,15 +157,10 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Death Stake")
     FMythicDeathStakeConfig DeathStake;
 
-    /**
-     * Number of TALENTS rolled on an item, indexed by EItemRarity (Common=0, Rare=1, Epic=2, Legendary=3, Mythic=4).
-     * Owner-corrected model: Talents are passive abilities innate to HIGH-RARITY weapons, so any Rare-or-better item
-     * rolls at least one (Common=0; Rare/Epic/Legendary=1; Mythic=2). An out-of-range index falls back to the prior
-     * (Legendary=1, Mythic=2, else 0) mapping at the call site, so adding rarities or shortening the array can never
-     * crash or mis-roll.
-     */
+    /** Native talents by rarity. Legendary and Mythic roll one and two by default.
+     * Lower tiers can still gain powers from the stones fitted to them. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Talents")
-    TArray<int32> TalentCountByRarity = {0, 1, 1, 1, 2};
+    TArray<int32> TalentCountByRarity = {0, 0, 0, 1, 2};
 
     /** Authored cache locations for treasure maps. Select a dig-site registry to allow server lookups.
      * Clearing the reference disables authored caches without changing existing consumption records. */

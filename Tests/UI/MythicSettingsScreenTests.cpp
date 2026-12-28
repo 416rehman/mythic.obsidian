@@ -137,20 +137,17 @@ bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the authored marker choices fit their native property"), UMythicSettingAccess::ResolvesSource(*Row, Why));
 
     const FByteProperty *Property = FindFProperty<FByteProperty>(UMythicUserSettings::StaticClass(), Row->SourceName);
-    const FBoolProperty *LegacyProperty = FindFProperty<FBoolProperty>(UMythicUserSettings::StaticClass(), TEXT("bShowInteractionMarkers"));
-    if (!TestNotNull(TEXT("the row uses a reflected range property"), Property)
-        || !TestNotNull(TEXT("the old config boolean is recognized"), LegacyProperty)) {
+    if (!TestNotNull(TEXT("the row uses a reflected range property"), Property)) {
         return false;
     }
+    TestNull(TEXT("only the distance selector controls rings"),
+        FindFProperty<FBoolProperty>(UMythicUserSettings::StaticClass(), TEXT("bShowInteractionMarkers")));
     if (!TestTrue(TEXT("the property calls the native setter"), Property->HasSetter())) {
         return false;
     }
     UMythicUserSettings *Settings = NewObject<UMythicUserSettings>();
-    Property->SetPropertyValue_InContainer(Settings, MAX_uint8);
-    LegacyProperty->SetPropertyValue_InContainer(Settings, false);
-    TestEqual(TEXT("an old Off profile keeps markers disabled"), Settings->GetInteractionMarkerRangeCentimeters(), 0.0f);
-    LegacyProperty->SetPropertyValue_InContainer(Settings, true);
-    TestEqual(TEXT("an old On profile uses Standard"), Settings->GetInteractionMarkerRangeCentimeters(), 2000.0f);
+    TestEqual(TEXT("fresh preferences start at Standard"), Settings->GetInteractionMarkerRangeCentimeters(),
+        Distances[static_cast<int32>(Row->DefaultValue)]);
 
     int32 Notifications = 0;
     Settings->OnInterfaceChanged.AddLambda([&Notifications] { ++Notifications; });
@@ -158,12 +155,12 @@ bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("option values follow the access order"), Options[Index].Value, static_cast<float>(Index));
         Property->SetValue_InContainer(Settings, static_cast<uint8>(Options[Index].Value));
         TestEqual(TEXT("the selected marker range is live"), Settings->GetInteractionMarkerRangeCentimeters(), Distances[Index]);
-        TestEqual(TEXT("the legacy checkbox reports whether rings are on"), Settings->GetShowInteractionMarkers(), Index != 0);
     }
     Settings->OnInterfaceChanged.Clear();
     TestEqual(TEXT("each distance change notifies the interface"), Notifications, Options.Num());
-    Settings->SetShowInteractionMarkers(false);
-    TestEqual(TEXT("the legacy Blueprint setter can still disable rings"), Settings->GetInteractionMarkerRangeCentimeters(), 0.0f);
+    Settings->SetInteractionMarkerRange(MAX_uint8);
+    TestEqual(TEXT("an invalid saved index stays within the selector"), Settings->GetInteractionMarkerRangeCentimeters(),
+        Distances[Options.Num() - 1]);
 
     UMythicSettingAccess::BeginStaging();
     const int32 LiveIndex = UMythicSettingAccess::ReadOptionIndex(*Row);
@@ -194,7 +191,7 @@ bool FMythicSettingsPropertyTypesTest::RunTest(const FString &Parameters) {
     Def.SourceName = TEXT("DamageNumberScale");
     Def.MaxValue = 2.5f;
     TestTrue(TEXT("a float-backed setting accepts fractional bounds"), UMythicSettingAccess::ResolvesSource(Def, Why));
-    Def.SourceName = TEXT("bShowInteractionMarkers");
+    Def.SourceName = TEXT("bShowHarvestPrompts");
     Def.Control = EMythicSettingControl::Select;
     FMythicSettingOption Fractional;
     Fractional.Value = 0.5f;

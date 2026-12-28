@@ -230,10 +230,14 @@ bool FMythicPlayerParticipant::TalkTo(const FMythicEntityId& Speaker) {
     return Minds && Minds->TalkToPlayer(Player, Speaker);
 }
 
-void FMythicPlayerParticipant::Tell(const FText& News, EMythicNews Manner, const FText& Detail) {
+void FMythicPlayerParticipant::Tell(const FText& News, EMythicNews Manner, const FText& Detail, const FVector* UntilVisit) {
     FMythicHudNotice Notice;
     Notice.Text = News;
     Notice.Detail = Detail;
+    if (UntilVisit) {
+        Notice.bUntilVisit = true;
+        Notice.VisitPoint = *UntilVisit;
+    }
     switch (Manner) {
     case EMythicNews::Progress: Notice.Kind = EMythicNoticeKind::Progression; break;
     case EMythicNews::Report: Notice.Kind = EMythicNoticeKind::Status; break;

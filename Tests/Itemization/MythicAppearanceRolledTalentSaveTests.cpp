@@ -39,7 +39,8 @@ bool FMythicSavedRolledTalentTextTest::RunTest(const FString&) {
     if (!TestNotNull(TEXT("Ironbound Reprisal"), Talent)) return false;
     auto* Definition=NewObject<UItemDefinition>(Game);
     Definition->ItemType=FGameplayTag::RequestGameplayTag(TEXT("Itemization.Type.Equipment.Gear.Head"));
-    Definition->Rarity=Talent->MinRarity; Definition->StackSizeMax=1;
+    Definition->Rarity = Talent->MinRarity == Mythic ? Mythic : Legendary;
+    Definition->StackSizeMax = 1;
     auto* Pool=NewObject<UTalentPool>(Definition);
     Pool->TalentDefs.Add(Talent);
     auto* Template=NewObject<UTalentFragment>(Definition);

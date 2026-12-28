@@ -19,6 +19,7 @@ class UMythicHarvestWorldSubsystem;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnLivingWorldProxiesChanged);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnPOIsChanged);
 
+DECLARE_MULTICAST_DELEGATE(FMythicRosterChanged);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FMythicSessionRuleChangedNative, FGameplayTag /*Rule*/, float /*OldValue*/, float /*NewValue*/);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FMythicSessionRuleChanged, FGameplayTag, Rule, float, NewValue);
 
@@ -190,6 +191,8 @@ public:
 
     // Party size feeds NPC combat scaling; joins and leaves re-stamp every active NPC so a 4-player fight
     // never lingers on a lone survivor.
+    /** Rebuild only visible rosters when a replicated participant arrives, leaves or receives their name. */
+    FMythicRosterChanged OnRosterChanged;
     virtual void AddPlayerState(APlayerState *PlayerState) override;
     virtual void RemovePlayerState(APlayerState *PlayerState) override;
 

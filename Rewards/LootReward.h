@@ -93,14 +93,13 @@ UCLASS(BlueprintType, Blueprintable)
 class MYTHIC_API ULootReward : public URewardBase {
     GENERATED_BODY()
 
-    static void RequestLootFromSource(float CommonRate, float RareRate, float EpicRate, float LegendaryRate, float MythicRate,
+    static bool RequestLootFromSource(float CommonRate, float RareRate, float EpicRate, float LegendaryRate, float MythicRate,
                                       float GoldMultiplier,
                                       APlayerController *PlayerController,
                                       int32 DropLevel, UMythicLootTable *LootTable, TScriptInterface<IInventoryProviderInterface> InventoryProvider,
                                       bool isPrivate, FVector SpawnLocation,
-                                      UMythicLootManagerSubsystem *
-                                      MythicLootManager,
-                                      float RarityFind, const FLootTierBonus &TierBonus);
+                                      UMythicLootManagerSubsystem *MythicLootManager,
+                                      float RarityFind, const FLootTierBonus &TierBonus, bool &bDropped);
 
 public:
     virtual bool Give(FRewardContext &Context) const override;

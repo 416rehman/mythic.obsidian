@@ -120,6 +120,12 @@ void UMythicVendorInventory::RecordTrade(FMythicParticipant &Trader, int32 Coins
     if (Experience > 0.f) Trader.Learn(Terms.TradingProficiency, Experience);
 }
 
+void UMythicVendorInventory::BookRecovery(const AMythicPlayerController &Customer, int32 Fee) {
+    if (Customer.HasAuthority() && Fee > 0) {
+        Book(MythicCurrency::ResolveEntityId(&Customer), TAG_TRADING_CHOICE_RECOVER, nullptr, 0, Fee);
+    }
+}
+
 void UMythicVendorInventory::Book(const FMythicEntityId &Customer, const FGameplayTag &Act, const UItemDefinition *Goods, int32 Pieces, int32 Coins) {
     auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Living || !MythicStores::IsOutsider(*Living, Faction, Customer)) return;
@@ -218,8 +224,12 @@ int32 UMythicVendorInventory::GetBuyPriceForItem(const UMythicItemInstance *Item
 
 int32 UMythicVendorInventory::GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const {
     const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
-    if (!Def || !ResolveCurrencyItemDefinition()) return 0;
-    return MythicCurrency::ComputeSalePrice(Def->Value, Quantity, GetPricing().FindSellRate(Patron, Def, CountSold(Def->ItemType)));
+    if (!Def || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY) || !ResolveCurrencyItemDefinition()) return 0;
+    const auto Pricing = GetPricing();
+    const bool bContraband = Pricing.IsContraband(*Def);
+    if (bContraband && !Terms.bBlackMarket) return 0;
+    const int32 Payout = MythicCurrency::ComputeSalePrice(Def->Value, Quantity, Pricing.FindSellRate(Patron, Def, CountSold(Def->ItemType)));
+    return bContraband ? ApplyContrabandPremium(Payout, Terms.ContrabandPremium) : Payout;
 }
 
 bool UMythicVendorInventory::Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) {
@@ -328,6 +338,20 @@ FMythicTradePlan UMythicVendorInventory::Repair(FMythicParticipant &Payer, const
     Payer.Mend(Gear, Plan.Quantity);
     Book(Payer.GetId(), TAG_TRADING_CHOICE_REPAIR, nullptr, 0, Plan.TotalPrice);
     return Plan;
+}
+
+bool UMythicVendorInventory::MatchesOffer(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer,
+                                         bool bPurchase) const {
+    if (!Offer.IsComplete() || Player.GetOpenContainer() != this || Player.GetContainerVisit().Number != Offer.Visit) return false;
+    const auto &Source = Offer.Source;
+    auto *Inventory = Source.Inventory.Get();
+    if (!IsValid(Inventory)) return false;
+    if (bPurchase ? Inventory != this : !Player.GetInventoryView().Contains(Inventory)) return false;
+    const auto *Item = Inventory->GetItem(Source.SlotIndex);
+    if (!IsValid(Item) || Item != Source.ExpectedItem || Item->GetStacks() != Source.ExpectedQuantity) return false;
+    const auto Patron = FindPatron(&Player);
+    return Offer.Gold == (bPurchase ? GetBuyPriceForItem(Item, Offer.Quantity, Patron)
+                                    : GetSalePriceForItem(Item, Offer.Quantity, Patron));
 }
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity) {

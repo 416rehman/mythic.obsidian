@@ -28,7 +28,7 @@ enum class EMythicAbilityResult : uint8 {
     EquippedElsewhere, ActiveAbility, InvalidModifier, IncompatibleModifier, Capacity, Points, GrantFailed
 };
 UENUM(BlueprintType)
-enum class EMythicAbilityAction : uint8 { Equip, Unequip, Modifier };
+enum class EMythicAbilityAction : uint8 { Equip, Unequip, Modifier, Move };
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FMythicAbilityActionResult, FGuid, RequestId, EMythicAbilityResult, Result, int32, Revision);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FMythicOnSkillsChanged);
@@ -43,7 +43,7 @@ public:
     static FGameplayTag CanonicalSlotInputTag(int32 SlotIndex);
 
     UFUNCTION(Server, Reliable, BlueprintCallable, Category="Progression|Skills")
-    void ServerRequestAbilityAction(FGuid RequestId, EMythicAbilityAction Action, int32 SlotIndex, UMythicSkillDefinition* Skill, FName ModifierId, bool bActive);
+    void ServerRequestAbilityAction(FGuid RequestId, EMythicAbilityAction Action, int32 SlotIndex, UMythicSkillDefinition* Skill, FName ModifierId, bool bActive, int32 ExpectedRevision);
     UFUNCTION(Client, Reliable) void ClientAbilityActionResult(FGuid RequestId, EMythicAbilityResult Result, int32 Revision);
     UPROPERTY(BlueprintAssignable) FMythicAbilityActionResult OnActionResult;
     UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category="Progression|Skills") bool LearnSkill(UMythicSkillDefinition* Skill, bool bNotify = true);
@@ -138,6 +138,7 @@ public:
 
     UFUNCTION(BlueprintPure, Category = "Progression|Skills")
     UMythicSkillDefinition *GetSkillInSlot(int32 SlotIndex) const;
+    int32 FindEquippedSlot(const UMythicSkillDefinition *Skill) const;
 
     UFUNCTION(BlueprintPure, Category = "Progression|Skills")
     FGameplayTag GetSlotInputTag(int32 SlotIndex) const;

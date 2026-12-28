@@ -7,7 +7,8 @@
 #include "UI/HUD/MythicHudNotice.h"
 #include "MythicHudBannerWidget.generated.h"
 
-class UTextBlock;
+class UCommonActivatableWidgetContainerBase;
+class UCommonTextBlock;
 class UWidget;
 
 UCLASS()
@@ -23,21 +24,17 @@ protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> Txt_Title;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> Txt_Title;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> Txt_Detail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicGoldAmount> BannerGold;
 
-    /**
-     * Preferred over Txt_Detail whenever the WBP provides it. Status descriptions are authored in the project's
-     * <Roll>/<Context> markup, which a plain text block would print as literal angle brackets.
-     */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    /** Includes the authored Roll and Context spans for first sightings. */
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<class URichTextBlock> Rich_Detail;
 
     /** Root of the visible banner. Collapsed between beats. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UWidget> BannerRoot;
 
     /** Blueprint hook for the entrance animation. The C++ owns WHEN a banner shows; the Blueprint owns how it moves. */
@@ -55,13 +52,21 @@ private:
     UFUNCTION()
     void HandleNotice(const FMythicHudNotice &Notice);
 
+    void RefreshFocus();
+    void Resume();
     void PlayNext();
     void HideCurrent();
 
     UPROPERTY()
     TArray<FMythicHudNotice> Queue;
 
+    UPROPERTY()
+    FMythicHudNotice Current;
+
+    TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Menu;
+    TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Modal;
     FTimerHandle BannerTimer;
+    bool bDeferred = false;
     bool bBound = false;
     bool bShowing = false;
 };

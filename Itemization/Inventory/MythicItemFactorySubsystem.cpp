@@ -39,7 +39,7 @@ bool GatherExactGemGrants(const UItemDefinition *ItemDefinition,
         }
     }
     if (!FoundGem) return true;
-    if (FoundGem->GrantSpecs.IsEmpty()
+    if ((FoundGem->GrantSpecs.IsEmpty() && FoundGem->Uses.IsEmpty())
         || FoundGem->GrantSpecs.Num() > MythicAffixSerialization::MaxAffixesPerContainer) {
         OutDiagnosticCode = TEXT("InvalidGemGrantCount");
         return false;

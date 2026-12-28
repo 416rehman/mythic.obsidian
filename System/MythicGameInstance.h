@@ -14,15 +14,28 @@ class MYTHIC_API UMythicGameInstance : public UCommonGameInstance {
     GENERATED_BODY()
 
 public:
-    UMythicGameInstance(const FObjectInitializer &ObjectInitializer = FObjectInitializer::Get());
-    virtual bool CanJoinRequestedSession() const override;
+    /** CommonSession identifies a map by its long package name, already provided by the server setting. */
+    static FPrimaryAssetId GetPlayMapId();
 
-    UFUNCTION(BlueprintCallable, Category = "Mythic Game Instance")
-    void LoadLevel(FName LevelName, TSoftClassPtr<UUserWidget> LoadingScreenWidgetClass);
+    /** Travel to the campaign configured for this build. Persistence owns the player and world records. */
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Session")
+    void ContinueGame();
+
+    FSimpleMulticastDelegate OnInvitation;
+    DECLARE_MULTICAST_DELEGATE_OneParam(FJourneyError, const FText &);
+    FJourneyError OnJourneyError;
+    FText TakeJourneyError();
+
+    // An accepted invite opens a reviewable destination. Travel requires a saved exit first.
+    virtual bool CanJoinRequestedSession() const override { return false; }
+    virtual void ResetGameAndJoinRequestedSession() override;
 
     /** Asks the player whether to quit and says what is saved. The game closes once everything is saved. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Session")
     void AskToQuit();
+
+    /** Leave through the same checkpoint as quitting, then return to the local title screen. */
+    void AskToReturnToTitle();
 
     /**
      * Saves this world and everyone in it, then quits. The player can stay while it saves, and decides what to do if
@@ -43,21 +56,16 @@ protected:
     /** The prompt already open for leaving, or a new one. Null when there is no screen to show it on. */
     virtual UMythicConfirmPromptWidget *OpenLeavePrompt();
 
-    // Widget to display while loading a level
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic Game Instance")
-    UUserWidget *LoadingScreenWidget;
-
-    UPROPERTY()
-    FName MapName = "";
-
-    void OnLevelLoaded(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level, ELevelStreamingState OldState, ELevelStreamingState NewState);
-
 private:
     void OnWorldBeginTearDown(UWorld *World);
-    void OnLoadingScreenClassLoaded(TSubclassOf<UUserWidget> LoadedClass);
 
     FText DescribeQuitting() const;
-    void FinishLeaving(EMythicWorldLeave Outcome);
+    enum class ELeaveDestination : uint8 { Title, Desktop };
+    void AskToLeave(ELeaveDestination Destination);
+    void SaveAndLeave(ELeaveDestination Destination);
+    void FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestination Destination);
     TWeakObjectPtr<UMythicConfirmPromptWidget> LeavePrompt;
+    void ReportJourneyError(UWorld *World, const FText &Reason);
+    FText JourneyError;
     bool bSaveFailed = false;
 };

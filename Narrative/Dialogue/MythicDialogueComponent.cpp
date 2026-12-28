@@ -2,7 +2,9 @@
 #include "MythicDialogueComponent.h"
 
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/WorldActions/MythicParticipant.h"
 #include "Interaction/WorldActions/MythicWorldActions.h"
+#include "Itemization/Vendor/MythicWorldVendors.h"
 #include "MythicDialogueCore.h"
 #include "MythicDialogueGraphTypes.h"
 #include "Mythic.h"
@@ -21,6 +23,8 @@
 #include "Narrative/MythicStorylineDefinition.h"
 #include "Player/MythicPlayerState.h"
 #include "UI/Dialogue/MythicDialoguePanel.h"
+#include "UI/MythicHUDLayout.h"
+#include "World/Entity/MythicEntityPresentationRegistry.h"
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicWorldStateSubsystem.h"
@@ -85,6 +89,9 @@ bool UMythicDialogueComponent::TryStartDialogue(const FMythicEntityId &Speaker, 
         Dossier->ServerObserveNpc(Speaker, Name, Faction, Role);
     }
     ClientNode.SpeakerName = Name;
+    if (auto *Registry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
+        Registry->FindAuthorityInstance(Speaker, ClientNode.PublicSpeaker);
+    }
     ActiveNpcId = Speaker;
     ActiveGraph = Entry ? Graph : nullptr;
     ActiveNodeId = Entry ? Entry->Id : FString();
@@ -278,8 +285,14 @@ TArray<UMythicDialogueComponent::FAct> UMythicDialogueComponent::FindActs(const 
     const auto &World = *GetWorld();
     const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     if (!Living) return Found;
+    const auto Listener = FMythicParticipant::Find(*GetWorld(), Player.GetPersistentEntityId());
+    if (!Listener) return Found;
+    FMythicEntityId Stall;
+    if (const auto Trade = Living->GetVendors()->FindTrade(ActiveNpcId, *Listener, Stall)) {
+        Found.Add({Stall, Trade->Definition, Trade->Revision, LabelReply(World, *Trade), true});
+    }
     TArray<FMythicWorldActionOffer> Offers;
-    Living->GetWorldActions()->Gather(Player.GetPersistentEntityId(), ActiveNpcId, Offers);
+    Living->GetWorldActions()->Gather(*Listener, ActiveNpcId, Offers);
     Algo::StableSort(Offers, [](const auto &A, const auto &B) { return A.Definition->PresentationPriority > B.Definition->PresentationPriority; });
     for (const auto &Offer : Offers) {
         const auto &Definition = *Offer.Definition;
@@ -287,7 +300,7 @@ TArray<UMythicDialogueComponent::FAct> UMythicDialogueComponent::FindActs(const 
         if (!Offer.IsAvailable() && !Definition.bExplainWhenUnavailable) continue;
         const bool bBusiness = Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Service
             || Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Assist;
-        Found.Add({&Definition, Offer.Revision, LabelReply(World, Offer), bBusiness});
+        Found.Add({ActiveNpcId, &Definition, Offer.Revision, LabelReply(World, Offer), bBusiness});
     }
     return Found;
 }
@@ -339,8 +352,14 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
         const auto Speaker = ActiveNpcId;
         const auto &Listener = Player.GetPersistentEntityId();
         FGameplayTag Failure;
-        if (!Act.Definition.IsValid() || !Living->GetWorldActions()->Perform(Listener, Speaker, Act.Definition->ActionTag, Act.Revision, Failure)) {
+        const bool bPresent = Act.Subject == Speaker || Living->GetVendors()->GetKeeper(Act.Subject) == Speaker;
+        if (!bPresent || !Act.Definition.IsValid()
+            || !Living->GetWorldActions()->Perform(Listener, Act.Subject, Act.Definition->ActionTag, Act.Revision, Failure)) {
             ShowChat(Player, ClientNode.Line, UMythicContextActionDefinition::DescribeRefusal(Act.Definition.Get(), Failure));
+            return;
+        }
+        if (Act.Subject != Speaker) {
+            EndDialogueInternal();
             return;
         }
         const auto Said = Living->GetPeople()->TakeAnswer(Speaker, Listener);
@@ -392,7 +411,11 @@ void UMythicDialogueComponent::NotifyClientNodeChanged() {
             if (!LocalPanel.IsValid()) {
                 if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
                     const FGameplayTag Layer = FGameplayTag::RequestGameplayTag(TEXT("UI.Layer.Modal"));
-                    LocalPanel = Layout->PushWidgetToLayerStack<UMythicDialoguePanel>(Layer, UMythicDialoguePanel::StaticClass());
+                    auto *Controller = Cast<AMythicPlayerController>(PC);
+                    auto *HUD = Controller ? Controller->FindLocalHUDLayout() : nullptr;
+                    if (HUD && HUD->DialoguePanelClass) {
+                        LocalPanel = Layout->PushWidgetToLayerStack<UMythicDialoguePanel>(Layer, HUD->DialoguePanelClass);
+                    }
                 }
             }
             if (UMythicDialoguePanel *Panel = LocalPanel.Get()) {

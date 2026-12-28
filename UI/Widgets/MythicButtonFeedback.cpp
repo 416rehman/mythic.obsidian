@@ -1,0 +1,135 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#include "UI/Widgets/MythicButtonFeedback.h"
+
+#include "CommonButtonBase.h"
+#include "CommonTextBlock.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Controls/MythicUIActionRouter.h"
+#include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
+
+void UMythicButtonFeedback::SynchronizeProperties() {
+    Super::SynchronizeProperties();
+    if (IsDesignTime()) return;
+
+    UCommonButtonBase *Button = GetTypedOuter<UCommonButtonBase>();
+    if (!Button) return;
+
+    OwnerButton = Button;
+    Mark = FocusMark.IsNone() ? nullptr : Button->GetWidgetFromName(FocusMark);
+    Label = ChoiceLabel.IsNone() ? nullptr : Cast<UCommonTextBlock>(Button->GetWidgetFromName(ChoiceLabel));
+    if (!Button->OnFocusReceived().IsBoundToObject(this)) {
+        Button->OnFocusReceived().AddUObject(this, &ThisClass::FocusChanged, true);
+        Button->OnFocusLost().AddUObject(this, &ThisClass::FocusChanged, false);
+        Button->OnHovered().AddUObject(this, &ThisClass::HoverChanged, true);
+        Button->OnUnhovered().AddUObject(this, &ThisClass::HoverChanged, false);
+        Button->OnPressed().AddUObject(this, &ThisClass::PressureChanged, true);
+        Button->OnReleased().AddUObject(this, &ThisClass::PressureChanged, false);
+        Button->OnIsSelectedChanged().AddUObject(this, &ThisClass::SelectionChanged);
+        Button->OnClicked().AddUObject(this, &ThisClass::Activated);
+    }
+    bFocused = Button->HasAnyUserFocus() || Button->HasFocusedDescendants();
+    bPointerOver = bPointerOver && Button->IsHovered();
+    bDown = Button->IsPressed();
+    RefreshFeedback();
+}
+
+void UMythicButtonFeedback::ReleaseSlateResources(bool bReleaseChildren) {
+    if (UCommonButtonBase *Button = OwnerButton.Get()) {
+        Button->OnFocusReceived().RemoveAll(this);
+        Button->OnFocusLost().RemoveAll(this);
+        Button->OnHovered().RemoveAll(this);
+        Button->OnUnhovered().RemoveAll(this);
+        Button->OnPressed().RemoveAll(this);
+        Button->OnReleased().RemoveAll(this);
+        Button->OnIsSelectedChanged().RemoveAll(this);
+        Button->OnClicked().RemoveAll(this);
+    }
+    OwnerButton.Reset();
+    Mark.Reset();
+    Label.Reset();
+    Super::ReleaseSlateResources(bReleaseChildren);
+}
+
+void UMythicButtonFeedback::FocusChanged(bool bInFocus) {
+    bFocused = bInFocus;
+    if (!bFocused) {
+        // A parked pointer must not leave a second highlighted row after gamepad navigation.
+        bPointerOver = false;
+        bDown = false;
+    }
+    RefreshFeedback();
+    if (const auto *Button = OwnerButton.Get(); bFocused && Button && Button->IsInteractionEnabled()) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    }
+}
+
+void UMythicButtonFeedback::HoverChanged(bool bInHover) {
+    UCommonButtonBase *Button = OwnerButton.Get();
+    bPointerOver = bInHover && UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer());
+    if (bPointerOver && Button && !bFocused && Button->IsInteractionEnabled() && !Button->GetIsFocusable()) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    }
+    if (bPointerOver && Button && !bFocused && Button->IsInteractionEnabled() && Button->GetIsFocusable()) {
+        if (APlayerController *Player = Button->GetOwningPlayer()) Button->SetUserFocus(Player);
+    }
+    RefreshFeedback();
+}
+
+void UMythicButtonFeedback::PressureChanged(bool bInPress) {
+    bDown = bInPress;
+    if (bDown) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
+    RefreshFeedback();
+}
+
+void UMythicButtonFeedback::SelectionChanged(bool) {
+    RefreshFeedback();
+}
+
+void UMythicButtonFeedback::Activated() {
+    UMythicInterfaceAudioSubsystem::Respond(this, ActivationSound);
+    if (UMaterialInstanceDynamic *Light = GetDynamicMaterial()) {
+        Light->SetScalarParameterValue(FMythicUIStyle::Get().ButtonActivationParameter,
+            float(FPlatformTime::Seconds() - GStartTime));
+    }
+}
+
+void UMythicButtonFeedback::RefreshFeedback() {
+    UCommonButtonBase *Button = OwnerButton.Get();
+    if (!Button) return;
+    const bool bEnabled = Button->GetIsEnabled() && Button->IsInteractionEnabled() && !Button->GetLocked();
+    const bool bCurrent = bFocused && bEnabled;
+    const bool bHover = bPointerOver && bEnabled;
+    const bool bPress = bDown && bEnabled;
+    const bool bSelected = Button->GetSelected();
+    const bool bLit = bCurrent || bHover || bPress || bSelected;
+    UMythicUIManagerSubsystem::Transition(this, bLit
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (UWidget *Indicator = Mark.Get()) {
+        UMythicUIManagerSubsystem::Transition(Indicator, bCurrent ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (UMythicClothImage *Tail = Cast<UMythicClothImage>(Indicator)) Tail->SetPressed(bPress);
+    }
+    if (UCommonTextBlock *Text = Label.Get()) {
+        // CommonUI may report hover under a resting pointer as a new screen opens.
+        const UCommonButtonStyle *Skin = Button->GetStyleCDO();
+        if (!Skin) return;
+        UCommonTextStyle *Style = bEnabled ? nullptr : Skin->GetDisabledTextStyle();
+        if (!Style && bSelected) {
+            if (bCurrent || bHover) Style = Skin->GetSelectedHoveredTextStyle();
+            if (!Style) Style = Skin->GetSelectedTextStyle();
+        }
+        if (!Style && (bCurrent || bHover)) Style = Skin->GetNormalHoveredTextStyle();
+        if (!Style) Style = Skin->GetNormalTextStyle();
+        if (Style) Text->SetStyle(Style->GetClass());
+    }
+    if (bLit) {
+        SetPressed(bPress);
+        if (UMaterialInstanceDynamic *Light = GetDynamicMaterial()) {
+            Light->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter,
+                FLinearColor(bCurrent, bHover, bSelected, bEnabled));
+        }
+    }
+}

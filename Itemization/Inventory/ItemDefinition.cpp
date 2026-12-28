@@ -1,4 +1,7 @@
 #include "ItemDefinition.h"
+#include "Engine/DataTable.h"
+#include "Itemization/MythicLootSettings.h"
+#include "UObject/UnrealType.h"
 #include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
 #include "Fragments/ItemFragment.h"
 #include "Itemization/MythicTags_Inventory.h"
@@ -18,20 +21,21 @@ UItemDefinition *UItemDefinition::FindLoaded(FName Name) {
 }
 
 FLinearColor UItemDefinition::GetRarityColor(EItemRarity InRarity) {
-    switch (InRarity) {
-    case Common:
-        return FLinearColor::FromSRGBColor(FColor::FromHex("#808080"));
-    case Rare:
-        return FLinearColor::FromSRGBColor(FColor::FromHex("#15c965"));
-    case Epic:
-        return FLinearColor::FromSRGBColor(FColor::FromHex("#732BD2FF"));
-    case Legendary:
-        return FLinearColor::FromSRGBColor(FColor::FromHex("#BE6009FF"));
-    case Mythic:
-        return FLinearColor::FromSRGBColor(FColor::FromHex("#FF3F36FF"));
-    default:
-        return FLinearColor::Black;
+    const UDataTable *Table = UMythicLootSettings::Get().RarityRepresentations.Get();
+    if (!Table || !Table->GetRowStruct()) return FLinearColor::White;
+    const FByteProperty *Tier = FindFProperty<FByteProperty>(StaticClass(), GET_MEMBER_NAME_CHECKED(UItemDefinition, Rarity));
+    if (!Tier || !Tier->Enum) return FLinearColor::White;
+    const FName Key = Tier->Enum->GetNameByValue(InRarity);
+    const uint8 *Row = Table->FindRowUnchecked(Key);
+    if (!Row) return FLinearColor::White;
+
+    // The designer's row carries one sRGB colour. Its generated field name includes a mutable Blueprint GUID.
+    for (TFieldIterator<FStructProperty> Field(Table->GetRowStruct()); Field; ++Field) {
+        if (Field->Struct == TBaseStructure<FColor>::Get()) {
+            return FLinearColor::FromSRGBColor(*Field->ContainerPtrToValuePtr<FColor>(Row));
+        }
     }
+    return FLinearColor::White;
 }
 
 #if WITH_EDITOR

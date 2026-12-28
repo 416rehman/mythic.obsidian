@@ -148,7 +148,7 @@ MythicCombat::FHitRollKey MythicCombat::ApplyMassContact(MythicMassCombat::FComb
     auto *Context = Handle.Get();
     if (!Context || !IsValid(Avatar) || !FMythicHarmScope::Allows(Handle, Avatar->GetWorld(), Attacker, Contact.Target.Id)
         || (Context->DamageOrigin != GAS_HIT_DIRECTWEAPON && Context->DamageOrigin != GAS_HIT_SKILL
-            && Context->DamageOrigin != GAS_HIT_RUNE)) return {};
+            && Context->DamageOrigin != GAS_HIT_RUNE && Context->DamageOrigin != GAS_HIT_TALENT)) return {};
     MythicMassCombat::FReceipt Receipt;
     WithMassSource(Attacker, ASC, *Context, &Damage, [&](const auto &Attack) {
         Combat.Receive(Manager, Attack, Contact, Reserved, Receipt);

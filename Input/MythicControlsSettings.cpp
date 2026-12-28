@@ -29,8 +29,11 @@ UMythicControlsSettings::UMythicControlsSettings() {
     Add(EMythicControl::LockTarget,TEXT("Target lock"),EKeys::LeftControl,EKeys::Gamepad_RightThumbstick);
     Add(EMythicControl::Ping,TEXT("Ping / communication wheel"),EKeys::G,EKeys::Gamepad_DPad_Right);
     Add(EMythicControl::Whistle,TEXT("Call mount"),EKeys::H,EKeys::Gamepad_DPad_Down);
-    Add(EMythicControl::Inspect,TEXT("Inspect"),EKeys::LeftAlt);
-    Add(EMythicControl::CameraMode,TEXT("Camera perspective"),EKeys::C);
+    Add(EMythicControl::Inspect,TEXT("Inspect"),EKeys::LeftAlt,EKeys::Gamepad_FaceButton_Top);
+    Add(EMythicControl::CameraMode,TEXT("Camera perspective"),EKeys::C,EKeys::Gamepad_LeftThumbstick,true);
+    Add(EMythicControl::ShowHUD,TEXT("Show HUD details"),EKeys::B,EKeys::Gamepad_RightShoulder);
+    Add(EMythicControl::WorldMap,TEXT("Map"),EKeys::M);
+    Add(EMythicControl::Journal,TEXT("Journal"),EKeys::J);
     Add(EMythicControl::CharacterMenu,TEXT("Character / inventory"),EKeys::Tab,EKeys::Gamepad_Special_Left);
     Add(EMythicControl::SystemMenu,TEXT("System menu"),EKeys::Escape,EKeys::Gamepad_Special_Right);
 }

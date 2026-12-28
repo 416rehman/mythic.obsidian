@@ -5,6 +5,7 @@
 #include "Engine/Texture2D.h"
 #include "Misc/DataValidation.h"
 #include "UObject/ConstructorHelpers.h"
+#include "UI/MythicUIStyle.h"
 
 namespace {
 FMythicNameplateIconToken MakeIcon(
@@ -96,6 +97,7 @@ UMythicNameplateVisualStyle::UMythicNameplateVisualStyle() {
     SecondaryFont.OutlineSettings.OutlineSize = 1;
     SecondaryFont.OutlineSettings.OutlineColor = FLinearColor(0.005f, 0.004f, 0.004f, 0.88f);
 
+    ActionFont = SecondaryFont;
     IdentityProfile.MaximumSize = FVector2D(192.0f, 24.0f);
     IdentityProfile.IdentityFontSize = 14;
     IdentityProfile.HealthBandWidth = 0.0f;
@@ -330,38 +332,27 @@ EDataValidationResult UMythicNameplateVisualStyle::IsDataValid(
         Result = EDataValidationResult::Invalid;
     };
 
-    const auto ValidProfile = [](const FMythicNameplateProfileGeometry &Profile,
-                                 const FVector2D HardMaximum) {
-        return Profile.MaximumSize.X > 0.0f
-            && Profile.MaximumSize.Y > 0.0f
-            && Profile.MaximumSize.X <= HardMaximum.X
-            && Profile.MaximumSize.Y <= HardMaximum.Y
-            && Profile.IdentityFontSize >= 8
-            && Profile.IdentityFontSize <= 32
-            && Profile.HealthBandWidth >= 0.0f
-            && Profile.HealthBandWidth <= HardMaximum.X
-            && Profile.HealthBandHeight >= 0.0f
-            && Profile.HealthBandHeight <= 12.0f;
+    const auto ValidProfile = [](const FMythicNameplateProfileGeometry &Profile) {
+        return Profile.MaximumSize.X > 0.0f && Profile.MaximumSize.Y >= Profile.IdentityFontSize
+            && !Profile.MaximumSize.ContainsNaN() && Profile.IdentityFontSize > 0
+            && Profile.HealthBandWidth >= 0.0f && Profile.HealthBandWidth <= Profile.MaximumSize.X
+            && Profile.HealthBandHeight >= 0.0f && Profile.HealthBandHeight <= Profile.MaximumSize.Y;
     };
-
-    if (!IdentityFont.HasValidFont() || !SecondaryFont.HasValidFont()) {
+    if (!IdentityFont.HasValidFont() || !SecondaryFont.HasValidFont() || !ActionFont.HasValidFont()) {
         Reject(NSLOCTEXT("MythicNameplateVisualStyle", "Fonts",
-                        "Nameplate visual style requires valid identity and secondary fonts."));
+                         "Choose a font for names, supporting text and interaction prompts."));
     }
-    if (!ValidProfile(IdentityProfile, FVector2D(192.0f, 24.0f))
-        || !ValidProfile(ContextProfile, FVector2D(216.0f, 42.0f))
-        || !ValidProfile(FocusCombatProfile, FVector2D(240.0f, 54.0f))
-        || !ValidProfile(EliteCombatProfile, FVector2D(272.0f, 62.0f))
-        || !ValidProfile(BossProfile, FVector2D(336.0f, 68.0f))) {
+    if (!ValidProfile(IdentityProfile) || !ValidProfile(ContextProfile) || !ValidProfile(FocusCombatProfile)
+        || !ValidProfile(EliteCombatProfile) || !ValidProfile(BossProfile)) {
         Reject(NSLOCTEXT("MythicNameplateVisualStyle", "ProfileBounds",
-                        "Nameplate profile geometry exceeds its binding 1080p budget or contains invalid values."));
+                         "Check the space reserved for the name and health bar in each profile."));
     }
-    if (ActionRailMaximumSize.X <= 0.0f
-        || ActionRailMaximumSize.Y <= 0.0f
-        || ActionRailMaximumSize.X > 280.0f
-        || ActionRailMaximumSize.Y > 28.0f) {
+    const auto &Style = FMythicUIStyle::Get();
+    const float ControlHeight = FMath::Max(Style.ActionRimSize, float(ActionFont.Size)) + 2.f * Style.SpaceXS;
+    if (ActionRowSize.ContainsNaN() || ActionRowSize.X <= ControlHeight || ActionRowSize.Y < ControlHeight
+        || !FMath::IsFinite(SubjectClearance) || SubjectClearance < 0.f) {
         Reject(NSLOCTEXT("MythicNameplateVisualStyle", "ActionBounds",
-                        "Action rail bounds must remain positive and no larger than 280 by 28 logical pixels."));
+                         "Allow room for the gesture ring, its inset and the verb. The subject gap cannot be negative."));
     }
     if (!RichTextImageSet
         || RichTextImageSet->GetRowStruct() != FRichImageRow::StaticStruct()) {

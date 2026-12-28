@@ -1,6 +1,10 @@
 
 #include "UI/WarMap/MythicCompass.h"
 
+float FMythicCompass::HeadingDegrees(float YawDegrees) {
+    return FRotator::ClampAxis(YawDegrees + 90.0f);
+}
+
 float FMythicCompass::CompassBearingDegrees(float ViewYawDeg, const FVector& From, const FVector& To) {
     const float DeltaX = static_cast<float>(To.X - From.X);
     const float DeltaY = static_cast<float>(To.Y - From.Y);

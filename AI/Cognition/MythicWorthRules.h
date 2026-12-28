@@ -6,6 +6,7 @@
 
 class UItemDefinition;
 class UMythicLivingWorldSubsystem;
+enum class EMythicSchedulePhase : uint8;
 struct FMassEntityView;
 struct FMythicActionEffect;
 struct FMythicBelief;
@@ -13,6 +14,7 @@ struct FMythicCarriedStack;
 struct FMythicErrandTuning;
 struct FMythicItemBenefit;
 struct FMythicNeededGoods;
+struct FMythicOwner;
 struct FMythicWant;
 
 /** Goods that an NPC can hand in to its settlement. */

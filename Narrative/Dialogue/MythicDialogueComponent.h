@@ -5,6 +5,7 @@
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
 #include "World/Entity/MythicEntityId.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicDialogueComponent.generated.h"
 
 class UMythicContextActionDefinition;
@@ -26,6 +27,10 @@ struct FMythicDialogueClientNode {
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     FText SpeakerName;
+
+    /** Public body and generation for the current listener. A stale body leaves the normal view intact. */
+    UPROPERTY()
+    FMythicEntityPresentationInstance PublicSpeaker;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     FText Line;
@@ -108,13 +113,14 @@ private:
 
     /** A world action that the speaker offers as a reply. */
     struct FAct {
+        FMythicEntityId Subject;
         TWeakObjectPtr<const UMythicContextActionDefinition> Definition;
         uint32 Revision;
         FText Label;
         /** A service or help, such as paying a fine. The rest is how the player treats the speaker. */
         bool bBusiness;
 
-        bool operator==(const FAct &Other) const { return Definition == Other.Definition && Revision == Other.Revision; }
+        bool operator==(const FAct &Other) const { return Subject == Other.Subject && Definition == Other.Definition && Revision == Other.Revision; }
     };
 
     TArray<FReply> Replies;

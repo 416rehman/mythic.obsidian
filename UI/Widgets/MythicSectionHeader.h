@@ -31,14 +31,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|UI")
     void SetHeader(const FText &InLabel, const FText &InTrailing, UTexture2D *InIcon = nullptr);
 
+    void SetEmblem(const FSlateBrush *Brush);
+
     UFUNCTION(BlueprintCallable, Category = "Mythic|UI")
     void SetLabel(const FText &InLabel) { SetHeader(InLabel, TrailingText, IconTexture); }
 
-    /**
-     * Makes the header a drawer handle: it takes the hit itself and broadcasts OnToggled, showing a chevron
-     * when the optional Txt_Chevron exists. The owner keeps the open/closed state and calls SetCollapsed —
-     * the header never hides anything itself.
-     */
+    /** The owner handles OnToggled and sets the group's collapsed state. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|UI")
     void SetCollapsible(bool bInCollapsible);
 
@@ -53,6 +51,8 @@ public:
 
 protected:
     virtual void NativePreConstruct() override;
+    virtual void NativeOnAddedToFocusPath(const FFocusEvent &Event) override;
+    virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
     virtual FReply NativeOnMouseButtonDown(const FGeometry &InGeometry, const FPointerEvent &InMouseEvent) override;
     virtual void NativeOnMouseEnter(const FGeometry &InGeometry, const FPointerEvent &InMouseEvent) override;
     virtual void NativeOnMouseLeave(const FPointerEvent &InMouseEvent) override;
@@ -66,24 +66,13 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Txt_Trailing;
 
-    /** The kit's Rule.Section, drawn under the label. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UImage> Img_Rule;
-
-    /** Drawer chevron, shown only while collapsible. Fallback when no ChevronTexture is set. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_Chevron;
-
-    /** Textured chevron. With ChevronTexture set it replaces Txt_Chevron and rotates on toggle. */
+    /** The brush points right at rest and turns down when the group opens. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Chevron;
 
     /** Lit with the kit's Focus.Row while the pointer rests on a collapsible header. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_HoverBacking;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|UI")
-    TSoftObjectPtr<UTexture2D> ChevronTexture;
 
     /** Previewed in the designer and used when a caller passes no icon. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic|UI")
@@ -99,6 +88,7 @@ private:
     void Apply();
     void ApplyHoverBacking();
 
+    bool bInFocusPath = false;
     bool bCollapsible = false;
     bool bCollapsed = false;
     bool bPointerOver = false;

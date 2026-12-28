@@ -1,0 +1,183 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+
+#include "Components/AudioComponent.h"
+#include "Components/Widget.h"
+#include "Engine/LocalPlayer.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CoreDelegates.h"
+#include "UI/Controls/MythicUIActionRouter.h"
+#include "Sound/SoundBase.h"
+#include "Sound/SoundMix.h"
+#include "UI/Settings/MythicUserSettings.h"
+
+namespace {
+using EGesture = EMythicInterfaceSound;
+
+float InterfaceLevel() {
+    const UMythicUserSettings *Settings = UMythicUserSettings::Get();
+    return Settings ? Settings->GetInterfaceVolume() : 1.f;
+}
+
+bool IsMovement(EGesture Gesture) {
+    return Gesture == EGesture::Focus || Gesture == EGesture::Change;
+}
+}
+
+void UMythicInterfaceAudioSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
+    Super::Initialize(Collection);
+    Kit = UMythicUIKit::Get();
+    Collection.InitializeDependency<UMythicUIActionRouter>();
+    Router = GetLocalPlayer()->GetSubsystem<UCommonUIActionRouterBase>();
+    if (Router.IsValid()) {
+        Router->OnActiveInputModeChanged().AddUObject(this, &ThisClass::SetInputMode);
+        SetInputMode(Router->GetActiveInputMode());
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::Deinitialize() {
+    if (Router.IsValid()) Router->OnActiveInputModeChanged().RemoveAll(this);
+    SetInputMode(ECommonInputMode::All);
+    StopPlayback();
+    Kit = nullptr;
+    Super::Deinitialize();
+}
+
+void UMythicInterfaceAudioSubsystem::PlayerControllerChanged(APlayerController *NewPlayerController) {
+    SetInputMode(ECommonInputMode::All);
+    StopPlayback();
+    Super::PlayerControllerChanged(NewPlayerController);
+    if (NewPlayerController && Router.IsValid()) SetInputMode(Router->GetActiveInputMode());
+}
+
+void UMythicInterfaceAudioSubsystem::SetInputMode(ECommonInputMode Mode) {
+    if (!Kit || !Kit->Audio.ReadingMix) return;
+    UWorld *Next = Mode == ECommonInputMode::Menu ? GetWorld() : nullptr;
+    if (ReadingWorld.Get() == Next) return;
+    if (ReadingWorld.IsValid()) UGameplayStatics::PopSoundMixModifier(ReadingWorld.Get(), Kit->Audio.ReadingMix);
+    ReadingWorld = Next;
+    if (Next) UGameplayStatics::PushSoundMixModifier(Next, Kit->Audio.ReadingMix);
+}
+
+void UMythicInterfaceAudioSubsystem::Respond(const UWidget *Source, EGesture Gesture) {
+    if (ULocalPlayer *Player = Source ? Source->GetOwningLocalPlayer() : nullptr) {
+        if (auto *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
+            Audio->Play(Gesture);
+        }
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::Play(EGesture Gesture) {
+    if (!Kit || Gesture == EGesture::Silent || !GetWorld()) return;
+    if (Gesture == EGesture::Focus && FSlateApplication::IsInitialized()) {
+        const double Interaction = FSlateApplication::Get().GetLastUserInteractionTime();
+        // Setting focus twice after a layout change is still the same gesture.
+        if (Interaction <= LastInteraction) return;
+        LastInteraction = Interaction;
+    }
+    if (IsMovement(Gesture) && FPlatformTime::Seconds() < NextMovementTime) return;
+
+    // A click, a stack change and its first focused child often arrive in the same frame.
+    // A receipt takes precedence over the press and focus events from the same gesture.
+    if (Gesture > Pending) Pending = Gesture;
+    if (!PendingPlayback.IsValid()) {
+        PendingPlayback = FCoreDelegates::OnEndFrame.AddUObject(this, &ThisClass::PlayPending);
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::PreviewVolume(float Level) {
+    Play(EGesture::Change);
+    if (Pending == EGesture::Change) PreviewLevel = FMath::Clamp(Level, 0.f, 1.f);
+}
+
+void UMythicInterfaceAudioSubsystem::PlayPending() {
+    FCoreDelegates::OnEndFrame.Remove(PendingPlayback);
+    PendingPlayback.Reset();
+    EGesture Gesture = Pending;
+    const TOptional<float> Preview = PreviewLevel;
+    PreviewLevel.Reset();
+    Pending = EGesture::Silent;
+    if (!Kit || !GetWorld()) return;
+
+    const FMythicInterfaceAudio &Audio = Kit->Audio;
+    const double Now = FPlatformTime::Seconds();
+    if (IsMovement(Gesture) && Now < NextMovementTime) return;
+    NextMovementTime = Now + (IsMovement(Gesture) ? Audio.MovementInterval : Audio.RestoreInterval);
+    if (Gesture == EGesture::Focus) {
+        static constexpr EGesture Variants[] = {EGesture::Focus, EGesture::FocusSoft, EGesture::FocusLow};
+        Gesture = Variants[MovementIndex];
+        MovementIndex = (MovementIndex + 1) % UE_ARRAY_COUNT(Variants);
+    }
+
+    const float Volume = Gesture == EGesture::Change && Preview.IsSet() ? Preview.GetValue() : InterfaceLevel();
+    if (USoundBase *Sound = Audio.Cues.FindRef(Gesture); Sound && Volume > 0.f) {
+        UGameplayStatics::PlaySound2D(GetWorld(), Sound, Volume);
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::SetProgress(const UWidget &Source, float Progress, float FillDurationSeconds) {
+    if (!Kit || (ActiveSource.IsValid() && ActiveSource != &Source)) return;
+    if (Progress <= 0.f || Progress >= 1.f) {
+        if (UAudioComponent *Audio = Voice.Get(); Audio && Progress <= 0.f) {
+            Audio->FadeOut(Kit->Audio.Release, 0.f, EAudioFaderCurve::SCurve);
+        }
+        // Completed actions keep the natural finish. A reset on the next frame must not cut it off.
+        ActiveSource.Reset();
+        Voice.Reset();
+        return;
+    }
+
+    if (UAudioComponent *Audio = Voice.Get()) {
+        Audio->SetVolumeMultiplier(InterfaceLevel());
+    } else if (!ActiveSource.IsValid()) {
+        StartPlayback(Source, Progress, FillDurationSeconds);
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::StartPlayback(const UWidget &Source, float Progress, float FillSeconds) {
+    const FMythicInterfaceAudio &Audio = Kit->Audio;
+    USoundBase *Normal = Audio.Cues.FindRef(EGesture::Hold);
+    if (FillSeconds <= 0.f || !FMath::IsFinite(FillSeconds)) {
+        if (!Normal || Normal->GetDuration() <= Audio.Tail) return;
+        FillSeconds = Normal->GetDuration() - Audio.Tail;
+    }
+
+    USoundBase *Sound = nullptr;
+    float BestDifference = MAX_flt;
+    float Rise = 0.f;
+    for (EGesture Gesture : {EGesture::HoldBrief, EGesture::Hold, EGesture::HoldLong}) {
+        USoundBase *Candidate = Audio.Cues.FindRef(Gesture);
+        if (!Candidate || Candidate->GetDuration() <= Audio.Tail) continue;
+        const float Length = Candidate->GetDuration() - Audio.Tail;
+        const float Difference = FMath::Abs(FMath::Log2(Length / FillSeconds));
+        if (Difference < BestDifference) {
+            Sound = Candidate;
+            BestDifference = Difference;
+            Rise = Length;
+        }
+    }
+    if (!Sound) return;
+
+    const float Rate = FMath::Clamp(Rise / FillSeconds, float(Audio.RateRange.X), float(Audio.RateRange.Y));
+    const float Start = Rise - FillSeconds * (1.f - Progress) * Rate;
+    if (Start < 0.f) return;
+    ActiveSource = &Source;
+    const float Volume = InterfaceLevel();
+    if (Volume <= 0.f) return;
+    if (UAudioComponent *Component = UGameplayStatics::CreateSound2D(Source.GetWorld(), Sound, Volume, Rate)) {
+        Voice = Component;
+        Component->FadeIn(Audio.Attack, 1.f, Start, EAudioFaderCurve::SCurve);
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::StopPlayback() {
+    FCoreDelegates::OnEndFrame.Remove(PendingPlayback);
+    PendingPlayback.Reset();
+    Pending = EGesture::Silent;
+    PreviewLevel.Reset();
+    if (UAudioComponent *Audio = Voice.Get()) Audio->Stop();
+    ActiveSource.Reset();
+    Voice.Reset();
+}

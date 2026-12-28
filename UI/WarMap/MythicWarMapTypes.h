@@ -99,7 +99,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicWarMapMarker {
     GENERATED_BODY()
 
-    /** Position in UMG normalized space: (0,0) = top-left, (1,1) = bottom-right (Y already flipped from grid space). */
+    /** UMG positions from (0,0) at top left to (1,1) at bottom right. Positive Y points south. */
     UPROPERTY(BlueprintReadOnly, Category = "War Map")
     FVector2D NormalizedPos = FVector2D::ZeroVector;
 

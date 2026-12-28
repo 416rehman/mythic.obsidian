@@ -1,8 +1,13 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicMenuShell.h"
+#include "MythicCharacterPageWidget.h"
+#include "Player/MythicLocalPlayer.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 
 #include "GAS/MythicCombatComponent.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Animation/WidgetAnimation.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "CommonTabListWidgetBase.h"
@@ -40,8 +45,11 @@ static void MenuShell_FocusPage(UMythicMenuShell *Shell, UCommonActivatableWidge
     if (!Shell || !Page || !Shell->IsActivated() || Shell->GetPageWidget(Shell->GetActivePageId()) != Page) {
         return;
     }
-    if (UWidget *First = FMythicUIStyle::FindFirstFocusable(Page)) {
-        First->SetFocus();
+    if (Page->HasUserFocusedDescendants(Shell->GetOwningPlayer())) return;
+    UWidget *Preferred = Page->GetDesiredFocusTarget();
+    if (!Preferred) Preferred = FMythicUIStyle::FindFirstFocusable(Page);
+    if (Preferred) {
+        Preferred->SetUserFocus(Shell->GetOwningPlayer());
     }
     else {
         Shell->RequestRefreshFocus();
@@ -52,15 +60,10 @@ static void MenuShell_FocusPageNextTick(UMythicMenuShell *Shell, UCommonActivata
     if (!Shell || !Page) {
         return;
     }
-    UWorld *World = Shell->GetWorld();
-    if (!World) {
-        return;
-    }
-    TWeakObjectPtr<UMythicMenuShell> WeakShell(Shell);
-    TWeakObjectPtr<UCommonActivatableWidget> WeakPage(Page);
-    World->GetTimerManager().SetTimerForNextTick([WeakShell, WeakPage]() {
-        MenuShell_FocusPage(WeakShell.Get(), WeakPage.Get());
-    });
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(Shell,
+        [Shell, Target = TWeakObjectPtr<UCommonActivatableWidget>(Page)]() {
+            MenuShell_FocusPage(Shell, Target.Get());
+        }));
 }
 
 void UMythicMenuShell::NativeOnInitialized() {
@@ -85,9 +88,11 @@ void UMythicMenuShell::NativeConstruct() {
     RegisterTabs();
 
     if (Glyph_PrevTab) {
+        FMythicActionRim::Attach(*Glyph_PrevTab);
         Glyph_PrevTab->SetInputActionBinding(PrevTabBinding);
     }
     if (Glyph_NextTab) {
+        FMythicActionRim::Attach(*Glyph_NextTab);
         Glyph_NextTab->SetInputActionBinding(NextTabBinding);
     }
 }
@@ -195,8 +200,19 @@ bool UMythicMenuShell::IsPageUnlocked(const FMythicMenuPage &Page) const {
     return UMythicTagComponent::Has(ASC, Page.RequiredUnlockTag);
 }
 
+void UMythicMenuShell::NativeOnAddedToFocusPath(const FFocusEvent &Event) {
+    Super::NativeOnAddedToFocusPath(Event);
+    UMythicUIManagerSubsystem::Transition(TabStripRow, ESlateVisibility::SelfHitTestInvisible);
+}
+
+void UMythicMenuShell::NativeOnRemovedFromFocusPath(const FFocusEvent &Event) {
+    Super::NativeOnRemovedFromFocusPath(Event);
+    if (IsActivated()) UMythicUIManagerSubsystem::Transition(TabStripRow, ESlateVisibility::Collapsed);
+}
+
 void UMythicMenuShell::NativeOnActivated() {
     Super::NativeOnActivated();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     ConfigureMenuDismissAction();
     OpenPage(ActivePageId.IsNone() ? DefaultPageId : ActivePageId);
     if (IntroAnim) {
@@ -205,6 +221,8 @@ void UMythicMenuShell::NativeOnActivated() {
 }
 
 void UMythicMenuShell::NativeOnDeactivated() {
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->ReleaseMenuView(*this);
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
 }
 
@@ -246,8 +264,16 @@ void UMythicMenuShell::OpenPage(FName PageId) {
         return;
     }
 
-    ContentSwitcher->SetActiveWidget(Target);
+    if (!ActivePageId.IsNone() && ActivePageId != PageId && IsActivated()) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
+    }
+    // Leaving Gear for a sibling tab keeps the shell visible while the camera returns to play.
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && IsActivated()) {
+        if (Target->IsA<UMythicCharacterPageWidget>()) Local->FrameCharacter(*this);
+        else Local->ReleaseMenuView(*this, true);
+    }
     ActivePageId = PageId;
+    ContentSwitcher->SetActiveWidget(Target);
 
     if (IsActivated() && Target->IsActivated()) {
         MenuShell_FocusPageNextTick(this, Target);

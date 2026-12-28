@@ -6,6 +6,7 @@
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
 #include "Itemization/MythicTags_Conversion.h"
+#include "Itemization/Sockets/MythicSocketComponent.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Tests/Interaction/MythicActionStudy.h"
@@ -30,6 +31,7 @@ struct FBench {
     FBench(FStorageStudy &InStudy, int32 TraySlots) : Study(InStudy) {
         auto *Settings = NewObject<UMythicStationComponent>();
         Settings->StationTags.AddTag(ITEMIZATION_STATION_CRAFTINGBENCH);
+        Settings->StationTags.AddTag(ITEMIZATION_STATION_FORGE);
         Settings->MaxOrders = 2;
         const auto &Recipes = *Study.Game->GetSubsystem<UConversionSubsystem>();
         Axe = Recipes.GetRecipeById(FGameplayTag::RequestGameplayTag(TEXT("Itemization.Recipe.IronAxe")));
@@ -73,6 +75,9 @@ void CheckOrders(FStorageStudy &Study) {
     auto *Theirs = Bench.Open(*Second);
     if (!Test.TestTrue(TEXT("each player has a tray of their own"),
         Mine && Theirs && Mine != Theirs && Study.Living->GetStorage()->CountOpen() == 2)) return;
+
+    Test.TestEqual(TEXT("a forge recipe tag cannot turn a bench into a jeweller"),
+        UMythicSocketComponent::RecoveryFee(*First), 0);
 
     const auto Pack = FMythicCraftingOrder::FindStacks(*First);
     Test.TestEqual(TEXT("metal for two axes"), FMythicCraftingOrder::CountAffordable(*Bench.Axe, Pack), 2);

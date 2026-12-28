@@ -9,7 +9,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
-#include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -27,9 +27,10 @@ const FName Clock_Season(TEXT("Season"));
 const FName Clock_Sunrise(TEXT("Sunrise"));
 const FName Clock_Sunset(TEXT("Sunset"));
 const FName Clock_FacePx(TEXT("FacePx"));
-const FName Clock_Wind(TEXT("Wind"));
-
-constexpr float Clock_FaceSizePx = 64.0f;
+bool UseStillSky() {
+    const auto *Settings = UMythicUserSettings::Get();
+    return Settings && Settings->GetReducedInterfaceMotion();
+}
 
 constexpr float Clock_EaseInterval = 1.0f / 30.0f;
 
@@ -104,35 +105,19 @@ void UMythicWorldClockWidget::NativeConstruct() {
         const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
         FaceMID->SetScalarParameterValue(Clock_Sunrise, Settings->DawnHour);
         FaceMID->SetScalarParameterValue(Clock_Sunset, Settings->NightHour);
-        FaceMID->SetScalarParameterValue(Clock_FacePx, Clock_FaceSizePx);
+        FaceMID->SetScalarParameterValue(Clock_FacePx, Img_Face->GetBrush().GetImageSize().X);
         FaceMID->SetScalarParameterValue(Clock_Transition, 1.0f);
         FaceMID->SetScalarParameterValue(Clock_Weather, 0.0f);
         FaceMID->SetScalarParameterValue(Clock_PrevWeather, 0.0f);
-        FaceMID->SetScalarParameterValue(Clock_Wind, 0.0f);
     }
-
-    const auto Resize = [](UCommonTextBlock *Text, int32 Size) {
-        if (!Text) {
-            return;
-        }
-        FSlateFontInfo Font = Text->GetFont();
-        Font.Size = Size;
-        Font.LetterSpacing = 0;
-        Font.bForceMonospaced = false;
-        Text->SetFont(Font);
-        Text->SetJustification(ETextJustify::Center);
-        Text->SetShadowOffset(FVector2D(1.0f, 1.0f));
-        Text->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.55f));
-    };
-    Resize(Txt_Time, TimeFontSize);
-    Resize(Txt_Phase, PhaseFontSize);
-    if (Txt_Time) {
-        Txt_Time->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Ink));
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::ApplyMotionPreference);
     }
+    ApplyMotionPreference();
     if (Txt_Phase) {
-        Txt_Phase->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().InkSubtle * 1.15f));
         Txt_Phase->SetRenderOpacity(0.0f);
     }
+    SkyIndex = INDEX_NONE;
 
     const auto Collapse = [](UWidget *W) {
         if (W) {
@@ -172,14 +157,28 @@ void UMythicWorldClockWidget::NativeConstruct() {
     }
 }
 
+void UMythicWorldClockWidget::ApplyMotionPreference() {
+    const bool bStill = UseStillSky();
+    if (FaceMID) {
+        FaceMID->SetScalarParameterValue(TEXT("ReducedMotion"), bStill ? 1.f : 0.f);
+    }
+    if (!bStill) return;
+    if (Anim_PhaseLine) StopAnimation(Anim_PhaseLine);
+    if (Txt_Phase) Txt_Phase->SetRenderOpacity(bPhaseWordShown ? 1.f : 0.f);
+    if (UWorld *World = GetWorld()) World->GetTimerManager().ClearTimer(TransitionTimer);
+    if (FaceMID) FaceMID->SetScalarParameterValue(Clock_Transition, 1.f);
+}
+
 void UMythicWorldClockWidget::NativeDestruct() {
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.RemoveAll(this);
+    }
     if (const UWorld *World = GetWorld()) {
         FTimerManager &Timers = World->GetTimerManager();
         if (UMythicClockSubsystem *Clock = World->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->OnCalendarChanged.RemoveAll(this);
         }
         Timers.ClearTimer(LayoutTimer);
-        Timers.ClearTimer(PhaseWordTimer);
         Timers.ClearTimer(TransitionTimer);
     }
     if (auto *LivingWorld = Simulation.Get()) {
@@ -209,24 +208,23 @@ void UMythicWorldClockWidget::RefreshWeather() {
     if (!Rows.IsValidIndex(Front)) {
         return;
     }
+    if (Front == SkyIndex) return;
+    SkyIndex = Front;
     const uint8 Kind = Rows[Front].SkyFaceIndex;
     if (!CurrentKind.IsSet()) {
         // A late join sees the active front without replaying a change from clear skies.
         CurrentKind = Kind;
+        RefreshPhaseLine();
         if (FaceMID) {
             FaceMID->SetScalarParameterValue(Clock_Weather, Kind);
             FaceMID->SetScalarParameterValue(Clock_PrevWeather, Kind);
         }
         return;
     }
-    if (CurrentKind.GetValue() == Kind) {
-        return;
+    if (CurrentKind.GetValue() != Kind) {
+        BeginWeatherEase(CurrentKind.GetValue(), Kind);
     }
-    BeginWeatherEase(CurrentKind.GetValue(), Kind);
-    if (UMythicHUDLayout *Layout = FindLayout()) {
-        Layout->PokeElement(this);
-    }
-    ShowPhaseWord(PhaseWordHoldSeconds);
+    RefreshPhaseLine();
 }
 
 void UMythicWorldClockWidget::HandleCalendarChanged(FTimespan Previous, FTimespan Current) {
@@ -237,10 +235,7 @@ void UMythicWorldClockWidget::HandleCalendarChanged(FTimespan Previous, FTimespa
     const UMythicClockSettings *Settings = GetDefault<UMythicClockSettings>();
     if (Settings->GetDayPhase(Previous.GetHours()) != Settings->GetDayPhase(Current.GetHours())
         || Settings->GetSeason(Previous) != Settings->GetSeason(Current)) {
-        if (UMythicHUDLayout *Layout = FindLayout()) {
-            Layout->PokeElement(this);
-        }
-        ShowPhaseWord(PhaseWordHoldSeconds);
+        RefreshPhaseLine();
     } else if (bShowDayCount && Previous.GetDays() != Current.GetDays()) {
         RefreshPhaseLine();
     }
@@ -280,6 +275,10 @@ void UMythicWorldClockWidget::BeginWeatherEase(uint8 FromKind, uint8 ToKind) {
         FaceMID->SetScalarParameterValue(Clock_Weather, static_cast<float>(ToKind));
         FaceMID->SetScalarParameterValue(Clock_Transition, 0.0f);
     }
+    if (UseStillSky()) {
+        ApplyMotionPreference();
+        return;
+    }
     if (UWorld *World = GetWorld()) {
         if (!World->GetTimerManager().IsTimerActive(TransitionTimer)) {
             World->GetTimerManager().SetTimer(TransitionTimer,
@@ -315,30 +314,22 @@ void UMythicWorldClockWidget::RefreshPhaseLine() {
     const auto *Settings = GetDefault<UMythicClockSettings>();
     const FTimespan Calendar = Clock->GetTimespan();
     const int32 DayOfMonth = bShowDayCount ? Settings->GetDateTime(Calendar).GetDay() : INDEX_NONE;
-    Txt_Phase->SetText(FormatPhaseLine(static_cast<uint8>(Settings->GetDayPhase(Calendar.GetHours())),
-                                      static_cast<uint8>(Settings->GetSeason(Calendar)), DayOfMonth));
+    const FText Phase = FormatPhaseLine(static_cast<uint8>(Settings->GetDayPhase(Calendar.GetHours())),
+                                        static_cast<uint8>(Settings->GetSeason(Calendar)), DayOfMonth);
+    const auto &Rows = GetDefault<UMythicWorldSimulationSettings>()->WeatherTypes;
+    const FText Sky = Rows.IsValidIndex(SkyIndex) ? Rows[SkyIndex].SkyName : FText::GetEmpty();
+    Txt_Phase->SetText(Sky.IsEmpty() ? Phase : FText::Format(LOCTEXT("SkyAndCalendar", "{0}\n{1}"), Phase, Sky));
 }
 
-void UMythicWorldClockWidget::ShowPhaseWord(float HoldSeconds) {
+void UMythicWorldClockWidget::ShowPhaseWord() {
     RefreshPhaseLine();
     if (!bPhaseWordShown) {
         bPhaseWordShown = true;
-        if (Anim_PhaseLine) {
+        if (Anim_PhaseLine && !UseStillSky()) {
             PlayAnimationForward(Anim_PhaseLine);
         }
         else if (Txt_Phase) {
             Txt_Phase->SetRenderOpacity(1.0f);
-        }
-    }
-    if (HoldSeconds > 0.0f) {
-        if (UWorld *World = GetWorld()) {
-            World->GetTimerManager().SetTimer(PhaseWordTimer, FTimerDelegate::CreateWeakLambda(this, [this]() {
-                                                  const UMythicHUDLayout *Layout = FindLayout();
-                                                  if (!Layout || !Layout->IsHUDRevealed()) {
-                                                      HidePhaseWord();
-                                                  }
-                                              }),
-                                              HoldSeconds, false);
         }
     }
 }
@@ -348,7 +339,7 @@ void UMythicWorldClockWidget::HidePhaseWord() {
         return;
     }
     bPhaseWordShown = false;
-    if (Anim_PhaseLine) {
+    if (Anim_PhaseLine && !UseStillSky()) {
         PlayAnimationReverse(Anim_PhaseLine);
     }
     else if (Txt_Phase) {
@@ -358,12 +349,9 @@ void UMythicWorldClockWidget::HidePhaseWord() {
 
 void UMythicWorldClockWidget::HandleRevealChanged(bool bRevealed) {
     if (bRevealed) {
-        ShowPhaseWord(0.0f);
-    }
-    else if (const UWorld *World = GetWorld()) {
-        if (!World->GetTimerManager().IsTimerActive(PhaseWordTimer)) {
-            HidePhaseWord();
-        }
+        ShowPhaseWord();
+    } else {
+        HidePhaseWord();
     }
 }
 

@@ -143,9 +143,17 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Profiles")
     FMythicNameplateProfileGeometry BossProfile;
 
-    /** Maximum logical-pixel bounds of the one-line contextual action rail. */
+    /** Size of one action in layout units. Allow room for the gesture ring plus inset. Wider rows accommodate longer verbs. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Profiles")
-    FVector2D ActionRailMaximumSize = FVector2D(280.0f, 28.0f);
+    FVector2D ActionRowSize = FVector2D(300.0f, 54.0f);
+
+    /** Gap between subject and prompt in layout units. Increase for broad silhouettes, zero places the words at the anchor. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Profiles", meta = (ClampMin = "0"))
+    float SubjectClearance = 72.0f;
+
+    /** Typeface and size of interaction verbs and refusals. Keep two short lines within one action row. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Typography")
+    FSlateFontInfo ActionFont;
 
     /** Dominant identity and primary token color. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Palette")

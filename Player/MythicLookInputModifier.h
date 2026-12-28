@@ -6,17 +6,16 @@
 #include "InputModifiers.h"
 #include "MythicLookInputModifier.generated.h"
 
-/**
- * The one place the look-feel settings actually reach the stick and the mouse.
- *
- * Sensitivity, per-device sensitivity, vertical scale, invert X/Y and the gamepad deadzones were stored and
- * saved by the settings screen but consumed by nothing - the classic row that "does not take effect". Add this
- * modifier to the Look action's mappings and every one of those rows works, per device, with no per-Blueprint
- * wiring and no restart.
- */
+/** Apply look preferences once to the Enhanced Input action shared by the camera rigs. */
 UCLASS(meta = (DisplayName = "Mythic Look Settings"))
 class MYTHIC_API UMythicLookInputModifier : public UInputModifier {
     GENERATED_BODY()
+
+public:
+    /** Each raw stick axis is normalized. Reject a cursor warp before deadzone or sensitivity can amplify it. */
+    static bool IsPhysicalLook(const FVector2D &Value, bool bGamepad) {
+        return !Value.ContainsNaN() && (!bGamepad || Value.GetAbsMax() <= 1.);
+    }
 
 protected:
     virtual FInputActionValue ModifyRaw_Implementation(const UEnhancedPlayerInput *PlayerInput, FInputActionValue CurrentValue, float DeltaTime) override;

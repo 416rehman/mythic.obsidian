@@ -40,20 +40,6 @@ FText FormatModifierValue(const float Magnitude, const EMassAbilityOperation Op,
     }
 }
 
-FText FormatRangeEndpoint(const float Magnitude, const EMassAbilityOperation Op,
-                          const FMythicStatNumberPresentation &Presentation) {
-    const float EffectiveValue = ToTargetSpaceValue(Magnitude, Op);
-    if (IsMultiplyOperation(Op)) {
-        const FText Signed = MythicStatDisplay::FormatBonus(EffectiveValue - 1.0f, Presentation);
-        return Signed.IsEmpty() ? MythicStatDisplay::FormatValue(EffectiveValue, Presentation) : Signed;
-    }
-    if (Op == EMassAbilityOperation::AddBase || Op == EMassAbilityOperation::AddFinal) {
-        const FText Signed = MythicStatDisplay::FormatBonus(EffectiveValue, Presentation);
-        return Signed.IsEmpty() ? MythicStatDisplay::FormatValue(EffectiveValue, Presentation) : Signed;
-    }
-    return MythicStatDisplay::FormatValue(EffectiveValue, Presentation);
-}
-
 FText ResolveTemplate(const FText &Template, const FMythicAffixValueViewData &Value) {
     if (Template.IsEmpty()) {
         return FText::GetEmpty();
@@ -192,19 +178,7 @@ bool BuildViewDataInternal(
         if (Progression->Tiers.IsValidIndex(TierIndex)
             && UMythicAffixDefinition::ResolveMagnitudeBand(
                 Progression->Tiers[TierIndex].Magnitude, ItemLevel, RangeMin, RangeMax)) {
-            RangeMin = Definition->Quantization.Apply(RangeMin);
-            RangeMax = Definition->Quantization.Apply(RangeMax);
-            if (Definition->ModifierOp == EMassAbilityOperation::DivideAdditive
-                && !FMath::IsNearlyZero(RangeMin) && !FMath::IsNearlyZero(RangeMax)) {
-                Swap(RangeMin, RangeMax);
-            }
-            if (FMath::IsFinite(RangeMin) && FMath::IsFinite(RangeMax)
-                && !FMath::IsNearlyEqual(RangeMin, RangeMax, 0.0001f)) {
-                Value.FormattedRange = FText::Format(
-                    NSLOCTEXT("MythicAffixes", "AffixRange", "[{0}-{1}]"),
-                    FormatRangeEndpoint(RangeMin, Definition->ModifierOp, Presentation),
-                    FormatRangeEndpoint(RangeMax, Definition->ModifierOp, Presentation));
-            }
+            Value.SetRollBand(Definition->Quantization.Apply(RangeMin), Definition->Quantization.Apply(RangeMax));
         }
     }
 
@@ -227,6 +201,24 @@ bool BuildViewDataInternal(
     OutViewData = MoveTemp(Candidate);
     return true;
 }
+}
+
+void FMythicAffixValueViewData::SetRollBand(float Minimum, float Maximum) {
+    bPerfectRoll = false;
+    FormattedRange = FText::GetEmpty();
+    if (!FMath::IsFinite(Minimum) || !FMath::IsFinite(Maximum) || Minimum >= Maximum) return;
+    if (ModifierOp == EMassAbilityOperation::DivideAdditive) {
+        if (Minimum <= 0.f && Maximum >= 0.f) return;
+        Swap(Minimum, Maximum);
+    }
+
+    // Compare the original quantized roll. Adjacent legal rolls can print the same number.
+    bPerfectRoll = (ComparisonDirection == EMythicStatComparisonDirection::HigherIsBetter && RawValue == Maximum)
+        || (ComparisonDirection == EMythicStatComparisonDirection::LowerIsBetter && RawValue == Minimum);
+    const float Neutral = IsMultiplyOperation(ModifierOp) ? 1.f : 0.f;
+    FormattedRange = MythicStatDisplay::FormatRollRange(
+        ToTargetSpaceValue(Minimum, ModifierOp) - Neutral, ToTargetSpaceValue(Maximum, ModifierOp) - Neutral,
+        ModifierOp != EMassAbilityOperation::Override, NumberPresentation);
 }
 
 bool UMythicAffixViewDataLibrary::BuildViewData(

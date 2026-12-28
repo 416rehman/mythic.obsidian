@@ -9,6 +9,7 @@
 #include "Player/MythicPlayerController.h"
 #include "UI/Inventory/MythicInventoryInteractionCoordinator.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 
 void UMythicTransferMenuWidget::NativeOnActivated() {
     Super::NativeOnActivated();
@@ -20,7 +21,8 @@ void UMythicTransferMenuWidget::NativeOnActivated() {
     }
     // The text style puts its own colour back each time the window is built.
     Txt_Problem->SetColorAndOpacity(FMythicUIStyle::Get().Negative);
-    Txt_Problem->SetText(FText::GetEmpty());
+    UMythicUIManagerSubsystem::CancelTransition(Txt_Problem);
+    Txt_Problem->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 void UMythicTransferMenuWidget::NativeOnDeactivated() {
@@ -81,8 +83,9 @@ void UMythicTransferMenuWidget::SendNext() {
 }
 
 void UMythicTransferMenuWidget::HandleReceipt(const FMythicInventoryActionReceipt &Receipt) {
-    Txt_Problem->SetText(Receipt.WasSuccessful() ? FText::GetEmpty()
-        : UMythicInventoryInteractionCoordinator::DescribeResult(Receipt.Result));
+    if (!Receipt.WasSuccessful()) Txt_Problem->SetText(UMythicInventoryInteractionCoordinator::DescribeResult(Receipt.Result));
+    UMythicUIManagerSubsystem::Transition(Txt_Problem,
+        Receipt.WasSuccessful() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     if (Receipt.Action == EMythicInventoryAction::Transfer && !Moves.IsEmpty()) {
         Moves.RemoveAt(0);
     }

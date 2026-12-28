@@ -1,4 +1,5 @@
 #include "MythicCheatManager.h"
+#include "Objectives/ObjectiveTracker.h"
 #include "Engine/World.h"
 #include "UObject/UObjectIterator.h"
 #include "UI/MythicHUDLayout.h"
@@ -224,7 +225,7 @@ void UMythicCheatManager::MythSettings() {
             continue;
         }
         if (Menu->IsActivated()) {
-            Menu->RunAction(EMythicEscapeAction::Settings);
+            Menu->OpenSettings();
             return;
         }
     }
@@ -1930,7 +1931,9 @@ void UMythicCheatManager::MythObjective(const FString &Text, int32 Have, int32 N
         UE_LOG(Myth, Error, TEXT(">>> MythObjective: no MythicPlayerController"));
         return;
     }
-    PC->ClientNotifyObjective(FText::FromString(Text), Have, Need, bDone != 0, 0, FText::FromString(Quest));
+    PC->ClientRaiseHudNotice(UObjectiveTracker::BuildObjectiveNotice(FText::FromString(Text),
+        bDone ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress,
+        EObjectiveOfferResult::Assigned, Have, Need, 0, FText::FromString(Quest)));
     UE_LOG(Myth, Warning, TEXT(">>> MythObjective: '%s' %d/%d%s (%s)"), *Text, Have, Need, bDone ? TEXT(" done") : TEXT(""), *Quest);
 }
 
@@ -2223,7 +2226,7 @@ void UMythicCheatManager::MythMoveRune(int32 From, int32 To) {
         return;
     }
     const UMythicRuneDefinition *Worn = Runes->GetRuneInSlot(From);
-    Runes->ServerMoveRune(From, To);
+    Runes->MoveRune(From, To);
     if (Worn && From != To && Runes->GetRuneInSlot(To) == Worn && !Runes->GetRuneInSlot(From)) {
         UE_LOG(Myth, Log, TEXT(">>> %s moved from socket %d to %d"), *Worn->GetName(), From, To);
     }

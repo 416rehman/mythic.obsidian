@@ -22,28 +22,30 @@ FText UMythicRuneDescriber::DescribeBehaviour(const UMythicRuneDefinition *Rune,
         return Rune->Description;
     }
 
-    const FString Source = Rune->Description.ToString();
+    FString Source = Rune->Description.ToString();
     FAbilityDefinition Definition;
-    Definition.RichText = Rune->Description;
     TArray<FRolledTagSpec> Rolled;
-    for (const TPair<FGameplayTag, FRollDefinition> &Param : Rune->Parameters) {
-        // GetRichText refuses a roll the text never mentions, so only the parameters the text draws go in.
-        if (!Param.Key.IsValid() || !Source.Contains(FString::Printf(TEXT("<#%s>"), *Param.Key.ToString()))) {
+    for (const auto &[Key, Roll] : Rune->Parameters) {
+        if (!Key.IsValid()) continue;
+        const FString Token = FString::Printf(TEXT("<#%s>"), *Key.ToString());
+        if (!Source.Contains(Token)) continue;
+
+        float Value;
+        if (Owner && Owner->GetRolledRuneValue(Rune, Key, Value)) {
+            Definition.ParameterRolls.Add(Key, Roll);
+            Rolled.Emplace(Key, Value);
             continue;
         }
-        Definition.ParameterRolls.Add(Param.Key, Param.Value);
-        float Value = 0.0f;
-        if (!Owner || !Owner->GetRolledRuneValue(Rune, Param.Key, Value)) {
-            Value = Rune->GetParameterMidpoint(Param.Key, 0.0f);
-        }
-        Rolled.Emplace(Param.Key, Value);
+
+        // Before the first roll, the endpoints are the only values a player can see.
+        const FString High = Roll.FormatForDisplay(Roll.Max, true);
+        const FString Bounds = Roll.Min == Roll.Max ? High : Roll.FormatForDisplay(Roll.Min, false) + TEXT("–") + High;
+        Source.ReplaceInline(*Token, *FString::Printf(TEXT("<Roll>%s</>"), *Bounds));
     }
 
+    Definition.RichText = FText::FromString(MoveTemp(Source));
     FText Drawn;
-    if (Rolled.Num() == 0 || !Definition.GetRichText(Drawn, Rolled)) {
-        return Rune->Description;
-    }
-    return Drawn;
+    return !Rolled.IsEmpty() && Definition.GetRichText(Drawn, Rolled) ? Drawn : Definition.RichText;
 }
 
 FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicUnlockRuleSet *Rules,
@@ -61,8 +63,7 @@ FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicU
         }
     }
     if (!Rule) {
-        OutDeedName = FText::FromString(RuleId);
-        return FText::Format(NSLOCTEXT("Mythic", "RuneSocketSealedNoRule", "Sealed - earn {0}"), OutDeedName);
+        return {};
     }
 
     TArray<FGameplayTag> Wanted;
@@ -71,8 +72,7 @@ FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicU
     Rule->Precondition.RequireAny.GetGameplayTagArray(Any);
     Wanted.Append(Any);
     if (Wanted.Num() == 0) {
-        OutDeedName = FText::FromString(RuleId);
-        return FText::Format(NSLOCTEXT("Mythic", "RuneSocketSealedNoRule", "Sealed - earn {0}"), OutDeedName);
+        return {};
     }
 
     TArray<FText> Names;
@@ -87,13 +87,13 @@ FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicU
                 }
             }
         }
-        const FText Name = (Deed && !Deed->DisplayName.IsEmpty()) ? Deed->DisplayName : FText::FromString(Tag.ToString());
-        const FText Description = Deed ? Deed->Description : FText::GetEmpty();
+        if (!Deed || Deed->DisplayName.IsEmpty()) continue;
+        const FText Name = Deed->DisplayName;
+        const FText &Description = Deed->Description;
         Names.Add(Name);
         Lines.Add(Description.IsEmpty()
-                      ? FText::Format(NSLOCTEXT("Mythic", "RuneSocketSealedNoRule", "Sealed - earn {0}"), Name)
-                      : FText::Format(NSLOCTEXT("Mythic", "RuneSocketSealed", "Sealed - earn {0}: {1}"), Name,
-                                      Description));
+                      ? FText::Format(NSLOCTEXT("Mythic", "EarnRunePosition", "Earn {0}"), Name)
+                      : FText::Format(NSLOCTEXT("Mythic", "UnlockRunePosition", "{0} · {1}"), Name, Description));
     }
     OutDeedName = FText::Join(FText::FromString(TEXT(", ")), Names);
     return FText::Join(FText::FromString(TEXT("\n")), Lines);

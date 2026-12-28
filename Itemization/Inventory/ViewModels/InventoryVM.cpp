@@ -260,6 +260,11 @@ UItemSlotVM *UInventoryVM::FindSlotByItemGuid(const FGuid &ItemGuid) const {
 }
 
 void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *InInventoryComponent) {
+    const bool bSameOwner = SelectionVM && GetOwningInventoryComponent() == InInventoryComponent;
+    const auto *Previous = bSameOwner ? SelectionVM->GetSelectedTabVM() : nullptr;
+    const FGameplayTag Group = Previous ? Previous->GetGroupTag() : FGameplayTag();
+    const auto *Selected = Previous ? SelectionVM->GetSelectedSlotVM() : nullptr;
+    const int32 Index = Selected ? Selected->GetAbsoluteIndex() : INDEX_NONE;
     Clear();
     SetOwningInventoryComponent(InInventoryComponent);
 
@@ -292,11 +297,13 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
 
     UE_LOG(Myth, Log, TEXT("InventoryVM initialized from inventory component: %s"), *InInventoryComponent->GetName());
 
-    if (InventoryTabs.Num() > 0) {
-        auto FirstInvTab = InventoryTabs[0];
-        SelectionVM->SetSelectedTabVM(FirstInvTab);
-        if (FirstInvTab->Slots.Num() > 0) {
-            SelectionVM->SetSelectedSlotVM(FirstInvTab->Slots[0]);
+    if (!InventoryTabs.IsEmpty()) {
+        const auto *Found = InventoryTabs.FindByPredicate([Group](const auto &Tab) { return Tab->GetGroupTag() == Group; });
+        const auto &Active = Found ? *Found : InventoryTabs[0];
+        SelectionVM->SetSelectedTabVM(Active);
+        if (!Active->Slots.IsEmpty()) {
+            const auto *Slot = Active->Slots.FindByPredicate([Index](const auto &VM) { return VM->GetAbsoluteIndex() == Index; });
+            SelectionVM->SetSelectedSlotVM(Slot ? Slot->Get() : Active->Slots[0].Get());
         }
     }
 
@@ -339,13 +346,20 @@ void UInventoryVM::ClearTransactionLock() {
 }
 
 void UInventoryVM::RefreshSlotFromInventory(UMythicInventoryComponent *Inventory, int32 AbsoluteIndex) {
+    RefreshSlotsFromInventory(Inventory, MakeArrayView(&AbsoluteIndex, 1));
+}
+
+void UInventoryVM::RefreshSlotsFromInventory(UMythicInventoryComponent *Inventory, TConstArrayView<int32> ChangedIndices) {
+    if (!Inventory || ChangedIndices.IsEmpty()) return;
+    for (const int32 Index : ChangedIndices) RefreshSlotView(Inventory, Index);
+    RefreshAggregates(Inventory);
+}
+
+void UInventoryVM::RefreshSlotView(UMythicInventoryComponent *Inventory, int32 AbsoluteIndex) {
     if (GetTransactionLocked()) {
         SetTransactionLocked(false);
     }
 
-    if (!Inventory) {
-        return;
-    }
     if (!AbsoluteIndexToSlotVM.IsValidIndex(AbsoluteIndex)) {
         return;
     }
@@ -370,8 +384,6 @@ void UInventoryVM::RefreshSlotFromInventory(UMythicInventoryComponent *Inventory
         SlotVM->Initialize(Entry.SlottedItemInstance, this, nullptr, AbsoluteIndex);
     }
 
-    // Item changes arrive per slot; without this the used/weight readouts only update on a full rebuild.
-    RefreshAggregates(Inventory);
 }
 
 void UInventoryVM::RefreshAllItemsFromInventory(UMythicInventoryComponent *Inventory) {
@@ -381,7 +393,7 @@ void UInventoryVM::RefreshAllItemsFromInventory(UMythicInventoryComponent *Inven
     const int32 Total = Inventory->GetNumSlots();
     for (int32 AbsIdx = 0; AbsIdx < Total; ++AbsIdx) {
         if (AbsoluteIndexToSlotVM.IsValidIndex(AbsIdx) && AbsoluteIndexToSlotVM[AbsIdx] != nullptr) {
-            RefreshSlotFromInventory(Inventory, AbsIdx);
+            RefreshSlotView(Inventory, AbsIdx);
         }
     }
 

@@ -46,22 +46,40 @@ struct FMythicTriggerRoll {
     float Duration;
 };
 
+/** One damage roll and one target filter per release, shared by bodies and residents. */
+struct FMythicTalentBurst {
+    explicit FMythicTalentBurst(const UTalentDefinition &Definition);
+    float Damage;
+    float Radius;
+    MythicCombat::FHitRollKey Roll;
+    TWeakObjectPtr<const UTalentDefinition> Source;
+
+    void Gather(UWorld &World, const FMythicTriggerParty &Owner, TArray<FMythicCombatQueryHit> &Out) const;
+    void Release(UMythicCombatComponent &Owner) const;
+};
+
 struct FMythicTriggerState {
-    bool Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent);
+    static bool CanStore(FGameplayTag Origin);
+    bool Bind(const UTalentDefinition &Definition, FGuid Item, const FTalentSpec &Talent,
+              TConstArrayView<FTalentSpec> Peers = {}, const FGameplayTagContainer *ItemTags = nullptr);
     bool Bind(TConstArrayView<FMythicTriggerSpec> Rules, const FString &Path, TFunctionRef<float(FGameplayTag, float)> Value,
         FGuid Item = {}, TConstArrayView<FMythicTalentProgress> Progress = {});
     bool Save(FTalentSpec &Talent) const;
     void Dispatch(const UTalentDefinition &Talent, UMythicCombatComponent &Source, const FMythicEventData *Payload,
-        FGameplayTag EventTag, TFunctionRef<bool()> IsBound);
+        FGameplayTag EventTag, TFunctionRef<bool()> IsBound, TFunctionRef<bool(const UTalentDefinition *)> InUse);
     bool Trigger(int32 Index, const UTalentDefinition &Talent, const FMythicTriggerEvent &Event,
         MythicMassCombat::FAttack &Source, TFunctionRef<bool()> IsBound);
     bool Fire(int32 Index, const FMythicTriggerSpec &Rule,
         const FMythicTriggerEvent &Event, TFunctionRef<bool(FMythicCombatQueryHit &, float, uint32, float, const FMythicReactionPath &)> Apply);
-    bool ListensFor(FGameplayTag Tag) const {
-        return Listeners.ContainsByPredicate([Tag](const auto &Listener) { return Listener.Event == Tag; });
-    }
-    bool IsDirty() const { return bDirty; }
-    void Saved() { bDirty = false; }
+    bool ListensFor(FGameplayTag Tag) const;
+    bool IsDirty() const;
+    void Saved();
+    const UTalentDefinition *Borrowed() const;
+    /** One event path for bodies and residents. Count only the kill event credited to this wearer. */
+    bool React(const UTalentDefinition &Power, const FMythicTriggerEvent &Event, MythicMassCombat::FAttack &Source,
+               TFunctionRef<bool()> IsBound, TFunctionRef<bool(const UTalentDefinition *)> InUse);
+    bool CountKill(const UTalentDefinition &Power, TFunctionRef<bool(const UTalentDefinition *)> InUse);
+    bool Absorb(const UTalentDefinition &Power, float &Damage);
 
 private:
     struct FListener {
@@ -69,6 +87,7 @@ private:
         UE::MassAbilities::FGrantHandle Grant;
         FMythicTriggerRoll Amounts;
     };
+    TSharedPtr<struct FMythicPowerState> PowerState;
     UE::MassAbilities::TGrantStore<FGameplayTag> Grants;
     UE::MassAbilities::FEventBatch Deliveries;
     TArray<FListener, TInlineAllocator<1>> Listeners;

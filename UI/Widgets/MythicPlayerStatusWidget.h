@@ -55,6 +55,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float UrgentVitalFraction = 0.35f;
 
+    /** Seconds to read a change in vitals before the view clears. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.0", Units = "s"))
+    float RecoveryHoldSeconds = 2.f;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> HealthBar;
 
@@ -196,6 +200,7 @@ private:
     FTimerHandle BindRetryTimer;
     FTimerHandle ChipTimer;
     FTimerHandle RuneTimer;
+    FTimerHandle RecoveryTimer;
     float ChipHoldRemaining = 0.0f;
     int32 BindAttempts = 0;
 

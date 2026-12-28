@@ -52,7 +52,7 @@ private:
     virtual bool Ride(FMassEntityHandle Mount, const UMythicNpcKindDefinition& Kind) override;
     virtual bool TalkTo(const FMythicEntityId& Speaker) override;
 
-    virtual void Tell(const FText&, EMythicNews, const FText&) override {}
+    virtual void Tell(const FText&, EMythicNews, const FText&, const FVector* = nullptr) override {}
     virtual void Read(const FText& Words, const FMythicBelief& Lesson) override;
     virtual void Hear(USoundBase&, float, float) override {}
     virtual void Swing(float Seconds) override;

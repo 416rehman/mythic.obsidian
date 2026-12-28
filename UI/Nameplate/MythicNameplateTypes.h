@@ -395,7 +395,7 @@ struct MYTHIC_API FMythicNameplateActionRailProjection {
     UPROPERTY(BlueprintReadOnly, Category = "Nameplate|Action Rail")
     bool bInspectAvailable = false;
 
-    /** Current-device CommonUI action used for the Inspect hold glyph. */
+    /** Current-device CommonUI binding for inspecting the focused subject. */
     UPROPERTY(BlueprintReadOnly, Category = "Nameplate|Action Rail", meta = (Categories = "UI.Action"))
     FGameplayTag InspectInputActionTag;
 
@@ -406,6 +406,15 @@ struct MYTHIC_API FMythicNameplateActionRailProjection {
     /** Returns true only when an exact subject has at least one available action or an entitled Inspect action. */
     bool IsPresentable() const {
         return Instance.IsValid() && (!Actions.IsEmpty() || bInspectAvailable);
+    }
+
+    /** Two gestures on the same key share priority over the optional Inspect shortcut. */
+    bool ShowsSecondVerb() const {
+        return Actions.Num() > 1 && (!bInspectAvailable || Actions[0].InputActionTag == Actions[1].InputActionTag);
+    }
+
+    int32 PromptRows() const {
+        return (Actions.IsEmpty() ? 0 : 1) + (ShowsSecondVerb() || bInspectAvailable ? 1 : 0);
     }
 
     const FMythicNameplateActionProjection *FindInteractionAction(bool bHold) const {

@@ -13,6 +13,14 @@ public:
 
     static const UMythicPersistenceSettings &Get() { return *GetDefault<UMythicPersistenceSettings>(); }
 
+    /** Characters a local profile can keep, at least one. Reducing this never removes existing characters. */
+    UPROPERTY(Config, EditAnywhere, Category = "Character", meta = (ClampMin = "1"))
+    int32 LocalCharacterSlots;
+
+    /** Maximum visible characters in a new local name. Raising it allows longer names in the roster. */
+    UPROPERTY(Config, EditAnywhere, Category = "Character", meta = (ClampMin = "1"))
+    int32 MaxCharacterNameLength;
+
     /** Saveable actors per world including unloaded cells, at least one. Raise for larger worlds or lower to bound restore memory. */
     UPROPERTY(Config, EditAnywhere, Category = "World Actors", meta = (ClampMin = "1"))
     int32 MaxWorldActors;

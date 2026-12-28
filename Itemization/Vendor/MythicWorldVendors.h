@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/LivingWorld/Spawn/DesignerSpawnerRegistry.h"
 #include "MythicWorldVendors.generated.h"
@@ -17,6 +18,10 @@ public:
 
     /** The resident who keeps a stall. Invalid when nobody does. */
     FMythicEntityId GetKeeper(const FMythicEntityId &Stall) const { return Keepers.FindRef(Stall); }
+
+    /** The same action as using the open counter, while standing in reach of it. */
+    TOptional<FMythicWorldActionOffer> FindTrade(const FMythicEntityId &Keeper, const FMythicParticipant &Customer,
+        FMythicEntityId &OutStall) const;
 
     /** What the keeper is doing for the stall, or nothing while it is closed. */
     TOptional<FMythicPostDuty> FindDuty(const FMythicEntityId &Stall) const;

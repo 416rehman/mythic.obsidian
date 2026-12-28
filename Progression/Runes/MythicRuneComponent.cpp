@@ -6,6 +6,7 @@
 #include "GAS/Abilities/MythicGA_Rune.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
+#include "GAS/MythicTags_GAS.h"
 #include "MassAbilityCooldown.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "GameFramework/GameStateBase.h"
@@ -339,7 +340,10 @@ void UMythicRuneComponent::RevokeSlot() {
 
     const int32 Closing = UnlockedSlots - 1;
     if (IsCommitted(Closing)) return;
-    if (GetRuneInSlot(Closing)) ServerUnequipRune(Closing);
+    if (GetRuneInSlot(Closing)) {
+        if (ChangesBlocked()) return;
+        ServerUnequipRune(Closing);
+    }
     UnlockedSlots--;
     OnRunesChanged.Broadcast();
 }
@@ -419,6 +423,20 @@ bool UMythicRuneComponent::IsCommitted(int32 SlotIndex) const {
     return Rune && Rune->bLockSocketWhileActive;
 }
 
+bool UMythicRuneComponent::ChangesBlocked() const {
+    const auto *Combat = ResolveASC();
+    return Combat && (Combat->IsDead() || UMythicTagComponent::Has(Combat, GAS_STATE_INCOMBAT)
+        || UMythicTagComponent::Has(Combat, GAS_STATE_DOWNED) || UMythicTagComponent::Has(Combat, GAS_STATE_DYING)
+        || UMythicTagComponent::Has(Combat, GAS_STATE_DEAD));
+}
+
+EMythicRuneRefusal UMythicRuneComponent::CanRemoveRune(int32 SlotIndex) const {
+    if (!EquippedRunes.IsValidIndex(SlotIndex)) return EMythicRuneRefusal::SlotOutOfRange;
+    if (EquippedRunes[SlotIndex].IsNull()) return EMythicRuneRefusal::NoRune;
+    if (IsCommitted(SlotIndex)) return EMythicRuneRefusal::ActiveCommitment;
+    return ChangesBlocked() ? EMythicRuneRefusal::Busy : EMythicRuneRefusal::None;
+}
+
 EMythicRuneRefusal UMythicRuneComponent::CanEquipRune(int32 SlotIndex, const UMythicRuneDefinition *Rune,
                                                       int32 &OutOtherSlot) const {
     OutOtherSlot = INDEX_NONE;
@@ -446,6 +464,7 @@ EMythicRuneRefusal UMythicRuneComponent::CanEquipRune(int32 SlotIndex, const UMy
         return EMythicRuneRefusal::AlreadyWornHere;
     }
     if (IsCommitted(SlotIndex)) return EMythicRuneRefusal::ActiveCommitment;
+    if (ChangesBlocked()) return EMythicRuneRefusal::Busy;
     for (int32 Other = 0; Other < EquippedRunes.Num(); Other++) {
         if (Other != SlotIndex && EquippedRunes[Other].ToSoftObjectPath() == RunePath) {
             OutOtherSlot = Other;
@@ -468,6 +487,10 @@ FText UMythicRuneComponent::DescribeRefusal(EMythicRuneRefusal Reason, int32 Oth
         return NSLOCTEXT("Mythic", "RuneRefusedSealed", "That socket is sealed");
     case EMythicRuneRefusal::DeedMissing:
         return NSLOCTEXT("Mythic", "RuneRefusedDeed", "Not earned yet");
+    case EMythicRuneRefusal::Busy:
+        return NSLOCTEXT("Mythic", "RuneRefusedBusy", "Change runes when safe");
+    case EMythicRuneRefusal::Changed:
+        return NSLOCTEXT("Mythic", "RuneSlotsChanged", "These runes have changed");
     case EMythicRuneRefusal::ActiveCommitment:
         return NSLOCTEXT("Mythic", "RuneRefusedActive", "Settle this rune's debt or wager first");
     case EMythicRuneRefusal::AlreadyWornHere:
@@ -531,8 +554,9 @@ void UMythicRuneComponent::ServerUnequipRune_Implementation(int32 SlotIndex) {
     if (EquippedRunes[SlotIndex].IsNull()) {
         return;
     }
-    if (IsCommitted(SlotIndex)) {
-        Refuse(TEXT("remove"), SlotIndex, EMythicRuneRefusal::ActiveCommitment, EquippedRunes[SlotIndex].Get(), INDEX_NONE);
+    const auto Reason = CanRemoveRune(SlotIndex);
+    if (Reason != EMythicRuneRefusal::None) {
+        Refuse(TEXT("remove"), SlotIndex, Reason, EquippedRunes[SlotIndex].Get(), INDEX_NONE);
         return;
     }
 
@@ -544,53 +568,46 @@ void UMythicRuneComponent::ServerUnequipRune_Implementation(int32 SlotIndex) {
     OnRunesChanged.Broadcast();
 }
 
-void UMythicRuneComponent::ServerMoveRune_Implementation(int32 FromSlot, int32 ToSlot) {
-    const AActor *Owner = GetOwner();
-    if (!Owner || !Owner->HasAuthority()) {
-        return;
-    }
-    SizeSlots();
-
-    if (!EquippedRunes.IsValidIndex(FromSlot)) {
-        Refuse(TEXT("move"), ToSlot, EMythicRuneRefusal::SlotOutOfRange, nullptr, INDEX_NONE);
-        return;
-    }
-    if (EquippedRunes[FromSlot].IsNull()) {
-        Refuse(TEXT("move"), ToSlot, EMythicRuneRefusal::NoRune, nullptr, INDEX_NONE);
-        return;
-    }
-    if (FromSlot == ToSlot) {
-        Refuse(TEXT("move"), ToSlot, EMythicRuneRefusal::AlreadyWornHere, EquippedRunes[FromSlot].Get(), INDEX_NONE);
-        return;
-    }
-
-    UMythicRuneDefinition *Rune = EquippedRunes[FromSlot].LoadSynchronous();
+EMythicRuneRefusal UMythicRuneComponent::CanMoveRune(int32 FromSlot, int32 ToSlot) const {
+    if (!EquippedRunes.IsValidIndex(FromSlot) || !EquippedRunes.IsValidIndex(ToSlot)) return EMythicRuneRefusal::SlotOutOfRange;
+    if (!IsSlotUnlocked(FromSlot)) return EMythicRuneRefusal::SlotLocked;
+    const auto *Rune = GetRuneInSlot(FromSlot);
     int32 OtherSlot = INDEX_NONE;
-    EMythicRuneRefusal Reason = CanEquipRune(ToSlot, Rune, OtherSlot);
-    // The rune is worn in FromSlot by definition; that is the one socket the worn-elsewhere rule must forgive.
-    if (Reason == EMythicRuneRefusal::WornElsewhere && OtherSlot == FromSlot) {
-        Reason = EMythicRuneRefusal::None;
-    }
+    const auto Forward = CanEquipRune(ToSlot, Rune, OtherSlot);
+    if (Forward != EMythicRuneRefusal::WornElsewhere || OtherSlot != FromSlot) return Forward;
+
+    // Both positions must accept the exchange. An active effect such as debt moves with its rune.
+    const auto *Other = GetRuneInSlot(ToSlot);
+    if (!Other) return EquippedRunes[ToSlot].IsNull() ? EMythicRuneRefusal::None : EMythicRuneRefusal::Changed;
+    const auto Back = CanEquipRune(FromSlot, Other, OtherSlot);
+    return Back == EMythicRuneRefusal::WornElsewhere && OtherSlot == ToSlot ? EMythicRuneRefusal::None : Back;
+}
+
+void UMythicRuneComponent::MoveRune(int32 FromSlot, int32 ToSlot) {
+    ServerMoveRune(FromSlot, ToSlot, GetRuneInSlot(FromSlot), GetRuneInSlot(ToSlot));
+}
+
+void UMythicRuneComponent::ServerMoveRune_Implementation(int32 FromSlot, int32 ToSlot, UMythicRuneDefinition *ExpectedSource,
+                                                        UMythicRuneDefinition *ExpectedDestination) {
+    if (!GetOwner() || !GetOwner()->HasAuthority()) return;
+    SizeSlots();
+    const auto Reason = ExpectedSource == GetRuneInSlot(FromSlot) && ExpectedDestination == GetRuneInSlot(ToSlot)
+        ? CanMoveRune(FromSlot, ToSlot) : EMythicRuneRefusal::Changed;
     if (Reason != EMythicRuneRefusal::None) {
-        Refuse(TEXT("move"), ToSlot, Reason, Rune, OtherSlot);
+        Refuse(TEXT("move"), ToSlot, Reason, ExpectedSource, FromSlot);
         return;
     }
 
-    ClearSlot(ToSlot);
-    ActiveRunes[ToSlot] = ActiveRunes[FromSlot];
-    EquippedRunes[ToSlot] = EquippedRunes[FromSlot];
-    ActiveRunes[FromSlot] = nullptr;
-    EquippedRunes[FromSlot].Reset();
-
-    bool bHudChanged = ClearHudItem(ToSlot);
-    if (FMythicRuneHudStateItem *Carried = FindHudItem(FromSlot)) {
-        Carried->SlotIndex = ToSlot;
-        HudStates.MarkItemDirty(*Carried);
+    ActiveRunes.Swap(FromSlot, ToSlot);
+    EquippedRunes.Swap(FromSlot, ToSlot);
+    bool bHudChanged = false;
+    for (auto &State : HudStates.Items) {
+        if (State.SlotIndex != FromSlot && State.SlotIndex != ToSlot) continue;
+        State.SlotIndex = State.SlotIndex == FromSlot ? ToSlot : FromSlot;
+        HudStates.MarkItemDirty(State);
         bHudChanged = true;
     }
-    if (bHudChanged) {
-        OnRuneHudStateChanged.Broadcast();
-    }
+    if (bHudChanged) OnRuneHudStateChanged.Broadcast();
     OnRunesChanged.Broadcast();
 }
 

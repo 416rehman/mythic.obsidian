@@ -1,23 +1,53 @@
 #include "UI/Widgets/MythicContainerMenuWidget.h"
+#include "UI/Widgets/MythicCollectionBar.h"
+#include "UI/Controls/MythicUIActionRouter.h"
+#include "UI/Widgets/MythicGoldAmount.h"
+#include "CommonTextBlock.h"
+#include "UI/HUD/MythicHudNotice.h"
 
 #include "Components/TextBlock.h"
+#include "Components/PanelWidget.h"
+#include "Components/TileView.h"
+#include "UI/Inventory/MythicBackpackWidget.h"
+#include "CommonInputSubsystem.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "UI/Inventory/MythicItemDetailsWidget.h"
+#include "UI/Inventory/MythicSocketRowWidget.h"
+#include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
+#include "Itemization/Sockets/MythicSocketComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/InputSettings.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
+#include "Itemization/MythicTags_Inventory.h"
+#include "InputAction.h"
+#include "UI/MythicHUDLayout.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "Misc/App.h"
+#include "UI/MythicUIStyle.h"
 #include "ICommonInputModule.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Input/MythicControlsComponent.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicLocalPlayer.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "TimerManager.h"
 
-namespace {
-void SelectListRow(UListView &List, const int32 Index) {
+void UMythicContainerMenuWidget::SelectListRow(UListView &List, int32 Index) {
     List.SetSelectedIndex(Index);
-    // Only a row with the focus is framed.
+    // Navigation alone can focus a recycled tile without changing which action will run.
     List.NavigateToIndex(Index);
-}
 }
 
 void UMythicContainerMenuWidget::NativeOnActivated() {
     Super::NativeOnActivated();
+    if (ReceiptLine) {
+        UMythicUIManagerSubsystem::CancelTransition(ReceiptLine);
+        ReceiptLine->SetVisibility(ESlateVisibility::Collapsed);
+    }
     auto *Player = GetOwningPlayer<AMythicPlayerController>();
     UMythicContainerInventory *Opened = Player ? Player->GetOpenContainer() : nullptr;
     if (!Opened) {
@@ -25,6 +55,15 @@ void UMythicContainerMenuWidget::NativeOnActivated() {
         return;
     }
     Container = Opened;
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
+        const auto &Visit = Player->GetContainerVisit();
+        if (Visit.Attendant.IsValid()) {
+            Local->FrameConversation(*this, Visit.Anchor + FVector::UpVector * FMythicUIStyle::Get().CounterHeight, Visit.Attendant);
+        } else {
+            Local->FrameCharacter(*this);
+        }
+    }
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     Patron = Player;
     VisitNumber = Player->GetContainerVisit().Number;
     Player->OnContainerVisitChanged.AddUObject(this, &ThisClass::DeactivateWidget);
@@ -32,8 +71,13 @@ void UMythicContainerMenuWidget::NativeOnActivated() {
     for (UMythicInventoryComponent *Inventory : Player->GetInventoryView()) {
         Watch(Inventory);
     }
-    AcceptBinding = BindKey(ICommonInputModule::GetSettings().GetEnhancedInputClickAction(), &ThisClass::Accept);
-    InteractBinding = BindKey(Player->ControlsComponent->GetInputAction(EMythicControl::Interact), &ThisClass::Interact);
+    BorrowPack();
+    if (InspectAction && InspectCard && Counter && Inspection) {
+        InspectBinding = BindKey(InspectAction.Get(), &ThisClass::Inspect);
+        Inspection->SetVisibility(ESlateVisibility::Collapsed);
+    }
+    AcceptBinding = BindKey(ICommonInputModule::GetSettings().GetEnhancedInputClickAction(), &ThisClass::AcceptSelection);
+    InteractBinding = BindKey(Player->ControlsComponent->GetInputAction(EMythicControl::Interact), &ThisClass::InteractSelection);
     Refresh();
 }
 
@@ -48,9 +92,457 @@ void UMythicContainerMenuWidget::SetLists(std::initializer_list<UListView *> InL
     for (UListView *List : InLists) {
         Lists.Add(List);
         List->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, List);
+        List->OnItemIsHoveredChanged().AddUObject(this, &ThisClass::HandleRowHover, List);
         // A row of text and pictures lets the mouse through unless the row itself can be hit.
         List->OnEntryWidgetGenerated().AddLambda([](UUserWidget &Row) { Row.SetVisibility(ESlateVisibility::Visible); });
     }
+}
+
+void UMythicContainerMenuWidget::ConnectCollection(UListView &List, UTextBlock &Empty) {
+    if (!CollectionBar) return;
+    EmptyCollection = Empty.GetText();
+    CollectionBar->Connect(List);
+    CollectionBar->OnFilterChanged.BindWeakLambda(this, [this, &List, &Empty] {
+        if (!IsActivated() || !GetContainer()) return;
+        ShowCollection(List, Empty, true);
+        ShowSelection();
+    });
+    CollectionBar->OnControlsFocusChanged.BindWeakLambda(this, [this] {
+        if (IsActivated() && GetContainer()) UpdateCommands();
+    });
+    CollectionBar->PageSource.BindWeakLambda(this, [this, &List]() -> UListView * {
+        if (!IsActivated() || IsInspecting() || ReviewedHost.IsValid()) return nullptr;
+        if (!CurrentList || CollectionBar->HasControlsFocus() || IsInPack() || IsEquipment()) return &List;
+        return CurrentList;
+    });
+}
+
+void UMythicContainerMenuWidget::ShowCollection(UListView &List, UTextBlock &Empty, bool bFilterChanged) {
+    Empty.SetText(CollectionBar->IsFiltered()
+        ? NSLOCTEXT("MythicCollection", "NoResults", "No matches. Clear the filters to see everything.")
+        : EmptyCollection);
+    const auto &Results = CollectionBar->Matches();
+    if (!bFilterChanged) {
+        ShowRows(List, Empty, Results);
+        return;
+    }
+    auto *Preferred = CollectionBar->PreviousChoice();
+    List.SetListItems(Results);
+    if (!IsIn(List)) {
+        if (CurrentList) CurrentList->ClearSelection();
+        CurrentList = &List;
+    }
+    KeepPlace(List, Empty, INDEX_NONE);
+    if (!Results.IsEmpty()) CollectionBar->Reveal(Preferred ? Preferred : Results[0]);
+}
+
+void UMythicContainerMenuWidget::BorrowPack() {
+    if (!PackHost || BorrowedBackpack.IsValid() || Lists.IsEmpty()) return;
+    if (!NeedsPack()) {
+        PackHost->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    auto *Layout = Patron->FindLocalHUDLayout();
+    if (!Layout) return;
+    UWidget *Borrowed = Layout->BorrowInventoryWidget();
+    auto *Widget = Cast<UMythicBackpackWidget>(Borrowed);
+    if (!Widget) {
+        if (Borrowed) Layout->ReturnInventoryWidget(Borrowed);
+        PackHost->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    Lender = Layout;
+    BorrowedBackpack = Widget;
+    PackHost->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    PackHost->AddChild(Widget);
+    Widget->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    Widget->Present();
+    UListView *Grid = Widget->GetPackGrid();
+    FCustomWidgetNavigationDelegate ToCounter;
+    ToCounter.BindDynamic(this, &ThisClass::ReturnToCounter);
+    Widget->GetAccessories()->SetNavigationRuleCustom(EUINavigation::Right, ToCounter);
+    Grid->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Stop);
+    FCustomWidgetNavigationDelegate ToPack;
+    ToPack.BindDynamic(this, &ThisClass::VisitPockets);
+    for (UListView *List : Lists) List->SetNavigationRuleCustom(EUINavigation::Left, ToPack);
+    for (UTileView *List : Widget->GetSlotViews()) {
+        List->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, static_cast<UListView *>(List));
+        List->OnItemIsHoveredChanged().AddUObject(this, &ThisClass::HandleRowHover, static_cast<UListView *>(List));
+        Lists.Add(List);
+    }
+    Widget->ActivateWidget();
+    Widget->OnChooseCategory.BindUObject(this, &ThisClass::EnterCategory);
+    Widget->OnActivateItem.BindWeakLambda(this, [this](UItemSlotVM *Entry) {
+        if (IsActivated() && CanTrade() && IsInPack() && Entry && GetSelectedRow() == Entry && CanConfirm() && CanAccept()) Accept();
+    });
+}
+
+UMythicItemInstance *UMythicContainerMenuWidget::SelectedItem() const {
+    const auto *Selected = Cast<UItemSlotVM>(GetSelectedRow());
+    return Selected ? Selected->TryGetItemInstance() : nullptr;
+}
+
+FText UMythicContainerMenuWidget::InspectionSource() const {
+    if (IsEquipment()) return NSLOCTEXT("MythicItems", "EquippedSource", "Equipped");
+    return IsInPack() ? FText() : GetContainer()->GetPlaceName();
+}
+
+void UMythicContainerMenuWidget::Inspect() {
+    if (QuotedFee || (CollectionBar && CollectionBar->HasControlsFocus())) return;
+    if (!IsActivated() || !InspectCard || !GetContainer() || !GetPatron()) return;
+    const auto *Item = SelectedItem();
+    if (!IsValid(Item)) return;
+    auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    if (!Local) return;
+    auto &Choice = Local->GearComparison;
+    const bool bWasOpen = InspectedItem.IsValid();
+    auto &Timers = GetWorld()->GetTimerManager();
+    if (!bWasOpen && !Replacement.IsValid() && Timers.IsTimerActive(ReceiptTimer)) {
+        Timers.ClearTimer(ReceiptTimer);
+        HideReceipt();
+    }
+    const bool bCycle = !OccupiedTargets.IsEmpty() && (bWasOpen || !Choice.IsEnabled());
+    if (bCycle) Choice.Advance(OccupiedTargets);
+    if (!bWasOpen || (bCycle && Choice.IsEnabled())) {
+        InspectedItem = Item->GetItemInstanceGuid();
+        DismissedPreview.Invalidate();
+        if (IsInspecting() && !bWasOpen) {
+            UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this]() {
+                if (IsActivated() && IsInspecting()) InspectCard->SetUserFocus(GetOwningPlayer());
+            }));
+        }
+        UMythicInterfaceAudioSubsystem::Respond(this, bWasOpen ? EMythicInterfaceSound::Change : EMythicInterfaceSound::Open);
+    } else {
+        CloseInspection();
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+    }
+    UpdateInspection();
+    UpdateCommands();
+}
+
+void UMythicContainerMenuWidget::CloseInspection() {
+    ReviewedHost.Invalidate();
+    if (!InspectedItem.IsValid()) return;
+    if (IsInPack() || IsEquipment()) DismissedPreview = InspectedItem;
+    InspectedItem.Invalidate();
+    UMythicUIManagerSubsystem::Transition(Inspection, ESlateVisibility::Collapsed,
+        FSimpleDelegate::CreateUObject(InspectCard.Get(), &UMythicItemDetailsWidget::ClearPresentedItem));
+    UMythicUIManagerSubsystem::Transition(Counter, ESlateVisibility::SelfHitTestInvisible);
+    if (IsActivated() && !IsInPack() && !IsEquipment() && CurrentList) {
+        CurrentList->SetUserFocus(GetOwningPlayer());
+    }
+}
+
+FReply UMythicContainerMenuWidget::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (CollectionBar && CollectionBar->PreviewShortcut(Event)) return FReply::Handled();
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
+}
+
+bool UMythicContainerMenuWidget::NativeOnHandleBackAction() {
+    if (QuotedFee) {
+        if (!PendingRecovery.IsValid()) {
+            LeaveRecovery();
+            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+        }
+        return true;
+    }
+    if (!InspectedItem.IsValid() && CollectionBar && CollectionBar->HandleBack()) return true;
+    if (!InspectedItem.IsValid()) return Super::NativeOnHandleBackAction();
+    CloseInspection();
+    UpdateInspection();
+    UpdateCommands();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+    return true;
+}
+
+FReply UMythicContainerMenuWidget::NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) {
+    if (InspectedItem.IsValid() && Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Event.GetAnalogValue()) > FMythicUIStyle::Get().DetailStickThreshold &&
+        InspectCard->ScrollDetailsBy(-Event.GetAnalogValue() * FMythicUIStyle::Get().DetailScrollSpeed * float(FApp::GetDeltaTime()))) {
+        return FReply::Handled();
+    }
+    return Super::NativeOnAnalogValueChanged(Geometry, Event);
+}
+
+void UMythicContainerMenuWidget::UpdateInspection() {
+    if (!InspectBinding.IsValid()) return;
+    auto *Item = GetContainer() && GetPatron() ? SelectedItem() : nullptr;
+    const bool bAvailable = IsValid(Item) && IsValid(Item->GetItemDefinition());
+    OccupiedTargets.Reset();
+    if (QuotedFee && (RecoveryItem.Get() != Item || !bAvailable) && !PendingRecovery.IsValid()) return LeaveRecovery();
+    auto *Pack = BorrowedBackpack.Get();
+    if (!bAvailable) {
+        if (Pack) Pack->HighlightEquipment({});
+        CloseInspection();
+        return;
+    }
+    auto *Inventory = GetPatron()->GetInventoryComponent();
+    TArray<int32, TInlineAllocator<4>> Fits;
+    if (!IsEquipment() && Inventory && Item->GetItemDefinition()->ItemType.MatchesTag(ITEMIZATION_TYPE_EQUIPMENT)) {
+        const auto &All = Inventory->GetAllSlots();
+        for (int32 Index = 0; Index < All.Num(); ++Index) {
+            const auto &Entry = All[Index];
+            if (!Entry.IsGearSlot() || !Entry.bCanPlayerPut || Entry.SlottedItemInstance == Item
+                || !Inventory->CanSlotAcceptItem(Index, Item, true, Item)) continue;
+            Fits.Add(Index);
+            if (Entry.SlottedItemInstance) OccupiedTargets.Add(Index);
+        }
+    }
+    if (Pack) Pack->HighlightEquipment(Fits);
+    InspectBinding.SetDisplayName(!OccupiedTargets.IsEmpty() ? NSLOCTEXT("MythicInventory", "ShowComparison", "Show Comparison")
+                                                            : NSLOCTEXT("MythicItems", "Inspect", "Inspect"));
+    const auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    if (!Local) return;
+    const auto &Choice = Local->GearComparison;
+    const auto Id = Item->GetItemInstanceGuid();
+    if (DismissedPreview != Id) DismissedPreview.Invalidate();
+    if (ReviewedHost != Id) ReviewedHost.Invalidate();
+    const int32 Target = Choice.Resolve(OccupiedTargets);
+    // A comparison follows comparable gear. A single reading belongs only to the item the player opened.
+    if (IsInPack() && Target != INDEX_NONE && !DismissedPreview.IsValid()) {
+        InspectedItem = Id;
+    } else if (InspectedItem != Id && !QuotedFee) {
+        return CloseInspection();
+    }
+    if (!InspectedItem.IsValid()) return;
+    UMythicUIManagerSubsystem::Transition(Counter, ESlateVisibility::Collapsed);
+    UMythicUIManagerSubsystem::Transition(Inspection, ESlateVisibility::SelfHitTestInvisible);
+    InspectCard->SetInspectionSource(QuotedFee ? NSLOCTEXT("MythicItems", "PickSocket", "Choose a socket") : InspectionSource(),
+        QuotedFee ? 0 : GetInspectionPrice());
+    FMythicItemDetailsComparisonContext Context;
+    if (Inventory && Target != INDEX_NONE) {
+        Context.TargetSlotIndex = Target;
+        const auto &Entry = Inventory->GetAllSlots()[Target];
+        Context.TargetLabel = FMythicItemFacts::SlotLabel(*Inventory, Target);
+        Context.BaselineItem = Entry.SlottedItemInstance;
+        Context.bComparisonActive = true;
+        Context.bCanCycleTarget = OccupiedTargets.Num() > 1;
+        Context.bTargetEmpty = false;
+        Context.ExpectedBaselineGuid = Entry.SlottedItemInstance->GetItemInstanceGuid();
+    }
+    InspectCard->PresentItemStatSections(Item, Context);
+}
+
+UWidget *UMythicContainerMenuWidget::NativeGetDesiredFocusTarget() const {
+    if (CollectionBar) {
+        if (UWidget *Control = CollectionBar->FocusedControl()) return Control;
+    }
+    if (QuotedFee && InspectCard && InspectCard->FirstSocket()) return InspectCard->FirstSocket();
+    if (IsInspecting()) return InspectCard;
+    return CurrentList;
+}
+
+void UMythicContainerMenuWidget::EnterCategory() {
+    auto *Pack = BorrowedBackpack.Get();
+    if (!Pack || !IsActivated()) return;
+    auto *Previous = CurrentList.Get();
+    CurrentList = Pack->GetPackGrid();
+    if (Previous && Previous != CurrentList) Previous->ClearSelection();
+    ShowActions();
+}
+
+UWidget *UMythicContainerMenuWidget::VisitPockets(EUINavigation Direction) {
+    if (!BorrowedBackpack.IsValid()) return nullptr;
+    if (!BorrowedBackpack->GetPackGrid()->GetNumItems()) EnterCategory();
+    return BorrowedBackpack->ReturnToPockets(Direction);
+}
+
+UWidget *UMythicContainerMenuWidget::ReturnToCounter(EUINavigation Direction) {
+    if (!IsActivated() || Lists.IsEmpty()) return nullptr;
+    // A sticky comparison occupies the counter. Restore it before Slate looks for the next focus target.
+    CloseInspection();
+    auto *List = CounterList.Get();
+    if (!List || !List->GetNumItems()) List = PackNeighbour();
+    if (!List->GetNumItems()) List = Lists[0];
+    if (List->GetNumItems() > 0) {
+        SelectListRow(*List, FMath::Clamp(CounterRow, 0, List->GetNumItems() - 1));
+    } else {
+        CurrentList = List;
+        ShowSelection();
+    }
+    return List;
+}
+
+void UMythicContainerMenuWidget::ReturnPack() {
+    OccupiedPackRow.Reset();
+    Replacement.Reset();
+    CounterList.Reset();
+    HoveredRow.Reset();
+    HoveredList.Reset();
+    CounterRow = 0;
+    if (auto *Widget = BorrowedBackpack.Get()) {
+        Widget->HighlightEquipment({});
+        Widget->OnActivateItem.Unbind();
+        auto *Grid = Widget->GetPackGrid();
+        for (UTileView *List : Widget->GetSlotViews()) {
+            List->OnItemSelectionChanged().RemoveAll(this);
+            List->OnItemIsHoveredChanged().RemoveAll(this);
+            Lists.RemoveSingle(List);
+        }
+        for (UListView *List : Lists) List->SetNavigationRuleBase(EUINavigation::Left, EUINavigationRule::Escape);
+        Widget->GetAccessories()->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
+        Grid->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Escape);
+        Widget->DeactivateWidget();
+        Widget->RemoveFromParent();
+        if (auto *Layout = Lender.Get()) Layout->ReturnInventoryWidget(Widget);
+    }
+    BorrowedBackpack.Reset();
+    Lender.Reset();
+}
+
+bool UMythicContainerMenuWidget::IsInPack() const {
+    return BorrowedBackpack.IsValid() && IsIn(*BorrowedBackpack->GetPackGrid());
+}
+
+bool UMythicContainerMenuWidget::IsEquipment() const {
+    if (!BorrowedBackpack.IsValid() || IsInPack()) return false;
+    return BorrowedBackpack->GetSlotViews().ContainsByPredicate(
+        [this](const UTileView *List) { return List == CurrentList; });
+}
+
+int32 UMythicContainerMenuWidget::RecoveryQuote() const {
+    if (!InspectBinding.IsValid() || !InspectCard || !GetPatron() || (!IsInPack() && !IsEquipment())) return 0;
+    const auto *Item = SelectedItem();
+    const auto *Sockets = IsValid(Item) ? Item->GetFragment<USocketsFragment>() : nullptr;
+    if (!Sockets || !Sockets->HasStoredGems() || !InspectCard->GetSocketRow()) return 0;
+    return UMythicSocketComponent::RecoveryFee(*GetPatron());
+}
+
+void UMythicContainerMenuWidget::BeginRecovery(int32 Fee) {
+    auto *Item = SelectedItem();
+    const auto *Sockets = Item ? Item->GetFragment<USocketsFragment>() : nullptr;
+    if (!Sockets || Fee <= 0 || QuotedFee) return;
+    auto *Wells = InspectCard->GetSocketRow();
+    OfferedStones.Reset();
+    for (int32 I = 0; I < Sockets->GetSocketCount(); ++I) {
+        const auto *Stone = Sockets->GetStone(I);
+        OfferedStones.Add(Stone ? Stone->Identity : FGuid());
+    }
+    QuotedFee = Fee;
+    RecoveryItem = Item;
+    bRestorePreview = InspectedItem.IsValid();
+    InspectedItem = Item->GetItemInstanceGuid();
+    Wells->OnRecover.BindUObject(this, &ThisClass::RecoverStone);
+    if (auto *Pack = BorrowedBackpack.Get()) Pack->SetVisibility(ESlateVisibility::HitTestInvisible);
+    UpdateInspection();
+    UpdateCommands();
+    // After opening a comparison, respect any well the player reached while the card faded in.
+    UMythicUIManagerSubsystem::Transition(Inspection, ESlateVisibility::SelfHitTestInvisible,
+        FSimpleDelegate::CreateWeakLambda(this, [this] {
+            if (!QuotedFee || !IsActivated() || PendingRecovery.IsValid()) return;
+            auto *Row = InspectCard->GetSocketRow();
+            if (Row->HasUserFocusedDescendants(GetOwningPlayer())) return;
+            if (auto *First = InspectCard->FirstSocket()) First->SetUserFocus(GetOwningPlayer());
+            else LeaveRecovery();
+        }));
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
+}
+
+void UMythicContainerMenuWidget::RecoverStone(int32 Index) {
+    if (!QuotedFee || PendingRecovery.IsValid() || !OfferedStones.IsValidIndex(Index) || !OfferedStones[Index].IsValid()) return;
+    auto *Row = Cast<UItemSlotVM>(GetSelectedRow());
+    auto *Inventory = Row ? Row->TryGetOwningInventoryComponent() : nullptr;
+    const auto *Pawn = GetOwningPlayerPawn();
+    auto *Component = Pawn ? Pawn->FindComponentByClass<UMythicSocketComponent>() : nullptr;
+    const auto Host = Inventory ? Inventory->LocateItem(Row->GetAbsoluteIndex()) : FMythicInventorySourceLocator{};
+    PendingRecovery = FGuid::NewGuid();
+    if (!Component || !Host.IsStructurallyValid() || Host.ExpectedItem != RecoveryItem.Get()) {
+        FinishRecovery(PendingRecovery, {});
+        return;
+    }
+    Workshop = Component;
+    Component->OnGemSet.AddUObject(this, &ThisClass::FinishRecovery);
+    UpdateCommands();
+    Component->ServerRecoverGem(PendingRecovery, VisitNumber, Host, Index, OfferedStones[Index], QuotedFee);
+}
+
+void UMythicContainerMenuWidget::FinishRecovery(FGuid Operation, const FMythicSocketReceipt &Receipt) {
+    if (!Operation.IsValid() || PendingRecovery != Operation) return;
+    FText Message;
+    switch (Receipt.Result) {
+    case EMythicSocketResult::Success:
+        Message = FText::Format(NSLOCTEXT("MythicItems", "ReturnedFitting", "Recovered {0}"), Receipt.RecoveredItem);
+        break;
+    case EMythicSocketResult::NeedGold: Message = NSLOCTEXT("Vendor", "Shortfall", "Short by"); break;
+    case EMythicSocketResult::NeedSpace: Message = NSLOCTEXT("MythicItems", "ServiceRoom", "Free a slot in your bag"); break;
+    case EMythicSocketResult::Fighting: Message = NSLOCTEXT("MythicItems", "ServiceBusy", "Unavailable in combat"); break;
+    default: Message = NSLOCTEXT("MythicItems", "ChangedOffer", "The offer changed"); break;
+    }
+    const bool bSuccess = Receipt.Result == EMythicSocketResult::Success;
+    if (const auto *Item = RecoveryItem.Get(); Item && Item == SelectedItem()) {
+        ReviewedHost = Item->GetItemInstanceGuid();
+        bRestorePreview = true;
+    }
+    LeaveRecovery();
+    ShowReceipt(Message, bSuccess ? EReceipt::Paid : EReceipt::Refused, bSuccess ? -Receipt.Amount : Receipt.Amount);
+    UMythicInterfaceAudioSubsystem::Respond(this, bSuccess ? EMythicInterfaceSound::Receipt : EMythicInterfaceSound::Denied);
+    RefreshSoon();
+}
+
+void UMythicContainerMenuWidget::ShowReceipt(const FText &Message, EReceipt Result, int32 Total) {
+    if (!ReceiptLine || !Txt_Receipt || !PaidAmount) return;
+    const auto &Style = FMythicUIStyle::Get();
+    const auto &Colour = Result == EReceipt::Pending ? Style.InkSubtle : Result == EReceipt::Paid ? Style.Ink : Style.Negative;
+    FMythicUIStyle::SetOptionalText(Txt_Receipt, Message, Colour);
+    // Quotes are prices. A completed receipt shows the actual change in the purse.
+    if (Result == EReceipt::Paid && Total != 0) PaidAmount->SetAmount(Total, true, true);
+    else PaidAmount->SetPrice(Total, false);
+    UMythicUIManagerSubsystem::Transition(ReceiptLine, ESlateVisibility::HitTestInvisible);
+    auto &Timers = GetWorld()->GetTimerManager();
+    Timers.ClearTimer(ReceiptTimer);
+    if (Result != EReceipt::Pending) {
+        Timers.SetTimer(ReceiptTimer, this, &ThisClass::HideReceipt,
+            FMythicHudNoticeRules::LifetimeFor(EMythicNoticeKind::Receipt), false);
+    }
+}
+
+void UMythicContainerMenuWidget::HideReceipt() {
+    UMythicUIManagerSubsystem::Transition(ReceiptLine, ESlateVisibility::Collapsed);
+    if (Replacement.IsValid()) {
+        Replacement.Reset();
+        UpdateCommands();
+    }
+}
+
+void UMythicContainerMenuWidget::LeaveRecovery() {
+    if (!QuotedFee) return;
+    if (auto *Source = Workshop.Get()) Source->OnGemSet.RemoveAll(this);
+    Workshop.Reset();
+    QuotedFee = 0;
+    OfferedStones.Reset();
+    RecoveryItem.Reset();
+    PendingRecovery.Invalidate();
+    InspectCard->GetSocketRow()->OnRecover.Unbind();
+    if (auto *Pack = BorrowedBackpack.Get()) Pack->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    if (!IsActivated()) return;
+    if (!bRestorePreview) CloseInspection();
+    ShowActions();
+    if (CurrentList) CurrentList->SetUserFocus(GetOwningPlayer());
+}
+
+void UMythicContainerMenuWidget::InteractSelection() {
+    if (QuotedFee || !CanConfirm() || (CollectionBar && CollectionBar->HasControlsFocus())) return;
+    if (const int32 Fee = RecoveryQuote()) return BeginRecovery(Fee);
+    if (CanTrade() && CanInteract()) Interact();
+}
+
+void UMythicContainerMenuWidget::AcceptSelection() {
+    if (QuotedFee && !PendingRecovery.IsValid()) return InspectCard->ChooseSocket();
+    if (ReviewedHost.IsValid() || QuotedFee) return;
+    if (IsInspecting()) {
+        if (CanConfirm() && CanAccept()) Accept();
+        return;
+    }
+    if (CollectionBar && CollectionBar->HandleAccept()) return;
+    if (!CanConfirm()) return;
+    if (BorrowedBackpack.IsValid()) {
+        const auto *Rail = BorrowedBackpack->GetCategories();
+        if (Rail->HasAnyUserFocus() || Rail->HasFocusedDescendants()) {
+            if (BorrowedBackpack->GetPackGrid()->GetNumItems()) SelectListRow(*BorrowedBackpack->GetPackGrid(), 0);
+            return;
+        }
+    }
+    if (IsEquipment()) Inspect();
+    else if (CanAccept()) Accept();
 }
 
 void UMythicContainerMenuWidget::KeepPlace(UListView &List, UTextBlock &Empty, const int32 Selected) {
@@ -62,28 +554,128 @@ void UMythicContainerMenuWidget::KeepPlace(UListView &List, UTextBlock &Empty, c
     if (!Rows) {
         // An emptied list keeps the selection of a row that has left.
         List.ClearSelection();
-    } else if (Selected != INDEX_NONE) {
-        SelectListRow(List, FMath::Min(Selected, Rows - 1));
+    } else if (Selected != INDEX_NONE && CurrentList == &List && List.GetIndexForItem(List.GetSelectedItem()) != Selected) {
+        const int32 Next = FMath::Min(Selected, Rows - 1);
+        if (CollectionBar && CollectionBar->HasControlsFocus()) {
+            List.SetSelectedIndex(Next);
+            List.ScrollIndexIntoView(Next);
+        } else {
+            SelectListRow(List, Next);
+        }
     }
 }
 
-void UMythicContainerMenuWidget::ShowSelection() {
-    if (!CurrentList) {
-        const auto *Filled = Lists.FindByPredicate([](const UListView *List) { return List->GetNumItems() > 0; });
-        CurrentList = Filled ? *Filled : Lists.Last();
+void UMythicContainerMenuWidget::AdvanceEmptySlot() {
+    if (!IsInPack() || !OccupiedPackRow.IsValid() || OccupiedPackRow.Get() != GetSelectedRow() || SelectedItem()) return;
+    OccupiedPackRow.Reset();
+    auto &Grid = *CurrentList;
+    const int32 Origin = Grid.GetIndexForItem(GetSelectedRow());
+    const int32 Count = Grid.GetNumItems();
+    if (Origin == INDEX_NONE) return;
+    for (int32 Distance = 1; Distance < Count; ++Distance) {
+        for (const int32 Index : {Origin + Distance, Origin - Distance}) {
+            if (Index < 0 || Index >= Count) continue;
+            const auto *Candidate = Cast<UItemSlotVM>(Grid.GetItemAt(Index));
+            if (Candidate && Candidate->TryGetItemInstance()) {
+                SelectListRow(Grid, Index);
+                ProtectReplacement();
+                return;
+            }
+        }
     }
+}
+
+void UMythicContainerMenuWidget::ProtectReplacement() {
+    // A second press belongs to the departing offer while its receipt is visible.
+    // Queues and transfers without a receipt still get the player's double-click interval.
+    Replacement = GetSelectedRow();
+    AutomaticSelectionUntil = FPlatformTime::Seconds() + GetDefault<UInputSettings>()->DoubleClickTime;
+}
+
+bool UMythicContainerMenuWidget::CanTrade() const {
+    if (QuotedFee || ReviewedHost.IsValid() || IsEquipment()) return false;
+    if (!IsInspecting()) return true;
+    // A visible, priced card stands in for the hidden stock tile. Reject a recycled row or a changed quote.
+    const auto *Item = SelectedItem();
+    return IsValid(Item) && Item->GetItemInstanceGuid() == InspectedItem && InspectCard && Inspection->IsVisible()
+        && InspectCard->ShowsOffer(InspectedItem, GetInspectionPrice());
+}
+
+bool UMythicContainerMenuWidget::CanConfirm() const {
+    if (Replacement.IsValid() && (FPlatformTime::Seconds() < AutomaticSelectionUntil ||
+        GetWorld()->GetTimerManager().IsTimerActive(ReceiptTimer))) return false;
+
+    if (IsInspecting()) return CanTrade();
+    auto *Item = GetSelectedRow();
+    return !Item || UMythicCollectionBar::IsInView(*CurrentList, Item);
+}
+
+void UMythicContainerMenuWidget::ShowSelection() {
+    // A sale or deposit can empty a persistent pack cell. Leave deliberate visits to empty cells alone.
+    AdvanceEmptySlot();
+    if (!CurrentList) {
+        const auto *Filled = Lists.FindByPredicate([](const UListView *List) { return List->IsVisible() && List->GetNumItems() > 0; });
+        CurrentList = Filled ? *Filled : Lists[0];
+    }
+    const bool bEditing = CollectionBar && CollectionBar->HasControlsFocus();
     if (!CurrentList->GetNumItems()) {
         CurrentList->SetVisibility(ESlateVisibility::HitTestInvisible);
-        CurrentList->SetFocus();
+        if (!bEditing) CurrentList->SetFocus();
     } else if (!CurrentList->GetSelectedItem()) {
-        SelectListRow(*CurrentList, 0);
+        if (bEditing) CurrentList->SetSelectedIndex(0);
+        else SelectListRow(*CurrentList, 0);
     }
     ShowActions();
 }
 
+FReply UMythicContainerMenuWidget::NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Event) {
+    if (!Event.IsTouchEvent() && !Event.GetCursorDelta().IsNearlyZero() && !Event.IsMouseButtonDown(EKeys::LeftMouseButton)
+        && UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())
+        && IsActivated() && !IsInspecting() && AcceptBinding.IsValid()) {
+        auto *List = HoveredList.Get();
+        auto *Item = HoveredRow.Get();
+        const auto *Entry = List && Item ? List->GetEntryWidgetFromItem(Item) : nullptr;
+        if (Entry && Entry->GetCachedGeometry().IsUnderLocation(Event.GetScreenSpacePosition())) {
+            if (List->GetSelectedItem() != Item) List->SetSelectedItem(Item);
+            if (CollectionBar && CollectionBar->HasControlsFocus() && !CollectionBar->IsSearching()) {
+                List->SetUserFocus(GetOwningPlayer());
+            }
+        }
+    }
+    return Super::NativeOnMouseMove(Geometry, Event);
+}
+
+void UMythicContainerMenuWidget::HandleRowHover(UObject *Item, bool bHovered, UListView *List) {
+    if (bHovered) {
+        HoveredList = List;
+        HoveredRow = Item;
+        return;
+    }
+    if (HoveredList.Get() != List || HoveredRow.Get() != Item) return;
+    HoveredList.Reset();
+    HoveredRow.Reset();
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    if (!InspectedItem.IsValid() || (Input && Input->GetCurrentInputType() != ECommonInputType::MouseAndKeyboard)) return;
+    // Moving directly to the next cell must not flash the counter between the two readings.
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this, Row = TWeakObjectPtr<UObject>(Item)] {
+        if (!IsActivated() || HoveredRow.IsValid() || ReviewedHost.IsValid() || !InspectedItem.IsValid() || IsInspecting() || GetSelectedRow() != Row.Get()) return;
+        CloseInspection();
+        DismissedPreview.Invalidate();
+        UpdateCommands();
+    }));
+}
+
 void UMythicContainerMenuWidget::HandleItemSelected(UObject *Item, UListView *List) {
+    if (!Item && List == CurrentList && AcceptBinding.IsValid() && IsActivated()) ShowActions();
     if (Item) {
+        if (Item != Replacement.Get()) Replacement.Reset();
+        const bool bLeavingPack = IsInPack() || IsEquipment();
         CurrentList = List;
+        if (!IsInPack() && !IsEquipment()) {
+            CounterList = List;
+            CounterRow = List->GetIndexForItem(Item);
+            if (bLeavingPack) CloseInspection();
+        }
         for (UListView *Other : Lists) {
             if (Other != List) Other->ClearSelection();
         }
@@ -92,16 +684,63 @@ void UMythicContainerMenuWidget::HandleItemSelected(UObject *Item, UListView *Li
 }
 
 void UMythicContainerMenuWidget::ShowActions() {
+    if (IsInPack() && SelectedItem()) OccupiedPackRow = GetSelectedRow();
+    else if (OccupiedPackRow.Get() != GetSelectedRow()) OccupiedPackRow.Reset();
     ShowDetails();
+    UpdateInspection();
+    UpdateCommands();
+}
+
+int32 UMythicContainerMenuWidget::GetActionPrice(FUIActionBindingHandle Binding, FText &Verb) const {
+    if (!ActionPrice || PricedBinding != Binding) return 0;
+    Verb = PricedVerb;
+    return ActionPrice;
+}
+
+void UMythicContainerMenuWidget::PriceAction(FUIActionBindingHandle Binding, const FText &Verb, int32 Price) {
+    // The price can change while pointer capture prevents CommonUI from rebuilding the bar.
+    PricedBinding = Binding;
+    PricedVerb = Verb;
+    ActionPrice = FMath::Max(0, Price);
+    Binding.SetDisplayName(ActionPrice
+        ? FText::Format(NSLOCTEXT("MythicItems", "PricedAction", "{0}, {1}"), Verb,
+            UMythicGoldAmount::SpokenAmount(FText::AsNumber(ActionPrice)))
+        : Verb);
+}
+
+void UMythicContainerMenuWidget::UpdateCommands() {
+    if (InspectBinding.IsValid()) {
+        const auto *Item = SelectedItem();
+        InspectBinding.SetDisplayInActionBar(!QuotedFee && (!CollectionBar || !CollectionBar->HasControlsFocus())
+            && IsValid(Item) && IsValid(Item->GetItemDefinition()));
+    }
+    if (QuotedFee) {
+        PriceAction(AcceptBinding, NSLOCTEXT("MythicItems", "RecoverOne", "Recover"), QuotedFee);
+        AcceptBinding.SetDisplayInActionBar(!PendingRecovery.IsValid());
+        InteractBinding.SetDisplayInActionBar(false);
+        return;
+    }
+    if (CollectionBar && CollectionBar->PresentControlAction(AcceptBinding)) {
+        InteractBinding.SetDisplayInActionBar(false);
+        return;
+    }
+    const bool bTrading = CanTrade() && !(Replacement.IsValid() && GetWorld()->GetTimerManager().IsTimerActive(ReceiptTimer));
     AcceptBinding.SetDisplayName(GetAcceptLabel());
-    AcceptBinding.SetDisplayInActionBar(CanAccept());
-    InteractBinding.SetDisplayName(GetInteractLabel());
-    InteractBinding.SetDisplayInActionBar(CanInteract());
+    AcceptBinding.SetDisplayInActionBar(bTrading && CanAccept());
+    const int32 Fee = RecoveryQuote();
+    if (Fee) PriceAction(InteractBinding, NSLOCTEXT("MythicItems", "Unsocket", "Unsocket"), Fee);
+    else PriceAction(InteractBinding, GetInteractLabel(), CanInteract() ? GetStackPrice() : 0);
+    InteractBinding.SetDisplayInActionBar(Fee > 0 || (bTrading && CanInteract()));
 }
 
 void UMythicContainerMenuWidget::NativeOnDeactivated() {
+    if (CollectionBar) CollectionBar->Reset();
+    LeaveRecovery();
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->ReleaseMenuView(*this);
+    if (Container.IsValid()) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(PendingRefresh);
+        World->GetTimerManager().ClearTimer(ReceiptTimer);
     }
     for (const auto &Weak : WatchedInventories) {
         if (UMythicInventoryComponent *Inventory = Weak.Get()) {
@@ -113,10 +752,14 @@ void UMythicContainerMenuWidget::NativeOnDeactivated() {
         Player->OnContainerVisitChanged.RemoveAll(this);
         Player->ServerCloseContainer(VisitNumber);
     }
+    CloseInspection();
+    DismissedPreview.Invalidate();
+    InspectBinding.Unregister();
     AcceptBinding.Unregister();
     InteractBinding.Unregister();
     for (UListView *List : Lists) List->ClearSelection();
     CurrentList = nullptr;
+    ReturnPack();
     Container.Reset();
     Patron.Reset();
     Super::NativeOnDeactivated();

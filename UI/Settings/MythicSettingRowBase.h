@@ -30,15 +30,10 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void Redraw();
 
-    /**
-     * Left or right on the row: steps a select, nudges a slider by one authored step, flips a toggle.
-     * One focus stop per row rather than one per control - you move down the list, not into it.
-     */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void ApplyFocusVisuals(bool bFocused);
 
-    /** Hover is a quieter version of focus: the ground lifts, the bar does not. */
-    void ApplyHoverVisuals(bool bHovered);
+    void FollowPointer(const FPointerEvent &Event);
 
     UFUNCTION()
     void HandleStepDown();
@@ -69,6 +64,8 @@ public:
     /** True while PushToWidgets is writing, so a widget callback cannot write straight back. */
     bool bPushingToWidgets = false;
 
+    /** A compact row can apply a local preference as soon as its input is committed. */
+    FSimpleDelegate OnAdjustment;
     void Nudge(int32 Delta);
 
     /** Accept on the row: flips a toggle, advances a select, fires an action. */
@@ -160,7 +157,7 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Value;
 
-    /** Row ground and the focus bar down its left edge. Shown only while this row has focus. */
+    /** The wash follows hover and focus. The pointer marks the row being edited. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Ground;
 
@@ -181,9 +178,6 @@ protected:
     /** The switch pill and the slider track share a name because they play the same role. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Track;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UImage> Img_TrackRim;
 
     /** Switch knob and slider handle - the same dot, moved. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
@@ -238,9 +232,9 @@ protected:
      * screen at once instead of on whichever ones remembered to copy the new value.
      */
 
-    /** How dark a row sits when it is neither hovered nor focused. Enough to hold text over daylight. */
+    /** Opacity of the wash on an idle row. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Palette", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float RestingGroundOpacity = 0.34f;
+    float RestingGroundOpacity = 0.f;
 
     /** How far the switch knob slides, in pixels. 46 wide, 16 knob, 4 inset each side. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")

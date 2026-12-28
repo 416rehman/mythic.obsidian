@@ -1,7 +1,6 @@
 #include "MythicAbilityHudWidget.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
-#include "Components/Border.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -17,14 +16,10 @@
 #include "GameFramework/PlayerController.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
-#include "GAS/MythicTags_GAS.h"
 #include "GAS/Abilities/MythicGA_AbilityWindow.h"
 #include "GAS/MythicTagComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "Input/MythicControlsComponent.h"
-#include "Itemization/Inventory/Fragments/Actionable/MythicWeaponActionContract.h"
-#include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
-#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
@@ -44,59 +39,26 @@ void UMythicAbilityHudWidget::NativeOnInitialized() { Super::NativeOnInitialized
 
 void UMythicAbilityHudWidget::BuildCells() {
     if (!WidgetTree || !Cells.IsEmpty()) return;
-    auto* Root=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Root;
     const auto &Style = FMythicUIStyle::Get();
     const auto *Kit = UMythicUIKit::Get();
     SlotPlate = FMythicUIStyle::MakeSlotBrush();
     LockedPlate = FMythicUIStyle::MakeSlotBrush(true);
-    const auto AddGlyph = [this](UHorizontalBox &Line, EMythicControl Control) {
-        auto *Glyph = WidgetTree->ConstructWidget<UMythicControlGlyph>();
-        Glyph->SetControl(Control);
-        Line.AddChildToHorizontalBox(Glyph)->SetVerticalAlignment(VAlign_Center);
-    };
-
-    CameraAdjustmentHint = WidgetTree->ConstructWidget<UHorizontalBox>();
-    Root->AddChildToVerticalBox(CameraAdjustmentHint)->SetPadding(FMargin(0, 0, 0, Style.SpaceS));
-    const auto AddHint = [this, &Style](const FText &Text) {
-        auto *Label = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-        Label->SetText(Text);
-        CameraAdjustmentHint->AddChildToHorizontalBox(Label)->SetPadding(FMargin(Style.SpaceXS, 0));
-    };
-    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentMode", "Camera adjustment"));
-    AddGlyph(*CameraAdjustmentHint, EMythicControl::Secondary);
-    AddGlyph(*CameraAdjustmentHint, EMythicControl::Primary);
-    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentZoom", "Zoom"));
-    AddGlyph(*CameraAdjustmentHint, EMythicControl::CameraMode);
-    AddHint(NSLOCTEXT("Mythic", "CameraAdjustmentExit", "Exit"));
+    ZoomOut->SetControl(EMythicControl::Secondary);
+    ZoomIn->SetControl(EMythicControl::Primary);
+    FinishCamera->SetControl(EMythicControl::CameraMode);
     CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
-
-    SecondaryHint = WidgetTree->ConstructWidget<UBorder>();
-    SecondaryHint->SetBrush(SlotPlate);
-    SecondaryHint->SetPadding(FMargin(Style.SpaceS, Style.SpaceXS));
-    auto *HintSlot = Root->AddChildToVerticalBox(SecondaryHint);
-    HintSlot->SetHorizontalAlignment(HAlign_Center);
-    HintSlot->SetPadding(FMargin(0, 0, 0, Style.SpaceS));
-    auto *Hint = WidgetTree->ConstructWidget<UHorizontalBox>();
-    SecondaryHint->SetContent(Hint);
-    AddGlyph(*Hint, EMythicControl::Secondary);
-    SecondaryLabel = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    auto *Caption = Hint->AddChildToHorizontalBox(SecondaryLabel);
-    Caption->SetVerticalAlignment(VAlign_Center);
-    Caption->SetPadding(FMargin(Style.SpaceS, 0, 0, 0));
-    SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
-
-    auto *Row = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("AbilityRow"));
-    Root->AddChildToVerticalBox(Row);
     auto* Heal=WidgetTree->ConstructWidget<UMythicQuickUseHudCell>(); Heal->InitializePurpose(true);
-    auto* HealSlot=Row->AddChildToHorizontalBox(Heal); HealSlot->SetVerticalAlignment(VAlign_Bottom); HealSlot->SetPadding(FMargin(0, 0, Style.SpaceM, 0));
+    auto* HealSlot=AbilityRow->AddChildToHorizontalBox(Heal); HealSlot->SetVerticalAlignment(VAlign_Bottom); HealSlot->SetPadding(FMargin(0, 0, Style.SpaceM, 0));
     Cells.SetNum(UMythicSkillComponent::SlotCount);
     for (int32 Index=0;Index<UMythicSkillComponent::SlotCount;++Index) {
         auto& Cell=Cells[Index];
         auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
         auto *CellWidth = WidgetTree->ConstructWidget<USizeBox>();
-        CellWidth->SetWidthOverride(Style.HudSlotSize + Style.SpaceS);
+        Cell.Root = CellWidth;
+        CellWidth->SetMinDesiredWidth(Style.HudSlotSize + Style.SpaceS);
+        CellWidth->SetVisibility(ESlateVisibility::Collapsed);
         CellWidth->AddChild(Column);
-        Row->AddChildToHorizontalBox(CellWidth)->SetPadding(FMargin(Index ? Style.SpaceS : 0, 0, 0, 0));
+        AbilityRow->AddChildToHorizontalBox(CellWidth)->SetPadding(FMargin(Index ? Style.SpaceS : 0, 0, 0, 0));
         const auto Well = FMythicUIStyle::MakeHudSlot(*WidgetTree, *Column, SlotPlate);
         Cell.Plate = Well.Plate;
         Cell.Icon = Well.Icon;
@@ -106,8 +68,6 @@ void UMythicAbilityHudWidget::BuildCells() {
         Cell.SweepMaterial = Cell.Sweep->GetDynamicMaterial();
         Cell.Countdown=FMythicUIStyle::MakeText(this,EMythicTextRole::Body);
         auto* NumberSlot=Well.Layers->AddChildToOverlay(Cell.Countdown); NumberSlot->SetHorizontalAlignment(HAlign_Center); NumberSlot->SetVerticalAlignment(VAlign_Center);
-        Cell.State = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-        auto* StateSlot=Well.Layers->AddChildToOverlay(Cell.State); StateSlot->SetHorizontalAlignment(HAlign_Center); StateSlot->SetVerticalAlignment(VAlign_Center);
         Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed);
         Cell.Countdown->SetVisibility(ESlateVisibility::Collapsed);
     }
@@ -115,7 +75,9 @@ void UMythicAbilityHudWidget::BuildCells() {
 }
 
 void UMythicAbilityHudWidget::NativeConstruct() {
-    Super::NativeConstruct(); bConstructed=true; BuildCells(); BindAttempts=0;
+    Super::NativeConstruct();
+    bConstructed = true;
+    BindAttempts = 0;
     if (!BindToLocalPlayer()) RetryBinding();
 }
 
@@ -149,14 +111,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
         ProjectionChanged=NewASC->OnAbilityProjectionChanged.AddUObject(this,&ThisClass::QueueRefresh);
         if (auto *Stats = UMythicStatComponent::Find(NewASC)) Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
     }
-    auto *Controller = Cast<AMythicPlayerController>(PC);
-    auto *Inventory = Controller ? Controller->GetEquipmentInventory() : nullptr;
-    if (Equipment.Get() != Inventory) {
-        if (auto *Old = Equipment.Get()) Old->OnEquipmentChanged.Remove(EquipmentChanged);
-        Equipment = Inventory;
-        if (Inventory) EquipmentChanged = Inventory->OnEquipmentChanged.AddUObject(this, &ThisClass::HandleEquipmentChanged);
-    }
-    HandleEquipmentChanged();
+    QueueRefresh();
     return true;
 }
 
@@ -166,10 +121,6 @@ void UMythicAbilityHudWidget::Unbind() {
         CostDeadlineHandle = 0;
     }
     if (auto* Controls=BoundControls.Get()) Controls->OnCameraAdjustmentChanged.Remove(CameraAdjustmentChanged);
-    if (auto *Inventory = Equipment.Get()) Inventory->OnEquipmentChanged.Remove(EquipmentChanged);
-    Equipment.Reset();
-    Secondary = ESecondary::None;
-    if (SecondaryHint) SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
     CameraAdjustmentChanged.Reset();
     BoundControls.Reset();
     if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
@@ -193,7 +144,7 @@ void UMythicAbilityHudWidget::Unbind() {
         Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(false);
         Cell.Countdown->SetVisibility(ESlateVisibility::Collapsed);
         Cell.Plate->SetBrush(LockedPlate);
-        FMythicUIStyle::SetOptionalText(Cell.State, NSLOCTEXT("Mythic","AbilityHudPending","…"), FMythicUIStyle::Get().Ink);
+        Cell.Root->SetVisibility(ESlateVisibility::Collapsed);
     }
 }
 
@@ -220,34 +171,6 @@ void UMythicAbilityHudWidget::BindController(APlayerController* PC) {
 }
 void UMythicAbilityHudWidget::HandleCameraAdjustmentChanged(bool bOpen) {
     if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(bOpen ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    if (bOpen && SecondaryHint) SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
-    else QueueRefresh();
-}
-
-void UMythicAbilityHudWidget::HandleEquipmentChanged() {
-    bEquipmentChanged = true;
-    QueueRefresh();
-}
-
-void UMythicAbilityHudWidget::RefreshSecondary(bool bAcceptsInput) {
-    if (bEquipmentChanged) {
-        bEquipmentChanged = false;
-        FGuid Item;
-        const auto *Action = MythicWeaponAction::EquippedSecondary(Equipment.Get(), Item);
-        Secondary = !Action ? ESecondary::None : Action->IsA<UWeaponBlockFragment>() ? ESecondary::Guard : ESecondary::Heavy;
-    }
-    const auto *System = ASC.Get();
-    if (!bAcceptsInput || !Equipment.IsValid() || Secondary == ESecondary::None || CameraAdjustmentHint->IsVisible()
-        || UMythicTagComponent::Has(System, GAS_DEBUFF_STUNNED) || UMythicTagComponent::Has(System, GAS_DEBUFF_FROZEN)) {
-        SecondaryHint->SetVisibility(ESlateVisibility::Collapsed);
-        return;
-    }
-    const bool bGuarding = Secondary == ESecondary::Guard && UMythicTagComponent::Has(System, GAS_STATE_GUARDING);
-    const auto &Style = FMythicUIStyle::Get();
-    const FText Caption = Secondary == ESecondary::Heavy ? NSLOCTEXT("Mythic", "HeavyAttackHint", "Heavy attack")
-        : bGuarding ? NSLOCTEXT("Mythic", "GuardingHint", "Guarding") : NSLOCTEXT("Mythic", "HoldToGuardHint", "Hold to guard");
-    FMythicUIStyle::SetOptionalText(SecondaryLabel, Caption, bGuarding ? Style.AccentBright : Style.Ink);
-    SecondaryHint->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 void UMythicAbilityHudWidget::HandleOwnerChanged() { if (!BindToLocalPlayer()) RetryBinding(); QueueRefresh(); }
 void UMythicAbilityHudWidget::HandlePawnChanged(APawn*,APawn*) { HandleOwnerChanged(); }
@@ -285,9 +208,10 @@ void UMythicAbilityHudWidget::Refresh() {
     const auto *Character = GetOwningPlayerPawn<AMythicCharacter>();
     const bool bLoaded = OwnerSkills->IsReady();
     const bool bAcceptsInput = bLoaded && Character && Component->GetAvatarActor() == Character && Component->CanAcceptAbilityInput();
-    RefreshSecondary(bAcceptsInput);
     for (int32 Index=0;Index<Cells.Num();++Index) {
         auto& Cell=Cells[Index]; Cell.Definition=OwnerSkills->GetSkillInSlot(Index);
+        // Only assigned actions compete with the world. The loadout page owns empty sockets and locks.
+        Cell.Root->SetVisibility(bLoaded && Cell.Definition ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
         RefreshIcon(Index,Cell.Definition ? Cell.Definition->Icon.ToSoftObjectPath() : FSoftObjectPath{});
         const auto *Window = OwnerSkills->GetWindow(Index);
         Cell.Cooldown = OwnerSkills->GetCooldown(Cell.Definition);
@@ -303,10 +227,6 @@ void UMythicAbilityHudWidget::Refresh() {
         const bool bUnavailable = !bLoaded || !OwnerSkills->IsSlotUnlocked(Index)
             || (Cell.Definition && !Active && !Ready && Remaining <= 0.f);
         Cell.Plate->SetBrush(bUnavailable ? LockedPlate : SlotPlate);
-        FText State;
-        if (!bLoaded) State = NSLOCTEXT("Mythic","AbilityHudPending","…");
-        else if (!Cell.Definition && !bUnavailable) State = NSLOCTEXT("Mythic","AbilityHudEmpty","Empty");
-        FMythicUIStyle::SetOptionalText(Cell.State, State, Style.Ink);
         Cell.Icon->SetColorAndOpacity(Ready || (Active && Remaining <= 0.f) ? FLinearColor::White : Style.InkLabel);
         Cell.Sweep->SetVisibility(Remaining>0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(Remaining>0);
     }

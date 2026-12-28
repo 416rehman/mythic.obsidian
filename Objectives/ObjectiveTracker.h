@@ -10,6 +10,7 @@
 #include "ObjectiveTracker.generated.h"
 
 class UObjectiveDefinition;
+struct FMythicHudNotice;
 class UMythicCombatComponent;
 class UMythicNarrativeStateComponent;
 class UMythicHarvestableDefinition;
@@ -90,10 +91,10 @@ enum class EObjectiveOfferResult : uint8 {
 UENUM(BlueprintType)
 enum class EObjectiveNotifyCategory : uint8 {
     Assignment,
-    Duplicate,
     Progress,
     Completed,
-    RewardResult
+    RewardResult,
+    Abandoned
 };
 
 /** Display copy of a definition the owning client cannot load by reference. */
@@ -223,9 +224,10 @@ public:
                                                                const TArray<FObjectiveProgress> &TrackedObjectives,
                                                                const FGameplayTagContainer &OwnedStoryTags = FGameplayTagContainer());
 
-    static FText BuildObjectiveNotificationText(const FText &DisplayText, EObjectiveNotifyCategory Category,
-                                                EObjectiveOfferResult OfferResult, int32 Current, int32 Required,
-                                                bool bRewardSucceeded, bool bRewardDroppedNearby);
+    /** A single owner notice for either the live tracker or the brief feed. */
+    static FMythicHudNotice BuildObjectiveNotice(const FText &DisplayText, EObjectiveNotifyCategory Category,
+        EObjectiveOfferResult Offer, int32 Current, int32 Required, uint32 TrackingId,
+        const FText &QuestTitle = {}, FMythicRewardReceipt Reward = {});
 
     /**
      * Advances only objectives with an exact direct harvestable-definition match after an authoritative node commit.
@@ -308,10 +310,9 @@ protected:
     void AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool bCountByMagnitude, float Magnitude,
                                   class APlayerController *PC, const FGameplayTag &CompletingEventTag,
                                   const FGameplayTagContainer &CompletingPayloadTags,
-                                  TArray<FMythicPendingObjectiveCompletion> &PendingCompletions, int32 &NotifyIndex);
+                                  TArray<FMythicPendingObjectiveCompletion> &PendingCompletions);
 
-    void ProcessChainAdvance(class APlayerController *PC,
-                             TArray<FMythicPendingObjectiveCompletion> &PendingCompletions, int32 &NotifyIndex);
+    void ProcessChainAdvance(TArray<FMythicPendingObjectiveCompletion> &PendingCompletions);
 
     UMythicNarrativeStateComponent *ResolveNarrativeComponent() const;
 
@@ -350,6 +351,6 @@ private:
 
     TMap<FGameplayTag, FDelegateHandle> BoundEventHandles;
 
-    UFUNCTION(Client, Reliable)
-    void ClientNotifyObjectiveAbandoned(const FText& ObjectiveName);
+    void ReportOffer(const UObjectiveDefinition &Definition, const FObjectiveProgress &Progress,
+                     EObjectiveOfferResult Result) const;
 };

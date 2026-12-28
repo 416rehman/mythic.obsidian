@@ -13,7 +13,6 @@
 #include "TimerManager.h"
 
 namespace {
-const FName BodyTag(TEXT("Mythic.Character.Body")), HeadTag(TEXT("Mythic.Character.OwnerHead"));
 const FName HeadRegion(TEXT("Head"));
 }
 
@@ -32,6 +31,7 @@ void UMythicAppearanceRenderer::BeginPlay() {
     Catalog=UMythicAppearanceCatalog::Get();
     if (auto* Character=Cast<AMythicCharacter>(GetOwner())) {
         TInlineComponentArray<USkeletalMeshComponent*> Components(Character);
+        const FName BodyTag = GetDefault<UMythicAppearanceSettings>()->BodyTag;
         for (auto* Part:Components) if (Part!=Character->GetMesh() && Part->ComponentHasTag(BodyTag)) AuthoredBaseline.Add(Part);
     }
     RefreshBinding(); OnRep_PublicState();
@@ -222,10 +222,15 @@ void UMythicAppearanceRenderer::Apply(const FMythicAppearancePublicState& State,
     bPreparedAmbientAssetsReady=false;
     const uint32 Expected=Generation;
     const TWeakObjectPtr<UMythicAppearanceRenderer> Weak(this);
-    GetWorld()->GetTimerManager().SetTimer(LoadDeadline,this,&ThisClass::ShowFallback,5.0f,false);
+    // Only ambient bodies have a deadline. The first player outfit can outlast world loading.
+    if (bPreparedAmbientBody) {
+        GetWorld()->GetTimerManager().SetTimer(LoadDeadline, this, &ThisClass::ShowFallback,
+            GetDefault<UMythicAppearanceSettings>()->FirstPoseTimeout, false);
+    }
     Load=UAssetManager::GetStreamableManager().RequestAsyncLoad(Dependencies,FStreamableDelegate::CreateLambda([Weak,Expected,State]() {
         if (auto* Self=Weak.Get(); Self && Self->Generation==Expected && IsValid(Self->GetOwner())) Self->BuildCandidate(Expected,State);
     }));
+    if (Expected == Generation && !Load.IsValid()) ShowFallback();
 }
 
 void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearancePublicState State) {
@@ -269,8 +274,9 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
         Component->SetSkeletalMesh(Part.Mesh.Get());
         Component->SetupAttachment(Parent,Part.Socket);
         Component->SetRelativeTransform(FTransform::Identity);
-        Component->ComponentTags.Add(BodyTag);
-        if (Part.bHideOwnerHead) Component->ComponentTags.Add(HeadTag);
+        const auto *Appearance = GetDefault<UMythicAppearanceSettings>();
+        Component->ComponentTags.Add(Appearance->BodyTag);
+        if (Part.bHideOwnerHead) Component->ComponentTags.Add(Appearance->OwnerHeadTag);
         Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
         Component->SetGenerateOverlapEvents(false); Component->SetCanEverAffectNavigation(false);
         Component->bEnableUpdateRateOptimizations=false;
@@ -304,6 +310,10 @@ void UMythicAppearanceRenderer::BuildCandidate(uint32 Expected,FMythicAppearance
     ApplyColors(State,CandidateParts);
     CandidateState=MoveTemp(State);
     // Promotion after the dependency-ordered animation group prevents a reference-pose flash.
+    if (!bPreparedAmbientBody) {
+        GetWorld()->GetTimerManager().SetTimer(LoadDeadline, this, &ThisClass::ShowFallback,
+            GetDefault<UMythicAppearanceSettings>()->FirstPoseTimeout, false);
+    }
     SetComponentTickEnabled(true);
 }
 
@@ -332,7 +342,6 @@ void UMythicAppearanceRenderer::TickComponent(float Delta,ELevelTick Type,FActor
     DestroyParts(CurrentParts);
     CurrentParts=MoveTemp(CandidateParts); RenderedState=MoveTemp(CandidateState);
     for (auto& Pair:CurrentParts) { Pair.Value->SetHiddenInGame(false,false); Pair.Value->SetVisibility(true,false); }
-    if (auto* Character=Cast<AMythicCharacter>(GetOwner())) Character->RefreshModularBodyVisibility();
     bLoading=false; Load.Reset(); SetComponentTickEnabled(false);
     if (bPreparedAmbientBody) OnPreparedAmbientBodyChanged.Broadcast();
 }
@@ -354,11 +363,21 @@ void UMythicAppearanceRenderer::ShowFallback() {
         OnPreparedAmbientBodyChanged.Broadcast();
         return;
     }
+    // A failed replacement must leave the last complete outfit on the same character.
+    if (!PreviewDriver && !CurrentParts.IsEmpty() && RenderedState.Incarnation == RequestedState.Incarnation) {
+        ++Generation;
+        if (Load) { Load->CancelHandle(); Load.Reset(); }
+        DestroyParts(CandidateParts);
+        CandidatePoseRevisions.Reset();
+        bFallback = true;
+        bLoading = false;
+        SetComponentTickEnabled(false);
+        return;
+    }
     if (bFallback) {
         ++Generation; if (Load) { Load->CancelHandle(); Load.Reset(); }
         DestroyParts(CandidateParts); DestroyParts(CurrentParts);
         for (const auto& Part:AuthoredBaseline) if (IsValid(Part)) { Part->SetHiddenInGame(false,false); Part->SetVisibility(true,false); Part->SetComponentTickEnabled(true); }
-        if (auto* Character=Cast<AMythicCharacter>(GetOwner())) Character->RefreshModularBodyVisibility();
         bLoading=false; SetComponentTickEnabled(false); return;
     }
     FMythicAppearanceRecipe Recipe=Catalog->DefaultRecipe;

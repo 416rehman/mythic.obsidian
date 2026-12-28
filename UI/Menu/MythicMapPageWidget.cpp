@@ -17,6 +17,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Player/MythicPlayerController.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/WarMap/MythicCompass.h"
 
 namespace {
 const TCHAR *MarkPaths[] = {
@@ -388,7 +389,7 @@ void UMythicMapPageWidget::ApplyMarkers(const TArray<FMythicWarMapMarker> &Marke
         PlaceOnCanvas(PlayerPin, PlayerMarker.NormalizedPos, MajorPinSize, 0.0f);
         if (const APlayerController *PC = GetOwningPlayer()) {
             if (const APawn *Pawn = PC->GetPawn()) {
-                PlayerPin->SetRenderTransformAngle(90.0f - Pawn->GetActorRotation().Yaw);
+                PlayerPin->SetRenderTransformAngle(FMythicCompass::HeadingDegrees(Pawn->GetActorRotation().Yaw));
             }
         }
     }

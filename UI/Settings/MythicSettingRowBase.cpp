@@ -1,5 +1,8 @@
 
 #include "UI/Settings/MythicSettingRowBase.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "Engine/LocalPlayer.h"
+#include "UI/Settings/MythicUserSettings.h"
 
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
@@ -10,6 +13,8 @@
 #include "Components/Slider.h"
 #include "UI/Kit/MythicKitInputs.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "CommonInputSubsystem.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
 
@@ -34,26 +39,7 @@ void UMythicSettingRowBase::NativeConstruct() {
     // then answers nothing.
     SetIsFocusable(!UMythicSettingsScreenBase::IsGroupHeading(Definition));
 
-    /**
-     * The hit areas are for the MOUSE only.
-     *
-     * A focusable button inside a row hijacks stick navigation: the pad walks into the chevron instead of
-     * moving to the next setting, and the row it belongs to can never be left. On a pad, Left and Right on
-     * the focused row already do exactly what these buttons do.
-     */
-    for (UButton *Hit : {Btn_Left.Get(), Btn_Right.Get(), Btn_Switch.Get()}) {
-        if (Hit) {
-            PRAGMA_DISABLE_DEPRECATION_WARNINGS
-            Hit->IsFocusable = false;
-            PRAGMA_ENABLE_DEPRECATION_WARNINGS
-        }
-    }
-    if (Slider_Value) {
-        // Same reasoning: the row owns pad input and forwards it, so the slider must not steal focus.
-        PRAGMA_DISABLE_DEPRECATION_WARNINGS
-        Slider_Value->IsFocusable = false;
-        PRAGMA_ENABLE_DEPRECATION_WARNINGS
-    }
+    // Only the row takes focus. Its pointer controls opt out before CommonUI builds them.
 
     if (Btn_Left && !Btn_Left->OnClicked.IsBound()) {
         Btn_Left->OnClicked.AddDynamic(this, &UMythicSettingRowBase::HandleStepDown);
@@ -85,6 +71,9 @@ void UMythicSettingRowBase::NativeConstruct() {
 
 FReply UMythicSettingRowBase::NativeOnFocusReceived(const FGeometry &Geo, const FFocusEvent &Event) {
     ApplyFocusVisuals(true);
+    if (Event.GetCause() == EFocusCause::Navigation) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    }
     if (UMythicSettingsScreenBase *Owner = Screen.Get()) {
         Owner->SetFocusedRow(Definition);
     }
@@ -153,6 +142,7 @@ FReply UMythicSettingRowBase::NativeOnMouseMove(const FGeometry &Geo, const FPoi
         }
         return FReply::Handled();
     }
+    FollowPointer(Event);
     return Super::NativeOnMouseMove(Geo, Event);
 }
 
@@ -169,9 +159,13 @@ FReply UMythicSettingRowBase::NativeOnMouseButtonUp(const FGeometry &Geo, const 
 }
 
 void UMythicSettingRowBase::PreviewNormalised(float Normalised) {
-    // Art only: the handle and the number follow the cursor so the drag feels direct, while the setting
-    // itself is untouched until release.
     const float Alpha = FMath::Clamp(Normalised, 0.0f, 1.0f);
+    // Audition the current thumb position without staging any change until release.
+    if (Definition.SourceName == UMythicUserSettings::InterfaceVolumeKey()) {
+        if (auto *Player = GetOwningLocalPlayer()) {
+            if (auto *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) Audio->PreviewVolume(Alpha);
+        }
+    }
 
     if (Img_Knob) {
         Img_Knob->SetRenderTransformPivot(FVector2D(0.0f, 0.5f));
@@ -198,14 +192,25 @@ void UMythicSettingRowBase::PreviewNormalised(float Normalised) {
 
 void UMythicSettingRowBase::NativeOnMouseEnter(const FGeometry &Geo, const FPointerEvent &Event) {
     Super::NativeOnMouseEnter(Geo, Event);
+    FollowPointer(Event);
+}
+
+void UMythicSettingRowBase::FollowPointer(const FPointerEvent &Event) {
+    if (bHovered || Event.GetCursorDelta().IsNearlyZero() || !IsAvailable() ||
+        UMythicSettingsScreenBase::IsGroupHeading(Definition)) return;
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    if (Input && Input->GetCurrentInputType() != ECommonInputType::MouseAndKeyboard) return;
     bHovered = true;
-    ApplyHoverVisuals(true);
+    const bool bFocused = HasAnyUserFocus() || HasUserFocusedDescendants(GetOwningPlayer());
+    if (!bFocused) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    ApplyFocusVisuals(bFocused);
 }
 
 void UMythicSettingRowBase::NativeOnMouseLeave(const FPointerEvent &Event) {
     Super::NativeOnMouseLeave(Event);
+    if (!bHovered) return;
     bHovered = false;
-    ApplyHoverVisuals(false);
+    ApplyFocusVisuals(HasAnyUserFocus() || HasUserFocusedDescendants(GetOwningPlayer()));
 }
 
 void UMythicSettingRowBase::HandleStepDown() {
@@ -272,16 +277,6 @@ void UMythicSettingRowBase::HandleValueTyped(const FText &Text, ETextCommit::Typ
     }
 }
 
-void UMythicSettingRowBase::ApplyHoverVisuals(bool bHovering) {
-    // Hover lifts the ground; focus adds the bar. A focused row that is also hovered must not lose its bar.
-    if (Img_Ground && !HasUserFocusedDescendants(GetOwningPlayer()) && !HasAnyUserFocus()) {
-        Img_Ground->SetRenderOpacity(bHovering ? 0.62f : RestingGroundOpacity);
-    }
-    if (Text_Label) {
-        Text_Label->SetColorAndOpacity(bHovering ? FMythicUIStyle::Get().Ink : FMythicUIStyle::Get().InkLabel);
-    }
-}
-
 FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEvent &Event) {
     const FMythicInputStep Input = FMythicInputStep::FromKey(Event.GetKey());
     if (!Input.IsHandled() || !IsAvailable()) {
@@ -326,10 +321,6 @@ void UMythicSettingRowBase::PushToWidgets() {
 
     if (Img_Track) {
         Img_Track->SetColorAndOpacity(GetOptionIndex() > 0 ? FMythicUIStyle::Get().Trough : FMythicUIStyle::Get().Hairline);
-    }
-
-    if (Img_TrackRim) {
-        Img_TrackRim->SetColorAndOpacity(GetOptionIndex() > 0 ? FMythicUIStyle::Get().Accent : FMythicUIStyle::Get().Hairline);
     }
 
     if (Img_Fill) {
@@ -379,25 +370,19 @@ void UMythicSettingRowBase::PushToWidgets() {
 }
 
 void UMythicSettingRowBase::ApplyFocusVisuals(bool bFocused) {
-    // Focus is a ground lift and a bar down the left edge, not a box drawn round the row. A border reads
-    // as a control the row is not; a bar reads as a cursor, which is what it is.
+    // Keep focus on the row being edited when the pointer passes over a neighbour.
     if (Img_Ground) {
-        /**
-         * The row ground is ALWAYS drawn, faintly.
-         *
-         * A settings screen you can see the world through has no fixed backdrop: a label can land on a
-         * dark sky or on sunlit grass, and one global scrim strong enough for the grass would blot out the
-         * world it exists to reveal. A per-row band gives every label the same local contrast wherever the
-         * scene happens to be bright, and doubles as the structure that separates one setting from the next.
-         */
-        Img_Ground->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Img_Ground->SetRenderOpacity(bFocused ? 1.0f : (bHovered ? 0.62f : RestingGroundOpacity));
+        const float Hover = FMath::Lerp(RestingGroundOpacity, 1.f, .5f);
+        const float Ink = bFocused ? 1.f : (bHovered ? Hover : RestingGroundOpacity);
+        UMythicUIManagerSubsystem::Transition(Img_Ground, ESlateVisibility::HitTestInvisible, {}, Ink);
     }
     if (Img_FocusBar) {
-        Img_FocusBar->SetVisibility(bFocused ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::Transition(Img_FocusBar,
+            bFocused ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
     if (Text_Label) {
-        Text_Label->SetColorAndOpacity(bFocused ? FMythicUIStyle::Get().Ink : FMythicUIStyle::Get().InkLabel);
+        const auto &Style = FMythicUIStyle::Get();
+        Text_Label->SetColorAndOpacity((bFocused || bHovered) ? Style.Ink : Style.InkLabel);
     }
     const FLinearColor Accent = bFocused ? FMythicUIStyle::Get().Accent : FMythicUIStyle::Get().InkSubtle;
     if (Img_Left) {
@@ -413,10 +398,11 @@ void UMythicSettingRowBase::Nudge(int32 Delta) {
         case EMythicSettingControl::Slider: {
             const float Step = Definition.StepSize > KINDA_SMALL_NUMBER ? Definition.StepSize : 0.05f;
             const float Current = UMythicSettingAccess::ReadValue(Definition);
-            UMythicSettingAccess::WriteValue(
-                Definition,
-                FMath::Clamp(Current + Step * static_cast<float>(Delta), Definition.MinValue, Definition.MaxValue));
-            NotifyChanged();
+            const float Next = FMath::Clamp(Current + Step * static_cast<float>(Delta), Definition.MinValue, Definition.MaxValue);
+            if (!FMath::IsNearlyEqual(Next, Current)) {
+                UMythicSettingAccess::WriteValue(Definition, Next);
+                NotifyChanged();
+            }
             break;
         }
         case EMythicSettingControl::Select:
@@ -506,6 +492,7 @@ void UMythicSettingRowBase::SetOptionIndex(int32 Index) {
     if (!IsAvailable()) {
         return;
     }
+    if (Index == GetOptionIndex()) return;
     UMythicSettingAccess::WriteOptionIndex(Definition, Index);
     NotifyChanged();
 }
@@ -515,6 +502,7 @@ void UMythicSettingRowBase::SetNormalisedValue(float Normalised) {
         return;
     }
     const float Value = FMath::Lerp(Definition.MinValue, Definition.MaxValue, FMath::Clamp(Normalised, 0.0f, 1.0f));
+    if (FMath::IsNearlyEqual(UMythicSettingAccess::ReadValue(Definition), Value)) return;
     UMythicSettingAccess::WriteValue(Definition, Value);
     NotifyChanged();
 }
@@ -525,6 +513,7 @@ void UMythicSettingRowBase::ResetToDefault() {
 }
 
 void UMythicSettingRowBase::NotifyChanged() {
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
     PushToWidgets();
     if (UMythicSettingsScreenBase *Owner = Screen.Get()) {
         // Unconditional: WriteValue buffers every setting without exception, so every change is one the
@@ -534,6 +523,8 @@ void UMythicSettingRowBase::NotifyChanged() {
         // Re-publish to the detail panel. It was only told on focus, so the panel kept showing the value
         // the setting had when you arrived at it while the row beside it showed the new one.
         Owner->SetFocusedRow(Definition);
+    } else {
+        OnAdjustment.ExecuteIfBound();
     }
     OnValueChanged();
 }

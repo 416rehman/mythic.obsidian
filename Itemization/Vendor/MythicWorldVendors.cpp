@@ -1,5 +1,7 @@
 #include "Itemization/Vendor/MythicWorldVendors.h"
 
+#include "Interaction/WorldActions/MythicParticipant.h"
+#include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Rewards/LootReward.h"
@@ -19,6 +21,23 @@ void UMythicWorldVendors::Initialize(UMythicLivingWorldSubsystem &InLiving) {
 const UMythicVendorComponent *UMythicWorldVendors::FindSettings(const FMythicEntityId &Stall) const {
     const auto *Site = Living->GetSites()->Find(Stall);
     return Site ? Cast<UMythicVendorComponent>(Site->Settings.Get()) : nullptr;
+}
+
+TOptional<FMythicWorldActionOffer> UMythicWorldVendors::FindTrade(const FMythicEntityId &Keeper,
+    const FMythicParticipant &Customer, FMythicEntityId &OutStall) const {
+    OutStall = Living->GetDesignerSpawnerRegistry()->FindPost(Keeper);
+    if (!OutStall.IsValid() || GetKeeper(OutStall) != Keeper) return {};
+    const auto *Site = Living->GetSites()->Find(OutStall);
+    const auto *Stall = Site ? Cast<UMythicVendorComponent>(Site->Settings.Get()) : nullptr;
+    if (!Stall || !Stall->OpenAction
+        || !Stall->OpenAction->IsInRange(FVector::DistSquared(Customer.GetLocation(), Site->Anchor))) return {};
+
+    TArray<FMythicWorldActionOffer> Offers;
+    Living->GetWorldActions()->Gather(Customer, OutStall, Offers);
+    for (const auto &Offer : Offers) {
+        if (Offer.Definition == Stall->OpenAction && Offer.IsAvailable()) return Offer;
+    }
+    return {};
 }
 
 TOptional<FMythicPostDuty> UMythicWorldVendors::FindDuty(const FMythicEntityId &Stall) const {

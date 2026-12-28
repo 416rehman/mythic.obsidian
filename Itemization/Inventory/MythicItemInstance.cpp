@@ -275,12 +275,18 @@ void UMythicItemInstance::Serialize(FArchive &Ar) {
                 return;
             }
         }
+        if (auto *Powers = Cast<UTalentFragment>(NewFragment); Powers && ItemDefinition) {
+            UTalentFragment::ReconcileRarity(ItemDefinition->Rarity, Powers->TalentRuntimeReplicatedData.RolledTalents);
+        }
         StagedFragments.Add(NewFragment);
     }
 
     // Publish only after every nested fragment archive has consumed a valid complete payload.
     for (UItemFragment *Fragment : StagedFragments) Fragment->SetOwnerItemInstance(this);
     ItemFragments = MoveTemp(StagedFragments);
+    if (auto *Talents = const_cast<UTalentFragment *>(GetFragment<UTalentFragment>())) {
+        if (const auto *Sockets = GetFragment<USocketsFragment>()) Talents->ReconcileCombinations(*Sockets);
+    }
 }
 
 void UMythicItemInstance::SetStackSize(const int32 newQuantity) {
@@ -416,6 +422,11 @@ UMythicItemInstance *UMythicItemInstance::CloneForStackSplit(
             }
             Affixes->AffixSnapshots.MarkArrayDirty();
         }
+        else if (const auto *Talents = Cast<UTalentFragment>(Fragment)) {
+            if (Talents->TalentRuntimeReplicatedData.RolledTalents.ContainsByPredicate([](const auto &Power) {
+                    return !Power.IsIntrinsic();
+                })) return RejectClone();
+        }
         else if (UMythicGemFragment *Gem = Cast<UMythicGemFragment>(Fragment)) {
             for (FMythicReplicatedAffixItem &Row : Gem->GrantedAffixSnapshots.Items) {
                 if (!Row.Affix.bIsLocked
@@ -426,6 +437,8 @@ UMythicItemInstance *UMythicItemInstance::CloneForStackSplit(
             Gem->GrantedAffixSnapshots.MarkArrayDirty();
         }
         else if (USocketsFragment *Sockets = Cast<USocketsFragment>(Fragment)) {
+            // A split must never duplicate the private item a jeweller can recover.
+            if (Sockets->HasStoredGems()) return RejectClone();
             TSet<FGuid> OldSocketGuids;
             TSet<FGuid> NewSocketGuids;
             for (FMythicReplicatedSocketItem &Socket : Sockets->SocketStates.Items) {
@@ -515,7 +528,7 @@ FMythicItemInitializeResult FMythicItemRoll::Generate(const FMythicCreateItemReq
             }
             DefinitionAffixes = Modifier;
         } else if (const auto *Gem = Cast<UMythicGemFragment>(Source)) {
-            if (DefinitionGem || Gem->GrantSpecs.IsEmpty()
+            if (DefinitionGem || (Gem->GrantSpecs.IsEmpty() && Gem->Uses.IsEmpty())
                 || Gem->GrantSpecs.Num() > MythicAffixSerialization::MaxAffixesPerContainer) {
                 Result.DiagnosticCode = DefinitionGem
                     ? FName(TEXT("MultipleGemFragments")) : FName(TEXT("InvalidGemGrantCount"));
@@ -586,7 +599,7 @@ FMythicItemInitializeResult FMythicItemRoll::Generate(const FMythicCreateItemReq
             return Result;
         }
     }
-    if (DefinitionGem) {
+    if (DefinitionGem && !DefinitionGem->GrantSpecs.IsEmpty()) {
         FMythicAffixGrantContext Context;
         Context.ItemInstanceGuid = Id;
         Context.ItemLevel = Level;
@@ -656,9 +669,11 @@ FMythicItemInitializeResult UMythicItemInstance::InitializeTransactional(const F
         } else if (auto *Gem = Cast<UMythicGemFragment>(Fragment)) {
             Gem->GrantedAffixSnapshots.SetOwner(Gem);
             Gem->GrantedAffixSnapshots.ReplaceAll(MoveTemp(Roll.Grants));
+            Gem->RollPowers(ItemInstanceGuid);
         } else if (auto *Sockets = Cast<USocketsFragment>(Fragment)) {
             Sockets->InstallSockets(MoveTemp(Roll.Sockets));
         } else if (auto *Talents = Cast<UTalentFragment>(Fragment)) {
+            UTalentFragment::ReconcileRarity(ItemDefinition->Rarity, Roll.Talents);
             Talents->TalentRuntimeReplicatedData.RolledTalents = MoveTemp(Roll.Talents);
         } else if (auto *Quality = Cast<UYieldQualityFragment>(Fragment)) {
             Quality->QualityTier = Request.YieldQualityOverride.Get(Quality->QualityTier);

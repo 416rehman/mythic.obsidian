@@ -28,6 +28,13 @@ struct MYTHIC_API FMythicCameraMode {
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bAllowLockYawAssist = false;
     /** Local rendering only. Authored on the first-person rig, independently of its aim policy. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bHideOwnerHead = false;
+    /** Radius of the camera collision sweep in centimetres. Increase to keep the lens farther from walls. */
+    UPROPERTY(EditDefaultsOnly, Category = "View", meta = (ClampMin = "1", ClampMax = "40"))
+    float LensRadius = 12.f;
+
+    /** Time in seconds to approach another shoulder or lens setting. Smaller values settle faster. */
+    UPROPERTY(EditDefaultsOnly, Category = "View", meta = (ClampMin = "0.01", ClampMax = "1"))
+    float PreferenceResponse = .12f;
 };
 
 /** Cooked camera selection and input policy shared by the director and ability intent. */
@@ -61,6 +68,10 @@ public:
     bool TryGetAimRay(FVector &Origin, FVector &Direction);
     void InitializeLocalInput(UInputComponent* Input);
     void AdvanceReticle(float DeltaSeconds);
+
+    DECLARE_MULTICAST_DELEGATE_OneParam(FOnAimPointChanged, const TOptional<FVector2D> &);
+    FOnAimPointChanged OnAimPointChanged;
+    void PresentAimPoint();
     void ResetHeldInput();
     /** Shared bounded camera-ray convergence, also usable by local aim previews. */
     static bool ResolveCameraAim(UWorld* World,AActor* Source,FVector Eye,FVector Camera,FVector Ray,float MaxRange,FVector& OutDirection);

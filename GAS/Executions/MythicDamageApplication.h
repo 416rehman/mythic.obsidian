@@ -58,6 +58,7 @@ struct MYTHIC_API FMythicTargetDamageRules {
 
     bool Blocks(bool bInvincible) const;
     float Scale(float Base, float Incoming, float Control) const;
+    float ElementalMultiplier(float Reduction) const;
     FMythicDamagePayment Settle(float Amount, float ArmorMitigation, float Chip, float Shield) const;
     bool SpendHealth(float Cost, float &Health) const;
     FMythicDamagePayment ProjectPulse(TConstArrayView<FMythicStatusSpill> Statuses, const FMythicStatusSpill &Group,

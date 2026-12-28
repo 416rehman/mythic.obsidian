@@ -1,4 +1,5 @@
 #include "UI/Widgets/MythicStorageMenuWidget.h"
+#include "UI/Widgets/MythicGoldAmount.h"
 
 #include "Components/Image.h"
 #include "Components/ListView.h"
@@ -12,8 +13,9 @@
 
 #define LOCTEXT_NAMESPACE "MythicStorage"
 
-void UMythicStorageRowWidget::SetMoveLabel(const FText &Label) {
-    Txt_Move->SetText(Label);
+void UMythicStorageRowWidget::SetPrice(int32 Price) {
+    RowPrice->SetPrice(Price);
+    RowPriceDock->SetVisibility(Price > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicStorageRowWidget::ShowStack() {
@@ -21,22 +23,24 @@ void UMythicStorageRowWidget::ShowStack() {
     if (!Stack) return;
     Img_Icon->SetBrushFromTexture(Stack->GetIcon());
     Txt_Name->SetText(Stack->GetItemName());
-    Txt_Name->SetColorAndOpacity(UItemDefinition::GetRarityColor(Stack->GetRarity()));
-    Txt_Quantity->SetText(Stack->GetQuantityText());
+    const auto &Style = FMythicUIStyle::Get();
+    Txt_Name->SetColorAndOpacity(FMath::Lerp(Style.Ink, UItemDefinition::GetRarityColor(Stack->GetRarity()), Style.RarityInkMix));
+    const auto Quantity = Stack->GetQuantityText();
+    Txt_Quantity->SetText(Quantity.IsEmpty() ? FText() : FText::Format(LOCTEXT("Count", "×{0}"), Quantity));
+    Txt_Quantity->SetColorAndOpacity(Style.InkSubtle);
 }
 
 void UMythicStorageRowWidget::NativeOnListItemObjectSet(UObject *ListItemObject) {
-    IUserObjectListEntry::NativeOnListItemObjectSet(ListItemObject);
+    Super::NativeOnListItemObjectSet(ListItemObject);
+    SetPrice(0);
     ShowStack();
 }
 
 void UMythicStorageMenuWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    ContainerList->OnEntryWidgetGenerated().AddUObject(this, &ThisClass::LabelRow, true);
-    BagList->OnEntryWidgetGenerated().AddUObject(this, &ThisClass::LabelRow, false);
+    ContainerList->OnEntryWidgetGenerated().AddUObject(this, &ThisClass::PriceRow);
     ContainerList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
-    BagList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
-    SetLists({ContainerList, BagList});
+    SetLists({ContainerList});
 }
 
 void UMythicStorageMenuWidget::NativeOnActivated() {
@@ -52,16 +56,7 @@ void UMythicStorageMenuWidget::Refresh() {
     TArray<UItemSlotVM *> Stacks;
     CollectStacks(GetContainer(), Stacks);
     ShowRows(*ContainerList, *Txt_ContainerEmpty, Stacks);
-    RedrawRows(*ContainerList, true);
-    Stacks.Reset();
-    const bool bTakesGoods = GetContainer()->TakesGoods();
-    Pane_Bag->SetVisibility(bTakesGoods ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-    if (bTakesGoods) {
-        for (UMythicInventoryComponent *Inventory : GetPatron()->GetInventoryView()) CollectStacks(Inventory, Stacks);
-    }
-    Stacks.RemoveAll([this](const UItemSlotVM *Stack) { return !CanStore(*Stack); });
-    ShowRows(*BagList, *Txt_BagEmpty, Stacks);
-    RedrawRows(*BagList, false);
+    RedrawRows(*ContainerList);
     ShowSelection();
 }
 
@@ -76,8 +71,8 @@ void UMythicStorageMenuWidget::ShowOwner() {
     const auto *Factions = AMythicLivingWorldReplicator::ForWorld(GetWorld());
     const auto *Faction = Factions ? Factions->FindFactionByTag(GetPatron()->GetContainerVisit().Owner) : nullptr;
     Txt_Owner->SetText(Faction
-        ? FText::Format(LOCTEXT("OwnedByFaction", "Owner: {0}. Taking anything is theft."), Faction->DisplayName)
-        : LOCTEXT("OwnedBySomeone", "This belongs to someone. Taking anything is theft."));
+        ? FText::Format(LOCTEXT("OwnedByFaction", "Taking from {0} is theft."), Faction->DisplayName)
+        : LOCTEXT("OwnedBySomeone", "Taking these goods is theft."));
 }
 
 FText UMythicStorageMenuWidget::GetMoveLabel(bool bInContainer) const {
@@ -93,32 +88,52 @@ FText UMythicStorageMenuWidget::GetInteractLabel() const {
     return IsTheft() ? LOCTEXT("StealAll", "Steal all") : LOCTEXT("TakeAll", "Take all");
 }
 
+bool UMythicStorageMenuWidget::NeedsPack() const {
+    return GetContainer() && GetContainer()->TakesGoods();
+}
+
+bool UMythicStorageMenuWidget::CanAccept() const {
+    const auto *Stack = Cast<UItemSlotVM>(GetSelectedRow());
+    if (!Stack || !Stack->TryGetItemInstance()) return false;
+    auto *Inventory = Stack->TryGetOwningInventoryComponent();
+    if (!Inventory || !Inventory->CanPlayerTakeFromSlot(Stack->GetAbsoluteIndex())) return false;
+    return Inventory == GetContainer() || (NeedsPack() && IsInPack() && !Stack->GetIsEquipped() && CanStore(*Stack));
+}
+
 bool UMythicStorageMenuWidget::CanInteract() const {
-    return ContainerList->GetNumItems() > 0;
+    return !IsInspecting() && IsIn(*ContainerList) && ContainerList->GetNumItems() > 1;
 }
 
-void UMythicStorageMenuWidget::LabelRow(UUserWidget &Entry, bool bInContainer) const {
+int32 UMythicStorageMenuWidget::GetInspectionPrice() const {
+    const auto *Stack = Cast<UItemSlotVM>(GetSelectedRow());
+    return Stack && Stack->TryGetItemInstance() && !IsEquipment() ? GetUnitPrice(*Stack) : 0;
+}
+
+void UMythicStorageMenuWidget::PriceRow(UUserWidget &Entry) const {
     auto &Row = *CastChecked<UMythicStorageRowWidget>(&Entry);
-    if (const auto *Stack = Row.GetListItem<UItemSlotVM>()) Row.SetMoveLabel(GetRowLabel(*Stack, bInContainer));
+    const auto *Stack = Row.GetListItem<UItemSlotVM>();
+    Row.SetPrice(Stack ? GetUnitPrice(*Stack) : 0);
 }
 
-void UMythicStorageMenuWidget::RedrawRows(const UListView &List, bool bInContainer) const {
+void UMythicStorageMenuWidget::RedrawRows(const UListView &List) const {
     // Slate only assigns new objects, so redraw the rows that stay.
     for (UUserWidget *Entry : List.GetDisplayedEntryWidgets()) {
         CastChecked<UMythicStorageRowWidget>(Entry)->ShowStack();
-        LabelRow(*Entry, bInContainer);
+        PriceRow(*Entry);
     }
 }
 
 void UMythicStorageMenuWidget::HandleItemClicked(UObject *Item) {
-    if (UItemSlotVM *Stack = Cast<UItemSlotVM>(Item)) Move(*Stack);
+    if (IsInspecting()) return;
+    if (UItemSlotVM *Stack = Cast<UItemSlotVM>(Item); Stack && !Stack->GetIsEquipped()) Move(*Stack);
 }
 
 void UMythicStorageMenuWidget::Accept() {
-    HandleItemClicked(GetSelectedRow());
+    if (CanAccept()) HandleItemClicked(GetSelectedRow());
 }
 
 void UMythicStorageMenuWidget::Interact() {
+    if (!CanInteract()) return;
     TakeAll();
 }
 

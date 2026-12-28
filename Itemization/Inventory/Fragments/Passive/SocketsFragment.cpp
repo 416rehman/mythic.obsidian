@@ -1,6 +1,7 @@
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
 
 #include "Engine/GameInstance.h"
+#include "Itemization/Inventory/InventorySlotDefinition.h"
 #include "Engine/World.h"
 #include "Itemization/Affixes/MythicAffixApplicationComponent.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
@@ -9,6 +10,9 @@
 #include "Itemization/Affixes/MythicTags_Affixes.h"
 #include "Itemization/Inventory/Fragments/FragmentTypes.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
+#include "Itemization/Sockets/MythicTags_Sockets.h"
+#include "Misc/Crc.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -89,7 +93,7 @@ bool FMythicReplicatedSocketItem::NetSerialize(FArchive &Ar, UPackageMap *Map, b
     }
 
     bOutSuccess &= SocketGuid.IsValid();
-    bOutSuccess &= !bFilled || (SocketedGemType.IsValid() && SourceGemItemGuid.IsValid() && Count > 0
+    bOutSuccess &= !bFilled || (SocketedGemType.IsValid() && SourceGemItemGuid.IsValid()
         && FMythicSocketMath::IsGemCompatible(SocketedGemType, SocketColor));
     bOutSuccess &= bFilled || (!SocketedGemType.IsValid() && !SourceGemItemGuid.IsValid() && Count == 0);
     return true;
@@ -156,7 +160,6 @@ bool FMythicReplicatedSocketArray::Serialize(FArchive &Ar) {
 
         if (!Item.SocketGuid.IsValid() || SocketGuids.Contains(Item.SocketGuid)
             || (Item.bFilled && (!Item.SocketedGemType.IsValid() || !Item.SourceGemItemGuid.IsValid()
-                                 || Item.SocketedAffixSnapshots.IsEmpty()
                                  || !FMythicSocketMath::IsGemCompatible(
                                      Item.SocketedGemType, Item.SocketColor)))
             || (!Item.bFilled && (Item.SocketedGemType.IsValid() || Item.SourceGemItemGuid.IsValid()
@@ -197,6 +200,17 @@ void USocketsFragment::Serialize(FArchive &Ar) {
     // Package saves must be observational; SaveGame loads do not receive PostLoad and restore the callback here.
     if (Ar.IsLoading() && Ar.IsSaveGame()) {
         SocketStates.SetOwner(this);
+        TSet<FGuid> Seen;
+        for (const auto &Stone : InlaidStones) {
+            const bool bInPlace = SocketStates.Items.ContainsByPredicate([&Stone](const auto &Row) {
+                return Row.bFilled && Row.SourceGemItemGuid == Stone.Identity;
+            });
+            if (!bInPlace || Seen.Contains(Stone.Identity) || Stone.Item.ByteData.IsEmpty()) {
+                Ar.SetError();
+                break;
+            }
+            Seen.Add(Stone.Identity);
+        }
     }
 }
 
@@ -211,6 +225,7 @@ void USocketsFragment::PostLoad() {
 void USocketsFragment::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION(ThisClass, SocketStates, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(ThisClass, InlaidStones, COND_OwnerOnly);
 }
 
 bool USocketsFragment::HasServerAuthority() const {
@@ -340,11 +355,16 @@ void USocketsFragment::RequestCanonicalSnapshotClosure(const uint32 RequestRevis
     TSet<FGuid> SocketGuids;
     TSet<FGuid> RollGuids;
     const UMythicItemInstance *Host = GetOwningItemInstance();
+    const auto *Talents = Host ? Host->GetFragment<UTalentFragment>() : nullptr;
+    // Remote talent and socket properties may arrive in different replication batches.
+    const bool bVerifyGrants = HasServerAuthority();
     for (const FMythicReplicatedSocketItem &Socket : SocketStates.Items) {
         if (!Socket.SocketGuid.IsValid() || SocketGuids.Contains(Socket.SocketGuid)
             || (Socket.bFilled && (!Socket.SocketedGemType.IsValid()
                                    || !Socket.SourceGemItemGuid.IsValid()
-                                   || Socket.SocketedAffixSnapshots.IsEmpty()
+                                   || (bVerifyGrants && Socket.SocketedAffixSnapshots.IsEmpty()
+                                       && (!Talents || !FTalentSpec::ContainsSocket(
+                                           Talents->TalentRuntimeReplicatedData.RolledTalents, Socket.SocketGuid)))
                                    || !FMythicSocketMath::IsGemCompatible(
                                        Socket.SocketedGemType, Socket.SocketColor)))
             || (!Socket.bFilled && (Socket.SocketedGemType.IsValid()
@@ -491,11 +511,47 @@ bool USocketsFragment::RemoveSnapshotsCommitLast(TConstArrayView<FRolledAffix> S
     return Application.RemoveSnapshotsTransactional(Host, Snapshots);
 }
 
+TConstArrayView<FMythicSocketCombination> USocketsFragment::GetCombinations() const {
+    // Only occupancy replicates. A remote owner reads the same recipes as the authority.
+    const auto *Item = GetOwningItemInstance();
+    const auto *Source = Item ? UItemDefinition::GetFragment<USocketsFragment>(Item->GetItemDefinition()) : nullptr;
+    return Source ? Source->Combinations : Combinations;
+}
+
+int32 FMythicSocketCombination::Missing(const USocketsFragment &Host, FGameplayTag Preview) const {
+    TArray<FGameplayTag, TInlineAllocator<MythicSocketSerialization::MaxSocketsPerItem>> Needed(Ingredients);
+    const auto Take = [&Needed](FGameplayTag Stone) {
+        // Satisfy a specific grade before its family. A single stone may satisfy only one requirement.
+        int32 Best = INDEX_NONE;
+        for (int32 I = 0; I < Needed.Num(); ++I) {
+            if (Stone.MatchesTag(Needed[I]) && (Best == INDEX_NONE || Needed[I].MatchesTag(Needed[Best]))) Best = I;
+        }
+        if (Best != INDEX_NONE) Needed.RemoveAtSwap(Best, 1, EAllowShrinking::No);
+    };
+    bool bFits = false;
+    for (int32 I = 0; I < Host.GetSocketCount(); ++I) {
+        if (Host.IsSocketFilled(I)) Take(Host.GetSocketedGemType(I));
+        else if (Preview.IsValid() && FMythicSocketMath::IsGemCompatible(Preview, Host.GetSocketColor(I))) bFits = true;
+    }
+    if (bFits) Take(Preview);
+    return Needed.Num();
+}
+
+FTalentSpec FMythicSocketCombination::Roll(FGuid Host) const {
+    // Reordering the same stones or previewing them again cannot fish for a better roll.
+    FRandomStream Random(HashCombine(GetTypeHash(Host), FCrc::StrCrc32(*Effect->GetPathName())));
+    FTalentSpec Bonus(*Effect, Random);
+    Bonus.bIsLocked = true;
+    Bonus.bCombination = true;
+    return Bonus;
+}
+
 bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayTag &GemType,
                                         const FGuid &SourceGemItemGuid,
-                                        TConstArrayView<FRolledAffix> GemAffixSnapshots) {
+                                        TConstArrayView<FRolledAffix> GemAffixSnapshots,
+                                        TConstArrayView<FTalentSpec> Powers) {
     if (!HasServerAuthority() || !SocketStates.Items.IsValidIndex(SocketIndex) || !GemType.IsValid()
-        || !SourceGemItemGuid.IsValid() || GemAffixSnapshots.IsEmpty()
+        || !SourceGemItemGuid.IsValid() || (GemAffixSnapshots.IsEmpty() && Powers.IsEmpty())
         || bRuntimeDataFailed || !bRuntimeDataReady) {
         return false;
     }
@@ -504,8 +560,19 @@ bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayT
         return false;
     }
 
+    auto *Host = GetOwningItemInstance();
+    auto *Talents = Host ? const_cast<UTalentFragment *>(Host->GetFragment<UTalentFragment>()) : nullptr;
+    if (!Host || !Socket.SocketGuid.IsValid() || (!Powers.IsEmpty() && (!Talents || !Talents->CanArchiveTalents()))) return false;
+    if (Talents && FTalentSpec::ContainsSocket(Talents->TalentRuntimeReplicatedData.RolledTalents, Socket.SocketGuid)) return false;
+    TSet<const UTalentDefinition *> Seen;
+    for (const auto &Power : Powers) {
+        const auto *Def = Power.TalentDef.Get();
+        if (!Def || !Def->HasSharedRules() || Power.SourceSocketGuid.IsValid() || Power.bCombination || Power.bSuppressed || Seen.Contains(Def)) return false;
+        Seen.Add(Def);
+    }
+
     TArray<FRolledAffix> Candidates;
-    if (!BuildSocketCandidates(Socket.SocketGuid, SourceGemItemGuid, GemAffixSnapshots, Candidates)) {
+    if (!GemAffixSnapshots.IsEmpty() && !BuildSocketCandidates(Socket.SocketGuid, SourceGemItemGuid, GemAffixSnapshots, Candidates)) {
         return false;
     }
     TSet<FGuid> CandidateRollGuids;
@@ -516,7 +583,7 @@ bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayT
         return false;
     }
 
-    if (auto *Host = GetOwningItemInstance(); Host && Host->CanApplyWornEffects()) {
+    if (!Candidates.IsEmpty() && Host->CanApplyWornEffects()) {
         auto *Application = Host->GetInventoryComponent()->ResolveAffixApplicationComponent();
         if (!Application || !ApplySnapshotsCommitLast(Candidates, *Application)) {
             return false;
@@ -529,8 +596,24 @@ bool USocketsFragment::ServerSocketGem(const int32 SocketIndex, const FGameplayT
     Socket.SocketedAffixSnapshots = MoveTemp(Candidates);
     Socket.bFilled = true;
     SocketStates.MarkItemDirty(Socket);
-    RefreshOwningInventoryPresentation(false);
+    if (Talents) Talents->ChangeSocketTalents(*this, Socket.SocketGuid, Powers);
+    if (!UMythicInventoryComponent::IsItemMutationFrozen(GetOwningItemInstance())) RefreshOwningInventoryPresentation(false);
     return true;
+}
+
+bool USocketsFragment::CanWearIn(const UInventorySlotDefinition *EquipmentSlot) const {
+    return !InlaidStones.ContainsByPredicate([EquipmentSlot](const auto &Stone) {
+        return !Stone.Position.IsNull() && Stone.Position.Get() != EquipmentSlot;
+    });
+}
+
+const FMythicInlaidStone *USocketsFragment::GetStone(int32 SocketIndex) const {
+    const auto *Setting = GetSocketState(SocketIndex);
+    if (!Setting || !Setting->bFilled) return nullptr;
+    for (const auto &Stone : InlaidStones) {
+        if (Stone.Identity == Setting->SourceGemItemGuid) return &Stone;
+    }
+    return nullptr;
 }
 
 FGameplayTag USocketsFragment::ServerUnsocketGem(const int32 SocketIndex) {
@@ -542,7 +625,10 @@ FGameplayTag USocketsFragment::ServerUnsocketGem(const int32 SocketIndex) {
     if (!Socket.bFilled) {
         return FGameplayTag();
     }
-    if (auto *Host = GetOwningItemInstance(); Host && Host->CanApplyWornEffects()) {
+    auto *Host = GetOwningItemInstance();
+    auto *Talents = Host ? const_cast<UTalentFragment *>(Host->GetFragment<UTalentFragment>()) : nullptr;
+    if (!Host || (Talents && !Talents->CanArchiveTalents())) return {};
+    if (!Socket.SocketedAffixSnapshots.IsEmpty() && Host->CanApplyWornEffects()) {
         auto *Application = Host->GetInventoryComponent()->ResolveAffixApplicationComponent();
         if (!Application || !RemoveSnapshotsCommitLast(Socket.SocketedAffixSnapshots, *Application)) {
             return FGameplayTag();
@@ -550,12 +636,14 @@ FGameplayTag USocketsFragment::ServerUnsocketGem(const int32 SocketIndex) {
     }
 
     const FGameplayTag RemovedGemType = Socket.SocketedGemType;
+    InlaidStones.RemoveAllSwap([&Socket](const auto &Stone) { return Stone.Identity == Socket.SourceGemItemGuid; });
     Socket.SocketedGemType = FGameplayTag();
     Socket.SourceGemItemGuid.Invalidate();
     Socket.SocketedAffixSnapshots.Reset();
     Socket.bFilled = false;
     SocketStates.MarkItemDirty(Socket);
-    RefreshOwningInventoryPresentation(false);
+    if (Talents) Talents->ChangeSocketTalents(*this, Socket.SocketGuid, {});
+    if (!UMythicInventoryComponent::IsItemMutationFrozen(GetOwningItemInstance())) RefreshOwningInventoryPresentation(false);
     return RemovedGemType;
 }
 
@@ -621,6 +709,7 @@ bool USocketsFragment::IsSocketFilled(const int32 SocketIndex) const {
 }
 
 bool USocketsFragment::CanBeStackedWith(const UItemFragment *Other) const {
+    if (HasStoredGems()) return false;
     if (!Super::CanBeStackedWith(Other)) {
         return false;
     }
@@ -665,6 +754,19 @@ bool USocketsFragment::IsValidFragment(FText &OutErrorMessage) const {
         OutErrorMessage = FText::FromString(
             TEXT("Socket count table exceeds the bounded schema or has an invalid level cadence."));
         return false;
+    }
+    TSet<const UTalentDefinition *> Granted;
+    for (const auto &Recipe : Combinations) {
+        const auto *Effect = Recipe.Effect.Get();
+        if (!Effect || !Effect->HasSharedRules() || Granted.Contains(Effect) || Effect->Draw.bDisplacesFirst
+            || Recipe.Ingredients.Num() < 2 || Recipe.Ingredients.Num() > Table.HardCap
+            || Recipe.Ingredients.ContainsByPredicate([](FGameplayTag Family) {
+                return !Family.MatchesTag(ITEMIZATION_GEM) || Family == ITEMIZATION_GEM;
+            })) {
+            OutErrorMessage = NSLOCTEXT("MythicSockets", "InvalidCombination", "A combination needs distinct power data and at least two valid stone requirements within the socket limit.");
+            return false;
+        }
+        Granted.Add(Effect);
     }
     for (const FMythicSocketCountRule &Rule : Table.Rules) {
         int32 Previous = 0;

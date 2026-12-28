@@ -1,7 +1,15 @@
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 
+#include "CommonActionWidget.h"
 #include "CommonButtonBase.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
+#include "CommonLocalPlayer.h"
+#include "PrimaryGameLayout.h"
+#include "UI/MythicTags_UI.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "Widgets/CommonActivatableWidgetContainer.h"
 #include "CommonTextBlock.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
 void UMythicConfirmPromptWidget::Ask(const FText &Title, const FText &Body, const FText &Confirm, const FText &Decline,
                                      FMythicPromptAnswered Answered) {
@@ -10,6 +18,7 @@ void UMythicConfirmPromptWidget::Ask(const FText &Title, const FText &Body, cons
 }
 
 void UMythicConfirmPromptWidget::SetQuestion(FText Title, FText Body, FText Confirm, FText Decline) {
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     bAsking = true;
     ConfirmText = MoveTemp(Confirm);
     DeclineText = MoveTemp(Decline);
@@ -28,6 +37,8 @@ void UMythicConfirmPromptWidget::Answer(const EMythicPromptAnswer Given) {
 void UMythicConfirmPromptWidget::Report(const EMythicPromptAnswer Given) {
     // Prompts are pooled, so nothing bound for this question may still be bound for the next one.
     bAsking = false;
+    UMythicInterfaceAudioSubsystem::Respond(this, Given == EMythicPromptAnswer::Confirmed
+        ? EMythicInterfaceSound::Accept : EMythicInterfaceSound::Back);
     const FMythicPromptAnswered Answered = MoveTemp(OnAnswered);
     OnAnswered.Unbind();
     const FMythicPromptConfirmed Confirmed = OnConfirm;
@@ -44,6 +55,7 @@ void UMythicConfirmPromptWidget::ShowButtons() {
 
 void UMythicConfirmPromptWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    FMythicActionRim::BindNavigation(*ChooseSymbol, *DismissSymbol);
     ConfirmBtn->OnClicked().AddUObject(this, &ThisClass::Answer, EMythicPromptAnswer::Confirmed);
     CloseBtn->OnClicked().AddUObject(this, &ThisClass::Answer, EMythicPromptAnswer::Declined);
 }
@@ -54,7 +66,21 @@ void UMythicConfirmPromptWidget::NativeConstruct() {
     if (bAsking) ShowButtons();
 }
 
+void UMythicConfirmPromptWidget::NativeOnActivated() {
+    Super::NativeOnActivated();
+    // A translucent prompt needs clear space. Keep the underlying page active so it can restore focus.
+    auto *Player = Cast<UCommonLocalPlayer>(GetOwningLocalPlayer());
+    auto *Layout = Player ? UPrimaryGameLayout::GetPrimaryGameLayout(Player) : nullptr;
+    if (auto *Layer = Layout ? Layout->GetLayerWidget(UI_LAYER_MENU) : nullptr) {
+        if (!Layer->GetActiveWidget() || Layer->GetActiveWidget() == this) return;
+        CoveredMenu = Layer;
+        UMythicUIManagerSubsystem::Transition(Layer, Layer->GetVisibility(), {}, 0.f);
+    }
+}
+
 void UMythicConfirmPromptWidget::NativeOnDeactivated() {
+    if (auto *Menu = CoveredMenu.Get()) UMythicUIManagerSubsystem::Transition(Menu, Menu->GetVisibility());
+    CoveredMenu.Reset();
     Super::NativeOnDeactivated();
     if (bAsking) Report(EMythicPromptAnswer::Dismissed);
 }

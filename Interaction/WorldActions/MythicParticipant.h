@@ -146,7 +146,7 @@ public:
     /** Talks with an NPC. A player gets a dialogue and an NPC hears what the speaker knows. */
     virtual bool TalkTo(const FMythicEntityId& Speaker) = 0;
 
-    virtual void Tell(const FText& News, EMythicNews Manner, const FText& Detail = {}) = 0;
+    virtual void Tell(const FText& News, EMythicNews Manner, const FText& Detail = {}, const FVector* UntilVisit = nullptr) = 0;
     /** Reads something in the world, such as an epitaph. A player sees the words. An NPC takes in Lesson, which says the same. */
     virtual void Read(const FText& Words, const FMythicBelief& Lesson) = 0;
     virtual void Hear(USoundBase& Sound, float Volume = 1.f, float Pitch = 1.f) = 0;

@@ -5,15 +5,21 @@
 #include "CoreMinimal.h"
 #include "Itemization/Inventory/ViewModels/MythicItemComparisonTypes.h"
 #include "UI/MythicActivatableWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicItemDetailsWidget.generated.h"
 
-class UMythicAffixRowWidget;
-class UMythicDPSWidget;
+class UMythicItemValue;
+class UCommonTextBlock;
+class UMythicItemIdentity;
+class UMythicItemCondition;
+class UMythicSocketRowWidget;
+class UMythicBoundActionButton;
 class UMythicItemInstance;
 class UMythicItemizationDataRegistrySubsystem;
-class UNamedSlot;
-class UPanelWidget;
+class UGridPanel;
 class UScrollBox;
+class USizeBox;
+struct FMythicItemFact;
 
 /** Presentation state for the affix portion of an item-details card. */
 UENUM(BlueprintType)
@@ -49,6 +55,25 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Item Details")
     void ClearPresentedItem();
 
+    /** A container can inspect stock using the same presentation without offering socket edits. */
+    void SetInspectionSource(const FText &InSource, int32 Quote = 0) {
+        InspectionSource = InSource;
+        InspectionPrice = Quote;
+    }
+    bool ShowsOffer(const FGuid &Item, int32 Price) const {
+        return InspectionSource.IsSet() && Price > 0 && InspectionPrice == Price && RequestedCandidateGuid == Item;
+    }
+    bool IsComparing() const { return bRequestedComparisonActive; }
+    UWidget *FirstSocket() const;
+    UMythicBoundActionButton *GetSocketButton() const;
+    void StartSocketSelection();
+    void ChooseSocket();
+    bool ContainsPointer(const FVector2D &ScreenPoint) const;
+    bool OnSocketPath(const FGeometry &From, const FVector2D &Point) const;
+    UMythicSocketRowWidget *GetSocketRow() const { return SocketRow; }
+    FSimpleDelegate OnReadingChanged;
+    FSimpleDelegate OnLastSocketFilled;
+
     /**
      * Moves the existing ItemDetails scroll surface by SlateUnits without changing inventory focus. Returns false
      * for an unavailable optional scroll surface or a non-finite/no-op delta.
@@ -72,31 +97,53 @@ protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 
-    /** Non-implicit affixes are added here. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> AffixesContainer;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
-    /** Affixes whose SourceKind is Itemization.Affix.Source.Implicit are added here. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> CoreStats;
+    UPROPERTY(Transient)
+    FUserWidgetPool ReadingPool{*this};
 
-    /** Named slot reserved for the pooled dedicated weapon attack/DPS presentation. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Item Details|Attack", meta = (BindWidgetOptional))
-    TObjectPtr<UNamedSlot> DPS_Slot;
+    /** Each item ends after its own sockets, lore and cost. */
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UGridPanel> PropertyRows;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UGridPanel> GemRows;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UGridPanel> EquippedPropertyRows;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UGridPanel> EquippedGemRows;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> EquippedConditionCell;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> EquippedColumn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> WornEffects;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicItemCondition> SelectedCondition;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicItemCondition> EquippedCondition;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicSocketRowWidget> WornSocketRow;
+    /** The slot view model drives the inspected item's junk mark. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Inventory", meta = (BindWidget))
+    TObjectPtr<UMythicItemIdentity> SelectedIdentity;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicItemIdentity> EquippedIdentity;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicSocketRowWidget> SocketRow;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ReadStatus;
+    /** Desired width per column in design units. The menu limits the whole reading area on smaller displays. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "1.0"))
+    float ColumnWidth;
+
+    /** Indentation of the secondary weapon values below the DPS figure, in design units. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "0.0"))
+    float CoreInset = 24.f;
+
+    /** Vertical gap between groups in design units. Increase it to separate the same groups on both cards. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "0.0"))
+    float SectionGap = 16.f;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> FitPlate;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> TooltipLimit;
+    UPROPERTY(Transient, meta = (BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> Reveal;
 
     /** Optional existing scroll surface used by mouse wheel and gamepad right-stick forwarding. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Item Details", meta = (BindWidgetOptional))
     TObjectPtr<UScrollBox> DetailsScrollBox;
 
-    /** Set to the WBP_Affix subclass after its parent is migrated to UMythicAffixRowWidget. */
+    /** The same value widget reads either item, including its own modifiers and powers. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Item Details|Affixes",
               meta = (AllowAbstract = "false"))
-    TSubclassOf<UMythicAffixRowWidget> AffixRowClass;
-
-    /** Typed presentation class instantiated once and reused whenever an Attack Fragment-bearing weapon is inspected. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Item Details|Attack",
-              meta = (AllowAbstract = "false"))
-    TSubclassOf<UMythicDPSWidget> DPSWidgetClass;
+    TSubclassOf<UMythicItemValue> ItemValueClass;
 
     /** Lets the Blueprint own loading, empty, ready, and error visuals without owning readiness control flow. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Item Details|Affixes",
@@ -113,6 +160,7 @@ private:
     void BindItemizationRegistry(UMythicItemizationDataRegistrySubsystem *Registry);
     void UnbindItemizationRegistry();
     void HandleSemanticDataChanged(uint64 SemanticRevision);
+    void RefreshReadingPreferences();
     void BeginSemanticReadyPresentation();
     void RebuildItemStatSections(
         UMythicItemInstance *CandidateItem,
@@ -127,12 +175,9 @@ private:
     FMythicItemDetailsComparisonContext MakeCurrentComparisonContext() const;
     void UpdateComparisonContextPresentation();
     void SetAffixSectionState(EMythicAffixSectionState NewState, const FText &Message = FText::GetEmpty());
-    bool EnsureDPSWidget();
-    UMythicAffixRowWidget *AcquireAffixRow(int32 PoolIndex);
-    void ClearAttackPresentation();
-    void ClearItemStatSections();
+    UMythicItemValue *AcquireAffixRow(int32 PoolIndex);
     void ClearAffixPanels();
-    void UpdateAffixPanelVisibility() const;
+    void AlignSharedValues(TConstArrayView<FMythicItemFact> Facts);
     void CancelPendingAffixRefresh();
 
     UPROPERTY(Transient)
@@ -140,6 +185,7 @@ private:
 
     UPROPERTY(Transient)
     TWeakObjectPtr<UMythicItemInstance> RequestedBaselineItem;
+    TWeakObjectPtr<UMythicItemInstance> RequestedHost;
 
     FGuid RequestedCandidateGuid;
     FGuid RequestedBaselineGuid;
@@ -149,13 +195,12 @@ private:
     bool bRequestedTargetEmpty = true;
     bool bRequestedCanCycleTarget = false;
 
-    /** Single pooled attack widget owned for the lifetime of this details card. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicDPSWidget> ActiveDPSWidget;
+    TOptional<FText> InspectionSource;
+    int32 InspectionPrice = 0;
 
     /** High-water affix-row pool; rows are detached, cleared, and reused rather than destroyed per selection. */
     UPROPERTY(Transient)
-    TArray<TObjectPtr<UMythicAffixRowWidget>> AffixRowPool;
+    TArray<TObjectPtr<UMythicItemValue>> AffixRowPool;
 
     int32 ActiveAffixRowCount = 0;
 

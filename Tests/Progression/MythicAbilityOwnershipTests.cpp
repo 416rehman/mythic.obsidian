@@ -39,7 +39,7 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     B->CooldownTag=FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.Winterbite"));
     LearnedOnly->CooldownTag=FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Ability.ObsidianMaw"));
     TestEqual(TEXT("catalog visibility does not grant ownership"),Skills->Preflight(EMythicAbilityAction::Equip,0,A,NAME_None,false),EMythicAbilityResult::LockedAbility);
-    Skills->ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Equip,0,A,NAME_None,false);
+    Skills->ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Equip,0,A,NAME_None,false, Skills->GetRevision());
     TestNull(TEXT("a forged equip request cannot bypass the reward"),Skills->GetSkillInSlot(0));
     auto* PC=World->SpawnActor<APlayerController>(); PC->PlayerState=Player;
     auto* Reward=NewObject<UAbilityReward>(); Reward->SkillDefinition=A; FRewardContext Context(PC);
@@ -57,9 +57,28 @@ bool FAbilityCharacterOwnershipTest::RunTest(const FString&) {
     TestEqual(TEXT("the fourth slot cannot duplicate Q"),Skills->Preflight(EMythicAbilityAction::Equip,3,A,NAME_None,false),EMythicAbilityResult::EquippedElsewhere);
     if (!TestTrue(TEXT("the fixture defines stable saved transformation choices"),!A->Modifiers.IsEmpty())) return false;
     const FName ModifierId=A->Modifiers[0].ModifierId;
-    Skills->ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Modifier,0,A,ModifierId,true);
+    Skills->ServerRequestAbilityAction(FGuid::NewGuid(),EMythicAbilityAction::Modifier,0,A,ModifierId,true, Skills->GetRevision());
     TestTrue(TEXT("the learned transformation can be selected"),Skills->IsModifierActive(A,0));
     TestTrue(TEXT("a successful cast can begin a durable cooldown"),Skills->StartCooldown(A,30));
+    const int32 Revision = Skills->GetRevision();
+    const auto FirstBinding = Skills->GetEquippedSkills()[0].Binding;
+    const auto SecondBinding = Skills->GetEquippedSkills()[1].Binding;
+    auto Move = [&](int32 Target, int32 Expected) {
+        Skills->ServerRequestAbilityAction(FGuid::NewGuid(), EMythicAbilityAction::Move, Target, A, NAME_None, false, Expected);
+    };
+    Move(1, Revision);
+    TestTrue(TEXT("One action swaps both occupied positions"), Skills->GetSkillInSlot(0) == B && Skills->GetSkillInSlot(1) == A);
+    TestTrue(TEXT("Both earlier button presses are stale"), Skills->GetEquippedSkills()[0].Binding != FirstBinding &&
+        Skills->GetEquippedSkills()[1].Binding != SecondBinding);
+    Move(3, Revision);
+    TestTrue(TEXT("The old view cannot move the new selection"), Skills->GetSkillInSlot(1) == A && !Skills->GetSkillInSlot(3));
+    Move(3, Skills->GetRevision());
+    TestTrue(TEXT("Move into an empty position vacates the original"), Skills->GetSkillInSlot(3) == A && !Skills->GetSkillInSlot(1));
+    TestTrue(TEXT("A move keeps modifiers and cooldown"), Skills->IsModifierActive(A, 0) && Skills->GetCooldownRemaining(A) > 0.f);
+    TestEqual(TEXT("A move cannot equip a skill from the library"), Skills->Preflight(
+        EMythicAbilityAction::Move, 1, LearnedOnly, NAME_None, false), EMythicAbilityResult::InvalidSlot);
+    Move(1, Skills->GetRevision());
+    Move(0, Skills->GetRevision());
     const float Before=Skills->GetCooldownRemaining(A);
     Skills->ServerUnequipSkill(0);
     TestTrue(TEXT("unequipping does not erase cooldown"),Skills->GetCooldownRemaining(A)>=Before-.1f);

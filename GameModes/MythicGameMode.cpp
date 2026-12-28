@@ -1,4 +1,10 @@
 #include "MythicGameMode.h"
+#include "CommonSessionSubsystem.h"
+#include "Engine/LocalPlayer.h"
+#include "Interfaces/OnlineFriendsInterface.h"
+#include "Interfaces/OnlineSessionInterface.h"
+#include "OnlineSessionSettings.h"
+#include "OnlineSubsystemUtils.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "AI/Party/PartySubsystem.h"
@@ -351,6 +357,28 @@ void AMythicGameMode::RestartPlayer(AController *NewPlayer) {
 void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, const FUniqueNetIdRepl &UniqueId,
                                FString &ErrorMessage) {
     Super::PreLogin(Options, Address, UniqueId, ErrorMessage);
+    if (ErrorMessage.IsEmpty() && GetNetMode() == NM_ListenServer) {
+        const auto Service = Online::GetSessionInterface(GetWorld());
+        const auto *Lobby = Service ? Service->GetNamedSession(NAME_GameSession) : nullptr;
+        if (Lobby && Lobby->bHosting && !Lobby->SessionSettings.bIsLANMatch) {
+            const auto &Policy = Lobby->SessionSettings;
+            const auto Access = UCommonSessionSubsystem::GetVisibility(Policy);
+            const auto User = UniqueId.GetUniqueNetId();
+            const bool bMember = User && (Policy.MemberSettings.Contains(User.ToSharedRef())
+                || Service->IsPlayerInSession(NAME_GameSession, *User));
+            bool bAllowed = User && Policy.bAllowJoinInProgress;
+            if (Access == ECommonSessionVisibility::Friends) {
+                const auto Directory = Online::GetFriendsInterface(GetWorld());
+                const auto *Host = GetGameInstance()->GetFirstGamePlayer();
+                bAllowed = bAllowed && Directory && Host && Directory->IsFriend(Host->GetLocalPlayerIndex(),
+                    *User, EFriendsLists::ToString(EFriendsLists::Default));
+            }
+            if (Access != ECommonSessionVisibility::Public) bAllowed &= bMember;
+            if (!bAllowed) {
+                ErrorMessage = NSLOCTEXT("MythicGameMode", "ClosedParty", "This game is private. Check access with the host.").ToString();
+            }
+        }
+    }
 #if UE_BUILD_SHIPPING
     if (ErrorMessage.IsEmpty() && !UniqueId.IsValid() && GetNetMode() == NM_DedicatedServer) {
         ErrorMessage = NSLOCTEXT("MythicGameMode", "AccountRequired", "This server requires a signed-in account.").ToString();

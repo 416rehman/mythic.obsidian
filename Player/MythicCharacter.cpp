@@ -1,13 +1,13 @@
 #include "MythicCharacter.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Settings/MythicIdentitySettings.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Mythic/Mythic.h"
 #include "MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "MythicPlayerController.h"
-#include "MythicAbilityIntentComponent.h"
-#include "GAS/MythicCombatComponent.h"
 #include "GAS/Life/MythicLifeComponent.h"
+#include "GAS/MythicCombatComponent.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -28,8 +28,6 @@
 #include "GAS/MythicTagComponent.h"
 
 namespace {
-const FName ModularBodyTag(TEXT("Mythic.Character.Body"));
-const FName OwnerHeadTag(TEXT("Mythic.Character.OwnerHead"));
 using EArrival = EMythicArrivalProbe;
 
 bool RejectedFloor(EArrival Result) {
@@ -449,7 +447,6 @@ void AMythicCharacter::PossessedBy(AController *NewController) {
         BeginSpawnGrounding();
     }
     InitializeASC();
-    RefreshModularBodyVisibility();
 }
 
 void AMythicCharacter::UnPossessed() {
@@ -464,7 +461,6 @@ void AMythicCharacter::UnPossessed() {
         StopWaitingForSpawnGrounding();
     }
     Super::UnPossessed();
-    RefreshModularBodyVisibility();
 }
 
 void AMythicCharacter::OnRep_Controller() {
@@ -475,14 +471,12 @@ void AMythicCharacter::OnRep_Controller() {
     }
 
     InitializeASC();
-    RefreshModularBodyVisibility();
 }
 
 void AMythicCharacter::OnRep_PlayerState() {
     Super::OnRep_PlayerState();
 
     InitializeASC();
-    RefreshModularBodyVisibility();
 }
 
 void AMythicCharacter::OnMovementModeChanged(EMovementMode PrevMovementMode, uint8 PreviousCustomMode) {
@@ -598,6 +592,7 @@ void AMythicCharacter::InitializeModularBodyPresentation() {
     if (!GetMesh()) return;
     TInlineComponentArray<USkeletalMeshComponent*> Parts(this);
     bool bHasBody=false;
+    const FName ModularBodyTag = GetDefault<UMythicAppearanceSettings>()->BodyTag;
     for (auto* Part:Parts) {
         if (Part==GetMesh() || !Part->ComponentHasTag(ModularBodyTag) || !Part->GetSkeletalMeshAsset()) continue;
         bHasBody=true;
@@ -622,16 +617,6 @@ void AMythicCharacter::InitializeModularBodyPresentation() {
         GetMesh()->VisibilityBasedAnimTickOption=EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
         if (GetNetMode()==NM_DedicatedServer) GetMesh()->SetDisablePostProcessBlueprint(true);
     }
-    RefreshModularBodyVisibility();
-}
-
-void AMythicCharacter::RefreshModularBodyVisibility() {
-    const auto* PC=Cast<APlayerController>(GetController());
-    const auto* Intent=PC && PC->IsLocalController() ? PC->FindComponentByClass<UMythicAbilityIntentComponent>() : nullptr;
-    const bool bHideHead=Intent && Intent->GetSelectedCameraMode().bHideOwnerHead;
-    TInlineComponentArray<USkeletalMeshComponent*> Parts(this);
-    for (auto* Part:Parts) if (Part->ComponentHasTag(ModularBodyTag))
-        Part->SetOwnerNoSee(bHideHead && Part->ComponentHasTag(OwnerHeadTag));
 }
 
 void AMythicCharacter::GatherAbilityPoseMeshes(TArray<USkeletalMeshComponent*>& Out) const {
@@ -639,6 +624,7 @@ void AMythicCharacter::GatherAbilityPoseMeshes(TArray<USkeletalMeshComponent*>& 
     if (GetMesh() && GetMesh()->IsVisible() && !GetMesh()->bHiddenInGame) Out.Add(GetMesh());
     TInlineComponentArray<USkeletalMeshComponent*> Parts(this);
     Parts.Sort([](const USkeletalMeshComponent& A,const USkeletalMeshComponent& B) { return A.GetFName().LexicalLess(B.GetFName()); });
+    const FName ModularBodyTag = GetDefault<UMythicAppearanceSettings>()->BodyTag;
     for (auto* Part:Parts) if (Part->ComponentHasTag(ModularBodyTag) && Part->IsVisible() && !Part->bHiddenInGame) Out.AddUnique(Part);
     for (const auto& Pair:EquippedVisualMeshes) if (IsValid(Pair.Value) && Pair.Value->IsVisible() && !Pair.Value->bHiddenInGame) Out.AddUnique(Pair.Value);
 }

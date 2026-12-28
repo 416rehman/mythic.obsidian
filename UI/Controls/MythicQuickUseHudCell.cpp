@@ -1,4 +1,5 @@
 #include "MythicQuickUseHudCell.h"
+#include "UI/Widgets/MythicIllustration.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
@@ -52,13 +53,20 @@ void UMythicQuickUseHudCell::Refresh() {
     const auto Key=QuickUse.IsValid() ? QuickUse->GetSelected(bHealing):FMythicQuickUseKey{};
     const FMythicQuickUseEntry* Entry=QuickUse.IsValid() ? QuickUse->GetEntries(bHealing).FindByPredicate([&](const auto& Row){return Row.Key==Key;}):nullptr;
     const bool Changed=!(Key==ShownKey);
-    if (Changed) { ClearLoads(); ShownKey=Key; Icon->SetBrushFromTexture(nullptr); Icon->SetVisibility(ESlateVisibility::Collapsed); SetToolTipText(FText::GetEmpty()); }
+    if (Changed) { ClearLoads(); ShownKey=Key; Icon->SetBrush(FSlateBrush()); Icon->SetVisibility(ESlateVisibility::Collapsed); SetToolTipText(FText::GetEmpty()); }
     // An absent row means zero currently eligible units, not "full health", "loading", or a failed request.
+    SetVisibility(Key.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     Count->SetText(Key.IsValid() ? FText::AsNumber(Entry ? FMath::Max(0,Entry->Quantity):0):FText::GetEmpty());
     Icon->SetRenderOpacity(Entry && Entry->Quantity>0 ? 1.0f:0.35f);
     Count->SetColorAndOpacity(FSlateColor(Entry && Entry->Quantity>0 ? FMythicUIStyle::Get().Ink:FMythicUIStyle::Get().AccentBright));
     Empty->SetVisibility(Icon->GetVisibility()==ESlateVisibility::Collapsed ? ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
-    if (Entry) { SetToolTipText(Entry->Name); RefreshIcon(Entry->Icon.ToSoftObjectPath()); }
+    if (UMythicIllustration::Paint(Icon, Key.Definition)) {
+        if (Entry) SetToolTipText(Entry->Name);
+        else if (const auto *Definition = Cast<UItemDefinition>(Key.Definition.ResolveObject())) SetToolTipText(Definition->Name);
+        Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
+        Empty->SetVisibility(ESlateVisibility::Collapsed);
+    }
+    else if (Entry) { SetToolTipText(Entry->Name); RefreshIcon(Entry->Icon.ToSoftObjectPath()); }
     else if (Changed && Key.IsValid()) {
         const uint32 Revision=SelectionRevision;
         if (Key.Definition.ResolveObject()) ResolveSelectedDefinition(Revision,Key);

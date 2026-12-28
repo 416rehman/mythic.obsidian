@@ -27,6 +27,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "Settings")
     static float ReadValue(const FMythicSettingDefinition &Def);
 
+    /** Preview a buffered value without committing it to the player's preferences. */
+    static float ReadPreview(FName Name, float Saved);
+
     /** Stages a raw value for Apply; writing the committed value again removes that setting from the dirty set. */
     UFUNCTION(BlueprintCallable, Category = "Settings")
     static void WriteValue(const FMythicSettingDefinition &Def, float Value);
@@ -112,6 +115,8 @@ public:
     /** True once anything has been changed and not yet committed. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     static bool HasStagedChanges();
+
+    static bool OnlyCameraAndScaleChanged();
 
     /** Keep everything currently previewing. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")

@@ -1,0 +1,55 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#pragma once
+
+#include "Blueprint/IUserObjectListEntry.h"
+#include "CommonUserWidget.h"
+#include "Components/SizeBox.h"
+#include "MythicListEntry.generated.h"
+
+class UImage;
+
+/** Fit complete rows in a grid or complete entries in a horizontal strip. */
+UCLASS()
+class MYTHIC_API UMythicRowWindow : public USizeBox {
+    GENERATED_BODY()
+
+public:
+    void FitEntries(float Extent, float Spacing, EOrientation Orientation);
+    void ReframeSelection();
+    void FitRows(int32 ResultCount);
+    FSimpleDelegate OnReflow;
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+
+private:
+    void FinishLayout();
+    bool bReframing = false;
+};
+
+/** Recycled rows share pointer and selection states. The containing list owns navigation and activation. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicListEntry : public UCommonUserWidget, public IUserObjectListEntry {
+    GENERATED_BODY()
+
+protected:
+    virtual void NativeOnListItemObjectSet(UObject *Object) override;
+    virtual void NativeOnItemSelectionChanged(bool bSelected) override;
+    virtual FReply NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Pointer) override;
+    virtual void NativeOnMouseLeave(const FPointerEvent &Pointer) override;
+    virtual FReply NativeOnMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) override;
+    virtual FReply NativeOnMouseButtonUp(const FGeometry &Geometry, const FPointerEvent &Event) override;
+    virtual void NativeOnEntryReleased() override;
+    void Press(bool bPressed);
+    static void PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, FLinearColor Color, int32 Marks,
+                            int32 Seed, bool bLoose = false, bool bOccupied = true);
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> SelectionMark;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicClothImage> RibbonTail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> HoverLight;
+
+private:
+    void ShowSelection(bool bSelected);
+    FName BoundSource;
+};

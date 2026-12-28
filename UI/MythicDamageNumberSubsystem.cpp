@@ -450,9 +450,11 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
         Font = GEngine->GetSmallFont();
     }
 
+    bool bReducedMotion = false;
     float BaseScale = Config ? Config->FontScaleMultiplier : 1.0f;
     if (const UMythicUserSettings *UserSettings = UMythicUserSettings::Get()) {
         BaseScale *= UserSettings->GetDamageNumberScale();
+        bReducedMotion = UserSettings->GetReducedInterfaceMotion();
     }
     const bool bOutline = Config ? Config->bEnableOutline : true;
     const FLinearColor OutlineColor = Config ? Config->OutlineColor : FLinearColor::Black;
@@ -476,7 +478,7 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
             continue;
         }
 
-        const FVector2D AnimOffset = CalculateAnimationOffset(Data, CurrentTime);
+        const FVector2D AnimOffset = bReducedMotion ? FVector2D::ZeroVector : CalculateAnimationOffset(Data, CurrentTime);
         ScreenPos.X += AnimOffset.X;
         ScreenPos.Y += AnimOffset.Y;
 
@@ -484,9 +486,9 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
 
         const float BurstScale = Config ? Config->BurstScaleMultiplier : 1.5f;
         const float BurstDuration = Config ? Config->BurstDuration : 0.15f;
-        const float BurstScaleFactor = Data.GetBurstScale(CurrentTime, BurstScale, BurstDuration);
+        const float BurstScaleFactor = bReducedMotion ? 1.f : Data.GetBurstScale(CurrentTime, BurstScale, BurstDuration);
 
-        const float AnimScaleFactor = CalculateAnimationScale(Data, CurrentTime);
+        const float AnimScaleFactor = bReducedMotion ? 1.f : CalculateAnimationScale(Data, CurrentTime);
 
         float FinalScale = BaseScale * Data.ScaleMultiplier * BurstScaleFactor * AnimScaleFactor;
         if (Data.bIsCritical) {

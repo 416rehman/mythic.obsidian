@@ -9,8 +9,10 @@
 
 class UMythicLootSettings;
 class UMythicCombatComponent;
+class USocketsFragment;
 struct FMythicEventData;
 struct FMythicTriggerState;
+struct FMythicTalentBurst;
 
 UCLASS(Blueprintable, BlueprintType)
 class UTalentPool : public UDataAsset {
@@ -32,6 +34,24 @@ struct FMythicTalentProgress {
     FTimespan ReadyAt = FTimespan::Zero();
 };
 
+/** Save the result of a draw alongside its progress. Re-equipping must never reroll it. */
+USTRUCT(BlueprintType)
+struct FMythicTalentMeter {
+    GENERATED_BODY()
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    int64 Kills = 0;
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    TSoftObjectPtr<UTalentDefinition> Borrowed;
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    FAbilityRollSpec Draw;
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    float Stored = 0.f;
+};
+
 USTRUCT(Blueprintable, BlueprintType)
 struct FTalentSpec : public FAbilityRollSpec {
     GENERATED_BODY()
@@ -44,12 +64,37 @@ struct FTalentSpec : public FAbilityRollSpec {
     UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "TalentDefs", SaveGame)
     bool bIsLocked = false;
 
+    /** A fitted power owns only its own well. Empty for the item's original talents. */
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    FGuid SourceSocketGuid;
+
+    /** This power comes from the combination as a whole. No individual well owns it. */
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    bool bCombination = false;
+
+    bool IsIntrinsic() const { return !bCombination && !SourceSocketGuid.IsValid(); }
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    bool bSuppressed = false;
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    bool bDisplacesFirst = false;
+
+    UPROPERTY(SaveGame, BlueprintReadOnly)
+    FMythicTalentMeter Meter;
+
+    static bool ContainsSocket(TConstArrayView<FTalentSpec> Talents, FGuid Well) {
+        return Well.IsValid() && Talents.ContainsByPredicate([Well](const auto &Power) {
+            return Power.SourceSocketGuid == Well && Power.bIsLocked && !Power.TalentDef.IsNull();
+        });
+    }
+
     UPROPERTY(SaveGame, NotReplicated)
     TArray<FMythicTalentProgress> Progress;
 
     FTalentSpec() = default;
     FTalentSpec(UTalentDefinition &Definition, FRandomStream &Random)
-        : FAbilityRollSpec(Definition.AbilityDef, Random), TalentDef(&Definition) {}
+        : FAbilityRollSpec(Definition.AbilityDef, Random), TalentDef(&Definition), bDisplacesFirst(Definition.Draw.bDisplacesFirst) {}
 
     bool Describe(FText &Out) const {
         const auto *Definition = TalentDef.Get();
@@ -85,9 +130,7 @@ USTRUCT(BlueprintType, meta=(ShowOnlyInnerProperties))
 struct FTalentBuildData {
     GENERATED_BODY()
 
-    // TalentDefs from this pool will be randomly chosen and applied to the item.
-    // Amount of TalentDefs picked depends on Item Rarity, set in Project Settings -> Game -> Mythic Loot Settings
-    // (TalentCountByRarity). Shipped defaults: Common = 0; Rare, Epic, Legendary = 1; Mythic = 2.
+    /** Native talent pool for Legendary and Mythic drops. */
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(ShowOnlyInnerProperties))
     TSoftObjectPtr<UTalentPool> TalentPool;
 };
@@ -111,7 +154,7 @@ public:
 
     /** Contains the runtime state of the fragment (replicated to client) */
     /** REPLICATED */
-    UPROPERTY(Replicated, BlueprintReadOnly, SaveGame)
+    UPROPERTY(ReplicatedUsing=OnRep_ParentItemInstance, BlueprintReadOnly, SaveGame)
     FTalentRuntimeReplicatedData TalentRuntimeReplicatedData;
 
     /** Contains the runtime client side state of the fragment for use in methods like OnActiveItemClient */
@@ -133,10 +176,13 @@ public:
 
     virtual bool CanBeStackedWith(const UItemFragment *Other) const override;
 
-        static int32 ResolveTalentCount(int32 Rarity, const UMythicLootSettings *LootSettings);
+    static int32 ResolveTalentCount(int32 Rarity, const UMythicLootSettings *LootSettings);
+
+    /** Native powers require Legendary or higher. Socket powers can appear at any rarity. */
+    static void ReconcileRarity(EItemRarity Rarity, TArray<FTalentSpec> &Powers);
 
     static bool IsTalentEligible(EItemRarity ItemRarity, EItemRarity MinRarity) {
-        return static_cast<int32>(ItemRarity) >= static_cast<int32>(MinRarity);
+        return ItemRarity >= Legendary && ItemRarity >= MinRarity;
     }
 
     static bool IsTalentAllowedOnItem(const FGameplayTagQuery &AllowedItemTypes, const FGameplayTagContainer &TypeProbe) {
@@ -151,8 +197,12 @@ public:
     }
 
     void RefreshWornTalents();
+    void ChangeSocketTalents(const USocketsFragment &Sockets, FGuid Well, TConstArrayView<FTalentSpec> Grants);
+    void ReconcileCombinations(const USocketsFragment &Sockets);
     int32 CountListeners(const UMythicCombatComponent &Owner) const;
+    bool StoreDamage(float &Wound, TArray<FMythicTalentBurst> &Bursts);
     bool CanArchiveTalents() const;
+    void NotifyMeterChanged();
 
     // Helper function to get the talent for a specific TalentDefinition
     UFUNCTION(BlueprintCallable, Category = "Talent")

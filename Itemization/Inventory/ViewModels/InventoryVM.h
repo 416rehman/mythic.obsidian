@@ -173,7 +173,9 @@ public:
     UFUNCTION(BlueprintCallable, Category="Mythic|Inventory|VM")
     UMythicInventoryComponent *GetOwningInventoryComponent() const;
 
-    // refresh methods for manual updates
+    /** Replicated changes publish one set of totals after the visible slots have been refreshed. */
+    void RefreshSlotsFromInventory(UMythicInventoryComponent *Inventory, TConstArrayView<int32> ChangedIndices);
+
     UFUNCTION(BlueprintCallable, Category="Mythic|Inventory|VM")
     void RefreshSlotFromInventory(class UMythicInventoryComponent *Inventory, int32 AbsoluteIndex);
 
@@ -187,6 +189,7 @@ public:
     UItemSlotVM *FindSlotByItemGuid(const FGuid &ItemGuid) const;
 
 private:
+    void RefreshSlotView(UMythicInventoryComponent *Inventory, int32 AbsoluteIndex);
     TArray<TObjectPtr<UInventoryTabVM>> CreateVMs(const TArray<FMythicInventorySlotEntry> &allSlots, TSet<int32> InventoryIndices);
 
     FTimerHandle TransactionLockTimerHandle;

@@ -1,6 +1,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "UI/WarMap/MythicWarMapTypes.h"
+#include "UI/WarMap/MythicCompass.h"
 #include "World/LivingWorld/Factions/FactionColor.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 
@@ -136,6 +137,33 @@ bool FMythicWarMapApplyBorderTest::RunTest(const FString& Parameters) {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCompassMapTurnTest,
+    "Mythic.Arch.UI.CompassAndMapTurnTogether",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCompassMapTurnTest::RunTest(const FString&) {
+    const FVector Directions[] = {FVector::ForwardVector, FVector::RightVector, -FVector::ForwardVector,
+                                  -FVector::RightVector, FVector::ForwardVector};
+    const float Headings[] = {90.f, 180.f, 270.f, 0.f};
+    const FVector2D Origin(-150.0, -150.0);
+    for (int32 Step = 0; Step < UE_ARRAY_COUNT(Headings); ++Step) {
+        const FVector Facing = Directions[Step];
+        const FVector Right = Directions[Step + 1];
+        const float Yaw = Facing.Rotation().Yaw;
+        TestEqual(TEXT("East turns through south, west and north"), FMythicCompass::HeadingDegrees(Yaw), Headings[Step]);
+        TestEqual(TEXT("Right-hand pip stays to the right"),
+            FMythicCompass::CompassBearingDegrees(Yaw, FVector::ZeroVector, Right), 90.f);
+        const FVector2D Position = MythicWarMap::WorldToNormalized(FVector2D(Facing) * 100.0, Origin, 100.f, 3, 3);
+        const FVector2D Cell = MythicWarMap::CellToNormalized(1 + int32(Facing.X), 1 + int32(Facing.Y), 3, 3);
+        TestTrue(TEXT("Marker lies on its territory cell"), Position.Equals(Cell));
+        const FVector2D Arrow = FVector2D(0, -1).GetRotated(FMythicCompass::HeadingDegrees(Yaw));
+        TestTrue(TEXT("Map arrow points at the forward marker"),
+            (Position - FVector2D(0.5, 0.5)).GetSafeNormal().Equals(Arrow, KINDA_SMALL_NUMBER));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicWarMapWorldToNormTest,
     "Mythic.LivingWorld.WarMap.WorldToNormalized",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
@@ -148,12 +176,12 @@ bool FMythicWarMapWorldToNormTest::RunTest(const FString& Parameters) {
     {
         const FVector2D N = MythicWarMap::WorldToNormalized(FVector2D(0, 0), Origin, CellSize, W, H);
         TestTrue(TEXT("Origin X ~ 0"), FMath::IsNearlyEqual(N.X, 0.0f, 1e-4f));
-        TestTrue(TEXT("Origin Y ~ 1 (flipped)"), FMath::IsNearlyEqual(N.Y, 1.0f, 1e-4f));
+        TestTrue(TEXT("Origin Y ~ 0"), FMath::IsNearlyEqual(N.Y, 0.0f, 1e-4f));
     }
     {
         const FVector2D N = MythicWarMap::WorldToNormalized(FVector2D(400, 400), Origin, CellSize, W, H);
         TestTrue(TEXT("Far X ~ 1"), FMath::IsNearlyEqual(N.X, 1.0f, 1e-4f));
-        TestTrue(TEXT("Far Y ~ 0 (flipped)"), FMath::IsNearlyEqual(N.Y, 0.0f, 1e-4f));
+        TestTrue(TEXT("Far Y ~ 1"), FMath::IsNearlyEqual(N.Y, 1.0f, 1e-4f));
     }
     {
         const FVector2D N = MythicWarMap::WorldToNormalized(FVector2D(200, 200), Origin, CellSize, W, H);
@@ -163,10 +191,10 @@ bool FMythicWarMapWorldToNormTest::RunTest(const FString& Parameters) {
     {
         const FVector2D Lo = MythicWarMap::WorldToNormalized(FVector2D(-1000, -1000), Origin, CellSize, W, H);
         TestTrue(TEXT("OOB low X clamps to 0"), FMath::IsNearlyEqual(Lo.X, 0.0f, 1e-4f));
-        TestTrue(TEXT("OOB low Y clamps to 1 (flipped)"), FMath::IsNearlyEqual(Lo.Y, 1.0f, 1e-4f));
+        TestTrue(TEXT("OOB low Y clamps to 0"), FMath::IsNearlyEqual(Lo.Y, 0.0f, 1e-4f));
         const FVector2D Hi = MythicWarMap::WorldToNormalized(FVector2D(9999, 9999), Origin, CellSize, W, H);
         TestTrue(TEXT("OOB high X clamps to 1"), FMath::IsNearlyEqual(Hi.X, 1.0f, 1e-4f));
-        TestTrue(TEXT("OOB high Y clamps to 0 (flipped)"), FMath::IsNearlyEqual(Hi.Y, 0.0f, 1e-4f));
+        TestTrue(TEXT("OOB high Y clamps to 1"), FMath::IsNearlyEqual(Hi.Y, 1.0f, 1e-4f));
     }
     {
         const FVector2D D0 = MythicWarMap::WorldToNormalized(FVector2D(200, 200), Origin, 0.0f, W, H);
@@ -179,7 +207,7 @@ bool FMythicWarMapWorldToNormTest::RunTest(const FString& Parameters) {
         const FVector2D Off(1000, 2000);
         const FVector2D N = MythicWarMap::WorldToNormalized(Off, Off, CellSize, W, H);
         TestTrue(TEXT("At origin offset -> X 0"), FMath::IsNearlyEqual(N.X, 0.0f, 1e-4f));
-        TestTrue(TEXT("At origin offset -> Y 1"), FMath::IsNearlyEqual(N.Y, 1.0f, 1e-4f));
+        TestTrue(TEXT("At origin offset -> Y 0"), FMath::IsNearlyEqual(N.Y, 0.0f, 1e-4f));
     }
     return true;
 }
@@ -196,14 +224,14 @@ bool FMythicWarMapNormToWorldTest::RunTest(const FString& Parameters) {
     const int32 W = 4, H = 4;
 
     {
-        const FVector2D P = MythicWarMap::NormalizedToWorld(FVector2D(0.0f, 1.0f), Origin, CellSize, W, H);
-        TestTrue(TEXT("UMG (0,1) -> world origin X"), FMath::IsNearlyEqual(P.X, 0.0f, 1e-3f));
-        TestTrue(TEXT("UMG (0,1) -> world origin Y"), FMath::IsNearlyEqual(P.Y, 0.0f, 1e-3f));
+        const FVector2D P = MythicWarMap::NormalizedToWorld(FVector2D(0.0f, 0.0f), Origin, CellSize, W, H);
+        TestTrue(TEXT("UMG (0,0) -> world origin X"), FMath::IsNearlyEqual(P.X, 0.0f, 1e-3f));
+        TestTrue(TEXT("UMG (0,0) -> world origin Y"), FMath::IsNearlyEqual(P.Y, 0.0f, 1e-3f));
     }
     {
-        const FVector2D P = MythicWarMap::NormalizedToWorld(FVector2D(1.0f, 0.0f), Origin, CellSize, W, H);
-        TestTrue(TEXT("UMG (1,0) -> far corner X"), FMath::IsNearlyEqual(P.X, 400.0f, 1e-3f));
-        TestTrue(TEXT("UMG (1,0) -> far corner Y"), FMath::IsNearlyEqual(P.Y, 400.0f, 1e-3f));
+        const FVector2D P = MythicWarMap::NormalizedToWorld(FVector2D(1.0f, 1.0f), Origin, CellSize, W, H);
+        TestTrue(TEXT("UMG (1,1) -> far corner X"), FMath::IsNearlyEqual(P.X, 400.0f, 1e-3f));
+        TestTrue(TEXT("UMG (1,1) -> far corner Y"), FMath::IsNearlyEqual(P.Y, 400.0f, 1e-3f));
     }
 
     {
@@ -252,12 +280,12 @@ bool FMythicWarMapCellToNormTest::RunTest(const FString& Parameters) {
     {
         const FVector2D N = MythicWarMap::CellToNormalized(0, 0, W, H);
         TestTrue(TEXT("(0,0) X ~ 0.125"), FMath::IsNearlyEqual(N.X, 0.125f, 1e-4f));
-        TestTrue(TEXT("(0,0) Y ~ 0.875 (flipped)"), FMath::IsNearlyEqual(N.Y, 0.875f, 1e-4f));
+        TestTrue(TEXT("(0,0) Y ~ 0.125"), FMath::IsNearlyEqual(N.Y, 0.125f, 1e-4f));
     }
     {
         const FVector2D N = MythicWarMap::CellToNormalized(3, 3, W, H);
         TestTrue(TEXT("(3,3) X ~ 0.875"), FMath::IsNearlyEqual(N.X, 0.875f, 1e-4f));
-        TestTrue(TEXT("(3,3) Y ~ 0.125 (flipped)"), FMath::IsNearlyEqual(N.Y, 0.125f, 1e-4f));
+        TestTrue(TEXT("(3,3) Y ~ 0.875"), FMath::IsNearlyEqual(N.Y, 0.875f, 1e-4f));
     }
     {
         TestEqual(TEXT("Zero grid -> zero"), MythicWarMap::CellToNormalized(2, 2, 0, 0), FVector2D::ZeroVector);

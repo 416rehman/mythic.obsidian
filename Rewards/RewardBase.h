@@ -12,6 +12,12 @@ class UXPReward;
 class AMythicPlayerController;
 struct FItemRewardContext;
 struct FLootRewardContext;
+/** One bundle may deliver part of its contents to the ground and fail a different grant. */
+struct FMythicRewardReceipt {
+    bool bSucceeded = false;
+    bool bDroppedNearby = false;
+};
+
 USTRUCT(Blueprintable, BlueprintType)
 struct FRewardContext {
     GENERATED_BODY()
@@ -22,6 +28,9 @@ struct FRewardContext {
     /** Authoritative player controller that owns and receives this reward. */
     UPROPERTY(BlueprintReadWrite, EditAnywhere, Category = "Reward Context")
     APlayerController *PlayerController = nullptr;
+
+    /** Set by a successful inventory overflow or world drop. */
+    bool bDropped = false;
 };
 
 UCLASS(Abstract)
@@ -68,7 +77,7 @@ struct FRewardsToGive {
     bool Give(APlayerController *PlayerController, bool IsPrivateItem = true, int32 ItemLevel = 0, FVector SpawnLocation = FVector::ZeroVector) const;
 
     /** Items go into the player's pack. What does not fit drops beside the player. */
-    bool GiveToPack(AMythicPlayerController& Player) const;
+    FMythicRewardReceipt GiveToPack(AMythicPlayerController &Player) const;
 
     FText GetPreviewText() const;
 

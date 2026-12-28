@@ -30,6 +30,8 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
+#include "Settings/MythicDirectorSettings.h"
+#include "UI/HUD/MythicHudNotice.h"
 #include "Mass/Processors/PressureProcessor.h"
 #include "Mass/Processors/SignificanceProcessor.h"
 #include "Mass/Processors/ScheduleTransitionProcessor.h"
@@ -801,48 +803,56 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicObjectiveNotificationMessageCategoriesTest::RunTest(const FString &Parameters) {
-    const FText ObjectiveText = FText::FromString(TEXT("Gather wood"));
+    const auto &Words = UMythicDirectorSettings::Get().ObjectiveMessages;
+    const FText Objective = FText::FromString(TEXT("Gather wood"));
+    const FText Finish = FText::FromString(TEXT("Stacked the wood"));
+    const FText Title = FText::FromString(TEXT("For the hearth"));
+    using EEvent = EObjectiveNotifyCategory;
+    using EOffer = EObjectiveOfferResult;
+    using ESurface = EMythicNoticeKind;
+    const auto Offer = [&](EOffer OfferResult) {
+        return UObjectiveTracker::BuildObjectiveNotice(Objective, EEvent::Assignment, OfferResult, 2, 5, 7, Title);
+    };
+    const auto Check = [&](const TCHAR *Label, const FMythicHudNotice &Notice, ESurface Surface, FText Expected) {
+        TestTrue(Label, Notice.Kind == Surface && !Notice.Text.IsEmpty() && Notice.Text.EqualTo(Expected));
+    };
+    const auto Assigned = Offer(EOffer::Assigned);
+    Check(TEXT("accepted task uses the authored format"), Assigned, ESurface::Objective,
+        FText::Format(Words.Assigned, Objective));
+    Check(TEXT("progress stays in its own column"),
+        UObjectiveTracker::BuildObjectiveNotice(Objective, EEvent::Progress, EOffer::Assigned, 2, 5, 7, Title),
+        ESurface::Objective, FText::Format(Words.Progress, Objective));
+    TestTrue(TEXT("title and counters are separate from the line"),
+        Assigned.Detail.EqualTo(Title) && Assigned.Count == 2 && Assigned.Total == 5 && !Assigned.bTerminal);
+    const auto Done = UObjectiveTracker::BuildObjectiveNotice(Finish, EEvent::Completed, EOffer::Assigned, 5, 5, 7, Title);
+    Check(TEXT("completion can change the wording"), Done, ESurface::Objective, FText::Format(Words.Completed, Finish));
+    TestTrue(TEXT("completion updates the same task"), Done.bTerminal && Done.ObjectiveId == Assigned.ObjectiveId);
+    const auto Other = UObjectiveTracker::BuildObjectiveNotice(Objective, EEvent::Assignment, EOffer::Assigned, 2, 5, 8);
+    TestTrue(TEXT("same wording keeps distinct tasks"), Other.ObjectiveId != Assigned.ObjectiveId);
 
-    TestEqual(TEXT("assignment message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::Assignment,
-                                                                EObjectiveOfferResult::Assigned, 0, 5, true, false).ToString(),
-              FString(TEXT("Objective Assigned: Gather wood")));
-
-    TestEqual(TEXT("already active message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::Duplicate,
-                                                                EObjectiveOfferResult::AlreadyActive, 2, 5, true, false).ToString(),
-              FString(TEXT("Objective Already Active: Gather wood 2/5")));
-
-    TestEqual(TEXT("already completed message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::Duplicate,
-                                                                EObjectiveOfferResult::AlreadyCompleted, 5, 5, true, false).ToString(),
-              FString(TEXT("Objective Already Completed: Gather wood")));
-
-    TestEqual(TEXT("progress message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::Progress,
-                                                                EObjectiveOfferResult::Assigned, 2, 5, true, false).ToString(),
-              FString(TEXT("Gather wood 2/5")));
-
-    TestEqual(TEXT("completion message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::Completed,
-                                                                EObjectiveOfferResult::Assigned, 5, 5, true, false).ToString(),
-              FString(TEXT("Objective Complete: Gather wood")));
-
-    TestEqual(TEXT("reward success message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::RewardResult,
-                                                                EObjectiveOfferResult::Assigned, 5, 5, true, false).ToString(),
-              FString(TEXT("Rewards Granted")));
-
-    TestEqual(TEXT("reward dropped nearby message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::RewardResult,
-                                                                EObjectiveOfferResult::Assigned, 5, 5, true, true).ToString(),
-              FString(TEXT("Reward Dropped Nearby")));
-
-    TestEqual(TEXT("reward failure message"),
-              UObjectiveTracker::BuildObjectiveNotificationText(ObjectiveText, EObjectiveNotifyCategory::RewardResult,
-                                                                EObjectiveOfferResult::Assigned, 5, 5, false, false).ToString(),
-              FString(TEXT("Reward Delivery Failed")));
-
+    Check(TEXT("already active"), Offer(EOffer::AlreadyActive), ESurface::Receipt,
+        FText::Format(Words.Active, Objective, FText::AsNumber(2), FText::AsNumber(5)));
+    Check(TEXT("already finished"), Offer(EOffer::AlreadyCompleted), ESurface::Receipt, FText::Format(Words.Finished, Objective));
+    Check(TEXT("abandoned"), UObjectiveTracker::BuildObjectiveNotice(Objective, EEvent::Abandoned, EOffer::Assigned, 0, 0, 7),
+        ESurface::Receipt, FText::Format(Words.Abandoned, Objective));
+    const auto Distant = Offer(EOffer::OutOfRange);
+    TestTrue(TEXT("an offer that leaves reach stays silent"), Distant.Text.IsEmpty() && Distant.Detail.IsEmpty());
+    for (const auto Refusal : {EOffer::PrerequisitesNotMet, EOffer::PreconditionNotMet}) {
+        Check(TEXT("locked"), Offer(Refusal), ESurface::Warning, FText::Format(Words.Locked, Objective));
+    }
+    for (const auto Refusal : {EOffer::NoOffer, EOffer::Invalid}) {
+        Check(TEXT("withdrawn"), Offer(Refusal), ESurface::Warning, FText::Format(Words.Unavailable, Objective));
+    }
+    const auto Reward = [](bool Success, bool Overflow) {
+        return UObjectiveTracker::BuildObjectiveNotice({}, EEvent::RewardResult, EOffer::Assigned, 0, 0, 0, {}, {Success, Overflow});
+    };
+    Check(TEXT("reward delivered"), Reward(true, false), ESurface::Receipt, Words.Delivered);
+    Check(TEXT("reward near player"), Reward(true, true), ESurface::Receipt, Words.Dropped);
+    Check(TEXT("delivery failed"), Reward(false, false), ESurface::Warning, Words.Failed);
+    Check(TEXT("dropped and refused in one bundle"), Reward(false, true), ESurface::Warning, Words.Partial);
+    TestFalse(TEXT("the two delivery destinations have distinct text"), Words.Delivered.EqualTo(Words.Dropped));
+    TestTrue(TEXT("receipts appear in the feed only"), FMythicHudNoticeRules::GoesToFeed(ESurface::Receipt)
+        && !FMythicHudNoticeRules::GoesToObjectiveTracker(ESurface::Receipt) && !FMythicHudNoticeRules::GoesToBanner(ESurface::Receipt));
     return true;
 }
 

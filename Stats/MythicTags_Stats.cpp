@@ -62,6 +62,7 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_HUNTING_PROFICIENCY_MAX, "Stat.Attribute.Hun
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_HYDRATION, "Stat.Attribute.Hydration", "Water left right now, in points. Low water slows stamina and attacks");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_HYDRATION_DECAY_RATE, "Stat.Attribute.HydrationDecayRate", "Water lost each second of world time, in points. Raising it brings thirst sooner");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_INCOMING_DAMAGE_MULTIPLIER, "Stat.Attribute.IncomingDamageMultiplier", "Multiplies all damage this character takes: 1 is normal, 0.8 is 20% less");
+UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_ELEMENTAL_DAMAGE_REDUCTION, "Stat.Attribute.ElementalDamageReduction", "Fraction of incoming elemental damage resisted before armor and shields.");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_INCREASED_DAMAGE_TO_ENEMIES_UNDER_STATUS_EFFECTS, "Stat.Attribute.IncreasedDamageToEnemiesUnderStatusEffects", "Extra damage to a target that has a status effect, as a fraction: 0.25 adds 25%");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_ITEM_QUANTITY_FIND, "Stat.Attribute.ItemQuantityFind", "Multiplies how much loot drops: 1 is normal, 1.5 is 50% more");
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(STAT_ITEM_RARITY_FIND, "Stat.Attribute.ItemRarityFind", "Multiplies the chance of rare loot: 1 is normal, 1.5 is 50% more");

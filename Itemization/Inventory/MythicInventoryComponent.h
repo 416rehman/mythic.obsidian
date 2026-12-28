@@ -464,6 +464,9 @@ protected:
     };
 
     static bool CommitSlotMutationsTransactional(TConstArrayView<FStagedSlotMutation> Mutations);
+    using FPaymentPlan = TArray<FStagedSlotMutation, TInlineAllocator<2>>;
+    static bool TrySpendItems(AActor &Owner, TConstArrayView<FMythicItemCharge> Costs, bool bCommit,
+                              FPaymentPlan &Plan, int32 *Failed = nullptr);
     static bool ValidateFinalSlotLayout(TConstArrayView<FStagedSlotMutation> Mutations);
 
     // Only the const presentation preflight may inspect client replicas. All mutation callers keep Authority.
@@ -485,8 +488,10 @@ private:
     bool TryClearSlotLayout();
     void PublishSlotLayout(int32 OldSize, int32 FirstNewSlot = INDEX_NONE);
     bool TryFillEmptySlots(TConstArrayView<UMythicItemInstance *> Items, TConstArrayView<FGameplayTag> Equipment, bool bMoveFromSourceSlots);
-    bool CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots = false);
+    bool CommitRetiringItems(TConstArrayView<FStagedSlotMutation> Mutations, bool bRemoveSlots = false,
+                             TFunction<bool()> ChangeHost = {});
     static bool CommitValidatedSlots(TConstArrayView<FStagedSlotMutation> Mutations);
 
     friend struct FMythicInventoryFastArray;
+    friend class UMythicSocketComponent;
 };

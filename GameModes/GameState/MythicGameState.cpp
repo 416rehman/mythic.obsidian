@@ -197,6 +197,7 @@ void AMythicGameState::AdvanceWorldTier() {
 
 void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
     Super::AddPlayerState(PlayerState);
+    OnRosterChanged.Broadcast();
     if (HasAuthority()) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
@@ -206,6 +207,7 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
 
 void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
     Super::RemovePlayerState(PlayerState);
+    OnRosterChanged.Broadcast();
     if (HasAuthority()) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();

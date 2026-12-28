@@ -5,6 +5,7 @@
 #include "AI/Party/PartySubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameModes/MythicTags_Session.h"
 #include "GAS/Abilities/MythicGA_Skill.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"

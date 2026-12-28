@@ -29,6 +29,10 @@ struct FMythicCharacterMetadata {
     UPROPERTY(BlueprintReadOnly, Category = "Save System")
     FDateTime LastPlayed;
 
+    /** Profile that created this local character. Server-assigned records use the profile's own slot. */
+    UPROPERTY()
+    FString LocalProfile;
+
     FMythicCharacterMetadata()
         : LastPlayed(FDateTime::MinValue()) {}
 };
@@ -53,6 +57,10 @@ class MYTHIC_API UMythicSaveGameManifest : public USaveGame {
 public:
     UPROPERTY()
     TMap<FString, FMythicCharacterMetadata> CharacterSlots;
+
+    /** Chosen local character per account or offline profile. Only server-owned records can be joined remotely. */
+    UPROPERTY()
+    TMap<FString, FString> SelectedCharacters;
 
     /** Keyed by slot, and kept when the slot's character is deleted, so the next character made in it is not fenced. */
     UPROPERTY()

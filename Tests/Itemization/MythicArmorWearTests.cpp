@@ -6,6 +6,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "GameFramework/GameModeBase.h"
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Combat/MythicTriggerState.h"
+#include "Itemization/Sockets/MythicTags_Sockets.h"
 #include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
@@ -107,12 +109,77 @@ void CheckWornTalents(FAutomationTestBase &Test, UMythicCombatComponent &ASC,
     Test.TestTrue(TEXT("profile exercises real rolled talents"), Rolled > 0);
 }
 
+bool CheckWornStarpiece(FAutomationTestBase &Test, UGameInstance &Game, UMythicInventoryComponent &Inventory,
+                        TConstArrayView<UDurabilityFragment *> Gear, UMythicCombatComponent &Owner) {
+    FMythicCreateItemRequest Request;
+    Request.OwningActor = Inventory.GetOwner();
+    for (auto *Definition : Game.GetSubsystem<UItemizationSubsystem>()->GetItemDefinitions()) {
+        const auto *Gem = UItemDefinition::GetFragment<UMythicGemFragment>(Definition);
+        if (Gem && Gem->GetGemType() == ITEMIZATION_GEM_STARPIECE) {
+            Request.ItemDefinition = Definition;
+            break;
+        }
+    }
+    if (!Test.TestNotNull(TEXT("shipped Starpiece"), Request.ItemDefinition.Get())) return false;
+    const auto Result = Game.GetSubsystem<UMythicItemFactorySubsystem>()->CreateItemReady(Request);
+    const auto *Star = Result.IsSuccess() ? Result.Item->GetFragment<UMythicGemFragment>() : nullptr;
+    if (!Test.TestNotNull(TEXT("Starpiece rolls in the item factory"), Star)) return false;
+    UMythicItemInstance *Helm = nullptr;
+    for (auto *Piece : Gear) {
+        auto *Item = Piece->GetOwningItemInstance();
+        const FMythicGemUse *Use = nullptr;
+        const bool bHead = Item->HasTypeTag(ITEMIZATION_TYPE_EQUIPMENT_GEAR_HEAD);
+        Test.TestEqual(TEXT("only a helmet accepts this stone"), Star->FindUse(*Item, Use), bHead);
+        if (bHead) Helm = Item;
+    }
+    if (!Test.TestNotNull(TEXT("a worn helmet"), Helm)) return false;
+    auto *Sockets = FindWearTestFragment<USocketsFragment>(*Helm);
+    auto *Source = FindWearTestFragment<UTalentFragment>(*Helm);
+    const FMythicGemUse *Use = nullptr;
+    TArray<FRolledAffix> Values;
+    TArray<FTalentSpec> Powers;
+    if (!Test.TestTrue(TEXT("Starpiece supplies a single power on the helmet"), Sockets && Source
+        && (Sockets->GetSocketCount() || Sockets->ServerAddSocket()) && Star->FindUse(*Helm, Use)
+        && Star->ReadUse(Use, Values, Powers) && Powers.Num() == 1 && Values.IsEmpty()
+        && Sockets->ServerSocketGem(0, Star->GetGemType(), Result.Item->GetItemInstanceGuid(), Values, Powers))) return false;
+
+    const auto *Power = Powers[0].TalentDef.Get();
+    FTalentSpec Copy;
+    TArray<FMythicTalentBurst> Bursts;
+    if (!Test.TestNotNull(TEXT("the granted talent is loaded"), Power)) return false;
+    constexpr float Hit = 40.f;
+    const auto &Rule = Power->Reservoir;
+    const float Taken = Hit * Powers[0].Resolve(Rule.FractionParameter, Rule.Fraction);
+    if (!Test.TestTrue(TEXT("two test hits fit below the burst threshold"), Taken > 0.f && Taken * 2.f < Rule.Capacity)) return false;
+    float Wound = Hit;
+    if (!Test.TestTrue(TEXT("the worn talent responds to damage"), Source->StoreDamage(Wound, Bursts))
+        || !Test.TestTrue(TEXT("the helmet contains the power"), Source->GetTalentSpec(Power, Copy))) return false;
+    // Subtracting the rounded wound from the hit can discard low bits of the rolled fraction.
+    Test.TestEqual(TEXT("only the rolled share leaves the hit"), Wound, Hit - Taken);
+    Test.TestEqual(TEXT("the helmet stores the rolled share"), Copy.Meter.Stored, Taken);
+    const float Stored = Copy.Meter.Stored;
+    const int32 Worn = Helm->GetSlot();
+    const int32 Carried = Inventory.GetAllSlots().IndexOfByPredicate([](const auto &Slot) {
+        return !Slot.IsGearSlot() && !Slot.SlottedItemInstance;
+    });
+    if (!Test.TestTrue(TEXT("put the charged helmet in the bag"), Carried != INDEX_NONE
+        && Inventory.TryTransferToSlot(Helm, Carried))) return false;
+    Wound = Hit;
+    Test.TestTrue(TEXT("a packed helmet leaves hits and the stored amount alone"),
+        !Owner.GetWornTalents().Contains(Source) && !Source->StoreDamage(Wound, Bursts)
+        && Wound == Hit && Source->GetTalentSpec(Power, Copy) && Copy.Meter.Stored == Stored);
+    return Test.TestTrue(TEXT("wearing it again resumes exactly one charge"),
+        Inventory.TryTransferToSlot(Helm, Worn) && Source->StoreDamage(Wound, Bursts)
+        && Source->GetTalentSpec(Power, Copy) && FMath::IsNearlyEqual(Copy.Meter.Stored, 2.f * Stored)
+        && Bursts.IsEmpty());
+}
+
 void CheckBrokenSockets(FAutomationTestBase &Test, UGameInstance &Game,
                         TConstArrayView<UDurabilityFragment *> Gear, UMythicAffixApplicationComponent &Application) {
     for (auto *Piece : Gear) {
         auto *Item = Piece->GetOwningItemInstance();
         auto *Sockets = FindWearTestFragment<USocketsFragment>(*Item);
-        if (!Sockets) continue;
+        if (!Sockets || Sockets->IsSocketFilled(0)) continue;
         if (!Sockets->GetSocketCount() && !Sockets->ServerAddSocket()) continue;
         for (auto *Definition : Game.GetSubsystem<UItemizationSubsystem>()->GetItemDefinitions()) {
             const auto *Template = UItemDefinition::GetFragment<UMythicGemFragment>(Definition);
@@ -125,7 +192,9 @@ void CheckBrokenSockets(FAutomationTestBase &Test, UGameInstance &Game,
             const auto *Gem = Result.Item->GetFragment<UMythicGemFragment>();
             if (!Test.TestNotNull(TEXT("factory gem has a grant source"), Gem)) return;
             TArray<FRolledAffix> Grants;
-            Gem->GetGrantedAffixSnapshots(Grants);
+            TArray<FTalentSpec> Powers;
+            const FMythicGemUse *Use = nullptr;
+            if (!Gem->FindUse(*Item, Use) || !Gem->ReadUse(Use, Grants, Powers) || Grants.IsEmpty() || !Powers.IsEmpty()) continue;
             auto Insert = [&] {
                 return Sockets->ServerSocketGem(0, Gem->GetGemType(), Result.Item->GetItemInstanceGuid(), Grants);
             };
@@ -335,6 +404,7 @@ void ExerciseArmorWear(FAutomationTestBase &Test, UGameInstance &Game, bool bPer
     if (!Test.TestEqual(TEXT("every worn gear piece restored"), Gear.Num(), Armor.Num())) return;
     Test.TestFalse(TEXT("the shipped armour rolls have active contributions"), ActiveRolls.IsEmpty());
     auto &ASC = *Player->GetCombatComponent();
+    if (!CheckWornStarpiece(Test, Game, *Inventory, Gear, ASC)) return;
     CheckWornTalents(Test, ASC, Gear, true);
     Inventory->ServerApplyArmorWear();
     for (auto *Piece : Gear) Test.TestTrue(TEXT("one hit breaks all remaining pieces"), Piece->IsBroken());

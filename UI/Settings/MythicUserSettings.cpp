@@ -3,8 +3,10 @@
 #include "MythicUserSettings.h"
 
 #include "AudioDevice.h"
+#include "UI/MythicUIStyle.h"
 #include "Engine/Engine.h"
 #include "Engine/UserInterfaceSettings.h"
+#include "UI/Settings/MythicSettingAccess.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/CoreDelegates.h"
@@ -20,9 +22,6 @@
 #include "Scalability.h"
 
 namespace {
-constexpr uint8 InteractionMarkersOff = 0;
-constexpr uint8 InteractionMarkersStandard = 2;
-constexpr float InteractionMarkerRanges[] = {0.0f, 1000.0f, 2000.0f, 3000.0f};
 constexpr float CameraShakeScales[] = {0.0f, 0.25f, 0.5f, 1.0f};
 }
 
@@ -30,6 +29,10 @@ UMythicUserSettings::UMythicUserSettings() {}
 
 UMythicUserSettings *UMythicUserSettings::Get() {
     return GEngine ? Cast<UMythicUserSettings>(GEngine->GetGameUserSettings()) : nullptr;
+}
+
+float UMythicUserSettings::GetInterfaceVolume() const {
+    return FMath::Clamp(UMythicSettingAccess::ReadPreview(InterfaceVolumeKey(), InterfaceVolume), 0.f, 1.f);
 }
 
 void UMythicUserSettings::SetMasterVolume(float NewVolume) {
@@ -73,30 +76,26 @@ void UMythicUserSettings::SetShowHarvestPrompts(bool bShow) {
     OnAccessibilityChanged.Broadcast();
 }
 
-void UMythicUserSettings::SetShowInteractionMarkers(bool bShow) {
-    if (bShow != GetShowInteractionMarkers()) {
-        SetInteractionMarkerRange(bShow ? InteractionMarkersStandard : InteractionMarkersOff);
-    }
-}
-
 uint8 UMythicUserSettings::GetInteractionMarkerRange() const {
-    if (InteractionMarkerRange == MAX_uint8) {
-        return bShowInteractionMarkers ? InteractionMarkersStandard : InteractionMarkersOff;
-    }
-    return FMath::Min<uint8>(InteractionMarkerRange, UE_ARRAY_COUNT(InteractionMarkerRanges) - 1);
+    return FMath::Min(InteractionMarkerRange, static_cast<uint8>(EMarkerRange::Far));
 }
 
 void UMythicUserSettings::SetInteractionMarkerRange(uint8 Range) {
     const uint8 Previous = GetInteractionMarkerRange();
-    InteractionMarkerRange = FMath::Min<uint8>(Range, UE_ARRAY_COUNT(InteractionMarkerRanges) - 1);
-    bShowInteractionMarkers = InteractionMarkerRange != InteractionMarkersOff;
+    InteractionMarkerRange = FMath::Min(Range, static_cast<uint8>(EMarkerRange::Far));
     if (InteractionMarkerRange != Previous) {
         OnInterfaceChanged.Broadcast();
     }
 }
 
 float UMythicUserSettings::GetInteractionMarkerRangeCentimeters() const {
-    return InteractionMarkerRanges[GetInteractionMarkerRange()];
+    const auto &Style = FMythicUIStyle::Get();
+    switch (static_cast<EMarkerRange>(GetInteractionMarkerRange())) {
+    case EMarkerRange::Near: return Style.MarkerNear;
+    case EMarkerRange::Standard: return Style.MarkerStandard;
+    case EMarkerRange::Far: return Style.MarkerFar;
+    default: return 0.0f;
+    }
 }
 
 uint8 UMythicUserSettings::GetCameraShakeIntensity() const {
@@ -463,8 +462,40 @@ void UMythicUserSettings::ApplyVibration() const {
 }
 
 
+float UMythicUserSettings::GetSignedShoulderOffset() const {
+    const bool bLeft = UMythicSettingAccess::ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bLeftShoulder), bLeftShoulder) > .5f;
+    const float Offset = ShoulderOffsetRange.Clamp(UMythicSettingAccess::ReadPreview(
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ShoulderOffset), ShoulderOffset));
+    return bLeft ? -Offset : Offset;
+}
+
+float UMythicUserSettings::GetThirdPersonDistance() const {
+    return ThirdPersonDistanceRange.Clamp(UMythicSettingAccess::ReadPreview(
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonDistance), ThirdPersonDistance));
+}
+
+float UMythicUserSettings::GetThirdPersonFOV() const {
+    return ThirdPersonFOVRange.Clamp(UMythicSettingAccess::ReadPreview(
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonFOV), ThirdPersonFOV));
+}
+
+float UMythicUserSettings::GetFirstPersonFOV() const {
+    return FirstPersonFOVRange.Clamp(UMythicSettingAccess::ReadPreview(
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FirstPersonFOV), FirstPersonFOV));
+}
+
 bool UMythicUserSettings::GetClampedPropertyRange(const FName PropertyName, float &OutMin, float &OutMax,
                                                  float &OutDefault) {
+    const auto SetRange = [&](FCameraRange Range) {
+        OutMin = Range.Min;
+        OutMax = Range.Max;
+        OutDefault = Range.Default;
+        return true;
+    };
+    if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ShoulderOffset)) return SetRange(ShoulderOffsetRange);
+    if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonDistance)) return SetRange(ThirdPersonDistanceRange);
+    if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonFOV)) return SetRange(ThirdPersonFOVRange);
+    if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FirstPersonFOV)) return SetRange(FirstPersonFOVRange);
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, UIScale)) {
         OutMin = MinUIScale;
         OutMax = MaxUIScale;
@@ -625,26 +656,27 @@ void UMythicUserSettings::ApplyNonResolutionSettings() {
 }
 
 void UMythicUserSettings::LoadSettings(bool bForceReload) {
-    InteractionMarkerRange = MAX_uint8;
-    bShowInteractionMarkers = true;
     CameraShakeIntensity = DefaultCameraShakeIntensity;
     Super::LoadSettings(bForceReload);
     InteractionMarkerRange = GetInteractionMarkerRange();
-    bShowInteractionMarkers = InteractionMarkerRange != InteractionMarkersOff;
     CameraShakeIntensity = GetCameraShakeIntensity();
+    ShoulderOffset = ShoulderOffsetRange.Clamp(ShoulderOffset);
+    ThirdPersonDistance = ThirdPersonDistanceRange.Clamp(ThirdPersonDistance);
+    ThirdPersonFOV = ThirdPersonFOVRange.Clamp(ThirdPersonFOV);
+    FirstPersonFOV = FirstPersonFOVRange.Clamp(FirstPersonFOV);
 }
 
 void UMythicUserSettings::SetToDefaults() {
     Super::SetToDefaults();
     MasterVolume = 1.0f;
+    InterfaceVolume = 1.0f;
     bInvertLookY = false;
     LookSensitivity = 1.0f;
     AntiAliasingMethod = 4;
     Sharpness = 0.4f;
     bAlwaysShowHUD = false;
     bShowHarvestPrompts = true;
-    bShowInteractionMarkers = true;
-    InteractionMarkerRange = InteractionMarkersStandard;
+    InteractionMarkerRange = static_cast<uint8>(EMarkerRange::Standard);
     CameraShakeIntensity = DefaultCameraShakeIntensity;
     DisplayGamma = 2.2f;
     BackgroundFrameRateLimit = 30.0f;
@@ -665,13 +697,25 @@ void UMythicUserSettings::SetToDefaults() {
     HUDOpacity = 1.0f;
     DamageNumberMode = 1;
     DamageNumberScale = 1.0f;
-    bShowItemRollRanges = true;
-    bCompareAllItemAffixes = true;
+    bShowItemRollRanges = false;
+    bCompareAllItemAffixes = false;
     NameplatePresentationMode = EMythicNameplatePresentationMode::Contextual;
     NameplateScale = 1.0f;
     bShowNameplateHealthPercent = false;
     bShowNameplateStatusText = false;
     bHighContrastNameplates = false;
     bReducedNameplateMotion = false;
+    bReducedInterfaceMotion = false;
+    bHighContrastInterface = false;
+    FocusColour = 0;
+    SignalPalette = 0;
+    bFrameMenuSubject = true;
+    bCameraVignette = false;
+    bLeftShoulder = false;
+    ShoulderOffset = ShoulderOffsetRange.Default;
+    ThirdPersonDistance = ThirdPersonDistanceRange.Default;
+    ThirdPersonFOV = ThirdPersonFOVRange.Default;
+    FirstPersonFOV = FirstPersonFOVRange.Default;
+    bAnnounceSightings = false;
     ScalabilityQuality.ResolutionQuality = 100.0f;
 }

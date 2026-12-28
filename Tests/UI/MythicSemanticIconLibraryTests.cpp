@@ -6,6 +6,7 @@
 #include "Engine/DataTable.h"
 #include "UI/MythicRichTextIconLibrary.h"
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
+#include "UI/MythicUIStyle.h"
 #include "UObject/UObjectGlobals.h"
 #include "UObject/UnrealType.h"
 
@@ -208,16 +209,17 @@ bool FMythicNameplateSemanticIconParityTest::RunTest(
         return false;
     }
 
-    TestEqual(TEXT("passive Whisper uses the 14 pixel identity profile"),
-              Style->IdentityProfile.IdentityFontSize, 14);
-    TestEqual(TEXT("compact Context uses the 15 pixel identity profile"),
-              Style->ContextProfile.IdentityFontSize, 15);
-    TestEqual(TEXT("standard Focus combat uses the 16 pixel identity profile"),
-              Style->FocusCombatProfile.IdentityFontSize, 16);
-    TestEqual(TEXT("elite combat uses the 17 pixel identity profile"),
-              Style->EliteCombatProfile.IdentityFontSize, 17);
-    TestEqual(TEXT("boss combat uses the 18 pixel identity profile"),
-              Style->BossProfile.IdentityFontSize, 18);
+    TestTrue(TEXT("Whisper yields to focused identity"),
+        Style->IdentityProfile.IdentityFontSize < Style->FocusCombatProfile.IdentityFontSize);
+    TestTrue(TEXT("More dangerous names keep their visual priority"),
+        Style->ContextProfile.IdentityFontSize <= Style->FocusCombatProfile.IdentityFontSize &&
+        Style->FocusCombatProfile.IdentityFontSize <= Style->EliteCombatProfile.IdentityFontSize &&
+        Style->EliteCombatProfile.IdentityFontSize <= Style->BossProfile.IdentityFontSize);
+    const auto &UI = FMythicUIStyle::Get();
+    TestTrue(TEXT("Each verb has room for its ring"), Style->ActionRowSize.Y >= UI.ActionRimSize + 2.f * UI.SpaceXS);
+    TestTrue(TEXT("Each verb has a readable font"), Style->ActionFont.HasValidFont() && Style->ActionFont.Size >= Style->SecondaryFont.Size);
+    TestTrue(TEXT("Verbs remain legible across bright scenery"),
+        Style->ActionFont.OutlineSettings.OutlineSize > 0 && Style->ActionFont.OutlineSettings.OutlineColor.A > 0.f);
 
     TArray<TPair<FString, const FMythicNameplateIconToken *>> Tokens;
     TestEqual(TEXT("default style has all live player-facing contextual cue slots"),

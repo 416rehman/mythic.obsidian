@@ -182,7 +182,10 @@ public:
     /** False for an asset whose numbers would let an action skip its checks. Such an action is never offered. */
     bool IsUsable() const;
 
-    /** What the prompt and the notice after a refused press tell the player. Definition is null when its asset isn't loaded. */
+    /** Match the pawn and interaction point used by the server. Provider-owned distances stay with the provider. */
+    bool IsInRange(double DistanceSquared) const;
+
+    /** Silence out-of-range targets. Other refusals can explain a missing requirement. */
     static FText DescribeRefusal(const UMythicContextActionDefinition *Definition, FGameplayTag Reason);
 
 #if WITH_EDITOR

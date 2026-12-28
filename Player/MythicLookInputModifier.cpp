@@ -15,27 +15,19 @@
 
 FInputActionValue UMythicLookInputModifier::ModifyRaw_Implementation(const UEnhancedPlayerInput *PlayerInput, FInputActionValue CurrentValue, float DeltaTime) {
     if (CurrentValue.GetValueType()!=EInputActionValueType::Axis2D) return CurrentValue;
-    const auto* OwnerPC=PlayerInput ? Cast<APlayerController>(PlayerInput->GetOuter()) : nullptr;
-    const auto* Controls=OwnerPC ? OwnerPC->FindComponentByClass<UMythicControlsComponent>() : nullptr;
-    // GameplayCameras polls raw enhanced values, so controller-level AddYaw/AddPitch guards are insufficient.
-    // This is a look-only modifier: movement/left-stick mappings remain untouched.
-    if (OwnerPC && (OwnerPC->IsLookInputIgnored() || (Controls && Controls->IsGameplayWheelOpen())))
+    const auto *OwnerPC = PlayerInput ? Cast<APlayerController>(PlayerInput->GetOuter()) : nullptr;
+    const auto *Controls = OwnerPC ? OwnerPC->FindComponentByClass<UMythicControlsComponent>() : nullptr;
+    // GameplayCameras reads Enhanced Input before the controller limits yaw and pitch.
+    if (OwnerPC && (OwnerPC->IsLookInputIgnored() || (Controls && Controls->IsGameplayWheelOpen()))) {
         return FInputActionValue(FVector2D::ZeroVector);
+    }
+    const auto *Local = OwnerPC ? OwnerPC->GetLocalPlayer() : nullptr;
+    const auto *Input = Local ? Local->GetSubsystem<UCommonInputSubsystem>() : nullptr;
+    const bool bGamepad = Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
+    FVector2D Value = CurrentValue.Get<FVector2D>();
+    if (!IsPhysicalLook(Value, bGamepad)) return FInputActionValue(FVector2D::ZeroVector);
     const UMythicUserSettings *Settings = UMythicUserSettings::Get();
     if (!Settings) return CurrentValue;
-    bool bGamepad = false;
-    if (PlayerInput) {
-        if (const APlayerController *PC = Cast<APlayerController>(PlayerInput->GetOuter())) {
-            if (const ULocalPlayer *LP = PC->GetLocalPlayer()) {
-                if (const UCommonInputSubsystem *Input = ULocalPlayer::GetSubsystem<UCommonInputSubsystem>(LP)) {
-                    bGamepad = Input->GetCurrentInputType() == ECommonInputType::Gamepad;
-                }
-            }
-        }
-    }
-
-    FVector2D Value = CurrentValue.Get<FVector2D>();
-    if (Value.ContainsNaN()) return FInputActionValue(FVector2D::ZeroVector);
 
     if (bGamepad) {
         // A settings-driven radial deadzone, so the stick threshold is the player's, not the asset's. Rescaled

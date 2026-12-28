@@ -148,10 +148,19 @@ namespace MythicTrade {
         }
     }
 
+    FText DescribeReceipt(const FMythicTradePlan &Plan, const FText &Item, bool bPurchase) {
+        if (Plan.Quantity <= 0) return DescribeResult(Plan.Result);
+        const FText Goods = Plan.Quantity > 1
+            ? FText::Format(NSLOCTEXT("MythicTrade", "Many", "{0} × {1}"), Item, FText::AsNumber(Plan.Quantity)) : Item;
+        return FText::Format(bPurchase
+            ? NSLOCTEXT("MythicTrade", "Purchase", "Bought {0}")
+            : NSLOCTEXT("MythicTrade", "Sale", "Sold {0}"), Goods);
+    }
+
     FText DescribeResult(EMythicTradeResult Result) {
         switch (Result) {
             case EMythicTradeResult::InsufficientFunds:
-                return LOCTEXT("InsufficientFunds", "Not enough gold");
+                return LOCTEXT("InsufficientFunds", "Can’t afford this");
             case EMythicTradeResult::OutOfStock:
                 return LOCTEXT("OutOfStock", "Out of stock");
             case EMythicTradeResult::NoRoom:
@@ -166,6 +175,10 @@ namespace MythicTrade {
                 return LOCTEXT("VendorCannotPay", "Merchant can't pay");
             case EMythicTradeResult::NothingToRepair:
                 return LOCTEXT("NothingToRepair", "Nothing to repair");
+            case EMythicTradeResult::Changed:
+                return LOCTEXT("OfferChanged", "The offer changed. Check the item and price.");
+            case EMythicTradeResult::InvalidRequest:
+                return LOCTEXT("Unavailable", "Trading is unavailable.");
             case EMythicTradeResult::RequiresStation:
                 return LOCTEXT("RequiresStation", "Requires a nearby Forge");
             default:

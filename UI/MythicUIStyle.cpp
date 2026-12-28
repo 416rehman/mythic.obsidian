@@ -17,7 +17,7 @@
 #include "UI/Controls/MythicControlGlyph.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
-#include "Materials/MaterialInterface.h"
+#include "UI/MythicUIKit.h"
 #include "CommonLocalPlayer.h"
 #include "UI/MythicTags_UI.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
@@ -29,29 +29,11 @@ const UMythicUIStyleSettings &FMythicUIStyle::Get() {
 }
 
 FSlateBrush FMythicUIStyle::MakeSlotBrush(bool bLocked) {
-    static const FSoftObjectPath SlotPath(
-        TEXT("/Game/Mythic/UI/Globals/materials/kit/MI_UI_Plate_Slot.MI_UI_Plate_Slot"));
-    static const FSoftObjectPath LockedPath(
-        TEXT("/Game/Mythic/UI/Globals/materials/kit/MI_UI_Plate_SlotLocked.MI_UI_Plate_SlotLocked"));
+    const UMythicUIKit *Kit = UMythicUIKit::Get();
+    if (!Kit) return {};
 
-    FSlateBrush Brush;
-
-    if (UMaterialInterface *Plate = Cast<UMaterialInterface>((bLocked ? LockedPath : SlotPath).TryLoad())) {
-        Brush.SetResourceObject(Plate);
-        Brush.DrawAs = ESlateBrushDrawType::Image;
-        Brush.TintColor = FSlateColor(FLinearColor::White);
-        return Brush;
-    }
-
-    const UMythicUIStyleSettings &S = Get();
-    Brush.DrawAs = ESlateBrushDrawType::Box;
-    Brush.TintColor = FSlateColor(S.SlotFill);
-    Brush.Margin = FMargin(0.0f);
-    Brush.OutlineSettings.CornerRadii = FVector4(0.0f, 0.0f, 0.0f, 0.0f);
-    Brush.OutlineSettings.Color = FSlateColor(bLocked ? S.SlotEdgeLocked : S.SlotEdge);
-    Brush.OutlineSettings.Width = S.SlotEdgeWidth;
-    Brush.OutlineSettings.RoundingType = ESlateBrushRoundingType::FixedRadius;
-    return Brush;
+    const auto State = bLocked ? EMythicUIState::Disabled : EMythicUIState::Normal;
+    return Kit->MakeBrush(TEXT("Cell.Pocket"), State, FVector2D(Get().HudSlotSize));
 }
 
 UImage *FMythicUIStyle::AddHudLayer(UWidgetTree &Tree, UOverlay &Layers, float Inset) {
@@ -162,7 +144,6 @@ UWidget *FMythicUIStyle::MakeButton(UWidget *Owner, EMythicTextRole LabelRole, U
                     }
                 }
                 if (OutLabel) {
-                    WireFocusRing(Button);
                     return Button;
                 }
             }
@@ -173,6 +154,15 @@ UWidget *FMythicUIStyle::MakeButton(UWidget *Owner, EMythicTextRole LabelRole, U
     OutLabel = MakeText(Owner, LabelRole);
     Plain->AddChild(OutLabel);
     return Plain;
+}
+
+void FMythicUIStyle::SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled) {
+    if (!Button) return;
+    Button->SetVisibility(Caption.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+    Button->SetIsEnabled(bEnabled && !Caption.IsEmpty());
+    if (auto *Label = Cast<UCommonTextBlock>(Button->GetWidgetFromName(FMythicUIStyle::Get().MenuButtonLabelName))) {
+        Label->SetText(Caption);
+    }
 }
 
 void FMythicUIStyle::SetOptionalText(UCommonTextBlock *Text, const FText &Value, FLinearColor Colour) {
@@ -195,38 +185,6 @@ void FMythicUIStyle::ShowEmptyState(UUserWidget *Page, FName BlockName, bool bEm
     if (UWidget *Block = Page->GetWidgetFromName(BlockName)) {
         Block->SetVisibility(bEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
-}
-
-void FMythicUIStyle::WireFocusRing(UCommonButtonBase *Button) {
-    if (!Button || Button->OnFocusReceived().IsBound()) {
-        return;
-    }
-    UWidget *Ring = Button->GetWidgetFromName(TEXT("FocusRing"));
-    if (!Ring) {
-        return;
-    }
-    TWeakObjectPtr<UWidget> WeakRing(Ring);
-    Button->OnFocusReceived().AddWeakLambda(Ring, [WeakRing]() {
-        if (UWidget *R = WeakRing.Get()) {
-            R->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-    });
-    Button->OnFocusLost().AddWeakLambda(Ring, [WeakRing]() {
-        if (UWidget *R = WeakRing.Get()) {
-            R->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    });
-}
-
-void FMythicUIStyle::WireFocusRings(UUserWidget *Root) {
-    if (!Root || !Root->WidgetTree) {
-        return;
-    }
-    Root->WidgetTree->ForEachWidget([](UWidget *W) {
-        if (UCommonButtonBase *Button = Cast<UCommonButtonBase>(W)) {
-            WireFocusRing(Button);
-        }
-    });
 }
 
 static bool UIStyle_IsShown(UWidget *W, UUserWidget *Root) {

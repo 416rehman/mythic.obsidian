@@ -47,7 +47,7 @@ protected:
 public:
 	void RequestBack();
 
-	/** Uses the configured menu key through CommonUI before a child table consumes it as navigation. */
+	/** In a menu, reading-order navigation takes precedence over a shared gameplay shortcut. */
 	void ConfigureMenuDismissAction();
 	/**
 	 * Gives an active child page one chance to close local modal state before its owning screen handles Back.

@@ -1,5 +1,6 @@
 #include "MythicSaveGameSubsystem.h"
 #include "Engine/LocalPlayer.h"
+#include "Algo/AnyOf.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Kismet/GameplayStatics.h"
@@ -878,8 +879,104 @@ FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *Playe
     return Index >= 0 ? FString::Printf(TEXT("GuestCharacter_%d"), Index) : FString();
 }
 
+namespace {
+FString LocalCharacterProfile(const APlayerController &Controller) {
+    const ULocalPlayer *Local = Controller.GetLocalPlayer();
+    if (!Local || !Controller.IsLocalController() || Controller.GetNetMode() == NM_Client) return {};
+    const FUniqueNetIdRepl Account = Local->GetPreferredUniqueNetId();
+    if (Account.IsValid()) return UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(Account.ToString());
+    return UMythicSaveGameSubsystem::ResolveCharacterSlot(Controller.PlayerState, FMythicCharacterSlotClaims());
+}
+}
+
+bool UMythicSaveGameSubsystem::CanLiveInRoster(const UMythicSaveGameManifest &Manifest, const FString &Profile,
+                                               const FString &CharacterId) {
+    if (Profile.IsEmpty() || CharacterId.IsEmpty()) return false;
+    const auto *Entry = Manifest.CharacterSlots.Find(CharacterId);
+    return Entry && Entry->CharacterID == CharacterId &&
+        (Entry->LocalProfile.IsEmpty() ? CharacterId == Profile : Entry->LocalProfile == Profile);
+}
+
+TArray<FMythicCharacterMetadata> UMythicSaveGameSubsystem::GetLocalCharacters(const APlayerController &Controller) {
+    const FString Profile = LocalCharacterProfile(Controller);
+    auto Characters = GetCharacterList();
+    Characters.RemoveAll([this, &Profile](const FMythicCharacterMetadata &Entry) {
+        return !CharacterManifest || !CanLiveInRoster(*CharacterManifest, Profile, Entry.CharacterID);
+    });
+    return Characters;
+}
+
+FString UMythicSaveGameSubsystem::GetLocalSelection(const APlayerController &Controller) {
+    const FString Profile = LocalCharacterProfile(Controller);
+    const auto *Manifest = GetManifest();
+    if (!Manifest || Profile.IsEmpty()) return {};
+    const FString Selected = Manifest->SelectedCharacters.FindRef(Profile);
+    if (CanLiveInRoster(*Manifest, Profile, Selected)) return Selected;
+    return CanLiveInRoster(*Manifest, Profile, Profile) ? Profile : FString();
+}
+
+bool UMythicSaveGameSubsystem::SelectLocalCharacter(const APlayerController &Controller, const FString &CharacterId) {
+    if (HasWorldToSave()) return false;
+    const FString Profile = LocalCharacterProfile(Controller);
+    bool bFound = false;
+    const bool bWritten = ChangeManifest([&](UMythicSaveGameManifest &Manifest) {
+        if (!CanLiveInRoster(Manifest, Profile, CharacterId)) return;
+        const FMythicCharacterMetadata &Entry = Manifest.CharacterSlots.FindChecked(CharacterId);
+        if (Entry.bIsDead || !UGameplayStatics::DoesSaveGameExist(CharacterId, 0)) return;
+        Manifest.SelectedCharacters.Add(Profile, CharacterId);
+        bFound = true;
+    });
+    return bWritten && bFound;
+}
+
+bool UMythicSaveGameSubsystem::CreateLocalCharacter(const APlayerController &Controller, const FString &Name, FText &Error) {
+    const auto &Settings = UMythicPersistenceSettings::Get();
+    const FString Profile = LocalCharacterProfile(Controller);
+    const FString Clean = Name.TrimStartAndEnd();
+    if (Profile.IsEmpty() || HasWorldToSave()) {
+        Error = NSLOCTEXT("Mythic", "RosterUnavailable", "Return to the title to create a character.");
+        return false;
+    }
+    if (Clean.IsEmpty() || Clean.Len() > Settings.MaxCharacterNameLength ||
+        Algo::AnyOf(Clean, [](TCHAR C) { return FChar::IsControl(C); })) {
+        Error = FText::Format(NSLOCTEXT("Mythic", "RosterNameLength", "Choose a name up to {0} characters long."),
+            FText::AsNumber(Settings.MaxCharacterNameLength));
+        return false;
+    }
+    if (GetLocalCharacters(Controller).Num() >= Settings.LocalCharacterSlots) {
+        Error = NSLOCTEXT("Mythic", "RosterFull", "All character slots are in use.");
+        return false;
+    }
+    const FString Slot = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    FMythicCharacterMetadata Entry;
+    UMythicSaveGame *Save = MakeNewCharacter(Slot, Clean, FString(), false, Entry);
+    Entry.LocalProfile = Profile;
+    if (!Save || UGameplayStatics::DoesSaveGameExist(Slot, 0) || !WriteNewCharacter(*Save, Entry, FGuid())) {
+        Error = NSLOCTEXT("Mythic", "RosterWriteFailed", "Could not save this character. Check free space and try again.");
+        return false;
+    }
+    return true;
+}
+
+bool UMythicSaveGameSubsystem::DeleteLocalCharacter(const APlayerController &Controller, const FString &CharacterId) {
+    if (HasWorldToSave()) return false;
+    const FString Profile = LocalCharacterProfile(Controller);
+    CharacterManifest = ReadManifest();
+    return CharacterManifest && CanLiveInRoster(*CharacterManifest, Profile, CharacterId)
+        && DeleteCharacter(CharacterId);
+}
+
 FString UMythicSaveGameSubsystem::ResolveCharacterSlotForPlayer(const APlayerState *PlayerState) const {
-    return ResolveCharacterSlot(PlayerState, CharacterSlotClaims);
+    const FString Existing = ResolveCharacterSlot(PlayerState, CharacterSlotClaims);
+    const APlayerController *Player = PlayerState ? PlayerState->GetPlayerController() : nullptr;
+    if (!Player || !Player->GetLocalPlayer() || !CharacterManifest) return Existing;
+    if (const auto *State = Cast<AMythicPlayerState>(PlayerState); State && !State->GetPersistentCharacterId().IsEmpty()) {
+        return Existing;
+    }
+    if (!CharacterSlotClaims.FindSlotHeldBy(PlayerState).IsEmpty()) return Existing;
+    const FString Profile = LocalCharacterProfile(*Player);
+    const FString Chosen = CharacterManifest->SelectedCharacters.FindRef(Profile);
+    return CanLiveInRoster(*CharacterManifest, Profile, Chosen) ? Chosen : Existing;
 }
 
 bool UMythicSaveGameSubsystem::IsCharacterLoadPending(const AActor *Player) const {
@@ -1825,8 +1922,7 @@ bool UMythicSaveGameSubsystem::WriteNewCharacter(UMythicSaveGame &Save, const FM
         UE_LOG(MythSaveLoad, Error, TEXT("WriteNewCharacter: could not write the new character to %s"), *SafeSlotName);
         return false;
     }
-    UpdateManifestInternal(Character);
-    return true;
+    return UpdateManifestInternal(Character);
 }
 
 bool UMythicSaveGameSubsystem::RetireHarvestLineages(const FString &SafeSlotName, const FGuid &OverwrittenLedgerEpoch) {
@@ -1888,7 +1984,7 @@ bool UMythicSaveGameSubsystem::DeleteCharacter(const FString &CharacterID) {
     }
     FMythicCharacterMetadata Deleted;
     Deleted.CharacterID = SafeSlot;
-    UpdateManifestInternal(Deleted, true);
+    if (!UpdateManifestInternal(Deleted, true)) return false;
 
     if (UGameplayStatics::DoesSaveGameExist(SafeSlot, 0)) {
         return UGameplayStatics::DeleteGameInSlot(SafeSlot, 0);
@@ -1918,13 +2014,21 @@ bool UMythicSaveGameSubsystem::ChangeManifest(TFunctionRef<void(UMythicSaveGameM
     return true;
 }
 
-void UMythicSaveGameSubsystem::UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove) {
-    ChangeManifest([&Metadata, bRemove](UMythicSaveGameManifest &Manifest) {
+bool UMythicSaveGameSubsystem::UpdateManifestInternal(const FMythicCharacterMetadata &Metadata, bool bRemove) {
+    return ChangeManifest([&Metadata, bRemove](UMythicSaveGameManifest &Manifest) {
         if (bRemove) {
             Manifest.CharacterSlots.Remove(Metadata.CharacterID);
+            for (auto It = Manifest.SelectedCharacters.CreateIterator(); It; ++It) {
+                if (It.Value() == Metadata.CharacterID) It.RemoveCurrent();
+            }
         }
         else {
-            Manifest.CharacterSlots.Add(Metadata.CharacterID, Metadata);
+            FMythicCharacterMetadata Entry = Metadata;
+            if (const auto *Current = Manifest.CharacterSlots.Find(Metadata.CharacterID)) {
+                Entry.LocalProfile = Current->LocalProfile;
+            }
+            if (!Entry.LocalProfile.IsEmpty()) Manifest.SelectedCharacters.Add(Entry.LocalProfile, Entry.CharacterID);
+            Manifest.CharacterSlots.Add(Entry.CharacterID, Entry);
         }
     });
 }

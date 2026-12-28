@@ -1,22 +1,14 @@
 #include "UI/Nameplate/MythicNameplateActionRailWidget.h"
 
-#include "Components/Border.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
 #include "Engine/World.h"
 #include "UI/MythicUIStyle.h"
-#include "UI/Widgets/MythicInteractionColors.h"
 #include "UI/Nameplate/MythicNameplateRules.h"
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
 #include "CommonActionWidget.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerController.h"
-
-namespace {
-constexpr float FailureDuration = 1.45f;
-constexpr float FailureFadeStart = 0.90f;
-constexpr float FailurePulseDuration = 0.22f;
-}
 
 void UMythicNameplateActionRailWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
@@ -64,7 +56,7 @@ FMythicHoldIndicator *UMythicNameplateActionRailWidget::FindIndicator(const FGam
         && PrimaryActionText && PrimaryActionText->IsVisible()) {
         return &PrimaryIndicator;
     }
-    if (ShowsSecondaryAction() && Projection.Actions[1].ActionTag == Action
+    if (Projection.ShowsSecondVerb() && Projection.Actions[1].ActionTag == Action
         && SecondaryActionText && SecondaryActionText->IsVisible()) {
         return &SecondaryIndicator;
     }
@@ -97,14 +89,18 @@ bool UMythicNameplateActionRailWidget::HandleContextActionRejected(
     bShowingPrecheck = bPrecheck;
     Indicator->SetFailureText(bPrecheck ? FText::GetEmpty() : Reason);
     Indicator->SetFailurePresentation(bPrecheck ? 0.0f : 1.0f, 0.0f, 1.0f);
-    GetWorld()->GetTimerManager().SetTimer(FailureTimer, this, &ThisClass::UpdateFailure, 1.0f / 60.0f, true);
+    const auto &Style = FMythicUIStyle::Get();
+    GetWorld()->GetTimerManager().SetTimer(FailureTimer, this, &ThisClass::UpdateFailure,
+        1.0f / FMath::Max(Style.RefusalFramesPerSecond, 1), true);
     return true;
 }
 
 void UMythicNameplateActionRailWidget::UpdateFailure() {
     FMythicHoldIndicator *Indicator = FindIndicator(FailureAction);
     const float Elapsed = static_cast<float>(FPlatformTime::Seconds() - FailureStartedAt);
-    const float Duration = bShowingPrecheck ? FailurePulseDuration : FailureDuration;
+    const auto &Style = FMythicUIStyle::Get();
+    const float FailurePulseDuration = Style.RefusalPulseSeconds;
+    const float Duration = bShowingPrecheck ? FailurePulseDuration : Style.RefusalSeconds + FailurePulseDuration;
     if (!Indicator || !IsVisible() || Elapsed >= Duration) {
         ClearFailure();
         return;
@@ -112,13 +108,13 @@ void UMythicNameplateActionRailWidget::UpdateFailure() {
     const float Pulse = FMath::SmoothStep(0.0f, FailurePulseDuration, Elapsed);
     if (bShowingPrecheck) {
         const float Nudge = RenderPreferences.bReducedMotion ? 0.0f
-            : 3.0f * (1.0f - Pulse) * FMath::Sin(Elapsed * 2.0f * PI / FailurePulseDuration);
+            : Style.SpaceXS * (1.0f - Pulse) * FMath::Sin(Elapsed * 2.0f * PI / FailurePulseDuration);
         Indicator->SetFailurePresentation(0.0f, 0.0f, 1.0f - Pulse, Nudge);
         return;
     }
     Indicator->SetFailurePresentation(
-        1.0f - FMath::SmoothStep(FailureFadeStart, FailureDuration, Elapsed),
-        RenderPreferences.bReducedMotion ? 0.0f : 5.0f * Pulse,
+        1.0f - FMath::SmoothStep(Style.RefusalSeconds, Duration, Elapsed),
+        RenderPreferences.bReducedMotion ? 0.0f : Style.SpaceXS * (1.f - Pulse),
         1.0f - Pulse);
 }
 
@@ -200,38 +196,21 @@ void UMythicNameplateActionRailWidget::SetPresentationStyle(
     }
     SetRenderScale(FVector2D(RenderPreferences.Scale));
 
-    for (UTextBlock *Text : {PrimaryActionText.Get(),
-                             SecondaryActionText.Get()}) {
+    if (!VisualStyle) return;
+    if (RailSizeBox) {
+        RailSizeBox->SetMaxDesiredWidth(VisualStyle->ActionRowSize.X);
+        RailSizeBox->SetMaxDesiredHeight(VisualStyle->ActionRowSize.Y * 2.f);
+    }
+    for (UTextBlock *Text : {PrimaryActionText.Get(), SecondaryActionText.Get()}) {
         if (Text) {
             Text->SetAutoWrapText(false);
+            Text->SetWrapTextAt(VisualStyle->ActionRowSize.X - FMythicUIStyle::Get().ActionRimSize - 2.f * FMythicUIStyle::Get().SpaceM);
             Text->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+            Text->SetFont(VisualStyle->ActionFont);
         }
     }
-    if (!VisualStyle) {
-        return;
-    }
-
-    if (RailSizeBox) {
-        RailSizeBox->SetMaxDesiredWidth(
-            VisualStyle->ActionRailMaximumSize.X);
-        RailSizeBox->SetMaxDesiredHeight(
-            VisualStyle->ActionRailMaximumSize.Y);
-    }
-    if (RailSurface) {
-        // Keep the focused action prompt visually attached to the world, not
-        // rendered as a second panel beneath the nameplate.
-        RailSurface->SetBrushColor(FLinearColor::Transparent);
-    }
-    FSlateFontInfo ActionFont = VisualStyle->SecondaryFont;
-    ActionFont.Size = 13;
-    for (UTextBlock *Text : {PrimaryActionText.Get(),
-                             SecondaryActionText.Get()}) {
-        if (Text) {
-            Text->SetFont(ActionFont);
-        }
-    }
-    PrimaryIndicator.SetLabelFont(ActionFont);
-    SecondaryIndicator.SetLabelFont(ActionFont);
+    PrimaryIndicator.SetLabelFont(VisualStyle->ActionFont);
+    SecondaryIndicator.SetLabelFont(VisualStyle->ActionFont);
     RefreshEntries();
 }
 
@@ -258,11 +237,13 @@ void UMythicNameplateActionRailWidget::ApplyEntry(
     UCommonActionWidget *Glyph, UTextBlock *Text, FMythicHoldIndicator &Indicator,
     const FGameplayTag &InputTag, const FText &Label, const bool bRequiresHold, const bool bAvailable) {
     const bool bVisible = InputTag.IsValid() && !Label.IsEmpty();
-    Indicator.SetRequiresHold(bVisible && bRequiresHold && bAvailable);
+    // A closed stall can explain itself without advertising a button that cannot work.
+    const bool bActionable = bVisible && bAvailable;
+    Indicator.SetRequiresHold(bActionable && bRequiresHold);
     Indicator.SetVisible(bVisible);
     if (Glyph) {
         const UInputAction *InputAction = nullptr;
-        if (bVisible && BoundControls.IsValid()) {
+        if (bActionable && BoundControls.IsValid()) {
             if (InputTag.MatchesTagExact(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.ContextPrimary"), false))) {
                 InputAction = BoundControls->GetInputAction(EMythicControl::Interact);
             }
@@ -271,22 +252,17 @@ void UMythicNameplateActionRailWidget::ApplyEntry(
             }
         }
         Glyph->SetEnhancedInputAction(const_cast<UInputAction *>(InputAction));
-        Glyph->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible
+        Glyph->SetVisibility(bActionable ? ESlateVisibility::SelfHitTestInvisible
                                       : ESlateVisibility::Collapsed);
     }
     if (Text) {
         Text->SetText(bVisible ? Label : FText::GetEmpty());
         const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
-        Text->SetColorAndOpacity(FSlateColor(bAvailable ? MythicInteractionColors::Text : Style.Negative));
+        const FLinearColor Color = VisualStyle ? VisualStyle->PrimaryTextColor : Style.Ink;
+        Text->SetColorAndOpacity(FSlateColor(bAvailable ? Color : Style.InkSubtle));
         Text->SetVisibility(bVisible ? ESlateVisibility::SelfHitTestInvisible
                                      : ESlateVisibility::Collapsed);
     }
-}
-
-bool UMythicNameplateActionRailWidget::ShowsSecondaryAction() const {
-    return Projection.Actions.Num() > 1
-        && (!Projection.bInspectAvailable
-            || Projection.Actions[0].InputActionTag == Projection.Actions[1].InputActionTag);
 }
 
 void UMythicNameplateActionRailWidget::RefreshEntries() {
@@ -303,7 +279,7 @@ void UMythicNameplateActionRailWidget::RefreshEntries() {
     ApplyEntry(PrimaryGlyph, PrimaryActionText, PrimaryIndicator, PrimaryInputTag,
                Primary ? (Primary->bAvailable ? Primary->ResolvedLabel : Primary->UnavailableReason) : FText::GetEmpty(),
                Primary && Primary->HoldDurationSeconds > 0.0f, !Primary || Primary->bAvailable);
-    const FMythicNameplateActionProjection *Secondary = ShowsSecondaryAction() ? &Projection.Actions[1] : nullptr;
+    const FMythicNameplateActionProjection *Secondary = Projection.ShowsSecondVerb() ? &Projection.Actions[1] : nullptr;
     if (Projection.bInspectAvailable && !Secondary) {
         ApplyEntry(SecondaryGlyph, SecondaryActionText, SecondaryIndicator,
                    Projection.InspectInputActionTag,

@@ -4,24 +4,36 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "MythicHudFeedWidget.generated.h"
 
 class UPanelWidget;
-class UTextBlock;
+class UCommonTextBlock;
+
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicHudFeedLine : public UUserWidget {
+    GENERATED_BODY()
+
+public:
+    void Present(const FMythicHudNotice &Notice);
+
+protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Message;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicGoldAmount> Coin;
+};
 
 USTRUCT()
 struct FMythicFeedEntry {
     GENERATED_BODY()
 
     UPROPERTY()
-    TObjectPtr<UTextBlock> Text;
+    TObjectPtr<UMythicHudFeedLine> Row;
 
     UPROPERTY()
     FMythicHudNotice Notice;
 
-    float Remaining = 0.0f;
-    bool bInUse = false;
+    double ExpiresAt = 0.;
 };
 
 UCLASS()
@@ -31,8 +43,9 @@ class MYTHIC_API UMythicHudFeedWidget : public UUserWidget {
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
-    /** Lines are added here, newest first. */
+    /** Stable line positions keep a merged pickup in place while its count changes. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> FeedList;
 
@@ -40,25 +53,22 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "1"))
     int32 MaxLines = 6;
 
-    /** Fraction of a line's life spent fading out. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float FadeFraction = 0.35f;
-
+    /** Reusable notice layout with space for both a message and a coin amount. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD")
-    FSlateFontInfo LineFont;
+    TSubclassOf<UMythicHudFeedLine> LineClass;
 
 private:
     UFUNCTION()
     void HandleNotice(const FMythicHudNotice &Notice);
 
-    void Tick10Hz();
-    void SetTicking(bool bEnabled);
-    void Rebuild();
-
-    void Push(const FMythicHudNotice &Notice);
+    void ExpireLines();
+    void ShowLine(int32 Index);
 
     UPROPERTY()
     TArray<FMythicFeedEntry> Entries;
+
+    UPROPERTY(Transient)
+    FUserWidgetPool LinePool{*this};
 
     FTimerHandle FeedTimer;
     bool bBound = false;

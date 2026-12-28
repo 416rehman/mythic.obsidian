@@ -2,48 +2,104 @@
 
 #include "MythicGameInstance.h"
 
-#include "Blueprint/UserWidget.h"
+#include "GameMapsSettings.h"
+#include "System/MythicAssetManager.h"
+#include "TimerManager.h"
+#include "Engine/AssetManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Mythic.h"
-#include "MythicAssetManager.h"
 #include "Engine/GameViewportClient.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
-#include "Streaming/LevelStreamingDelegates.h"
 #include "Streaming/ServerStreamingLevelsVisibility.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
-#include "World/GameDirector/MythicGamePlayerSubsystem.h"
+#include "Player/MythicLocalPlayer.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameInstance)
 
-UMythicGameInstance::UMythicGameInstance(const FObjectInitializer &ObjectInitializer)
-    : Super(ObjectInitializer) {
-    LoadingScreenWidget = nullptr;
+FPrimaryAssetId UMythicGameInstance::GetPlayMapId() {
+    return FPrimaryAssetId(UAssetManager::MapType, FName(*UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Server)));
+}
+
+void UMythicGameInstance::ContinueGame() {
+    UWorld *World = GetWorld();
+    if (!World || World->IsNetMode(NM_Client) || UMythicAuthorityWorldSubsystem::IsPlayMap(*World)) return;
+    // CommonLoadingScreen owns travel and the character's grounding task holds it through arrival.
+    UGameplayStatics::OpenLevel(World, GetPlayMapId().PrimaryAssetName);
+}
+
+void UMythicGameInstance::ResetGameAndJoinRequestedSession() {
+    if (!GetRequestedSession()) return;
+    if (GetWorld() && UMythicAuthorityWorldSubsystem::IsPlayMap(*GetWorld())) {
+        auto *Prompt = OpenLeavePrompt();
+        if (!Prompt) return;
+        Prompt->Ask(NSLOCTEXT("Mythic", "LeaveForInvite", "Leave to review the invitation?"), DescribeQuitting(),
+            NSLOCTEXT("Mythic", "ReviewInvitation", "Save and leave"), NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
+            FMythicPromptAnswered::CreateWeakLambda(this, [this](EMythicPromptAnswer Answer) {
+                if (Answer == EMythicPromptAnswer::Confirmed) SaveAndLeave(ELeaveDestination::Title);
+                else SetRequestedSession(nullptr);
+            }));
+    } else {
+        OnInvitation.Broadcast();
+    }
+}
+
+FText UMythicGameInstance::TakeJourneyError() {
+    FText Result = JourneyError;
+    JourneyError = FText();
+    return Result;
+}
+
+void UMythicGameInstance::ReportJourneyError(UWorld *World, const FText &Reason) {
+    if (!World || World->GetGameInstance() != this || World->GetNetMode() == NM_DedicatedServer) return;
+    if (OnJourneyError.IsBound()) OnJourneyError.Broadcast(Reason);
+    else JourneyError = Reason;
 }
 
 void UMythicGameInstance::Init() {
     Super::Init();
-    auto &Assets = UMythicAssetManager::Get();
 #if WITH_EDITOR
     // Some stats start at a number from project settings, which may have changed since the last play session.
-    Assets.ForgetStatRules();
+    UMythicAssetManager::Get().ForgetStatRules();
 #endif
-    Assets.LoadCues();
+    if (GEngine) {
+        GEngine->OnTravelFailure().AddWeakLambda(this, [this](UWorld *World, ETravelFailure::Type, const FString &) {
+            ReportJourneyError(World, NSLOCTEXT("Mythic", "TravelError", "Could not open the world. Check that it is installed."));
+        });
+        GEngine->OnNetworkFailure().AddWeakLambda(this, [this](UWorld *World, UNetDriver *, ENetworkFailure::Type Kind,
+                                                             const FString &) {
+            const bool bBuild = Kind == ENetworkFailure::OutdatedClient || Kind == ENetworkFailure::OutdatedServer;
+            ReportJourneyError(World, bBuild ? NSLOCTEXT("Mythic", "NetworkVersion", "Everyone needs the same game version.")
+                : NSLOCTEXT("Mythic", "NetworkLost", "Connection lost. Check your connection and look for the game again."));
+        });
+    }
     FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldBeginTearDown);
 }
 
 void UMythicGameInstance::OnStart() {
     Super::OnStart();
+    // Give the local title and its input router the first frame before queuing gameplay effects.
+    GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [] {
+        UMythicAssetManager::Get().LoadCues();
+    }));
+    if (auto *Player = Cast<UMythicLocalPlayer>(GetFirstGamePlayer())) {
+        Player->LoginToOnlineService();
+    }
     if (auto *Viewport = GetGameViewportClient()) {
         Viewport->OnWindowCloseRequested().BindUObject(this, &ThisClass::HandleWindowClose);
     }
 }
 
 void UMythicGameInstance::Shutdown() {
+    if (GEngine) {
+        GEngine->OnNetworkFailure().RemoveAll(this);
+        GEngine->OnTravelFailure().RemoveAll(this);
+    }
     FWorldDelegates::OnWorldBeginTearDown.RemoveAll(this);
     Super::Shutdown();
 }
@@ -68,7 +124,7 @@ FText UMythicGameInstance::DescribeQuitting() const {
         return NSLOCTEXT("Mythic", "QuitFromMenu", "Your progress is already saved.");
     }
     if (!GetSubsystem<UMythicSaveGameSubsystem>()->HasWorldToSave()) {
-        return NSLOCTEXT("Mythic", "QuitUnsaved", "Nothing in this world is saved.");
+        return NSLOCTEXT("Mythic", "NoWorldSlot", "This world won’t be saved.");
     }
     const int32 Guests = World->GetNumPlayerControllers() - GetNumLocalPlayers();
     if (Guests <= 0) return NSLOCTEXT("Mythic", "QuitAlone", "Your world and character are saved first.");
@@ -78,43 +134,68 @@ FText UMythicGameInstance::DescribeQuitting() const {
 }
 
 void UMythicGameInstance::AskToQuit() {
+    AskToLeave(ELeaveDestination::Desktop);
+}
+
+void UMythicGameInstance::AskToReturnToTitle() {
+    AskToLeave(ELeaveDestination::Title);
+}
+
+void UMythicGameInstance::AskToLeave(ELeaveDestination Destination) {
     auto *Prompt = OpenLeavePrompt();
-    if (!Prompt) {
-        SaveAndQuit();
-        return;
-    }
-    Prompt->Ask(NSLOCTEXT("Mythic", "QuitPromptTitle", "Quit to Desktop?"), DescribeQuitting(),
-        NSLOCTEXT("Mythic", "QuitPromptYes", "Quit"), NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
-        FMythicPromptAnswered::CreateWeakLambda(this, [this](EMythicPromptAnswer Answer) {
-            if (Answer == EMythicPromptAnswer::Confirmed) SaveAndQuit();
+    if (!Prompt) return;
+
+    const bool bTitle = Destination == ELeaveDestination::Title;
+    Prompt->Ask(bTitle ? NSLOCTEXT("Mythic", "ReturnTitle", "Return to title?")
+                       : NSLOCTEXT("Mythic", "QuitPromptTitle", "Quit to desktop?"),
+        DescribeQuitting(), bTitle ? NSLOCTEXT("Mythic", "LeaveWorld", "Leave")
+                                   : NSLOCTEXT("Mythic", "QuitPromptYes", "Quit"),
+        NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
+        FMythicPromptAnswered::CreateWeakLambda(this, [this, Destination](EMythicPromptAnswer Answer) {
+            if (Answer == EMythicPromptAnswer::Confirmed) SaveAndLeave(Destination);
         }));
 }
 
 void UMythicGameInstance::SaveAndQuit() {
-    auto *Saves = GetSubsystem<UMythicSaveGameSubsystem>();
-    if (!Saves->HasWorldToSave()) {
-        QuitToDesktop();
-        return;
-    }
-    bSaveFailed = false;
-    if (auto *Prompt = OpenLeavePrompt()) {
-        Prompt->Ask(NSLOCTEXT("Mythic", "SavingTitle", "Saving Your Game"),
-            NSLOCTEXT("Mythic", "SavingBody", "The game closes when this is done."), {},
-            NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
-            FMythicPromptAnswered::CreateWeakLambda(Saves, [Saves](EMythicPromptAnswer) { Saves->CancelLeaving(); }));
-    }
-    Saves->LeaveWorld(FMythicWorldLeft::CreateUObject(this, &ThisClass::FinishLeaving));
+    SaveAndLeave(ELeaveDestination::Desktop);
 }
 
-void UMythicGameInstance::FinishLeaving(const EMythicWorldLeave Outcome) {
+void UMythicGameInstance::SaveAndLeave(ELeaveDestination Destination) {
+    auto *Saves = GetSubsystem<UMythicSaveGameSubsystem>();
+    bSaveFailed = false;
+    if (Saves->HasWorldToSave()) {
+        if (auto *Prompt = OpenLeavePrompt()) {
+            Prompt->Ask(NSLOCTEXT("Mythic", "SavingTitle", "Saving your game"),
+                Destination == ELeaveDestination::Title
+                    ? NSLOCTEXT("Mythic", "SavingToTitle", "You’ll return to the title screen when the save finishes.")
+                    : NSLOCTEXT("Mythic", "SavingBody", "The game closes when this is done."), {},
+                NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
+                FMythicPromptAnswered::CreateWeakLambda(Saves, [Saves](EMythicPromptAnswer) { Saves->CancelLeaving(); }));
+        }
+    }
+    Saves->LeaveWorld(FMythicWorldLeft::CreateUObject(this, &ThisClass::FinishLeaving, Destination));
+}
+
+void UMythicGameInstance::FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestination Destination) {
     if (Outcome != EMythicWorldLeave::Failed) {
-        QuitToDesktop();
+        if (Destination == ELeaveDestination::Title) ReturnToMainMenu();
+        else QuitToDesktop();
         return;
     }
-    bSaveFailed = true;
+    bSaveFailed = Destination == ELeaveDestination::Desktop;
     auto *Prompt = OpenLeavePrompt();
     if (!Prompt) {
         UE_LOG(Myth, Error, TEXT("The game could not be saved and there is no screen to ask on. It stays open."));
+        return;
+    }
+    if (Destination == ELeaveDestination::Title) {
+        Prompt->Ask(NSLOCTEXT("Mythic", "ReturnFailedTitle", "Your game could not be saved"),
+            NSLOCTEXT("Mythic", "ReturnFailedBody", "Your world is still open. Check the free space on your drive."),
+            NSLOCTEXT("Mythic", "SaveFailedRetry", "Try Again"), NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
+            FMythicPromptAnswered::CreateWeakLambda(this, [this, Destination](EMythicPromptAnswer Answer) {
+                bSaveFailed = false;
+                if (Answer == EMythicPromptAnswer::Confirmed) SaveAndLeave(Destination);
+            }));
         return;
     }
     Prompt->Ask(NSLOCTEXT("Mythic", "SaveFailedTitle", "Your Game Could Not Be Saved"),
@@ -145,58 +226,4 @@ UMythicConfirmPromptWidget *UMythicGameInstance::OpenLeavePrompt() {
         LeavePrompt = FMythicUIStyle::PushConfirmPrompt(GetFirstGamePlayer());
     }
     return LeavePrompt.Get();
-}
-
-bool UMythicGameInstance::CanJoinRequestedSession() const {
-    if (!Super::CanJoinRequestedSession()) {
-        return false;
-    }
-    return true;
-}
-
-void UMythicGameInstance::LoadLevel(FName LevelName, TSoftClassPtr<UUserWidget> LoadingScreenWidgetClass) {
-    MapName = LevelName;
-
-    UMythicAssetManager::LoadAsync(this, LoadingScreenWidgetClass,
-                                   [this](TSubclassOf<UUserWidget> LoadedClass) {
-                                       OnLoadingScreenClassLoaded(LoadedClass);
-                                   });
-}
-
-void UMythicGameInstance::OnLoadingScreenClassLoaded(TSubclassOf<UUserWidget> LoadedClass) {
-    if (LoadedClass) {
-        LoadingScreenWidget = CreateWidget<UUserWidget>(this, LoadedClass);
-        if (LoadingScreenWidget) {
-            auto ViewPort = GetGameViewportClient();
-            if (ViewPort) {
-                ViewPort->AddViewportWidgetForPlayer(GetFirstGamePlayer(), LoadingScreenWidget->TakeWidget(), 1);
-            }
-            else {
-                LoadingScreenWidget->AddToViewport();
-            }
-        }
-    }
-
-    ULocalPlayer *LocalPlayer = GetFirstGamePlayer();
-    UMythicGamePlayerSubsystem *GamePlayerSubsystem = LocalPlayer ? LocalPlayer->GetSubsystem<UMythicGamePlayerSubsystem>() : nullptr;
-    if (GamePlayerSubsystem) {
-        FLevelStreamingDelegates::OnLevelStreamingStateChanged.AddUObject(this, &UMythicGameInstance::OnLevelLoaded);
-        UGameplayStatics::OpenLevel(GetWorld(), MapName, true, "");
-    }
-    else {
-        UE_LOG(LogTemp, Error, TEXT("Failed to get the game player subsystem"));
-    }
-}
-
-void UMythicGameInstance::OnLevelLoaded(UWorld *World, const ULevelStreaming *LevelStreaming, ULevel *Level, ELevelStreamingState OldState,
-                                        ELevelStreamingState NewState) {
-    auto IncomingMap = World->GetName();
-    if (IncomingMap == MapName && NewState == ELevelStreamingState::LoadedVisible) {
-        FLevelStreamingDelegates::OnLevelStreamingStateChanged.RemoveAll(this);
-
-        if (LoadingScreenWidget) {
-            LoadingScreenWidget->RemoveFromParent();
-            LoadingScreenWidget = nullptr;
-        }
-    }
 }

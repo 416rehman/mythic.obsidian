@@ -1,6 +1,5 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/MythicCharacter.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "Input/MythicControlsSettings.h"
@@ -89,8 +88,6 @@ bool UMythicAbilityIntentComponent::CycleCameraMode() {
 }
 
 void UMythicAbilityIntentComponent::ApplyModeContext() {
-    if (const auto* PC=Cast<APlayerController>(GetOwner())) if (auto* Character=Cast<AMythicCharacter>(PC->GetPawn()))
-        Character->RefreshModularBodyVisibility();
     if (!BoundSubsystem.IsValid() || !Definition) return;
     UInputMappingContext* Next=GetSelectedCameraMode().AbilityAimPolicy==EMythicAbilityAimPolicy::WorldCursor ? Definition->WorldAimContext : Definition->ViewAimContext;
     if (InstalledContext.Get()==Next) return;
@@ -106,8 +103,7 @@ void UMythicAbilityIntentComponent::ResetHeldInput() {
 }
 void UMythicAbilityIntentComponent::ResetPointer() {
     ResetHeldInput(); bHasVirtualPosition=false; PreviousView=FIntRect();
-    if (const auto* PC=Cast<APlayerController>(GetOwner())) if (auto* Character=Cast<AMythicCharacter>(PC->GetPawn()))
-        Character->RefreshModularBodyVisibility();
+    OnAimPointChanged.Broadcast(TOptional<FVector2D>());
 }
 void UMythicAbilityIntentComponent::OnDeviceChanged(ECommonInputType) { ResetPointer(); RefreshGameplayInputConfig(); }
 
@@ -187,7 +183,24 @@ void UMythicAbilityIntentComponent::AdvanceReticle(float DeltaSeconds) {
     FVector2D Position; FIntRect Rect;
     if (!GetAimScreenPosition(Position,Rect) || GetSelectedCameraMode().AbilityAimPolicy!=EMythicAbilityAimPolicy::WorldCursor) { ResetHeldInput(); return; }
     VirtualPosition+=HeldAxes*FMath::Min(Rect.Width(),Rect.Height())*FMath::Clamp(Definition->ReticleViewportSpeed,0.1f,2.0f)*FMath::Clamp(DeltaSeconds,0.0f,0.05f);
-    GetAimScreenPosition(Position,Rect);
+    PresentAimPoint();
+}
+
+void UMythicAbilityIntentComponent::PresentAimPoint() {
+    FVector2D Pixel;
+    bool bHardware = false;
+    const auto *PC = Cast<APlayerController>(GetOwner());
+    const auto *Local = PC ? PC->GetLocalPlayer() : nullptr;
+    if (!Local || !Local->ViewportClient || !GetReticleViewportPixel(Pixel, bHardware) || bHardware) {
+        OnAimPointChanged.Broadcast(TOptional<FVector2D>());
+        return;
+    }
+    FVector2D Size;
+    Local->ViewportClient->GetViewportSize(Size);
+    if (Size.X <= 0. || Size.Y <= 0. || Local->Size.X <= 0. || Local->Size.Y <= 0.) return;
+    // The sample includes letterboxing. Place it within the same split-screen player's full canvas.
+    const FVector2D Anchor = (Pixel / Size - FVector2D(Local->Origin)) / FVector2D(Local->Size);
+    OnAimPointChanged.Broadcast(TOptional<FVector2D>(Anchor));
 }
 
 bool UMythicAbilityIntentComponent::GetLocalReticlePosition(FVector2D& Position) {

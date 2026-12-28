@@ -69,7 +69,7 @@ bool UConversionRecipe::IsAvailableTo(const FGameplayTagContainer &Known, const 
         return false;
     }
     if (!Requirements.InstigatorTagQuery.IsEmpty() && !Requirements.InstigatorTagQuery.Matches(Known)) {
-        Why = NSLOCTEXT("Conversion", "RecipeLocked", "Requires a schematic you have not learned");
+        Why = NSLOCTEXT("Conversion", "LearnSchematic", "Learn the schematic first");
         return false;
     }
     return PassesDynamicGates(World, Why);

@@ -1,177 +1,34 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Inventory/MythicItemDetailsWidget.h"
-#include "Algo/AnyOf.h"
-#include "UI/Settings/MythicUserSettings.h"
-
-#include "Components/NamedSlot.h"
-#include "Components/PanelWidget.h"
+#include "CommonTextBlock.h"
+#include "Components/GridPanel.h"
+#include "Components/GridSlot.h"
+#include "Components/ScaleBoxSlot.h"
 #include "Components/ScrollBox.h"
+#include "Components/SizeBox.h"
 #include "Engine/GameInstance.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
-#include "Itemization/Affixes/MythicTags_Affixes.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
-#include "Itemization/Inventory/ViewModels/ItemComparisonVM.h"
 #include "Itemization/Inventory/ViewModels/ItemTooltipVM.h"
-#include "Itemization/Inventory/ViewModels/MythicStatDelta.h"
 #include "UI/Inventory/MythicAffixRowWidget.h"
-#include "UI/Inventory/MythicDPSWidget.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "UI/Inventory/MythicSocketRowWidget.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/OverlaySlot.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
-namespace {
-
-enum class EAffixPanelRoute : uint8 {
-    CoreStats,
-    Affixes
-};
-
-struct FPendingAffixRow {
-    FMythicAffixRowPresentation Presentation;
-    EAffixPanelRoute Route = EAffixPanelRoute::Affixes;
-};
-
-bool IsAffixRoutedToCoreStats(const FAffixDisplayData &DisplayData) {
-    return DisplayData.ViewData.SourceKind == AFFIX_SOURCE_IMPLICIT;
-}
-
-void AppendComparableAffixStats(
-    const TConstArrayView<FAffixDisplayData> Affixes,
-    TArray<FMythicComparableStat> &OutStats) {
-    for (const FAffixDisplayData &Affix : Affixes) {
-        if (Affix.bOwnedByWeaponAttackPresentation || Affix.ViewData.ApplicationScope != EMythicAffixApplicationScope::Permanent) {
-            continue;
-        }
-        for (const FMythicAffixValueViewData &Value : Affix.ViewData.Values) {
-            OutStats.Emplace(
-                Value.StatTag,
-                Value.StatLabel,
-                Value.ComparisonValue,
-                Value.ContributionIdentity,
-                Value.ComparisonDirection,
-                Value.NumberPresentation);
-        }
-    }
-}
-
-FText BuildRowAccessibleSummary(const TConstArrayView<FAttributeDiff> Diffs) {
-    TArray<FText> Parts;
-    Parts.Reserve(Diffs.Num());
-    for (const FAttributeDiff &Diff : Diffs) {
-        if (!Diff.AccessibleSummary.IsEmpty()) {
-            Parts.Add(Diff.AccessibleSummary);
-        }
-    }
-    return Parts.IsEmpty()
-        ? FText::GetEmpty()
-        : FText::Join(
-            NSLOCTEXT("MythicItemDetails", "AffixAccessibleSeparator", " "),
-            Parts);
-}
-
-void BuildAffixRowPresentations(
-    const TConstArrayView<FAffixDisplayData> CandidateAffixes,
-    const TConstArrayView<FAffixDisplayData> BaselineAffixes,
-    const bool bComparisonActive,
-    TArray<FPendingAffixRow> &OutRows) {
-    OutRows.Reset();
-
-    TArray<FAttributeDiff> Diffs;
-    TMap<FGameplayTag, const FAttributeDiff *> DiffByTag;
-    if (bComparisonActive) {
-        TArray<FMythicComparableStat> CandidateStats;
-        TArray<FMythicComparableStat> BaselineStats;
-        AppendComparableAffixStats(CandidateAffixes, CandidateStats);
-        AppendComparableAffixStats(BaselineAffixes, BaselineStats);
-        Diffs = FMythicStatDeltaCore::ComputeDiffs(CandidateStats, BaselineStats);
-        DiffByTag.Reserve(Diffs.Num());
-        for (const FAttributeDiff &Diff : Diffs) {
-            DiffByTag.Add(Diff.ComparisonTag, &Diff);
-        }
-    }
-
-    TSet<FGameplayTag> ClaimedCandidateDiffs;
-    ClaimedCandidateDiffs.Reserve(Diffs.Num());
-    const UMythicUserSettings *UserSettings = UMythicUserSettings::Get();
-    const bool bCompareAllAffixes = !UserSettings || UserSettings->GetCompareAllItemAffixes();
-    for (const FAffixDisplayData &CandidateAffix : CandidateAffixes) {
-        if (CandidateAffix.bOwnedByWeaponAttackPresentation) {
-            continue;
-        }
-
-        FPendingAffixRow &Pending = OutRows.AddDefaulted_GetRef();
-        Pending.Presentation.DisplayData = CandidateAffix;
-        Pending.Presentation.bComparisonActive = bComparisonActive;
-        Pending.Route = IsAffixRoutedToCoreStats(CandidateAffix)
-            ? EAffixPanelRoute::CoreStats
-            : EAffixPanelRoute::Affixes;
-
-        if (bComparisonActive && CandidateAffix.ViewData.ApplicationScope == EMythicAffixApplicationScope::Permanent) {
-            for (const FMythicAffixValueViewData &Channel : CandidateAffix.ViewData.Values) {
-                const FAttributeDiff *Found = DiffByTag.FindRef(Channel.StatTag);
-                const bool bAllowedByScope = bCompareAllAffixes
-                    || (Found && !Found->bCandidateOnly && !Found->bBaselineOnly);
-                if (Found && bAllowedByScope
-                    && !ClaimedCandidateDiffs.Contains(Channel.StatTag)) {
-                    Pending.Presentation.ValueDiffs.Add(*Found);
-                    ClaimedCandidateDiffs.Add(Channel.StatTag);
-                }
-            }
-            Pending.Presentation.AccessibleSummary = BuildRowAccessibleSummary(
-                Pending.Presentation.ValueDiffs);
-        }
-    }
-
-    if (!bComparisonActive || !bCompareAllAffixes) {
-        return;
-    }
-
-    TSet<FGameplayTag> ClaimedBaselineOnlyDiffs;
-    ClaimedBaselineOnlyDiffs.Reserve(Diffs.Num());
-    for (const FAffixDisplayData &BaselineAffix : BaselineAffixes) {
-        if (BaselineAffix.bOwnedByWeaponAttackPresentation) {
-            continue;
-        }
-
-        FMythicAffixRowPresentation Synthetic;
-        Synthetic.DisplayData = BaselineAffix;
-        if (BaselineAffix.ViewData.ApplicationScope == EMythicAffixApplicationScope::Action) {
-            // Both contextual rolls remain inspectable; a stat-only comparison cannot judge their conditions.
-            const bool bSameRoll = Algo::AnyOf(CandidateAffixes, [&](const FAffixDisplayData& Candidate) { return Candidate.ViewData.RollGuid == BaselineAffix.ViewData.RollGuid; });
-            if (!bSameRoll) {
-                Synthetic.bBaselineOnly = true; Synthetic.bComparisonActive = true;
-                FPendingAffixRow& Pending = OutRows.AddDefaulted_GetRef();
-                Pending.Presentation = MoveTemp(Synthetic); Pending.Route = EAffixPanelRoute::Affixes;
-            }
-            continue;
-        }
-        for (const FMythicAffixValueViewData &Channel : BaselineAffix.ViewData.Values) {
-            const FAttributeDiff *Found = DiffByTag.FindRef(Channel.StatTag);
-            if (Found && Found->bBaselineOnly
-                && Found->Movement != EMythicStatValueMovement::Equal
-                && !Found->FormattedDelta.IsEmpty()
-                && !ClaimedBaselineOnlyDiffs.Contains(Channel.StatTag)) {
-                Synthetic.ValueDiffs.Add(*Found);
-                ClaimedBaselineOnlyDiffs.Add(Channel.StatTag);
-            }
-        }
-        if (Synthetic.ValueDiffs.IsEmpty()) {
-            continue;
-        }
-
-        Synthetic.bBaselineOnly = true;
-        Synthetic.bComparisonActive = true;
-        Synthetic.AccessibleSummary = BuildRowAccessibleSummary(Synthetic.ValueDiffs);
-        FPendingAffixRow &Pending = OutRows.AddDefaulted_GetRef();
-        Pending.Presentation = MoveTemp(Synthetic);
-        Pending.Route = IsAffixRoutedToCoreStats(BaselineAffix)
-            ? EAffixPanelRoute::CoreStats
-            : EAffixPanelRoute::Affixes;
-    }
-}
-
-} // namespace
+#define LOCTEXT_NAMESPACE "MythicItemDetails"
 
 void UMythicItemDetailsWidget::NativeConstruct() {
     Super::NativeConstruct();
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RefreshReadingPreferences);
+    }
+    if (SocketRow) SocketRow->OnLastSocketFilled.BindWeakLambda(this, [this] {
+        OnLastSocketFilled.ExecuteIfBound();
+    });
     UpdateComparisonContextPresentation();
 }
 
@@ -180,12 +37,17 @@ void UMythicItemDetailsWidget::PresentItemStatSections(
     const FMythicItemDetailsComparisonContext &ComparisonContext) {
     CancelPendingAffixRefresh();
     const uint32 RequestSerial = AffixRefreshSerial;
-    ClearItemStatSections();
+    ClearAffixPanels();
     if (RequestSerial != AffixRefreshSerial) {
         return;
     }
 
+    const bool bNewSelection = CandidateItem != RequestedCandidateItem.Get()
+        || ComparisonContext.FittingHost != RequestedHost
+        || ComparisonContext.TargetSlotIndex != RequestedTargetSlotIndex;
+    if (bNewSelection && DetailsScrollBox) DetailsScrollBox->ScrollToStart();
     RequestedCandidateItem = CandidateItem;
+    RequestedHost = ComparisonContext.FittingHost;
     RequestedCandidateGuid = CandidateItem
         ? CandidateItem->GetItemInstanceGuid()
         : FGuid();
@@ -219,6 +81,10 @@ void UMythicItemDetailsWidget::PresentItemStatSections(
         return;
     }
 
+    if (bNewSelection && CandidateItem && Reveal) {
+        const auto *Settings = UMythicUserSettings::Get();
+        if (!Settings || !Settings->GetReducedInterfaceMotion()) PlayAnimation(Reveal);
+    }
     if (!CandidateItem) {
         UnbindItemizationRegistry();
         SetAffixSectionState(
@@ -257,6 +123,7 @@ void UMythicItemDetailsWidget::ClearPresentedItem() {
     const uint32 RequestSerial = AffixRefreshSerial;
     UnbindItemizationRegistry();
     RequestedCandidateItem.Reset();
+    RequestedHost.Reset();
     RequestedBaselineItem.Reset();
     RequestedCandidateGuid.Invalidate();
     RequestedBaselineGuid.Invalidate();
@@ -265,7 +132,7 @@ void UMythicItemDetailsWidget::ClearPresentedItem() {
     bRequestedComparisonActive = false;
     bRequestedTargetEmpty = true;
     bRequestedCanCycleTarget = false;
-    ClearItemStatSections();
+    ClearAffixPanels();
     if (RequestSerial != AffixRefreshSerial) {
         return;
     }
@@ -278,13 +145,31 @@ void UMythicItemDetailsWidget::ClearPresentedItem() {
         NSLOCTEXT("MythicItemDetails", "NoPresentedItem", "No item stats"));
 }
 
+void UMythicItemDetailsWidget::ChooseSocket() {
+    if (SocketRow) SocketRow->ConfirmFocused();
+}
+
+UMythicBoundActionButton *UMythicItemDetailsWidget::GetSocketButton() const {
+    return SocketRow ? SocketRow->GetSocketButton() : nullptr;
+}
+
+void UMythicItemDetailsWidget::StartSocketSelection() {
+    if (SocketRow) SocketRow->StartSelection();
+}
+
+UWidget *UMythicItemDetailsWidget::FirstSocket() const {
+    return SocketRow ? SocketRow->FirstAction() : nullptr;
+}
+
 bool UMythicItemDetailsWidget::ScrollDetailsBy(const float SlateUnits) {
     if (!DetailsScrollBox || !FMath::IsFinite(SlateUnits)
         || FMath::IsNearlyZero(SlateUnits)) {
         return false;
     }
-    DetailsScrollBox->SetScrollOffset(
-        FMath::Max(0.0f, DetailsScrollBox->GetScrollOffset() + SlateUnits));
+    if (!IsVisible()) return false;
+    const float End = DetailsScrollBox->GetScrollOffsetOfEnd();
+    if (End <= 0.0f) return false;
+    DetailsScrollBox->SetScrollOffset(FMath::Clamp(DetailsScrollBox->GetScrollOffset() + SlateUnits, 0.0f, End));
     return true;
 }
 
@@ -292,10 +177,17 @@ void UMythicItemDetailsWidget::RefreshAffixSection(UMythicItemInstance *Item) {
     PresentItemStatSections(Item, FMythicItemDetailsComparisonContext());
 }
 
+void UMythicItemDetailsWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    ReadingPool.ReleaseAllSlateResources();
+}
+
 void UMythicItemDetailsWidget::NativeDestruct() {
+    if (auto *Settings = UMythicUserSettings::Get()) Settings->OnInterfaceChanged.RemoveAll(this);
     CancelPendingAffixRefresh();
     UnbindItemizationRegistry();
     RequestedCandidateItem.Reset();
+    RequestedHost.Reset();
     RequestedBaselineItem.Reset();
     RequestedCandidateGuid.Invalidate();
     RequestedBaselineGuid.Invalidate();
@@ -304,8 +196,9 @@ void UMythicItemDetailsWidget::NativeDestruct() {
     bRequestedComparisonActive = false;
     bRequestedTargetEmpty = true;
     bRequestedCanCycleTarget = false;
-    ClearItemStatSections();
+    ClearAffixPanels();
     AffixSectionState = EMythicAffixSectionState::Empty;
+    if (SocketRow) SocketRow->OnLastSocketFilled.Unbind();
     Super::NativeDestruct();
 }
 
@@ -334,11 +227,32 @@ void UMythicItemDetailsWidget::UnbindItemizationRegistry() {
     BoundItemizationRegistry.Reset();
 }
 
+bool UMythicItemDetailsWidget::ContainsPointer(const FVector2D &ScreenPoint) const {
+    return IsVisible() && FitPlate && FitPlate->GetCachedGeometry().IsUnderLocation(ScreenPoint);
+}
+
+bool UMythicItemDetailsWidget::OnSocketPath(const FGeometry &From, const FVector2D &Point) const {
+    if (!IsVisible() || !FitPlate || !FirstSocket()) return false;
+    // Players can cross other cells on their way from a stack to the near edge of its card.
+    const FSlateRect Cell = From.GetLayoutBoundingRect();
+    const FSlateRect Card = FitPlate->GetCachedGeometry().GetLayoutBoundingRect();
+    if (Point.X <= Cell.Right || Point.X >= Card.Left) return false;
+    const double Fraction = (Point.X - Cell.Left) / (Card.Left - Cell.Left);
+    return Point.Y >= FMath::Lerp(Cell.Top, FMath::Min(Cell.Top, Card.Top), Fraction)
+        && Point.Y <= FMath::Lerp(Cell.Bottom, FMath::Max(Cell.Bottom, Card.Bottom), Fraction);
+}
+
+void UMythicItemDetailsWidget::RefreshReadingPreferences() {
+    if (auto *Item = RequestedCandidateItem.Get()) {
+        PresentItemStatSections(Item, MakeCurrentComparisonContext());
+    }
+}
+
 void UMythicItemDetailsWidget::HandleSemanticDataChanged(const uint64 SemanticRevision) {
     (void)SemanticRevision;
     CancelPendingAffixRefresh();
     const uint32 RequestSerial = AffixRefreshSerial;
-    ClearItemStatSections();
+    ClearAffixPanels();
     if (RequestSerial != AffixRefreshSerial) {
         return;
     }
@@ -463,6 +377,7 @@ bool UMythicItemDetailsWidget::IsPresentationRequestCurrent(
 FMythicItemDetailsComparisonContext
 UMythicItemDetailsWidget::MakeCurrentComparisonContext() const {
     FMythicItemDetailsComparisonContext Context;
+    Context.FittingHost = RequestedHost;
     Context.bComparisonActive = bRequestedComparisonActive;
     Context.TargetLabel = RequestedTargetLabel;
     Context.bTargetEmpty = bRequestedTargetEmpty;
@@ -478,7 +393,35 @@ UMythicItemDetailsWidget::MakeCurrentComparisonContext() const {
 }
 
 void UMythicItemDetailsWidget::UpdateComparisonContextPresentation() {
-    const FMythicItemDetailsComparisonContext Context = MakeCurrentComparisonContext();
+    const auto Context = MakeCurrentComparisonContext();
+    auto *Candidate = RequestedCandidateItem.Get();
+    const bool bWorn = Candidate && Candidate->IsEquipped();
+    const auto Location = InspectionSource.IsSet() ? InspectionSource.GetValue()
+        : bWorn ? LOCTEXT("Worn", "Equipped") : FText();
+    const auto WornLabel = Context.bCanCycleTarget && !Context.TargetLabel.IsEmpty()
+        ? FText::Format(LOCTEXT("Position", "Equipped · {0}"), Context.TargetLabel) : LOCTEXT("Worn", "Equipped");
+
+    const float Width = ColumnWidth * (Context.bComparisonActive ? 2.f : 1.f);
+    if (TooltipLimit) TooltipLimit->SetWidthOverride(Width);
+    if (FitPlate) {
+        FitPlate->SetWidthOverride(Width);
+        if (auto *Scale = Cast<UScaleBoxSlot>(FitPlate->Slot)) {
+            Scale->SetHorizontalAlignment(InspectionSource.IsSet() ? HAlign_Right : HAlign_Left);
+        }
+    }
+    if (SelectedIdentity) SelectedIdentity->Present(Candidate, Location, Context.bComparisonActive);
+    if (EquippedIdentity) EquippedIdentity->Present(Context.BaselineItem, WornLabel);
+    const auto CompanionVisibility = Context.bComparisonActive ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed;
+    if (EquippedColumn) EquippedColumn->SetVisibility(CompanionVisibility);
+    if (WornEffects) WornEffects->SetVisibility(CompanionVisibility);
+    EquippedConditionCell->SetVisibility(CompanionVisibility);
+    auto *Worn = Context.BaselineItem.Get();
+    if (!SocketRow || !WornSocketRow || !SelectedCondition || !EquippedCondition) return;
+    SocketRow->Present(Candidate, !InspectionSource.IsSet());
+    WornSocketRow->Present(Worn, false);
+    // An unpriced item at a counter has no offer. Never substitute the handbook value.
+    SelectedCondition->Present(Candidate, InspectionSource.IsSet() ? TOptional<int32>(InspectionPrice) : TOptional<int32>());
+    EquippedCondition->Present(Worn, InspectionSource.IsSet() ? TOptional<int32>(0) : TOptional<int32>());
     OnComparisonContextUpdated(Context);
 }
 
@@ -501,7 +444,7 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         if (!IsCommitCurrent()) {
             return;
         }
-        ClearItemStatSections();
+        ClearAffixPanels();
         if (IsCommitCurrent()) {
             SetAffixSectionState(FailureState, Message);
         }
@@ -553,193 +496,129 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         return;
     }
 
-    TArray<FPendingAffixRow> PendingRows;
-    BuildAffixRowPresentations(
-        CandidateAffixes,
-        BaselineAffixes,
-        bAffixComparisonReady,
-        PendingRows);
-
-    if (PendingRows.IsEmpty() && !bUseCandidateAttackPresentation) {
-        FailCurrentPresentation(
-            EMythicAffixSectionState::Empty,
-            NSLOCTEXT("MythicItemDetails", "ItemHasNoStats", "No item stats"));
-        return;
-    }
-    if (!PendingRows.IsEmpty() && !AffixRowClass) {
-        FailCurrentPresentation(
-            EMythicAffixSectionState::Error,
-            NSLOCTEXT("MythicItemDetails", "MissingAffixRowClass",
-                      "Affix row presentation is not configured"));
+    if (bRequestedComparisonActive && (!bAffixComparisonReady ||
+        (UItemTooltipVM::ShouldUseWeaponAttackPresentation(BaselineItem) && !bBaselineAttackProjectionReady))) {
+        FailCurrentPresentation(EMythicAffixSectionState::Error,
+            LOCTEXT("NoPreview", "Equipped stats are unavailable. Select the item again."));
         return;
     }
 
-    const bool bNeedsCoreStats = PendingRows.ContainsByPredicate(
-        [](const FPendingAffixRow &Row) {
-            return Row.Route == EAffixPanelRoute::CoreStats;
-        });
-    const bool bNeedsAffixes = PendingRows.ContainsByPredicate(
-        [](const FPendingAffixRow &Row) {
-            return Row.Route == EAffixPanelRoute::Affixes;
-        });
-    if ((bNeedsCoreStats && !CoreStats) || (bNeedsAffixes && !AffixesContainer)) {
-        FailCurrentPresentation(
-            EMythicAffixSectionState::Error,
-            NSLOCTEXT("MythicItemDetails", "MissingAffixPanel",
-                      "Affix layout is not configured"));
-        return;
-    }
-    const bool bAttackWidgetReady = !bUseCandidateAttackPresentation || EnsureDPSWidget();
-    if (!IsCommitCurrent()) {
-        return;
-    }
-    if (!bAttackWidgetReady) {
-        FailCurrentPresentation(
-            EMythicAffixSectionState::Error,
-            NSLOCTEXT("MythicItemDetails", "MissingAttackPresentation",
-                      "Weapon attack layout is not configured"));
-        return;
-    }
-
-    for (int32 Index = 0; Index < PendingRows.Num(); ++Index) {
-        UMythicAffixRowWidget *Row = AcquireAffixRow(Index);
-        if (!IsCommitCurrent()) {
-            return;
-        }
-        if (!Row) {
-            FailCurrentPresentation(
-                EMythicAffixSectionState::Error,
-                NSLOCTEXT("MythicItemDetails", "AffixRowCreationFailed",
-                          "Affix presentation could not be created"));
-            return;
-        }
-    }
+    const auto *Settings = UMythicUserSettings::Get();
+    const bool bRanges = Settings && Settings->GetShowItemRollRanges();
+    const bool bAllDeltas = BaselineItem && Settings && Settings->GetCompareAllItemAffixes();
+    TArray<FMythicItemFact> Rows;
+    FMythicItemFacts::AppendAttacks(CandidateAttack, BaselineAttack, Rows);
+    FMythicItemFacts::AppendAffixes(CandidateAffixes, BaselineAffixes, bRanges, bAllDeltas, Rows);
+    FMythicItemFacts::AppendDetails(*CandidateItem, BaselineItem, bRanges, Rows, Registry, bAllDeltas, RequestedHost.Get());
+    FMythicItemFacts::JoinSocketLabels(Rows);
+    if (!IsCommitCurrent()) return;
 
     ClearAffixPanels();
-    if (!IsCommitCurrent()) {
-        return;
-    }
-    for (int32 Index = 0; Index < PendingRows.Num(); ++Index) {
-        UMythicAffixRowWidget *Row = AffixRowPool[Index];
-        UPanelWidget *TargetPanel = PendingRows[Index].Route == EAffixPanelRoute::CoreStats
-            ? CoreStats.Get()
-            : AffixesContainer.Get();
-        auto *AttachedSlot = Row && TargetPanel
-            ? TargetPanel->AddChild(Row)
-            : nullptr;
-        if (!IsCommitCurrent()) {
-            return;
-        }
-        if (!AttachedSlot) {
-            FailCurrentPresentation(
-                EMythicAffixSectionState::Error,
-                NSLOCTEXT("MythicItemDetails", "AffixRowAttachFailed",
-                          "Affix presentation could not be attached"));
-            return;
-        }
-        ActiveAffixRowCount = Index + 1;
-        Row->SetPresentation(PendingRows[Index].Presentation);
-        if (!IsCommitCurrent()) {
-            return;
-        }
-        Row->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    }
+    using ELine = EMythicItemLine;
+    FMythicItemFacts::OrderForComparison(Rows);
+    TOptional<ELine> Previous[2];
+    const auto AddValue = [&](const FMythicItemFact &Fact, bool bWorn) {
+        if (!IsCommitCurrent()) return false;
+        auto *Value = AcquireAffixRow(ActiveAffixRowCount);
+        if (!IsCommitCurrent() || !Value) return false;
+        const bool bBelowSockets = Fact.Kind == ELine::Socket || Fact.Kind == ELine::Description;
+        auto *Panel = bBelowSockets ? (bWorn ? EquippedGemRows.Get() : GemRows.Get())
+                                    : (bWorn ? EquippedPropertyRows.Get() : PropertyRows.Get());
+        UGridSlot *Cell = Panel->AddChildToGrid(Value, Fact.ComparisonRow, 0);
+        if (!IsCommitCurrent() || !Cell) return false;
+        auto &Last = Previous[bWorn ? 1 : 0];
+        const bool bNewSection = Last && Last.GetValue() != Fact.Kind
+            && Fact.Kind != ELine::Attack && Fact.Kind != ELine::Socket;
+        Last = Fact.Kind;
+        Cell->SetPadding(FMargin(Fact.Kind == ELine::Attack ? CoreInset : 0.f, bNewSection ? SectionGap : 0.f, 0.f, 0.f));
+        Cell->SetHorizontalAlignment(HAlign_Fill);
+        Cell->SetVerticalAlignment(VAlign_Top);
+        ++ActiveAffixRowCount;
+        const auto *Wells = bWorn ? WornSocketRow.Get() : SocketRow.Get();
+        const auto *GemArt = Fact.bSocketBonus && Wells ? Wells->BonusMark(Fact.SocketIndex) : nullptr;
+        Value->Present(Fact, bWorn, bRequestedComparisonActive, GemArt);
+        Value->SetVisibility(ESlateVisibility::HitTestInvisible);
+        return true;
+    };
 
-    if (bUseCandidateAttackPresentation) {
-        ActiveDPSWidget->SetAttackDisplayData(CandidateAttack);
-        if (!IsCommitCurrent()) {
+    for (const FMythicItemFact &Fact : Rows) {
+        if ((Fact.HasInspected() && !AddValue(Fact, false))
+            || (bRequestedComparisonActive && Fact.HasEquipped() && !AddValue(Fact, true))) {
+            if (IsCommitCurrent()) {
+                FailCurrentPresentation(EMythicAffixSectionState::Error,
+                    LOCTEXT("RowUnavailable", "Item details could not be displayed."));
+            }
             return;
         }
-        if (bAffixComparisonReady && bBaselineAttackProjectionReady
-            && BaselineAttack.bIsValid) {
-            ActiveDPSWidget->SetAttackComparisonData(
-                UItemComparisonVM::BuildWeaponAttackComparison(
-                    CandidateAttack, BaselineAttack));
-        }
-        else {
-            ActiveDPSWidget->ClearAttackComparisonData();
-        }
-        if (!IsCommitCurrent()) {
-            return;
-        }
-        DPS_Slot->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     }
-    if (!IsCommitCurrent()) {
-        return;
+    if (!IsCommitCurrent()) return;
+    // Translated labels and actual rolls determine whether either side needs a second line.
+    ForceLayoutPrepass();
+    const auto LineWidth = [this](const UMythicItemIdentity &Header) {
+        const auto *Facts = Header.GetParent();
+        const auto *Inset = Cast<UOverlaySlot>(Facts->Slot);
+        const auto *Cell = Cast<UHorizontalBoxSlot>(Facts->GetParent()->Slot);
+        return ColumnWidth - (Inset ? Inset->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>() : 0.f)
+            - (Cell ? Cell->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>() : 0.f);
+    };
+    const float LeftWidth = LineWidth(*SelectedIdentity);
+    const float RightWidth = bRequestedComparisonActive ? LineWidth(*EquippedIdentity) : LeftWidth;
+    SelectedIdentity->FitText(LeftWidth);
+    if (bRequestedComparisonActive) EquippedIdentity->FitText(RightWidth);
+    int32 RowIndex = 0;
+    for (const auto &Fact : Rows) {
+        auto *Left = Fact.HasInspected() ? AffixRowPool[RowIndex++].Get() : nullptr;
+        auto *Right = bRequestedComparisonActive && Fact.HasEquipped() ? AffixRowPool[RowIndex++].Get() : nullptr;
+        const float Inset = Fact.Kind == ELine::Attack ? CoreInset : 0.f;
+        if ((Left && Left->NeedsOwnLine(LeftWidth - Inset)) || (Right && Right->NeedsOwnLine(RightWidth - Inset))) {
+            if (Left) Left->SeparateLabel();
+            if (Right) Right->SeparateLabel();
+        }
+    }
+    if (bRequestedComparisonActive) {
+        ForceLayoutPrepass();
+        AlignSharedValues(Rows);
     }
     SetAffixSectionState(EMythicAffixSectionState::Ready);
+    if (IsCommitCurrent()) OnReadingChanged.ExecuteIfBound();
 }
 
 void UMythicItemDetailsWidget::SetAffixSectionState(
     const EMythicAffixSectionState NewState,
     const FText &Message) {
     AffixSectionState = NewState;
-    UpdateAffixPanelVisibility();
+    if (ReadStatus) {
+        const bool bShow = NewState == EMythicAffixSectionState::Loading || NewState == EMythicAffixSectionState::Error;
+        ReadStatus->SetText(bShow ? Message : FText());
+        ReadStatus->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    }
     OnAffixSectionStateChanged(NewState, Message);
 }
 
-bool UMythicItemDetailsWidget::EnsureDPSWidget() {
-    const uint32 CreationSerial = AffixRefreshSerial;
-    if (!DPS_Slot || !DPSWidgetClass) {
-        return false;
-    }
-
-    if (!ActiveDPSWidget || !ActiveDPSWidget->IsA(DPSWidgetClass.Get())) {
-        if (ActiveDPSWidget) {
-            ActiveDPSWidget->RemoveFromParent();
-            if (CreationSerial != AffixRefreshSerial) {
-                return false;
-            }
-        }
-        UMythicDPSWidget *NewWidget = CreateWidget<UMythicDPSWidget>(this, DPSWidgetClass);
-        if (CreationSerial != AffixRefreshSerial) {
-            return false;
-        }
-        ActiveDPSWidget = NewWidget;
-        if (!NewWidget) {
-            return false;
-        }
-    }
-
-    if (ActiveDPSWidget->GetParent() != DPS_Slot) {
-        DPS_Slot->ClearChildren();
-        if (CreationSerial != AffixRefreshSerial) {
-            return false;
-        }
-        const bool bAttached = DPS_Slot->AddChild(ActiveDPSWidget) != nullptr;
-        if (CreationSerial != AffixRefreshSerial) {
-            return false;
-        }
-        if (!bAttached) {
-            ActiveDPSWidget = nullptr;
-            return false;
-        }
-    }
-    return true;
-}
-
-UMythicAffixRowWidget *UMythicItemDetailsWidget::AcquireAffixRow(
+UMythicItemValue *UMythicItemDetailsWidget::AcquireAffixRow(
     const int32 PoolIndex) {
     const uint32 CreationSerial = AffixRefreshSerial;
-    if (PoolIndex < 0 || !AffixRowClass) {
+    if (PoolIndex < 0 || !ItemValueClass) {
         return nullptr;
     }
     while (AffixRowPool.Num() <= PoolIndex) {
         AffixRowPool.Add(nullptr);
     }
 
-    UMythicAffixRowWidget *Row = AffixRowPool[PoolIndex];
-    if (Row && !Row->IsA(AffixRowClass.Get())) {
+    UMythicItemValue *Row = AffixRowPool[PoolIndex];
+    if (Row && !Row->IsA(ItemValueClass.Get())) {
         Row->RemoveFromParent();
         if (CreationSerial != AffixRefreshSerial) {
             return nullptr;
         }
+        ReadingPool.Release(Row);
         Row = nullptr;
         AffixRowPool[PoolIndex] = nullptr;
     }
     if (!Row) {
-        Row = CreateWidget<UMythicAffixRowWidget>(this, AffixRowClass);
+        Row = ReadingPool.GetOrCreateInstance<UMythicItemValue>(ItemValueClass);
         if (CreationSerial != AffixRefreshSerial) {
+            ReadingPool.Release(Row);
             return nullptr;
         }
         AffixRowPool[PoolIndex] = Row;
@@ -747,44 +626,8 @@ UMythicAffixRowWidget *UMythicItemDetailsWidget::AcquireAffixRow(
     return Row;
 }
 
-void UMythicItemDetailsWidget::ClearAttackPresentation() {
-    const uint32 ClearSerial = AffixRefreshSerial;
-    if (ActiveDPSWidget) {
-        ActiveDPSWidget->ClearAttackDisplayData();
-    }
-    if (ClearSerial != AffixRefreshSerial) {
-        return;
-    }
-    if (DPS_Slot) {
-        DPS_Slot->SetVisibility(ESlateVisibility::Collapsed);
-    }
-}
-
-void UMythicItemDetailsWidget::ClearItemStatSections() {
-    const uint32 ClearSerial = AffixRefreshSerial;
-    ClearAttackPresentation();
-    if (ClearSerial != AffixRefreshSerial) {
-        return;
-    }
-    ClearAffixPanels();
-}
-
 void UMythicItemDetailsWidget::ClearAffixPanels() {
     const uint32 ClearSerial = AffixRefreshSerial;
-    if (AffixesContainer) {
-        AffixesContainer->ClearChildren();
-        if (ClearSerial != AffixRefreshSerial) {
-            return;
-        }
-        AffixesContainer->SetVisibility(ESlateVisibility::Collapsed);
-    }
-    if (CoreStats) {
-        CoreStats->ClearChildren();
-        if (ClearSerial != AffixRefreshSerial) {
-            return;
-        }
-        CoreStats->SetVisibility(ESlateVisibility::Collapsed);
-    }
     const int32 RowsToClear = ActiveAffixRowCount;
     ActiveAffixRowCount = 0;
     for (int32 Index = 0;
@@ -793,9 +636,8 @@ void UMythicItemDetailsWidget::ClearAffixPanels() {
         if (ClearSerial != AffixRefreshSerial) {
             return;
         }
-        if (UMythicAffixRowWidget *Row = AffixRowPool[Index]) {
+        if (UMythicItemValue *Row = AffixRowPool[Index]) {
             Row->RemoveFromParent();
-            Row->ClearDeltaPresentation();
             if (ClearSerial != AffixRefreshSerial) {
                 return;
             }
@@ -804,20 +646,32 @@ void UMythicItemDetailsWidget::ClearAffixPanels() {
     }
 }
 
-void UMythicItemDetailsWidget::UpdateAffixPanelVisibility() const {
-    const auto UpdatePanel = [this](UPanelWidget *Panel) {
-        if (!Panel) {
-            return;
-        }
-
-        const bool bShow = AffixSectionState == EMythicAffixSectionState::Ready
-            && Panel->GetChildrenCount() > 0;
-        Panel->SetVisibility(
-            bShow ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-    };
-
-    UpdatePanel(CoreStats.Get());
-    UpdatePanel(AffixesContainer.Get());
+// Each card owns its height. Only the next shared stat can consume space on the other card.
+void UMythicItemDetailsWidget::AlignSharedValues(TConstArrayView<FMythicItemFact> Facts) {
+    float Left = SelectedIdentity->GetDesiredSize().Y;
+    float Right = EquippedIdentity->GetDesiredSize().Y;
+    int32 Index = 0;
+    for (const auto &Fact : Facts) {
+        if (Fact.Kind > EMythicItemLine::Modifier) break;
+        auto *A = Fact.HasInspected() ? AffixRowPool[Index++].Get() : nullptr;
+        auto *B = Fact.HasEquipped() ? AffixRowPool[Index++].Get() : nullptr;
+        const auto Start = [](const UMythicItemValue &Value, float Top) {
+            return Top + CastChecked<UGridSlot>(Value.Slot)->GetPadding().Top;
+        };
+        const auto Advance = [](UMythicItemValue *Value, float &Top, float Extra) {
+            if (!Value) return;
+            auto *Cell = CastChecked<UGridSlot>(Value->Slot);
+            auto Margins = Cell->GetPadding();
+            if (Extra > 0.f) {
+                Margins.Top += Extra;
+                Cell->SetPadding(Margins);
+            }
+            Top += Margins.GetTotalSpaceAlong<Orient_Vertical>() + Value->GetDesiredSize().Y;
+        };
+        const float Shift = A && B ? Start(*B, Right) - Start(*A, Left) : 0.f;
+        Advance(A, Left, Shift);
+        Advance(B, Right, -Shift);
+    }
 }
 
 void UMythicItemDetailsWidget::CancelPendingAffixRefresh() {
@@ -826,3 +680,5 @@ void UMythicItemDetailsWidget::CancelPendingAffixRefresh() {
         ++AffixRefreshSerial;
     }
 }
+
+#undef LOCTEXT_NAMESPACE

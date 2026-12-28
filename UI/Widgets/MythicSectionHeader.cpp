@@ -6,6 +6,7 @@
 #include "Components/Image.h"
 #include "Engine/Texture2D.h"
 #include "UI/MythicUIKit.h"
+#include "UI/MythicUIManagerSubsystem.h"
 
 void UMythicSectionHeader::SetHeader(const FText &InLabel, const FText &InTrailing, UTexture2D *InIcon) {
     LabelText = InLabel;
@@ -16,6 +17,7 @@ void UMythicSectionHeader::SetHeader(const FText &InLabel, const FText &InTraili
 
 void UMythicSectionHeader::SetCollapsible(bool bInCollapsible) {
     bCollapsible = bInCollapsible;
+    SetIsFocusable(bCollapsible);
     Apply();
 }
 
@@ -49,12 +51,30 @@ void UMythicSectionHeader::NativeOnMouseLeave(const FPointerEvent &InMouseEvent)
     ApplyHoverBacking();
 }
 
+void UMythicSectionHeader::NativeOnAddedToFocusPath(const FFocusEvent &Event) {
+    Super::NativeOnAddedToFocusPath(Event);
+    bInFocusPath = true;
+    ApplyHoverBacking();
+}
+
+void UMythicSectionHeader::NativeOnRemovedFromFocusPath(const FFocusEvent &Event) {
+    Super::NativeOnRemovedFromFocusPath(Event);
+    bInFocusPath = false;
+    ApplyHoverBacking();
+}
+
+void UMythicSectionHeader::SetEmblem(const FSlateBrush *Brush) {
+    if (!Img_Emblem || !Brush || !Brush->GetResourceObject()) return;
+    Img_Emblem->SetBrush(*Brush);
+    Img_Emblem->SetVisibility(ESlateVisibility::HitTestInvisible);
+}
+
 void UMythicSectionHeader::ApplyHoverBacking() {
     if (!Img_HoverBacking) {
         return;
     }
-    Img_HoverBacking->SetVisibility(bCollapsible && bPointerOver ? ESlateVisibility::HitTestInvisible
-                                                                 : ESlateVisibility::Collapsed);
+    UMythicUIManagerSubsystem::Transition(Img_HoverBacking,
+        bCollapsible && (bPointerOver || bInFocusPath) ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicSectionHeader::Apply() {
@@ -78,38 +98,9 @@ void UMythicSectionHeader::Apply() {
                                                            : ESlateVisibility::HitTestInvisible);
     }
 
-    if (Img_Rule) {
-        if (const UMythicUIKit *Kit = UMythicUIKit::Get()) {
-            Img_Rule->SetBrush(Kit->MakeBrush(TEXT("Rule.Section"), EMythicUIState::Normal,
-                                              FVector2D(64.0, 2.0)));
-        }
-        Img_Rule->SetVisibility(ESlateVisibility::HitTestInvisible);
-    }
-
-    const bool bTexturedChevron = Img_Chevron && !ChevronTexture.IsNull();
     if (Img_Chevron) {
-        if (bCollapsible && bTexturedChevron) {
-            if (UTexture2D *Chevron = ChevronTexture.LoadSynchronous()) {
-                Img_Chevron->SetBrushFromTexture(Chevron, false);
-            }
-            Img_Chevron->SetRenderTransformAngle(bCollapsed ? -90.0f : 0.0f);
-            Img_Chevron->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-        else {
-            Img_Chevron->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
-
-    if (Txt_Chevron) {
-        if (bCollapsible && !bTexturedChevron) {
-            // ASCII drawer marks: the hand-drawn face has no arrow glyphs, and its .notdef box reads as a keycap.
-            Txt_Chevron->SetText(bCollapsed ? NSLOCTEXT("Mythic", "SectionClosed", "+")
-                                            : NSLOCTEXT("Mythic", "SectionOpen", "-"));
-            Txt_Chevron->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-        else {
-            Txt_Chevron->SetVisibility(ESlateVisibility::Collapsed);
-        }
+        Img_Chevron->SetRenderTransformAngle(bCollapsed ? 0.f : 90.f);
+        Img_Chevron->SetVisibility(bCollapsible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 
     if (Img_HoverBacking) {

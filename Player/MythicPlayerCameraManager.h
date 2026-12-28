@@ -12,6 +12,14 @@ public:
     virtual UCameraShakeBase *StartCameraShake(TSubclassOf<UCameraShakeBase> ShakeClass,
         const FAddCameraShakeParams &Params) override;
 
+protected:
+    virtual void UpdateViewTargetInternal(FTViewTarget &OutVT, float DeltaTime) override;
+
 private:
+    TWeakObjectPtr<const APawn> LastPawn;
+    float FieldAngle = 0.f;
+    float Shoulder = 0.f;
+    float DistanceScale = 1.f;
+    bool bWasFirstPerson = false;
     TWeakObjectPtr<UCameraShakeBase> ActiveImpactShake;
 };

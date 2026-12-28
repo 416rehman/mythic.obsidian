@@ -18,7 +18,8 @@ FMythicTestTalent::FMythicTestTalent(UMythicCombatComponent &InWearer, const UTa
         if (Listeners.Contains(Tag)) continue;
         Listeners.Add(Tag, UMythicEventComponent::On(InWearer, Tag).AddLambda(
             [State, Tag, &InWearer, &Definition](const FMythicEventData *Payload) {
-                State->Dispatch(Definition, InWearer, Payload, Tag, [] { return true; });
+                State->Dispatch(Definition, InWearer, Payload, Tag, [] { return true; },
+                    [&Definition](const UTalentDefinition *Candidate) { return Candidate == &Definition; });
             }));
     }
 }

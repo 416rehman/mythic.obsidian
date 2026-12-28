@@ -82,7 +82,9 @@ enum class EMythicRuneRefusal : uint8 {
     AlreadyWornHere,
     WornElsewhere,
     NoAbilitySystem,
-    ActiveCommitment
+    ActiveCommitment,
+    Busy,
+    Changed
 };
 
 USTRUCT(BlueprintType)
@@ -138,9 +140,16 @@ public:
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Runes")
     void ServerUnequipRune(int32 SlotIndex);
 
-    // A move replaces the destination rune and preserves the moving rune's current state.
-    UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Progression|Runes")
-    void ServerMoveRune(int32 FromSlot, int32 ToSlot);
+    /** Moving to an occupied slot exchanges the two runes and keeps their effects running. */
+    UFUNCTION(BlueprintCallable, Category = "Progression|Runes")
+    void MoveRune(int32 FromSlot, int32 ToSlot);
+
+    UFUNCTION(Server, Reliable)
+    void ServerMoveRune(int32 FromSlot, int32 ToSlot, UMythicRuneDefinition *ExpectedSource,
+                        UMythicRuneDefinition *ExpectedDestination);
+
+    EMythicRuneRefusal CanMoveRune(int32 FromSlot, int32 ToSlot) const;
+    EMythicRuneRefusal CanRemoveRune(int32 SlotIndex) const;
 
     // The same gate the server verbs run, so the UI can refuse locally before a click is honoured. OutOtherSlot is
     // the socket already wearing Rune when the answer is WornElsewhere, else INDEX_NONE.
@@ -272,6 +281,7 @@ private:
     bool FillSlot(int32 SlotIndex, UMythicRuneDefinition &Rune, UMythicCombatComponent &System);
 
     bool IsCommitted(int32 SlotIndex) const;
+    bool ChangesBlocked() const;
     void SetHudWindow(int32 SlotIndex, EMythicRuneHudState State, double Start, double End, uint8 Stacks);
 
     const FMythicRuneRollSet *FindRollSet(const UMythicRuneDefinition *Rune) const;

@@ -1,18 +1,21 @@
 #include "Misc/AutomationTest.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
-#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
+#include "UI/Menu/MythicLoadoutPage.h"
 #include "UI/Menu/MythicRunePickerCellWidget.h"
 #include "UI/Menu/MythicRunePickerWidget.h"
 #include "UI/Menu/MythicRuneSocketWidget.h"
-#include "UObject/UnrealType.h"
+#include "Components/TileView.h"
 
 namespace {
 
@@ -22,6 +25,8 @@ const TCHAR *RunePickerBlueprintPath = TEXT("/Game/Mythic/UI/Menu/WBP_RunePicker
 // its rune component and ability system, spawned into a standalone world. No player controller exists here, which
 // is exactly the case a spectator or a late-joining client puts the widget in.
 struct FMythicRunePickerFixture {
+    ~FMythicRunePickerFixture() { DestroyOwnedAbilityTestWorld(GameInstance); }
+
     UGameInstance *GameInstance = nullptr;
     AMythicPlayerState *PlayerState = nullptr;
     UMythicRuneComponent *Runes = nullptr;
@@ -58,33 +63,14 @@ bool BuildPickerFixture(FAutomationTestBase &Test, FMythicRunePickerFixture &Out
     return true;
 }
 
-// The authored picker when it loads, else the native class. Either way the pooled cells need a cell class and a
-// socket class, which the native defaults leave unset; the test fills them the way the editor would.
 UMythicRunePickerWidget *MakePicker(FAutomationTestBase &Test, UGameInstance *GameInstance, FString &OutClassName) {
     UClass *PickerClass = LoadClass<UMythicRunePickerWidget>(nullptr, RunePickerBlueprintPath);
-    if (!PickerClass) {
-        PickerClass = UMythicRunePickerWidget::StaticClass();
-    }
+    if (!Test.TestNotNull(TEXT("the authored picker loads"), PickerClass)) return nullptr;
     OutClassName = PickerClass->GetName();
 
     UMythicRunePickerWidget *Picker = NewObject<UMythicRunePickerWidget>(GameInstance, PickerClass);
     if (!Test.TestNotNull(TEXT("a picker can be constructed"), Picker)) {
         return nullptr;
-    }
-
-    struct FFallback {
-        FName Property;
-        UClass *Class;
-    };
-    const FFallback Fallbacks[] = {
-        { TEXT("CellClass"), UMythicRunePickerCellWidget::StaticClass() },
-        { TEXT("SocketClass"), UMythicRuneSocketWidget::StaticClass() },
-    };
-    for (const FFallback &Fallback : Fallbacks) {
-        FClassProperty *Property = FindFProperty<FClassProperty>(PickerClass, Fallback.Property);
-        if (Property && Property->GetPropertyValue_InContainer(Picker) == nullptr) {
-            Property->SetPropertyValue_InContainer(Picker, Fallback.Class);
-        }
     }
 
     Picker->Initialize();
@@ -101,11 +87,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
     FMythicRunePickerFixture Fixture;
     const bool bReady = BuildPickerFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
     if (!bReady) {
         return false;
     }
@@ -119,13 +100,11 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
 
     const int32 CellCount = Picker->GetCellCount();
     AddInfo(FString::Printf(TEXT("picker: %s, cells: %d"), *PickerClassName, CellCount));
-    if (!TestTrue(TEXT("the picker pooled a cell per library rune - zero cells means WBP_RunePicker has no CellGrid "
-                       "or CellClass, or no rune assets were found"),
-                  CellCount > 0)) {
-        return false;
-    }
-
-    // Cells point at nothing until the picker opens; the first open sorts the library into them.
+    auto *Grid = Cast<UTileView>(Picker->GetWidgetFromName(TEXT("RuneList")));
+    if (!TestNotNull(TEXT("the picker uses a virtual tile grid"), Grid)
+        || !TestTrue(TEXT("the library contains actual runes"), CellCount > 1)) return false;
+    // TakeWidget supplies the list's selection model without a viewport or any generated entries.
+    const auto List = Grid->TakeWidget();
     Picker->OpenForSlot(0, nullptr);
     TestFalse(TEXT("a picker without an owning controller cannot attach to a player layer"), Picker->IsOnLayer());
     TestFalse(TEXT("an unattached picker cannot capture menu input"), Picker->IsActivated());
@@ -147,56 +126,26 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
     // Re-targeting sorts; a change of state alone never moves a cell.
     Picker->SelectSocket(0);
 
-    // The leading tile clears the socket rather than wearing a rune, so it is neither earned nor locked.
-    int32 ClearCells = 0;
-    int32 FirstRuneCell = INDEX_NONE;
+    const int32 FirstRuneCell = 0;
     int32 LockedCells = 0;
     int32 UnlockedCells = 0;
     for (int32 i = 0; i < CellCount; ++i) {
-        UMythicRunePickerCellWidget *Cell = Picker->GetCellWidget(i);
-        if (!TestNotNull(*FString::Printf(TEXT("cell %d exists"), i), Cell)) {
-            continue;
-        }
-        if (Picker->IsCellClear(i)) {
-            ++ClearCells;
-            TestNull(*FString::Printf(TEXT("clear cell %d holds no rune"), i), Picker->GetCellRune(i));
-            TestTrue(*FString::Printf(TEXT("clear cell %d is enabled"), i), Cell->GetIsEnabled());
-            continue;
-        }
-        if (FirstRuneCell == INDEX_NONE) {
-            FirstRuneCell = i;
-        }
+        TestNull(TEXT("offscreen models do not create widgets"), Picker->GetCellWidget(i));
+        TestNotNull(TEXT("every result represents a rune"), Picker->GetCellRune(i));
         const bool bUnlocked = Picker->IsCellUnlocked(i);
         (bUnlocked ? UnlockedCells : LockedCells)++;
-        // A locked rune stays reachable by hover and pad focus; only the verb is withheld.
-        TestTrue(*FString::Printf(TEXT("cell %d (%s) is enabled"), i, bUnlocked ? TEXT("earned") : TEXT("locked")),
-                 Cell->GetIsEnabled());
+        const auto *Model = Cast<UMythicRuneListItem>(Grid->GetItemAt(i));
+        TestTrue(TEXT("both locked and earned runes can be inspected"), Model && Model->Rune == Picker->GetCellRune(i));
     }
-    AddInfo(FString::Printf(TEXT("clear: %d, earned: %d, locked: %d"), ClearCells, UnlockedCells, LockedCells));
-    TestEqual(TEXT("exactly one clear tile leads the grid"), ClearCells, 1);
-    TestEqual(TEXT("the clear tile is the first cell"), Picker->IsCellClear(0), true);
     TestEqual(TEXT("exactly one rune reads as earned"), UnlockedCells, 1);
-    if (!TestTrue(TEXT("a rune cell follows the clear tile"), FirstRuneCell != INDEX_NONE)) {
-        return false;
-    }
+    TestEqual(TEXT("removal adds no artificial choices"), UnlockedCells + LockedCells, CellCount);
     TestTrue(TEXT("the earned rune sorts ahead of the locked ones"), Picker->GetCellRune(FirstRuneCell) == Earned);
 
-    UWidget *Target = Picker->GetDesiredFocusTarget();
-    UMythicRunePickerCellWidget *EarnedCell = Picker->GetCellWidget(FirstRuneCell);
-    UWidget *EarnedHit = EarnedCell ? EarnedCell->GetFocusWidget() : nullptr;
-    // A cell with no Hit would pass every focus assertion below by never being a candidate.
-    if (!TestNotNull(TEXT("the earned cell exposes a focusable Hit"), EarnedHit)) {
-        return false;
-    }
-    TestTrue(TEXT("with nothing worn, focus lands on the first earned rune"), Target == EarnedHit);
-    for (int32 i = 0; i < CellCount; ++i) {
-        if (i == FirstRuneCell) {
-            continue;
-        }
-        UMythicRunePickerCellWidget *Cell = Picker->GetCellWidget(i);
-        UWidget *Hit = Cell ? Cell->GetFocusWidget() : nullptr;
-        TestFalse(*FString::Printf(TEXT("focus never opens on cell %d"), i), Hit && Target == Hit);
-    }
+    TestEqual(TEXT("no rune is lost to virtualization"), Grid->GetNumItems(), CellCount);
+    TestEqual(TEXT("the picker opens at the earned rune"), Picker->OpeningCell(), FirstRuneCell);
+    TestTrue(TEXT("the grid owns focus before its entries materialize"), Picker->GetDesiredFocusTarget() == Grid);
+    const auto *Selected = Grid->GetSelectedItem<UMythicRuneListItem>();
+    TestTrue(TEXT("selection carries a rune identity"), Selected && Selected->Rune == Earned);
 
     // Worn-here wins over first-earned, and the redraw that reports it must not move the cell under focus.
     Fixture.Runes->ServerEquipRune(0, const_cast<UMythicRuneDefinition *>(Earned));
@@ -204,9 +153,23 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestTrue(TEXT("the worn rune keeps its cell"), Picker->GetCellRune(FirstRuneCell) == Earned);
-    TestTrue(TEXT("the worn cell reads as worn here"), Picker->GetCellWorn(FirstRuneCell) == EMythicRuneWorn::Here);
-    TestTrue(TEXT("with a rune worn here, focus lands on its cell"), Picker->GetDesiredFocusTarget() == EarnedHit);
 
+    const auto &Worn = Earned->Name;
+    TestTrue(TEXT("no extra hint on the current power"), UMythicLoadoutPage::DescribePlacement(0, 0, Worn).IsEmpty());
+    TestTrue(TEXT("an exchange names the displaced power"),
+        UMythicLoadoutPage::DescribePlacement(1, 0, Worn).ToString().Contains(Worn.ToString()));
+    TestFalse(TEXT("moving from a filled position signals the change"),
+        UMythicLoadoutPage::DescribePlacement(1, 0, FText()).IsEmpty());
+    TestTrue(TEXT("fitting a new power into a free position needs no hint"),
+        UMythicLoadoutPage::DescribePlacement(INDEX_NONE, 0, FText()).IsEmpty());
+    TestTrue(TEXT("a replacement identifies the worn rune"),
+        UMythicLoadoutPage::DescribePlacement(INDEX_NONE, 0, Worn).ToString().Contains(Worn.ToString()));
+    TestTrue(TEXT("the worn cell reads as worn here"), Picker->GetCellWorn(FirstRuneCell) == EMythicRuneWorn::Here);
+    TestEqual(TEXT("focus starts at the worn rune"), Picker->OpeningCell(), FirstRuneCell);
+    TestTrue(TEXT("selection survives the replicated change"), Grid->GetSelectedItem() == Selected);
+
+    Picker->ActivateCell(FirstRuneCell);
+    TestNull(TEXT("activating the worn rune removes it"), Fixture.Runes->GetRuneInSlot(0));
     Picker->Close();
     TestFalse(TEXT("closing takes the picker off its layer"), Picker->IsOnLayer());
     TestFalse(TEXT("closing deactivates the picker"), Picker->IsActivated());
@@ -216,3 +179,5 @@ bool FMythicRunePickerFocusTest::RunTest(const FString &Parameters) {
     TestFalse(TEXT("a repeated close stays off the layer"), Picker->IsOnLayer());
     return true;
 }
+
+#endif

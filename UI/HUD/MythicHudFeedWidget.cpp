@@ -3,30 +3,25 @@
 #include "MythicHudFeedWidget.h"
 
 #include "Components/PanelWidget.h"
-#include "Components/TextBlock.h"
+#include "UI/Widgets/MythicGoldAmount.h"
 #include "CommonTextBlock.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicInteractionColors.h"
 #include "Player/MythicPlayerController.h"
 #include "TimerManager.h"
-
-namespace {
-constexpr float FeedTickInterval = 0.1f;
-}
+#include "UI/MythicUIManagerSubsystem.h"
 
 void UMythicHudFeedWidget::NativeConstruct() {
     Super::NativeConstruct();
 
-    if (FeedList && Entries.Num() < MaxLines) {
+    if (FeedList && LineClass && Entries.Num() < MaxLines) {
         Entries.Reserve(MaxLines);
         for (int32 i = Entries.Num(); i < MaxLines; ++i) {
             FMythicFeedEntry Entry;
-            Entry.Text = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-            if (LineFont.HasValidFont()) {
-                Entry.Text->SetFont(LineFont);
-            }
-            Entry.Text->SetVisibility(ESlateVisibility::Collapsed);
-            FeedList->AddChild(Entry.Text);
+            Entry.Row = LinePool.GetOrCreateInstance<UMythicHudFeedLine>(LineClass);
+            if (!Entry.Row) break;
+            Entry.Row->SetVisibility(ESlateVisibility::Collapsed);
+            FeedList->AddChild(Entry.Row);
             Entries.Add(Entry);
         }
     }
@@ -49,119 +44,91 @@ void UMythicHudFeedWidget::NativeDestruct() {
     if (const UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(FeedTimer);
     }
+    for (auto &Entry : Entries) {
+        UMythicUIManagerSubsystem::CancelTransition(Entry.Row);
+        Entry.Row->SetVisibility(ESlateVisibility::Collapsed);
+        Entry.ExpiresAt = 0.;
+        Entry.Notice = {};
+    }
     Super::NativeDestruct();
+}
+
+void UMythicHudFeedWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    LinePool.ReleaseAllSlateResources();
 }
 
 void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
     if (!FMythicHudNoticeRules::GoesToFeed(Notice.Kind)) {
         return;
     }
-    Push(Notice);
-    Rebuild();
-    SetTicking(true);
-}
-
-void UMythicHudFeedWidget::Push(const FMythicHudNotice &Notice) {
-    for (FMythicFeedEntry &Entry : Entries) {
-        if (Entry.bInUse && FMythicHudNoticeRules::CanMerge(Entry.Notice, Notice)) {
-            const int32 Merged = Entry.Notice.Count + Notice.Count;
-            Entry.Notice = Notice;
-            Entry.Notice.Count = Merged;
-            Entry.Remaining = FMythicHudNoticeRules::LifetimeFor(Notice.Kind);
-            return;
-        }
-    }
-
-    FMythicFeedEntry *Target = nullptr;
-    for (FMythicFeedEntry &Entry : Entries) {
-        if (!Entry.bInUse) {
-            Target = &Entry;
+    if (Entries.IsEmpty() || !GetWorld()) return;
+    const double Now = GetWorld()->GetTimeSeconds();
+    int32 Target = 0;
+    bool bMerge = false;
+    for (int32 Index = 0; Index < Entries.Num(); ++Index) {
+        const auto &Entry = Entries[Index];
+        if (Entry.ExpiresAt > Now && FMythicHudNoticeRules::CanMerge(Entry.Notice, Notice)) {
+            Target = Index;
+            bMerge = true;
             break;
         }
+        if (Entry.ExpiresAt < Entries[Target].ExpiresAt) Target = Index;
     }
-    if (!Target) {
-        float Lowest = TNumericLimits<float>::Max();
-        for (FMythicFeedEntry &Entry : Entries) {
-            if (Entry.Remaining < Lowest) {
-                Lowest = Entry.Remaining;
-                Target = &Entry;
-            }
-        }
+    auto &Line = Entries[Target];
+    const int32 Previous = bMerge ? Line.Notice.Count : 0;
+    Line.Notice = Notice;
+    Line.Notice.Count = int32(FMath::Min<int64>(int64(Previous) + Notice.Count, MAX_int32));
+    if (Notice.Kind == EMythicNoticeKind::Loot && Notice.Gold) Line.Notice.Gold = Line.Notice.Count;
+    Line.ExpiresAt = Now + FMythicHudNoticeRules::LifetimeFor(Notice.Kind);
+    if (!bMerge && Line.Row->IsVisible()) {
+        UMythicUIManagerSubsystem::Transition(Line.Row, ESlateVisibility::Collapsed,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::ShowLine, Target));
+    } else {
+        ShowLine(Target);
     }
-    if (!Target) {
-        return;
-    }
-
-    Target->Notice = Notice;
-    Target->Remaining = FMythicHudNoticeRules::LifetimeFor(Notice.Kind);
-    Target->bInUse = true;
+    ExpireLines();
 }
 
-void UMythicHudFeedWidget::Tick10Hz() {
-    bool bAnyAlive = false;
-    for (FMythicFeedEntry &Entry : Entries) {
-        if (!Entry.bInUse) {
-            continue;
-        }
-        Entry.Remaining -= FeedTickInterval;
-        if (Entry.Remaining <= 0.0f) {
-            Entry.bInUse = false;
-        }
-        else {
-            bAnyAlive = true;
-        }
-    }
-    Rebuild();
-    if (!bAnyAlive) {
-        SetTicking(false);
-    }
+void UMythicHudFeedWidget::ShowLine(int32 Index) {
+    auto &Entry = Entries[Index];
+    Entry.Row->Present(Entry.Notice);
+    UMythicUIManagerSubsystem::Transition(Entry.Row, ESlateVisibility::HitTestInvisible);
 }
 
-void UMythicHudFeedWidget::SetTicking(bool bEnabled) {
+void UMythicHudFeedLine::Present(const FMythicHudNotice &Notice) {
+    FText Line = Notice.Text;
+    const bool bPickup = Notice.Kind == EMythicNoticeKind::Loot;
+    if (bPickup && !Notice.bTerminal && !Notice.Gold) {
+        Line = FText::Format(NSLOCTEXT("Mythic", "FeedLootQuantity", "+{0} {1}"),
+            FText::AsNumber(Notice.Count), Notice.Text);
+    } else if (!Notice.Gold && Notice.Count > 1 && !Notice.StackKey.IsNone()) {
+        Line = FText::Format(NSLOCTEXT("Mythic", "FeedStacked", "{0}  ×{1}"),
+            Notice.Text, FText::AsNumber(Notice.Count));
+    }
+    const auto &Ink = bPickup ? MythicInteractionColors::Success : Notice.Accent;
+    FMythicUIStyle::SetOptionalText(Message, Line, Ink);
+    if (Notice.Gold) Coin->SetAmount(Notice.Gold, true,
+        bPickup || Notice.Kind == EMythicNoticeKind::Combat || Notice.Kind == EMythicNoticeKind::Receipt);
+    else Coin->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void UMythicHudFeedWidget::ExpireLines() {
     UWorld *World = GetWorld();
-    if (!World) {
-        return;
-    }
-    if (bEnabled) {
-        if (!World->GetTimerManager().IsTimerActive(FeedTimer)) {
-            World->GetTimerManager().SetTimer(FeedTimer, FTimerDelegate::CreateWeakLambda(this, [this]() { Tick10Hz(); }),
-                                              FeedTickInterval, true);
+    if (!World) return;
+    const double Now = World->GetTimeSeconds();
+    double Next = 0.;
+    for (auto &Entry : Entries) {
+        if (Entry.ExpiresAt <= 0.) continue;
+        if (Entry.ExpiresAt <= Now) {
+            Entry.ExpiresAt = 0.;
+            Entry.Notice = {};
+            UMythicUIManagerSubsystem::Transition(Entry.Row, ESlateVisibility::Collapsed);
+        } else if (Next == 0. || Entry.ExpiresAt < Next) {
+            Next = Entry.ExpiresAt;
         }
     }
-    else {
-        World->GetTimerManager().ClearTimer(FeedTimer);
-    }
-}
-
-void UMythicHudFeedWidget::Rebuild() {
-    for (FMythicFeedEntry &Entry : Entries) {
-        if (!Entry.Text) {
-            continue;
-        }
-        if (!Entry.bInUse) {
-            Entry.Text->SetVisibility(ESlateVisibility::Collapsed);
-            continue;
-        }
-
-        FText Line = Entry.Notice.Text;
-        if (Entry.Notice.Kind == EMythicNoticeKind::Loot && !Entry.Notice.bTerminal) {
-            Line = FText::Format(NSLOCTEXT("Mythic", "FeedLootQuantity", "+{0} {1}"),
-                                 FText::AsNumber(Entry.Notice.Count), Entry.Notice.Text);
-        } else if (Entry.Notice.Count > 1 && !Entry.Notice.StackKey.IsNone()) {
-            Line = FText::Format(NSLOCTEXT("Mythic", "FeedStacked", "{0}  x{1}"),
-                                 Entry.Notice.Text, FText::AsNumber(Entry.Notice.Count));
-        }
-        Entry.Text->SetText(Line);
-
-        const float Life = FMythicHudNoticeRules::LifetimeFor(Entry.Notice.Kind);
-        const float FadeStart = Life * FadeFraction;
-        const float Alpha = FadeStart > 0.0f ? FMath::Clamp(Entry.Remaining / FadeStart, 0.0f, 1.0f) : 1.0f;
-
-        FLinearColor Colour = Entry.Notice.Kind == EMythicNoticeKind::Loot
-            ? MythicInteractionColors::Success
-            : Entry.Notice.Accent;
-        Colour.A = Alpha;
-        Entry.Text->SetColorAndOpacity(FSlateColor(Colour));
-        Entry.Text->SetVisibility(ESlateVisibility::HitTestInvisible);
+    if (Next > Now) {
+        World->GetTimerManager().SetTimer(FeedTimer, this, &ThisClass::ExpireLines, float(Next - Now), false);
     }
 }

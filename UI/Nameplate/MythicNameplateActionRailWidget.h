@@ -9,7 +9,6 @@
 #include "MythicNameplateActionRailWidget.generated.h"
 
 class AMythicPlayerController;
-class UBorder;
 class UCommonActionWidget;
 class UMythicControlsComponent;
 class UMythicNameplateVisualStyle;
@@ -48,12 +47,7 @@ public:
     void OnActionRailReleased();
 
 protected:
-    /** Content-local low-alpha scrim; it must never be authored as a large opaque panel. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
-              meta = (BindWidgetOptional))
-    TObjectPtr<UBorder> RailSurface;
-
-    /** Fixed maximum-bounds container for the one-line rail. */
+    /** Bounds for one or two actions beside the focused subject. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate|Action Rail",
               meta = (BindWidgetOptional))
     TObjectPtr<USizeBox> RailSizeBox;
@@ -82,7 +76,6 @@ private:
     void ApplyEntry(UCommonActionWidget *Glyph, UTextBlock *Text,
                     FMythicHoldIndicator &Indicator, const FGameplayTag &InputTag,
                     const FText &Label, bool bRequiresHold = false, bool bAvailable = true);
-    bool ShowsSecondaryAction() const;
     void RefreshEntries();
     FMythicHoldIndicator *FindIndicator(FGameplayTag Action);
     void HandleInteractionHold(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, float Progress,

@@ -52,6 +52,10 @@ struct FMythicVendorTerms {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Services")
     bool bCanRepair = false;
 
+    /** Gold per fitting returned intact by this keeper. Raise the fee to charge more. Zero hides the service and prevents recovery. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Services", meta = (ClampMin="0"))
+    int32 StoneRecoveryFee = 0;
+
     /** Share of an item's Value that mending it from broken to whole costs, from zero. A half-worn item costs half of that. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Services", meta = (ClampMin = "0.0", EditCondition = "bCanRepair"))
     float RepairCostFraction = 0.5f;

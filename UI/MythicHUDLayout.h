@@ -11,6 +11,7 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
+class UMythicDialoguePanel;
 class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
@@ -25,18 +26,19 @@ struct FMythicHUDElementRule {
 
     /** Where it sits when nothing is happening. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
-    EMythicHUDSalience Resting = EMythicHUDSalience::Dim;
+    EMythicHUDSalience Resting = EMythicHUDSalience::Hidden;
 
     /** Where it goes while the player is in a fight (GAS.State.InCombat). */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
-    EMythicHUDSalience InCombat = EMythicHUDSalience::Lit;
+    EMythicHUDSalience InCombat = EMythicHUDSalience::Hidden;
 
-    /**
-     * How long PokeElement keeps it Lit before it falls back to the rule. This is what makes a compass flare when a
-     * landmark is found and then settle, instead of either shouting forever or never being noticed.
-     */
+    /** Seconds a relevant change stays visible. Zero leaves the element under manual control. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD", meta = (ClampMin = "0.0"))
     float ActivityHoldSeconds = 4.0f;
+
+    /** Reveal with the navigation glance. Turn off for tools only used during an action, such as aiming. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
+    bool bShowOnRequest = true;
 };
 
 USTRUCT(BlueprintType)
@@ -69,20 +71,19 @@ public:
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
     virtual UWidget* NativeGetDesiredFocusTarget() const override { return nullptr; }
 
-public:
-    /** Return true when Blueprint handled Escape and the native escape menu should remain closed. */
-    UFUNCTION(BlueprintImplementableEvent, Category = MythicHUDLayout)
-    bool PreEscapeMenuOpen();
-
     /** Opens the window that fits what the player opened. */
     void OpenContainerMenu(const FMythicContainerVisit &Visit);
+
+    /** Loaded with the local HUD, before a conversation can open. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicDialoguePanel> DialoguePanelClass;
 
     /** Public so Mythic.OpenMenu Escape can reach it; a UI change that cannot be opened cannot be checked. */
     void HandleEscapeAction();
 
 protected:
 
-    /** Escape-menu screen pushed by the HUD when Blueprint does not intercept the request. */
+    /** Screen opened by the system menu control when no other menu needs closing. */
     UPROPERTY(EditDefaultsOnly)
     TSoftClassPtr<UCommonActivatableWidget> EscapeMenuClass;
 
@@ -115,15 +116,7 @@ public:
 
 protected:
 
-    // ---- Lending the inventory to the Character tab ----
-    /**
-     * The HUD panel the Blueprint parks the inventory widget in. Bound by name, so the existing WBP_PlayerHUD needs no
-     * edit.
-     *
-     * Typed UNamedSlot, not UPanelWidget: binding by name REPLACES the Blueprint's own variable of that name, and the
-     * HUD graph already passes it around as a NamedSlot. A looser type here compiles the C++ fine and breaks every
-     * pin in the Blueprint.
-     */
+    /** Park the shared pack here while neither the character nor a counter needs it. */
     UPROPERTY(BlueprintReadOnly, Category = "Menu", meta = (BindWidgetOptional))
     TObjectPtr<UNamedSlot> InventorySlot;
 
@@ -143,15 +136,7 @@ protected:
     UMythicNameplateLayer *GetNameplateLayer() const { return NameplateLayer; }
 
 public:
-    /**
-     * Hand the live inventory widget over to a caller (the Character tab).
-     *
-     * The HUD creates that widget once and calls SetInventoryVM on it. A second copy embedded in a menu page never
-     * gets that call, which is exactly how the inventory came up empty last time. So the menu borrows the one that
-     * works instead of building its own.
-     *
-     * Returns null when there is nothing to lend.
-     */
+    /** The current menu borrows both the player's pack and its live selection. */
     UFUNCTION(BlueprintCallable, Category = "Menu")
     UWidget *BorrowInventoryWidget();
 
@@ -176,24 +161,22 @@ public:
 
     EMythicHUDSalience GetElementSalience(const UWidget *Element) const;
 
-    /** True while the player is holding the whole HUD open on purpose. */
+    /** True when the player has asked to see every available readout. */
     UFUNCTION(BlueprintPure, Category = "HUD")
-    bool IsHUDRevealed() const { return bHUDRevealed; }
+    bool IsHUDRevealed() const { return ShouldRevealEverything(); }
 
     FOnHUDRevealChanged OnHUDRevealChanged;
 
-    /**
-     * Something just happened on this element — light it for its rule's hold, then let it settle back.
-     *
-     * For anything that is interesting at the moment it changes and merely available afterwards: an objective
-     * ticking over, a landmark entering compass range, an ability coming off cooldown.
-     */
+    /** Briefly reveal an element for a specific player action or objective update. */
     UFUNCTION(BlueprintCallable, Category = "HUD")
     void PokeElement(UWidget *Element);
 
     /** Same, by the name used in ContextualElements, so a Blueprint does not have to hold a widget reference. */
     UFUNCTION(BlueprintCallable, Category = "HUD")
     void PokeElementByName(FName WidgetName);
+
+    /** A held modifier keeps the mapped abilities visible until release or cancellation. */
+    void SetAbilityLayerHeld(bool bHeld);
 
     /** Name lookup that descends into child user widgets, which GetWidgetFromName does not. */
     UWidget *FindNamedWidgetDeep(FName WidgetName) const;
@@ -225,7 +208,6 @@ protected:
     float SalienceFadeOutSpeed = 1.7f;
 
 private:
-    void ClearBlueprintInventoryOpenFlag();
     void HandleGameplayInputConfig(FUIInputConfig Config);
     TWeakObjectPtr<UCommonUIActionRouterBase> BoundInputRouter;
     FDelegateHandle InputConfigHandle;
@@ -249,6 +231,7 @@ private:
         bool bHasRule = false;
         FMythicHUDElementRule Rule;
 
+        bool bHeld = false;
         double ActivityUntil = 0.0;
 
         float DimTintOverride = -1.0f;
@@ -274,6 +257,7 @@ private:
     void BindContextualElements();
 
     void BindCombatState();
+    void InterruptReading();
     void HandleCombatTagChanged(const FGameplayTag Tag, int32 NewCount);
 
     bool ApplyRules();

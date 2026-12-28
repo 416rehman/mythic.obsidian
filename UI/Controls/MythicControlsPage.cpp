@@ -205,7 +205,7 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
         const auto* Definition=GetDefault<UMythicControlsSettings>()->Find(CaptureControl);
         OnFocusHelp.Broadcast(ConfirmLabel ? ConfirmLabel->GetText():FText::GetEmpty(),
             FText::Format(NSLOCTEXT("Mythic","ControlsApplyFocusHelp","Set {0} to {1}. {2}"),
-                Definition ? Definition->Label:FText::GetEmpty(),Candidate.GetDisplayName(),Status ? Status->GetText():FText::GetEmpty()));
+                Definition ? Definition->Label:FText::GetEmpty(),Controls.IsValid() ? Controls->DescribeKey(Candidate) : FText::GetEmpty(),Status ? Status->GetText():FText::GetEmpty()));
     }
     else if (Button==Cancel) OnFocusHelp.Broadcast(NSLOCTEXT("Mythic","BindCancel","Cancel"),
         NSLOCTEXT("Mythic","ControlsCancelFocusHelp","Discard the pending binding change and return to the selected action."));
@@ -316,7 +316,7 @@ FReply UMythicControlsPage::CapturePointerEvent(const FPointerEvent& Event,EInpu
 void UMythicControlsPage::CaptureKey(FKey Key) {
     if (!Controls.IsValid() || !IsCapturing() || Key.IsGamepadKey()!=bCaptureGamepad || Key.IsAnalog()) return;
     Candidate=Key; bCandidateReleased=false; Conflict=EMythicControl::Count;
-    const bool Layer=bCaptureGamepad && UMythicControlsComponent::IsSkill(CaptureControl);
+    const bool Layer=bCaptureGamepad && UMythicControlsSettings::UsesModifier(CaptureControl);
     for (const auto& Row:GetDefault<UMythicControlsSettings>()->Bindings) if (Row.Control!=CaptureControl && (!bCaptureGamepad || Row.bGamepadAbilityLayer==Layer) && Controls->GetEffectiveKey(Row.Control,bCaptureGamepad)==Key) { Conflict=Row.Control; break; }
     const auto* Other=GetDefault<UMythicControlsSettings>()->Find(Conflict);
     Status->SetText(Other ? FText::Format(NSLOCTEXT("Mythic","BindConflictGlyph","This button is used by {0}. Release, then choose Swap or Cancel."),Other->Label):NSLOCTEXT("Mythic","BindReviewGlyph","Use this binding? Release it, then apply or cancel."));

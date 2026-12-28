@@ -12,6 +12,7 @@
 #include "RenderUtils.h"
 #include "Scalability.h"
 #include "Settings/MythicSessionSettings.h"
+#include "UI/MythicTags_UI.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UObject/UnrealType.h"
 
@@ -35,7 +36,8 @@ const FProperty *FindSettingProperty(FName Name) {
         return nullptr;
     }
     return Property->IsA<FFloatProperty>() || Property->IsA<FIntProperty>()
-        || Property->IsA<FByteProperty>() || Property->IsA<FBoolProperty>() ? Property : nullptr;
+        || Property->IsA<FByteProperty>() || Property->IsA<FBoolProperty>()
+        || Property->IsA<FEnumProperty>() ? Property : nullptr;
 }
 
 bool CanStorePropertyValue(const FProperty &Property, float Value) {
@@ -50,6 +52,10 @@ bool CanStorePropertyValue(const FProperty &Property, float Value) {
     }
     if (Property.IsA<FBoolProperty>()) {
         return Value == 0.0f || Value == 1.0f;
+    }
+    if (const FEnumProperty *Enum = CastField<FEnumProperty>(&Property)) {
+        const UEnum *Choices = Enum->GetEnum();
+        return Value >= 0 && Value < Choices->GetMaxEnumValue() && Choices->IsValidEnumValue(static_cast<int64>(Value));
     }
     if (Property.IsA<FByteProperty>()) {
         return Value >= 0.0f && Value <= MAX_uint8;
@@ -264,6 +270,11 @@ float UMythicSettingAccess::ReadValue(const FMythicSettingDefinition &Def) {
     return ReadValueUncached(Def);
 }
 
+float UMythicSettingAccess::ReadPreview(FName Name, float Saved) {
+    const FPending *Change = PendingChanges.Find(Name);
+    return Change ? Change->Value : Saved;
+}
+
 float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &Def) {
     switch (Def.Source) {
         case EMythicSettingSource::CVar: {
@@ -285,6 +296,10 @@ float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &De
                     int32 Value;
                     I->GetValue_InContainer(Settings, &Value);
                     return static_cast<float>(Value);
+                }
+                if (const FEnumProperty *Enum = CastField<FEnumProperty>(Prop)) {
+                    const void *Data = Enum->ContainerPtrToValuePtr<void>(Settings);
+                    return static_cast<float>(Enum->GetUnderlyingProperty()->GetSignedIntPropertyValue(Data));
                 }
                 if (const FByteProperty *Byte = CastField<FByteProperty>(Prop)) {
                     uint8 Value;
@@ -324,6 +339,15 @@ void UMythicSettingAccess::BeginStaging() {
 
 bool UMythicSettingAccess::HasStagedChanges() {
     return PendingChanges.Num() > 0;
+}
+
+bool UMythicSettingAccess::OnlyCameraAndScaleChanged() {
+    for (const auto &Change : PendingChanges) {
+        const auto &Def = Change.Value.Def;
+        if (Def.Category != SETTINGS_CATEGORY_CAMERA &&
+            (Def.Source != EMythicSettingSource::Property || Def.SourceName != UMythicUserSettings::UIScaleKey())) return false;
+    }
+    return !PendingChanges.IsEmpty();
 }
 
 void UMythicSettingAccess::CommitStaged() {
@@ -398,6 +422,11 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
                 else if (const FIntProperty *I = CastField<FIntProperty>(Prop)) {
                     I->SetValue_InContainer(Settings, FMath::RoundToInt(Value));
                 }
+                else if (const FEnumProperty *Enum = CastField<FEnumProperty>(Prop)) {
+                    if (!CanStorePropertyValue(*Enum, Value)) return;
+                    Enum->GetUnderlyingProperty()->SetIntPropertyValue(Enum->ContainerPtrToValuePtr<void>(Settings),
+                                                                       static_cast<int64>(Value));
+                }
                 else if (const FByteProperty *Byte = CastField<FByteProperty>(Prop)) {
                     Byte->SetValue_InContainer(Settings, static_cast<uint8>(FMath::RoundToInt(FMath::Clamp(Value, 0.0f, 255.0f))));
                 }
@@ -412,7 +441,6 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
                 else {
                     break;
                 }
-                Settings->ApplySettings(false);
             }
             break;
         }

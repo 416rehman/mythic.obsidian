@@ -10,6 +10,7 @@ class UInventoryProfile;
 class UMythicContainerInventory;
 class UMythicContextActionDefinition;
 class UMythicLootTable;
+struct FSerializedSlotData;
 
 /** The goods that everybody can see in a container. */
 struct FMythicShelf {
@@ -68,6 +69,9 @@ public:
 
     /** The inventory that holds the goods while somebody looks into it. */
     virtual UMythicContainerInventory *MakeGoods(AActor &Host, const UMythicLivingWorldSubsystem &Living, const FMythicEntityId &Id) const;
+
+    /** The saved goods have passed the site's identity and size checks. Extend only the temporary inventory. */
+    virtual void FitSavedGoods(UMythicContainerInventory &Container, TConstArrayView<FSerializedSlotData> Saved) const {}
 
     virtual UObject *FindProvider(const UMythicLivingWorldSubsystem &Living) const override;
 

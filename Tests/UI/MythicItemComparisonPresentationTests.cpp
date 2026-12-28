@@ -1,10 +1,58 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Misc/AutomationTest.h"
+#include "Internationalization/BreakIterator.h"
 
 #include "Itemization/Inventory/ViewModels/MythicTags_ItemMetrics.h"
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "UI/MythicUIStyle.h"
+#include "Player/MythicLocalPlayer.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMenuFrameTest, "Mythic.UI.Gear.ViewportField",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicMenuFrameTest::RunTest(const FString &) {
+    constexpr double Height = 1080.;
+    const double Anchor = FMythicUIStyle::Get().PackSubjectX;
+    for (const double Ratio : {4./3., 16./10., 16./9., 21./9., 32./9.}) {
+        const double Fraction = FMythicUIStyle::ReadingFraction(Ratio);
+        const double Width = Ratio * Height;
+        const double Field = FMath::Min(1920., Width);
+        TestTrue(TEXT("Menus use the smaller of 16:9 and the local display"),
+                 FMath::IsNearlyEqual(Fraction * Width, Field, .01));
+        const double Projected = Width * (1. - (1. - 2. * Anchor) * Fraction) * .5;
+        TestTrue(TEXT("The optical centre stays in the same gap"), FMath::IsNearlyEqual(Projected,
+            (Width - Field) * .5 + Field * Anchor, .01));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicComparisonChoiceTest, "Mythic.UI.Gear.ComparisonPreference",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicComparisonChoiceTest::RunTest(const FString &)
+{
+    FMythicComparisonChoice First, Second;
+    const int32 Rings[] = {8, 12};
+    const int32 Blade[] = {1};
+    TestEqual(TEXT("Starts with a single card"), First.Resolve(Rings), INDEX_NONE);
+    First.Advance(Rings);
+    TestEqual(TEXT("First occupied position"), First.Resolve(Rings), 8);
+    First.Advance(Rings);
+    TestEqual(TEXT("Other ring"), First.Resolve(Rings), 12);
+    TestEqual(TEXT("Other player is unaffected"), Second.Resolve(Rings), INDEX_NONE);
+    First.Advance({});
+    TestEqual(TEXT("No unrelated baseline for a potion"), First.Resolve({}), INDEX_NONE);
+    TestEqual(TEXT("Automatically compares the sword"), First.Resolve(Blade), 1);
+    TestEqual(TEXT("Returns to the preferred ring"), First.Resolve(Rings), 12);
+    First.Advance(Blade);
+    TestFalse(TEXT("Toggle off from a different family"), First.IsEnabled());
+    First.Advance(Rings);
+    First.Advance(Rings);
+    First.Advance(Rings);
+    TestFalse(TEXT("Cycling past the final position turns comparison off"), First.IsEnabled());
+    return true;
+}
 
 namespace {
 
@@ -120,5 +168,155 @@ bool FMythicItemComparisonColorSemanticsTest::RunTest(const FString &Parameters)
         TEXT("a mixed multi-channel row cannot lie with a single green or red color"),
         FMythicItemComparisonPresentation::ResolveCombinedOutcomeColor(Mixed),
         Style.ComparisonNeutral);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicSideBySideComparisonTest,
+    "Mythic.Arch.UI.ItemComparison.BothValues",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicSideBySideComparisonTest::RunTest(const FString &) {
+    FMythicWeaponAttackViewData Selected;
+    Selected.bIsValid = true;
+    Selected.DamagePerSecond = 84.8f;
+    Selected.DamagePerSecondText = FText::FromString(TEXT("84.8"));
+    Selected.DamagePerHitText = FText::FromString(TEXT("43 - 64.5"));
+    Selected.AttacksPerSecondText = FText::FromString(TEXT("1.58"));
+    FMythicWeaponAttackViewData Worn = Selected;
+    Worn.DamagePerSecond = 72.f;
+    Worn.DamagePerSecondText = FText::FromString(TEXT("72.0"));
+    Worn.DamagePerHitText = FText::FromString(TEXT("37 - 50"));
+    TArray<FMythicItemFact> Rows;
+    FMythicItemFacts::AppendAttacks(Selected, Worn, Rows);
+    if (!TestEqual(TEXT("damage, range and rate"), Rows.Num(), 3)) return false;
+    TestTrue(TEXT("inspected and worn damage are both absolute values"),
+        Rows[0].Inspected.EqualTo(Selected.DamagePerSecondText) && Rows[0].Equipped.EqualTo(Worn.DamagePerSecondText));
+    TestTrue(TEXT("a change in the mean cannot replace either range"),
+        Rows[1].Inspected.EqualTo(Selected.DamagePerHitText) && Rows[1].Equipped.EqualTo(Worn.DamagePerHitText)
+        && Rows[1].Difference.IsEmpty());
+    TestTrue(TEXT("unchanged values retained"), Rows[2].Inspected.EqualTo(Rows[2].Equipped) && !Rows[2].Inspected.IsEmpty());
+
+    auto MakeAffix = [](FGameplayTag Key, const TCHAR *Amount) {
+        FAffixDisplayData Result;
+        auto &Value = Result.ViewData.Values.AddDefaulted_GetRef();
+        Value.StatTag = Key;
+        Value.FormattedValue = FText::FromString(Amount);
+        Value.ComparisonValue = FCString::Atof(Amount);
+        Value.FormattedRange = FText::FromString(TEXT("0 - 10"));
+        return Result;
+    };
+    const auto A = ITEM_METRIC_DURABILITY.GetTag();
+    const auto B = ITEM_METRIC_WEAPON_ATTACKS_PER_SECOND.GetTag();
+    const auto C = ITEM_METRIC_WEAPON_AVERAGE_DAMAGE_PER_HIT.GetTag();
+    TArray<FAffixDisplayData> Left = {MakeAffix(A, TEXT("0")), MakeAffix(B, TEXT("5")), MakeAffix(B, TEXT("7"))};
+    TArray<FAffixDisplayData> Right = {MakeAffix(B, TEXT("2")), MakeAffix(C, TEXT("9"))};
+    Left[1].ViewData.Values[0].bPerfectRoll = true;
+    Right[1].ViewData.Values[0].bPerfectRoll = true;
+    Rows.Reset();
+    FMythicItemFacts::AppendAffixes(Left, Right, true, true, Rows);
+    if (!TestEqual(TEXT("multiset union preserves repeated contributions"), Rows.Num(), 4)) return false;
+    TestTrue(TEXT("a genuine zero differs from an absent value"), Rows[0].Inspected.ToString() == TEXT("0") && Rows[0].Equipped.IsEmpty());
+    TestTrue(TEXT("like tags align across different source orders"), Rows[1].Equipped.ToString() == TEXT("2"));
+    TestTrue(TEXT("a single equipped contribution cannot be matched twice"), Rows[2].Equipped.IsEmpty());
+    TestTrue(TEXT("worn-only value retained with range"), Rows[3].Inspected.IsEmpty()
+        && Rows[3].Equipped.ToString() == TEXT("9") && !Rows[3].EquippedNote.IsEmpty());
+
+    TestTrue(TEXT("the mark belongs to the actual roll"), Rows[1].bInspectedPerfect
+        && !Rows[1].bEquippedPerfect && !Rows[2].bInspectedPerfect && Rows[3].bEquippedPerfect);
+    Right[0].ViewData.ApplicationScope = EMythicAffixApplicationScope::Action;
+    Rows.Reset();
+    FMythicItemFacts::AppendAffixes(Left, Right, false, false, Rows);
+    if (!TestEqual(TEXT("conditional and permanent effects remain separate"), Rows.Num(), 5)) return false;
+    TestTrue(TEXT("a perfect roll survives hidden ranges"), Rows[1].bInspectedPerfect);
+    TestTrue(TEXT("turning off ranges and one-sided deltas preserves the full list"),
+        !Rows.ContainsByPredicate([](const FMythicItemFact &Row) {
+            return !Row.InspectedNote.IsEmpty() || !Row.EquippedNote.IsEmpty() || !Row.Difference.IsEmpty();
+        }));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPerfectRollTest, "Mythic.UI.Items.PerfectRoll",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicPerfectRollTest::RunTest(const FString &) {
+    using EDirection = EMythicStatComparisonDirection;
+    FMythicAffixValueViewData Value;
+    Value.ComparisonDirection = EDirection::HigherIsBetter;
+    Value.RawValue = 2.f;
+    Value.SetRollBand(1.f, 2.f);
+    TestTrue(TEXT("perfect top endpoint"), Value.bPerfectRoll && !Value.FormattedRange.IsEmpty());
+    Value.NumberPresentation.Format = EMythicStatFormat::Percent;
+    Value.SetRollBand(.05f, .12f);
+    TestEqual(TEXT("one unit per range"), Value.FormattedRange.ToString(), FString(TEXT("[5–12%]")));
+    Value.RawValue = 1.99999f;
+    Value.SetRollBand(1.f, 2.f);
+    TestFalse(TEXT("rounded near miss"), Value.bPerfectRoll);
+    Value.ComparisonDirection = EDirection::LowerIsBetter;
+    Value.RawValue = 1.f;
+    Value.SetRollBand(1.f, 2.f);
+    TestTrue(TEXT("lower cooldown"), Value.bPerfectRoll);
+    Value.SetRollBand(1.f, 1.f);
+    TestTrue(TEXT("fixed roll has no seal or range"), !Value.bPerfectRoll && Value.FormattedRange.IsEmpty());
+    Value.ModifierOp = EMassAbilityOperation::DivideAdditive;
+    Value.RawValue = 2.f;
+    Value.SetRollBand(1.f, 2.f);
+    TestTrue(TEXT("larger divisor means smaller contribution"), Value.bPerfectRoll);
+    Value.ComparisonDirection = EDirection::Neutral;
+    Value.SetRollBand(1.f, 2.f);
+    TestFalse(TEXT("ambiguous direction"), Value.bPerfectRoll);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicItemReadingTest, "Mythic.UI.Items.CompleteComparison",
+                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicItemReadingTest::RunTest(const FString &) {
+    using ELine = EMythicItemLine;
+    TArray<FMythicItemFact> Facts;
+    for (const ELine Kind : {ELine::Description, ELine::Modifier, ELine::Socket, ELine::Modifier, ELine::Talent,
+                             ELine::Talent, ELine::Power, ELine::Measure, ELine::Attack, ELine::Socket}) {
+        Facts.AddDefaulted_GetRef().Kind = Kind;
+    }
+    Facts[3].Inspected = FText::AsNumber(3);
+    Facts[3].Equipped = FText::AsNumber(4);
+    const int32 Total = Facts.Num();
+    FMythicItemFacts::OrderForComparison(Facts);
+    TestEqual(TEXT("Every item line survives comparison"), Facts.Num(), Total);
+    TestEqual(TEXT("Each talent survives independently"),
+              Facts.FilterByPredicate([](const auto &Fact) { return Fact.Kind == ELine::Talent; }).Num(), 2);
+    const auto *First = Facts.FindByPredicate([](const auto &Fact) { return Fact.Kind == ELine::Modifier; });
+    TestTrue(TEXT("The pair comes before one-sided rolls"), First && !First->Equipped.IsEmpty());
+
+    TArray<FMythicItemFact> Sparse;
+    for (const auto Kind : {ELine::Modifier, ELine::Modifier, ELine::Modifier, ELine::Talent, ELine::Talent, ELine::Socket}) {
+        Sparse.AddDefaulted_GetRef().Kind = Kind;
+    }
+    Sparse[0].Inspected = Sparse[1].Equipped = Sparse[2].Inspected = FText::AsNumber(10);
+    Sparse[3].Label = FText::FromString(TEXT("Left"));
+    Sparse[4].EquippedLabel = FText::FromString(TEXT("Right"));
+    Sparse[5].Inspected = Sparse[5].Equipped = FText::AsNumber(1);
+    FMythicItemFacts::OrderForComparison(Sparse);
+    TestEqual(TEXT("Two unrelated properties can share one visual row"), Sparse[0].ComparisonRow, Sparse[1].ComparisonRow);
+    TestEqual(TEXT("The third property stays in its column"), Sparse[2].ComparisonRow, 1);
+    TestEqual(TEXT("Talents clear both columns"), Sparse[3].ComparisonRow, 2);
+    TestEqual(TEXT("Talent names alone are valid"), Sparse[4].ComparisonRow, 2);
+    TestEqual(TEXT("Socket section realigns after distinct talents"), Sparse[5].ComparisonRow, 3);
+    const auto Description = FText::FromString(TEXT("Adds <Roll>5</> <Context>[3–6]</> in <Roll>9 s</><Context>[6-12 s]</>."));
+    TestEqual(TEXT("Shown ranges keep their style with one space, even with adjacent tags"),
+              FMythicItemFacts::FormatEffect(Description, true).ToString(),
+              FString(TEXT("Adds <Roll>5</>\u00a0<Context>[3\u22126]</> in <Roll>9\u00a0s</>\u00a0<Context>[6\u221212\u00a0s]</>.")));
+    const auto Unrolled = FText::FromString(TEXT("Restore <Roll>10–20%</> within <Roll>4–6 s</>."));
+    TestEqual(TEXT("unrolled endpoints stay with each other even when extra ranges are off"),
+        FMythicItemFacts::FormatEffect(Unrolled, false).ToString(),
+        FString(TEXT("Restore <Roll>10\u221220%</> within <Roll>4\u22126\u00a0s</>.")));
+    const auto Breaks = FBreakIterator::CreateLineBreakIterator();
+    for (const FString &Span : {FString(TEXT("10\u221220%")), FString(TEXT("4\u22126\u00a0s")), FString(TEXT("[6\u221212]"))}) {
+        Breaks->SetString(Span);
+        Breaks->ResetToBeginning();
+        TestEqual(TEXT("no line break inside a displayed interval"), Breaks->MoveToNext(), Span.Len());
+    }
+    TestEqual(TEXT("Hidden ranges preserve emphasis and keep the unit with its number"),
+              FMythicItemFacts::FormatEffect(Description, false).ToString(), FString(TEXT("Adds <Roll>5</> in <Roll>9\u00a0s</>.")));
     return true;
 }

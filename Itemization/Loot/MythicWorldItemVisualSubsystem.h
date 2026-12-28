@@ -43,6 +43,7 @@ public:
     void Highlight(FMassEntityHandle Row);
 
     const TMap<FMassEntityHandle, FMythicShownItem>& GetItems() const { return Items; }
+    const UNiagaraComponent* GetLootGlows() const { return Effect.Get(); }
 
     /** Puts a mesh on the ground with its middle over the origin. A tall and narrow one lies on its broad side. */
     static FTransform LayDown(const FBox& Bounds, float UprightRatio);

@@ -10,8 +10,7 @@
 class UImage;
 class UHorizontalBox;
 class UMythicControlsComponent;
-class UMythicInventoryComponent;
-class UBorder;
+class UMythicControlGlyph;
 class UCommonTextBlock;
 class UMaterialInstanceDynamic;
 class UMythicSkillComponent;
@@ -26,7 +25,7 @@ struct FMythicAbilityHudCell {
     UPROPERTY() TObjectPtr<UImage> Sweep;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SweepMaterial;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Countdown;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> State;
+    UPROPERTY() TObjectPtr<UWidget> Root;
     UPROPERTY() TObjectPtr<UImage> Plate;
     UPROPERTY() TObjectPtr<UMythicSkillDefinition> Definition;
     FSoftObjectPath IconPath;
@@ -44,6 +43,12 @@ public:
     UMythicAbilityHudWidget(const FObjectInitializer& Initializer);
     UFUNCTION(BlueprintCallable,Category="Mythic|HUD") bool BindToLocalPlayer();
 protected:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> AbilityRow;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> CameraAdjustmentHint;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicControlGlyph> ZoomOut;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicControlGlyph> ZoomIn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicControlGlyph> FinishCamera;
+
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
@@ -54,8 +59,6 @@ private:
     void BindController(APlayerController* Controller);
     void HandleOwnerChanged();
     void HandleCameraAdjustmentChanged(bool bOpen);
-    void HandleEquipmentChanged();
-    void RefreshSecondary(bool bAcceptsInput);
     UFUNCTION() void QueueRefresh();
     UFUNCTION() void HandlePawnChanged(APawn* OldPawn,APawn* NewPawn);
     void Refresh();
@@ -76,14 +79,6 @@ private:
     FDelegateHandle OwnerChanged;
     FDelegateHandle CameraAdjustmentChanged;
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;
-    UPROPERTY(Transient) TObjectPtr<UHorizontalBox> CameraAdjustmentHint;
-    UPROPERTY(Transient) TObjectPtr<UBorder> SecondaryHint;
-    UPROPERTY(Transient) TObjectPtr<UCommonTextBlock> SecondaryLabel;
-    TWeakObjectPtr<UMythicInventoryComponent> Equipment;
-    FDelegateHandle EquipmentChanged;
-    enum class ESecondary : uint8 { None, Heavy, Guard };
-    ESecondary Secondary = ESecondary::None;
-    bool bEquipmentChanged = false;
     FTimerHandle BindRetry,RefreshTimer,CooldownTimer;
     int32 BindAttempts=0;
     bool bConstructed=false;

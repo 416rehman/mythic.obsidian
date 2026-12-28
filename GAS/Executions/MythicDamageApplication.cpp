@@ -3,6 +3,8 @@
 #include "MythicDamageApplication.h"
 #include "GAS/Combat/MythicCombatOutcomes.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Combat/MythicTriggerState.h"
+#include "Itemization/Inventory/Fragments/Passive/TalentFragment.h"
 #include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/Executions/MythicDamageCalculation.h"
 #include "GAS/MythicCombatComponent.h"
@@ -68,6 +70,10 @@ float FMythicTargetDamageRules::Scale(float Base, float Incoming, float Control)
     return Base * Incoming * Control;
 }
 
+float FMythicTargetDamageRules::ElementalMultiplier(float Reduction) const {
+    return Origin.bTargetModifiers && FMath::IsFinite(Reduction) ? 1.f - FMath::Clamp(Reduction, 0.f, 1.f) : 1.f;
+}
+
 bool FMythicTargetDamageRules::SpendHealth(float Cost, float &Health) const {
     // A price cannot be waived by invincibility, paid with shield or amplified into a lethal wound.
     if (Origin.bInvincibility || Origin.bTargetModifiers || Origin.bArmor || Origin.bShield || Origin.bChip || !(Cost > 0.f)) return false;
@@ -108,7 +114,7 @@ const TArray<FMythicStatRead> &FMythicDamageApplication::GetStatReads() {
             STAT_BONUS_SPEAR_DAMAGE, STAT_BONUS_HAMMER_DAMAGE, STAT_INCREASED_DAMAGE_TO_ENEMIES_UNDER_STATUS_EFFECTS,
             STAT_BONUS_DAMAGE_TO_SUPERIOR_ENEMIES, STAT_OUTGOING_DAMAGE_MULTIPLIER, STAT_STATUS_BUILDUP_MULTIPLIER};
         const FMythicStat Target[] = {STAT_ARMOR, STAT_DECREASED_DAMAGE_FROM_ENEMIES_UNDER_STATUS_EFFECTS, STAT_DODGE_CHANCE,
-            STAT_INCOMING_DAMAGE_MULTIPLIER};
+            STAT_INCOMING_DAMAGE_MULTIPLIER, STAT_ELEMENTAL_DAMAGE_REDUCTION};
         const auto &Status = UMythicStatusRegistry::GetStats();
         AppendStats(Source, EMythicStatSide::Source);
         AppendStats(Status.Chances, EMythicStatSide::Source);
@@ -226,7 +232,17 @@ FRecipientDefense EvaluateRecipientDefense(const FMythicEffectSpec &Spec, UMythi
         return Target.ReadStat(Stat, Spec.SourceTags, TargetTags, Value) ? Value : Fallback;
     };
     FRecipientDefense Out;
-    if (Origin.bTargetModifiers) Out.Incoming = FMath::Max(0.f, Read(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f));
+    if (Origin.bTargetModifiers) {
+        Out.Incoming = FMath::Max(0.f, Read(STAT_INCOMING_DAMAGE_MULTIPLIER, 1.f));
+        const auto *Context = Spec.Context.Get();
+        if (Context) {
+            const auto *Status = Context->GetStatusDefinition();
+            const auto Type = Status ? Status->StatusType : FGameplayTag{};
+            if (GetDefault<UMythicCombatSettings>()->DealsElementalDamage(Type, Context->ActionFacets)) {
+                Out.Incoming *= FMythicTargetDamageRules{Origin}.ElementalMultiplier(Read(STAT_ELEMENTAL_DAMAGE_REDUCTION, 0.f));
+            }
+        }
+    }
     if (Origin.bArmor) Out.ArmorMitigation = TargetArmorMitigation(Target, Read(STAT_ARMOR, 0.f));
     if (bIncludeShield && Origin.bShield) Out.Shield = TargetShield(Target);
     return Out;
@@ -349,7 +365,24 @@ bool FMythicDamageApplication::DeliverDamage(UMythicCombatComponent &Target, con
         if (!IsValid(&Target) || !IsValid(Avatar) || Target.GetAvatarActor() != Avatar || Target.BoundLife.Get() != Body
             || (Body && Body->GetBoundEntityId() != Id) || !StillAllowed()) return true;
     }
-    Target.ReceiveDamage(Input, Payment.Health());
+    float Wound = Payment.Health();
+    TArray<FMythicTalentBurst> Bursts;
+    TArray<TWeakObjectPtr<UTalentFragment>, TInlineAllocator<1>> Changed;
+    auto *Avatar = Target.GetAvatarActor();
+    const auto *Context = Input.Context.Get();
+    if (Context && Wound > 0.f && FMythicTriggerState::CanStore(Context->DamageOrigin)
+        && Context->GetCauseOrigin() != GAS_HIT_TALENT) {
+        for (auto Weak : Target.GetWornTalents()) {
+            if (auto *Powers = Weak.Get(); Powers && Powers->StoreDamage(Wound, Bursts)) Changed.Add(Weak);
+        }
+    }
+    Target.ReceiveDamage(Input, Wound);
+    for (const auto &Burst : Bursts) {
+        if (IsValid(&Target) && Target.GetAvatarActor() == Avatar) Burst.Release(Target);
+    }
+    for (auto Weak : Changed) {
+        if (auto *Powers = Weak.Get()) Powers->NotifyMeterChanged();
+    }
     return true;
 }
 
@@ -507,6 +540,9 @@ bool FMythicDamageApplication::ResolveMassStrike(const UWorld &World, const FMyt
     float Control = Strike.Control * Strike.Source.Control;
     if (SourceState.HasTag(GAS_BUFF_RAGE)) Control *= 1.f + Settings.RageDamageBonus;
     if (Origin->bTargetModifiers && To.Tags.HasTag(GAS_BUFF_FORTIFY)) Control *= FMath::Max(0.f, 1.f - Settings.FortifyDamageReduction);
+    if (Origin->bTargetModifiers && Settings.DealsElementalDamage({}, Strike.Source.Facets)) {
+        Control *= Recipient.ElementalMultiplier(To.Read(STAT_ELEMENTAL_DAMAGE_REDUCTION));
+    }
     float Amount = ComposeStrike(Roll, Settings, Recipient, From, SourceState, To, Control, Result.bCritical, Strike.Source.Bonus);
     const auto Weather = ApplyWeather(&World, &Settings, Action ? &Strike.Source.Facets : &From.Tags, Result.Intents, Amount).StatusBonus;
     if (!FMath::IsFinite(Amount)) return false;

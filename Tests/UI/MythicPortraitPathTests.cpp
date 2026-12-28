@@ -1,0 +1,128 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Misc/AutomationTest.h"
+#include "Player/MythicPortraitPath.h"
+
+#if WITH_EDITOR
+#include "Engine/StaticMesh.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialExpressionMultiply.h"
+#include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "UI/MythicUIStyle.h"
+#endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPortraitPathTest, "Mythic.UI.Gear.PortraitPath",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicPortraitPathTest::RunTest(const FString &) {
+    FMythicPortraitPath Path;
+    Path.Shoulder = 38.;
+    Path.Clearance = 15.;
+    constexpr double Reach = 700.;
+    Path.HalfHeight = 93.;
+    const double Pitch = 9.;
+
+    for (const auto Offset : {FVector(150., 110., -38.), FVector(-140., -90., 64.)}) {
+        constexpr double Slope = .18;
+        const auto Angles = FMythicPortraitPath::SpeakerYaws(Offset, Pitch, Reach, Slope);
+        for (const double Yaw : {Angles.X, Angles.Y}) {
+            const FRotator Orbit(Pitch, Yaw, 0.);
+            const double Depth = Reach - FVector::DotProduct(Orbit.Vector(), Offset);
+            const double Right = -FVector::DotProduct(Orbit.RotateVector(FVector::RightVector), Offset);
+            TestTrue(TEXT("both conversation angles leave the same room before the goods"), FMath::IsNearlyEqual(Right / Depth, Slope));
+        }
+    }
+    const auto Close = FMythicPortraitPath::SpeakerYaws(FVector::ForwardVector, Pitch, Reach, .2);
+    TestTrue(TEXT("a nearby face stays on the open side even when the target gap is impossible"),
+        FMath::IsNearlyEqual(Close.X, Close.Y));
+    TestTrue(TEXT("an empty room permits either side"), Path.CanSweep(150., -80., Reach));
+    TestEqual(TEXT("no change in empty space"), Path.Lift(0., Pitch, Reach), Pitch);
+
+    Path.People.Add({FVector(-230., 0., 10.), 34., 88.});
+    TestFalse(TEXT("the shortest arc crosses a bystander at the yaw seam"), Path.CanSweep(150., -80., Reach));
+    TestFalse(TEXT("returning through that seam is blocked too"), Path.CanSweep(-80., 150., Reach));
+    TestTrue(TEXT("the other shoulder is clear"), Path.CanSweep(150., 90., Reach));
+    TestEqual(TEXT("the person behind the player stays in the scene"), Path.Lift(0., Pitch, Reach), Pitch);
+
+    auto &Walker = Path.People[0];
+    Walker.Offset = FVector(280., 0., 0.);
+    const double Raised = Path.Lift(0., Pitch, Reach);
+    TestTrue(TEXT("camera passes above an approaching head"), Raised > Pitch && Raised < 90.);
+    const double Slope = FMath::DegreesToRadians(Raised);
+    const double Near = Walker.Offset.X - Walker.Radius - Path.Clearance;
+    const double AtHead = Near * (FMath::Tan(Slope) + Path.HalfHeight / (Reach * FMath::Cos(Slope))) - Path.HalfHeight;
+    TestTrue(TEXT("even the foot ray clears the head"), AtHead > Walker.HalfHeight);
+    Walker.Offset.Y = 80.;
+    const double Passing = Path.Lift(0., Pitch, Reach);
+    TestTrue(TEXT("the return is feathered beyond the shoulder"), Passing > Pitch && Passing < Raised);
+    Walker.Offset.Y = 210.;
+    TestEqual(TEXT("a clear view restores the normal angle"), Path.Lift(0., Pitch, Reach), Pitch);
+    Walker.Offset = FVector(1030., 0., 0.);
+    TestTrue(TEXT("a person beyond the lens leaves the arc clear"), Path.CanSweep(90., 0., Reach));
+    TestEqual(TEXT("no change to a first person eye"), Path.Lift(0., Pitch, 0.), Pitch);
+
+    const auto Flat = [](double) -> TOptional<double> { return 0.; };
+    TestEqual(TEXT("the ground under the boots does not lift a level view"), Path.OverGround(0., Reach, Path.HalfHeight, Flat), 0.);
+    TestEqual(TEXT("a short pull stays at eye level"), Path.OverGround(-12., 12., 150., Flat), -12.);
+    const auto Hill = [](double Run) -> TOptional<double> { return Run * .3; };
+    const double Uphill = Path.OverGround(0., 360., 92., Hill);
+    const auto Lens = FRotator(Uphill, 0., 0.).Vector() * 360.;
+    TestTrue(TEXT("an orbit formerly 16 cm below the hill clears the near plane"), Lens.Z + 92. - *Hill(Lens.X) >= Path.Clearance - .1);
+    const auto Ridge = [](double Run) -> TOptional<double> { return Run == 180. ? 96. : 0.; };
+    const double Rise = Path.OverGround(0., 360., 92., Ridge);
+    const auto High = FRotator(Rise, 0., 0.).Vector() * 360.;
+    TestTrue(TEXT("a crest between the lens and the boots cannot hide them"), 180. * (High.Z + 92.) / High.X > 96.);
+    TestEqual(TEXT("unloaded tiles preserve the chosen angle"),
+        Path.OverGround(Pitch, Reach, Path.HalfHeight, [](double) { return TOptional<double>(); }), Pitch);
+    return true;
+}
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPortraitMaterialTest, "Mythic.Arch.UI.Gear.PortraitMaterials",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicPortraitMaterialTest::RunTest(const FString &) {
+    const auto &Style = FMythicUIStyle::Get();
+    auto *Grade = Style.SubjectMaterial.LoadSynchronous();
+    auto *Positions = Style.PortraitPositions.LoadSynchronous();
+    auto *Mesh = Style.PortraitGrass.LoadSynchronous();
+    if (!TestNotNull(TEXT("portrait lighting"), Grade) || !TestNotNull(TEXT("local foot positions"), Positions)
+        || !TestNotNull(TEXT("foreground grass"), Mesh)) return false;
+    float Depth = 0.f;
+    for (const FName Parameter : {Style.PortraitMaskParameter, Style.PortraitAmountParameter}) {
+        TestTrue(Parameter.ToString(), Grade->GetScalarParameterValue(Parameter, Depth));
+    }
+    FLinearColor Vector;
+    for (const FName Parameter : {Style.PortraitAnchorParameter, Style.PortraitCompanionParameter,
+            Style.PortraitLightParameter, Style.PortraitRimParameter}) {
+        TestTrue(Parameter.ToString(), Grade->GetVectorParameterValue(Parameter, Vector));
+    }
+    auto *Surface = Mesh->GetMaterial(0);
+    if (!TestNotNull(TEXT("grass material"), Surface)) return false;
+
+    // A renamed collection entry can work, but reordering entries must also move the corresponding view gates.
+    TArray<UMaterialExpressionMultiply *> Products;
+    Surface->GetMaterial()->GetAllExpressionsInMaterialAndFunctionsOfType(Products);
+    TestFalse(TEXT("at least one local view"), Positions->VectorParameters.IsEmpty());
+    for (int32 Index = 0; Index < Positions->VectorParameters.Num(); ++Index) {
+        const auto &Position = Positions->VectorParameters[Index];
+        TestEqual(TEXT("no clearing at rest"), Position.DefaultValue.A, 0.f);
+        const auto Paired = [&](const FExpressionInput &Point, const FExpressionInput &Gate) {
+            const auto *Foot = Cast<UMaterialExpressionCollectionParameter>(Point.Expression);
+            const auto *Flag = Cast<UMaterialExpressionPostVolumeUserFlagTest>(Gate.Expression);
+            return Foot && Foot->Collection == Positions && Foot->ParameterName == Position.ParameterName
+                && Flag && !Flag->BitIndex.Expression && Flag->ConstBitIndex == Index + Style.PortraitFirstViewBit;
+        };
+        TestTrue(Position.ParameterName.ToString(), Products.ContainsByPredicate([&](const auto *Node) {
+            return Paired(Node->A, Node->B) || Paired(Node->B, Node->A);
+        }));
+    }
+    return true;
+}
+#endif
+
+#endif

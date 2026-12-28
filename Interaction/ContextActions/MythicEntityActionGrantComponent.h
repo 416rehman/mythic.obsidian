@@ -164,6 +164,9 @@ public:
     TArray<FMythicReplicatedContextActionGrant> GetActionGrantsForSubject(
         FMythicEntityPresentationInstance Subject) const;
 
+    /** The HUD can discover actionable actors directly from this viewer's current offers. */
+    void GatherCurrentSubjects(TSet<FMythicEntityPresentationInstance> &OutSubjects) const;
+
     /** Allocation-stable C++ query used by directors that retain OutGrants capacity between 10 Hz projection passes. */
     void GatherCurrentActionGrantsForSubject(const FMythicEntityPresentationInstance &Subject,
                                              TArray<FMythicReplicatedContextActionGrant> &OutGrants) const;

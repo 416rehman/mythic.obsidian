@@ -23,6 +23,7 @@
 #include "Layout/WidgetPath.h"
 #include "Widgets/SViewport.h"
 #include "NativeGameplayTags.h"
+#include "UI/MythicTags_UI.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerController.h"
@@ -35,8 +36,6 @@
 #include "UI/Nameplate/MythicNameplateLayer.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicAbilityIntentComponent.h"
-
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_UI_LAYER_MENU, "UI.Layer.Menu");
 
 UMythicHUDLayout::UMythicHUDLayout(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {}
 
@@ -94,6 +93,7 @@ TOptional<FUIInputConfig> UMythicHUDLayout::GetDesiredInputConfig() const {
 
 void UMythicHUDLayout::HandleAccessibilityChanged() {
     SetSalienceTicking(true);
+    OnHUDRevealChanged.Broadcast(IsHUDRevealed());
 }
 
 void UMythicHUDLayout::NativeDestruct() {
@@ -112,6 +112,7 @@ void UMythicHUDLayout::NativeDestruct() {
         if (APlayerState *PS = PC->PlayerState) {
             if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(PS)) {
                 UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT).RemoveAll(this);
+                ASC->OnHealthSampleChanged.RemoveAll(this);
             }
         }
     }
@@ -166,6 +167,7 @@ void UMythicHUDLayout::BindContextualElements() {
         }
     }
     ApplyRules();
+    SetSalienceTicking(true);
 }
 
 void UMythicHUDLayout::BindCombatState() {
@@ -186,6 +188,10 @@ void UMythicHUDLayout::BindCombatState() {
         return;
     }
 
+    ASC->OnHealthSampleChanged.AddWeakLambda(this, [this](float Before, float After) {
+        // Removing gear may lower maximum health while the player is safe.
+        if (After < Before && (bInCombat || After <= 0.f)) InterruptReading();
+    });
     bInCombat = UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT);
     UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT)
        .AddUObject(this, &UMythicHUDLayout::HandleCombatTagChanged);
@@ -198,7 +204,17 @@ void UMythicHUDLayout::HandleCombatTagChanged(const FGameplayTag Tag, int32 NewC
         return;
     }
     bInCombat = bNow;
+    if (bInCombat) InterruptReading();
     ApplyRules();
+}
+
+void UMythicHUDLayout::InterruptReading() {
+    auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer());
+    auto *Menu = Layout ? Layout->GetLayerWidget(UI_LAYER_MENU) : nullptr;
+    auto *Active = Menu ? Menu->GetActiveWidget() : nullptr;
+    if (Active && (Active->IsA<UMythicMenuShell>() || Active->IsA<UMythicContainerMenuWidget>())) {
+        Active->DeactivateWidget();
+    }
 }
 
 bool UMythicHUDLayout::ApplyRules() {
@@ -211,9 +227,9 @@ bool UMythicHUDLayout::ApplyRules() {
             continue;
         }
         EMythicHUDSalience Want;
-        if (Now < State.ActivityUntil) {
+        if (State.bHeld || Now < State.ActivityUntil) {
             Want = EMythicHUDSalience::Lit;
-            bAnyActive = true;
+            bAnyActive |= !State.bHeld;
         }
         else {
             Want = bInCombat ? State.Rule.InCombat : State.Rule.Resting;
@@ -238,7 +254,24 @@ void UMythicHUDLayout::PokeElement(UWidget *Element) {
 }
 
 void UMythicHUDLayout::PokeElementByName(FName WidgetName) {
-    PokeElement(FindNamedWidgetDeep(WidgetName));
+    for (const auto &State : HUDElements) {
+        if (auto *Widget = State.Widget.Get(); Widget && Widget->GetFName() == WidgetName) {
+            PokeElement(Widget);
+            return;
+        }
+    }
+}
+
+void UMythicHUDLayout::SetAbilityLayerHeld(bool bHeld) {
+    for (auto &State : HUDElements) {
+        if (const auto *Widget = State.Widget.Get()) {
+            const FName Name = Widget->GetFName();
+            if (Name == TEXT("AbilityRow") || Name == TEXT("AbilityReticle")) {
+                State.bHeld = bHeld;
+            }
+        }
+    }
+    ApplyRules();
 }
 
 UWidget *UMythicHUDLayout::FindNamedWidgetDeep(FName WidgetName) const {
@@ -380,7 +413,7 @@ void UMythicHUDLayout::SetElementDimTint(UWidget *Element, float DimTint) {
 EMythicHUDSalience UMythicHUDLayout::GetElementSalience(const UWidget *Element) const {
     for (const FMythicHUDElementState &State : HUDElements) {
         if (State.Widget.Get() == Element) {
-            return State.Want;
+            return IsHUDRevealed() && State.Rule.bShowOnRequest ? EMythicHUDSalience::Lit : State.Want;
         }
     }
     return EMythicHUDSalience::Hidden;
@@ -389,7 +422,7 @@ EMythicHUDSalience UMythicHUDLayout::GetElementSalience(const UWidget *Element) 
 void UMythicHUDLayout::HandleRevealHUD() {
     bHUDRevealed = !bHUDRevealed;
     SetSalienceTicking(true);
-    OnHUDRevealChanged.Broadcast(bHUDRevealed);
+    OnHUDRevealChanged.Broadcast(IsHUDRevealed());
 }
 
 void UMythicHUDLayout::SetSalienceTicking(bool bEnabled) {
@@ -411,6 +444,8 @@ void UMythicHUDLayout::SetSalienceTicking(bool bEnabled) {
 }
 
 void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
+    // Expiry can change a target on the very tick that would otherwise stop the timer.
+    const bool bWindowOpen = ApplyRules();
     bool bAnyMoving = false;
     const bool bRevealAll = ShouldRevealEverything();
 
@@ -422,9 +457,10 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
         }
 
         const EMythicHUDSalience Want = HUDElements[Index].Want;
-        const float TargetAlpha = SalienceTargetAlpha(Want, bRevealAll) * AccessibilityHUDOpacity();
+        const bool bReveal = bRevealAll && HUDElements[Index].Rule.bShowOnRequest;
+        const float TargetAlpha = SalienceTargetAlpha(Want, bReveal) * AccessibilityHUDOpacity();
         const float DimTint = HUDElements[Index].DimTintOverride >= 0.0f ? HUDElements[Index].DimTintOverride : DimOpacity;
-        const float TargetTint = SalienceTargetTint(Want, bRevealAll, DimTint);
+        const float TargetTint = SalienceTargetTint(Want, bReveal, DimTint);
 
         const float CurrentAlpha = Widget->GetRenderOpacity();
         const float CurrentTint = GetWidgetTint(Widget);
@@ -436,8 +472,9 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
         if (bAlphaSettled && bTintSettled) {
             if (CurrentAlpha != TargetAlpha) {
                 Widget->SetRenderOpacity(TargetAlpha);
-                Widget->SetVisibility(TargetAlpha > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
             }
+            const auto TargetVisibility = TargetAlpha > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+            if (Widget->GetVisibility() != TargetVisibility) Widget->SetVisibility(TargetVisibility);
             if (bTintable && CurrentTint != TargetTint) {
                 SetWidgetTint(Widget, TargetTint);
             }
@@ -458,7 +495,6 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
         bAnyMoving = true;
     }
 
-    const bool bWindowOpen = ApplyRules();
 
     if (!bAnyMoving && !bWindowOpen) {
         SetSalienceTicking(false);
@@ -468,7 +504,7 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
 void UMythicHUDLayout::PresentInteractionMenu(UMythicActivatableWidget *Menu) {
     APlayerController *PC = Menu ? Menu->GetOwningPlayer() : nullptr;
     UPrimaryGameLayout *Layout = PC ? UPrimaryGameLayout::GetPrimaryGameLayout(PC) : nullptr;
-    if (UCommonActivatableWidgetContainerBase *Layer = Layout ? Layout->GetLayerWidget(TAG_UI_LAYER_MENU) : nullptr) {
+    if (UCommonActivatableWidgetContainerBase *Layer = Layout ? Layout->GetLayerWidget(UI_LAYER_MENU) : nullptr) {
         Menu->ConfigureMenuDismissAction();
         Layer->AddWidgetInstance(*Menu);
     }
@@ -479,7 +515,7 @@ void UMythicHUDLayout::OpenContainerMenu(const FMythicContainerVisit &Visit) {
     if (Visit.Container->IsA<UMythicVendorInventory>()) MenuClass = Visit.bMovesGoods ? OwnStallMenuClass : VendorMenuClass;
     if (Visit.Container->IsA<UMythicStationInventory>()) MenuClass = StationMenuClass;
     if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
-        Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(TAG_UI_LAYER_MENU, MenuClass,
+        Layout->PushWidgetToLayerStack<UMythicContainerMenuWidget>(UI_LAYER_MENU, MenuClass,
             [](UMythicContainerMenuWidget &Menu) { Menu.ConfigureMenuDismissAction(); });
     }
 }
@@ -507,7 +543,7 @@ void UMythicHUDLayout::OpenMenuOnPage(FName PageId) {
     }
 
     UCommonActivatableWidget *Pushed =
-        UCommonUIExtensions::PushContentToLayer_ForPlayer(GetOwningLocalPlayer(), TAG_UI_LAYER_MENU, MenuShellClass);
+        UCommonUIExtensions::PushContentToLayer_ForPlayer(GetOwningLocalPlayer(), UI_LAYER_MENU, MenuShellClass);
     if (UMythicMenuShell *Shell = Cast<UMythicMenuShell>(Pushed)) {
         ActiveMenuShell = Shell;
         Shell->OpenPage(PageId);
@@ -526,7 +562,6 @@ UWidget *UMythicHUDLayout::BorrowInventoryWidget() {
 
     InventorySlot->RemoveChild(Inventory);
     InventorySlot->SetVisibility(ESlateVisibility::Collapsed);
-    ClearBlueprintInventoryOpenFlag();
     return Inventory;
 }
 
@@ -542,20 +577,12 @@ void UMythicHUDLayout::ReturnInventoryWidget(UWidget *Widget) {
     }
     InventorySlot->AddChild(Widget);
     InventorySlot->SetVisibility(ESlateVisibility::Collapsed);
-    ClearBlueprintInventoryOpenFlag();
-}
-
-void UMythicHUDLayout::ClearBlueprintInventoryOpenFlag() {
-    static const FName ShowName(TEXT("Show"));
-    if (FBoolProperty *Flag = FindFProperty<FBoolProperty>(GetClass(), ShowName)) {
-        Flag->SetPropertyValue_InContainer(this, false);
-    }
 }
 
 void UMythicHUDLayout::HandleEscapeAction() {
     if (APlayerController *PC = GetOwningPlayer()) {
         if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
-            if (UCommonActivatableWidgetContainerBase *MenuLayer = Layout->GetLayerWidget(TAG_UI_LAYER_MENU)) {
+            if (UCommonActivatableWidgetContainerBase *MenuLayer = Layout->GetLayerWidget(UI_LAYER_MENU)) {
                 if (UCommonActivatableWidget *Top = MenuLayer->GetActiveWidget()) {
                     Top->DeactivateWidget();
                     return;
@@ -564,8 +591,8 @@ void UMythicHUDLayout::HandleEscapeAction() {
         }
     }
 
-    if (ensure(!EscapeMenuClass.IsNull()) && !PreEscapeMenuOpen()) {
-        UCommonUIExtensions::PushStreamedContentToLayer_ForPlayer(GetOwningLocalPlayer(), TAG_UI_LAYER_MENU, EscapeMenuClass);
+    if (ensure(!EscapeMenuClass.IsNull())) {
+        UCommonUIExtensions::PushStreamedContentToLayer_ForPlayer(GetOwningLocalPlayer(), UI_LAYER_MENU, EscapeMenuClass);
     }
 }
 

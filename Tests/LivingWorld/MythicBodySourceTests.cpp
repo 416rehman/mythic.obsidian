@@ -29,6 +29,7 @@
 #include "Itemization/Conversion/MythicCraftingOrder.h"
 #include "Itemization/Conversion/MythicStationComponent.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
+#include "Itemization/Sockets/MythicSocketComponent.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
 #include "Itemization/Vendor/MythicVendorComponent.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
@@ -263,7 +264,7 @@ private:
                     const int32 Cost = Stock->GetBuyPriceForSlot(Line->GetSlotIndex(), Count, Stock->FindPatron(&Keeper));
                     const int32 Wallet = Keeper.GetCarriedCurrency();
                     if (Line->GetQuantity() == Count && Line->GetCanBuyAll()) Line->RequestBuyAll();
-                    else for (int32 Unit = 0; Unit < Count; ++Unit) Line->RequestBuy(1);
+                    else if (Count > 0) Line->RequestBuy(Count);
                     return Bag.GetItemCount(Definition) == Before + Count && Keeper.GetCarriedCurrency() == Wallet - Cost;
                 }
                 return false;
@@ -428,6 +429,8 @@ private:
             Test.TestTrue(TEXT("The stall sells for the resident's faction"), Identity.GetFaction().IsValid() && Duty->Faction == Identity.GetFaction());
             const auto* Stock = GetOpenStall(Visitor);
             if (!Test.TestTrue(TEXT("The stall has goods"), Stock && !Stock->IsEmpty())) return true;
+            Test.TestTrue(TEXT("The working village jeweller quotes the stall's fee"),
+                Stock->GetTerms().StoneRecoveryFee > 0 && UMythicSocketComponent::RecoveryFee(Visitor) == Stock->GetTerms().StoneRecoveryFee);
             Slot = Stock->GetAllSlots().IndexOfByPredicate([](const auto& Entry) { return Entry.SlottedItemInstance != nullptr; });
             Item = Stock->GetAllSlots()[Slot].SlottedItemInstance->GetItemInstanceGuid();
             Stage = EStage::Night;
@@ -441,6 +444,7 @@ private:
             Test.TestTrue(TEXT("The prompt says why the stall is closed"), Offers.Num() == 1 && !Offers[0].IsAvailable()
                 && Offers[0].Definition->bExplainWhenUnavailable && !Offers[0].Definition->UnavailableReasonFallback.IsEmpty());
             Test.TestNull(TEXT("The night shift closes the menu"), ActiveTradeMenu(Visitor));
+            Test.TestEqual(TEXT("A closed stall offers no recovery"), UMythicSocketComponent::RecoveryFee(Visitor), 0);
             Test.TestTrue(TEXT("Nobody trades after hours"), !Visitor.GetOpenContainer() && Storage.CountOpen() == 0
                 && !Use(Living, Visitor, Stall) && !Living.GetStorage()->Open(Stall));
             Stage = EStage::Morning;

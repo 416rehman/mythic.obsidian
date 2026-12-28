@@ -11,6 +11,8 @@
 #include "Engine/World.h"
 #include "UI/Nameplate/MythicNameplateActionRailWidget.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
+#include "UI/Nameplate/MythicNameplateDirector.h"
+#include "UI/MythicUIStyle.h"
 #include "UI/Nameplate/MythicNameplateViewModel.h"
 #include "UI/Nameplate/MythicNameplateWidget.h"
 #include "UObject/UnrealType.h"
@@ -401,6 +403,52 @@ bool FMythicNameplatePlacementVisibilityBandTest::RunTest(
     TestEqual(TEXT("fading back in restores the hit-test-invisible band"),
               static_cast<int32>(Widget->GetVisibility()),
               static_cast<int32>(ESlateVisibility::HitTestInvisible));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicDiscoveryDensityTest,
+    "Mythic.Arch.UI.Discovery.Density",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicDiscoveryDensityTest::RunTest(const FString &Parameters) {
+    using FSource = UMythicNameplateDirector::FInteractableMarkerSource;
+    const auto &Style = FMythicUIStyle::Get();
+    TestTrue(TEXT("marker range options increase"),
+        Style.MarkerNear > 0 && Style.MarkerNear < Style.MarkerStandard && Style.MarkerStandard < Style.MarkerFar);
+    TestTrue(TEXT("visible rings fit the candidate budget"),
+        Style.MarkerLimit > 0 && Style.MarkerLimit <= Style.MarkerSamples && Style.MarkerSpacing > 0);
+    if (!TestTrue(TEXT("visibility pass has a budget"), Style.MarkerTraces > 0 && Style.MarkerRefresh > 0)) return false;
+    TestTrue(TEXT("every candidate gets a sight check before expiry"),
+        Style.MarkerRefresh * FMath::DivideAndRoundUp(Style.MarkerSamples, Style.MarkerTraces) <= Style.MarkerLifetime);
+
+    TArray<FSource> Samples;
+    Samples.Reserve(Style.MarkerSamples);
+    const int32 Allocated = Samples.Max();
+    for (const int32 Count : {10, 100, 1000}) {
+        Samples.Reset();
+        for (int32 Distance = Count; Distance > 0; --Distance) {
+            FSource Source;
+            Source.DistanceSquared = FMath::Square(static_cast<double>(Distance));
+            FSource::Offer(Samples, Source, Style.MarkerSamples);
+        }
+        TestEqual(TEXT("scan reuses its initial reservation"), Samples.Max(), Allocated);
+        TestEqual(TEXT("scan stays within its local budget"), Samples.Num(), FMath::Min(Count, Style.MarkerSamples));
+        Samples.Sort(FSource::Nearer);
+        for (int32 Index = 0; Index < Samples.Num(); ++Index) {
+            TestEqual(TEXT("nearer subjects arriving last displace farther ones"), Samples[Index].DistanceSquared,
+                FMath::Square(static_cast<double>(Index + 1)));
+        }
+    }
+    const FVector2D Center(Style.MarkerSpacing, Style.MarkerSpacing);
+    const TArray<FBox2D> Plates{FBox2D(FVector2D::ZeroVector, Center)};
+    const TArray<FMythicInteractableMarker> Markers{{Center, 1.0f, 1.0f}};
+    TestFalse(TEXT("the prompt always wins"),
+        UMythicNameplateDirector::HasMarkerSpace(Center, Style.MarkerSpacing, Plates, {}));
+    TestFalse(TEXT("overlapping rings show only the nearest"),
+        UMythicNameplateDirector::HasMarkerSpace(Center, Style.MarkerSpacing, {}, Markers));
+    TestTrue(TEXT("a separate opportunity remains visible"),
+        UMythicNameplateDirector::HasMarkerSpace(Center * 3, Style.MarkerSpacing, Plates, Markers));
     return true;
 }
 

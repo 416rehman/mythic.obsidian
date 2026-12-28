@@ -14,6 +14,19 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicLocalPlayer)
 
+int32 FMythicComparisonChoice::Resolve(TConstArrayView<int32> Occupied) const
+{
+    if (!IsEnabled() || Occupied.IsEmpty()) return INDEX_NONE;
+    return Occupied.Contains(PreferredSlot) ? PreferredSlot : Occupied[0];
+}
+
+void FMythicComparisonChoice::Advance(TConstArrayView<int32> Occupied)
+{
+    if (Occupied.IsEmpty()) return;
+    const int32 Next = Occupied.IndexOfByKey(Resolve(Occupied)) + 1;
+    PreferredSlot = Occupied.IsValidIndex(Next) ? Occupied[Next] : INDEX_NONE;
+}
+
 namespace
 {
 // The engine's AutoLogin covers launcher and command-line credentials and Steam, so a Steam player's Epic link is used.
@@ -37,15 +50,24 @@ void UMythicLocalPlayer::LoginToOnlineService()
 {
 	if (LoginHandle.IsValid()) return;
 	const int32 LocalUserNum = GetLocalPlayerIndex();
-	if (LocalUserNum == INDEX_NONE) return;
+	if (LocalUserNum == INDEX_NONE)
+	{
+		OnLoginResult.Broadcast(false);
+		return;
+	}
 	IOnlineSubsystem* Service = Online::GetSubsystem(GetWorld());
 	IOnlineIdentityPtr Identity = Service ? Service->GetIdentityInterface() : nullptr;
 	if (!Identity)
 	{
 		UE_LOG(Myth, Warning, TEXT("Online identity unavailable for local player %d"), LocalUserNum);
+		OnLoginResult.Broadcast(false);
 		return;
 	}
-	if (Identity->GetLoginStatus(LocalUserNum) == ELoginStatus::LoggedIn) return;
+	if (Identity->GetLoginStatus(LocalUserNum) == ELoginStatus::LoggedIn)
+	{
+		OnLoginResult.Broadcast(true);
+		return;
+	}
 
 	FString AuthType;
 	FParse::Value(FCommandLine::Get(), TEXT("AUTH_TYPE="), AuthType);
@@ -60,7 +82,12 @@ void UMythicLocalPlayer::LoginToOnlineService()
 void UMythicLocalPlayer::StartLogin(EMythicLoginRoute Route)
 {
 	IOnlineIdentityPtr Identity = PendingIdentity.Pin();
-	if (!Identity) return;
+	if (!Identity)
+	{
+		ClearLoginRequest();
+		OnLoginResult.Broadcast(false);
+		return;
+	}
 	PendingRoute = Route;
 	LoginHandle = Identity->AddOnLoginCompleteDelegate_Handle(PendingUserNum,
 		FOnLoginCompleteDelegate::CreateWeakLambda(this, [this](int32 UserNum, bool bSuccess, const FUniqueNetId&, const FString& Error)
@@ -86,6 +113,7 @@ void UMythicLocalPlayer::StartLogin(EMythicLoginRoute Route)
 				UE_LOG(Myth, Warning, TEXT("Online login failed for local player %d (%s)"), UserNum, *Error);
 			}
 			ClearLoginRequest();
+			OnLoginResult.Broadcast(bSuccess);
 		}));
 	bool bStarted = false;
 	switch (Route)
@@ -104,6 +132,7 @@ void UMythicLocalPlayer::StartLogin(EMythicLoginRoute Route)
 	{
 		UE_LOG(Myth, Warning, TEXT("Could not start online login for local player %d"), PendingUserNum);
 		ClearLoginRequest();
+		OnLoginResult.Broadcast(false);
 	}
 }
 
@@ -120,6 +149,7 @@ void UMythicLocalPlayer::ClearLoginRequest()
 
 void UMythicLocalPlayer::PlayerRemoved()
 {
+	MenuView.Reset();
 	ClearLoginRequest();
 	Super::PlayerRemoved();
 }

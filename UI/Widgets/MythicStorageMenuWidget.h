@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Blueprint/IUserObjectListEntry.h"
+#include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicTransferMenuWidget.h"
 #include "MythicStorageMenuWidget.generated.h"
 
@@ -12,11 +12,11 @@ class UTextBlock;
 
 /** One stack in a storage window. Pressing it moves the stack to the other side. */
 UCLASS(Abstract, meta = (DisableNativeTick))
-class MYTHIC_API UMythicStorageRowWidget : public UUserWidget, public IUserObjectListEntry {
+class MYTHIC_API UMythicStorageRowWidget : public UMythicListEntry {
     GENERATED_BODY()
 
 public:
-    void SetMoveLabel(const FText &Label);
+    void SetPrice(int32 Price);
     void ShowStack();
 
 protected:
@@ -32,7 +32,10 @@ protected:
     TObjectPtr<UTextBlock> Txt_Quantity;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UTextBlock> Txt_Move;
+    TObjectPtr<class UMythicGoldAmount> RowPrice;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> RowPriceDock;
 };
 
 /** Takes items out of a chest and puts items into it. */
@@ -47,11 +50,14 @@ protected:
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
     virtual bool CanInteract() const override;
+    virtual bool CanAccept() const override;
+    virtual bool NeedsPack() const override;
     virtual void Accept() override;
     virtual void Interact() override;
 
     /** What a row says on its right side. */
-    virtual FText GetRowLabel(const UItemSlotVM &Stack, bool bInContainer) const { return GetMoveLabel(bInContainer); }
+    virtual int32 GetUnitPrice(const UItemSlotVM &) const { return 0; }
+    virtual int32 GetInspectionPrice() const override;
     /** True when a stack from the bags belongs in the list of things to put in. */
     virtual bool CanStore(const UItemSlotVM &Stack) const { return true; }
 
@@ -70,21 +76,11 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_ContainerEmpty;
 
-    /** Everything about the player's bags. Hidden when the container takes nothing in. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UWidget> Pane_Bag;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UListView> BagList;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UTextBlock> Txt_BagEmpty;
-
 private:
     bool IsTheft() const;
     void ShowOwner();
     FText GetMoveLabel(bool bInContainer) const;
-    void LabelRow(UUserWidget &Entry, bool bInContainer) const;
-    void RedrawRows(const UListView &List, bool bInContainer) const;
+    void PriceRow(UUserWidget &Entry) const;
+    void RedrawRows(const UListView &List) const;
     void HandleItemClicked(UObject *Item);
 };

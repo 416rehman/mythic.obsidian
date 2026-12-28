@@ -62,6 +62,18 @@ public:
 
     virtual FName GetCategoryName() const override { return FName("Game"); }
 
+    /** Total people, including the host, in a new advertised game. Raising this increases host and network work. */
+    UPROPERTY(config, EditAnywhere, Category = "Hosting", meta = (ClampMin = "2"))
+    int32 CooperativeCapacity;
+
+    /** Seconds to wait for a session lookup, host or join before restoring the menu. At least one. Lower values time out more often on slow networks. */
+    UPROPERTY(config, EditAnywhere, Category = "Hosting", meta = (ClampMin = "1", Units = "s"))
+    float ConnectionTimeoutSeconds;
+
+    /** Player-facing name of the starting world, used before a location is known. */
+    UPROPERTY(config, EditAnywhere, Category = "Hosting")
+    FText StartingWorldName;
+
     /** Every rule a host may set. A tag with no row here is not a rule and every write to it is refused. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Rules")
     FMythicSessionRulesConfig Rules;

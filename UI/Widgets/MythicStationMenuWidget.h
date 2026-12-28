@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Blueprint/IUserObjectListEntry.h"
+#include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicTransferMenuWidget.h"
 #include "MythicStationMenuWidget.generated.h"
 
@@ -9,6 +9,7 @@ class UConversionRecipe;
 class UDynamicEntryBox;
 class UImage;
 class UMythicBarWidget;
+class UMythicIllustration;
 class UMythicItemInstance;
 class UMythicStationInventory;
 class UTexture2D;
@@ -20,10 +21,19 @@ struct FMythicStationRow {
     GENERATED_BODY()
 
     UPROPERTY(Transient)
-    TObjectPtr<UTexture2D> Icon;
+    TSoftObjectPtr<UTexture2D> Icon;
+    FSoftObjectPath Portrait;
+
+    int32 Slot = 0;
+    int32 Tier = 0;
+    FText Place;
+    FText Batch;
+    bool bAvailable = true;
 
     FText Name;
     FLinearColor NameColor = FLinearColor::White;
+    /** Why the recipe cannot be made, besides ingredients or available space. */
+    FText LockReason;
     FText Detail;
     FLinearColor DetailColor = FLinearColor::White;
     /** Share of the work done, or negative for a row without a bar. */
@@ -44,8 +54,6 @@ public:
     TObjectPtr<const UConversionRecipe> Recipe;
     /** Pieces the player's materials cover. Zero as well when the player may not make it. */
     int32 Affordable = 0;
-    /** What keeps the player from making it, besides materials. */
-    FText Lock;
 
     /** Set for finished goods. */
     UPROPERTY(Transient)
@@ -53,28 +61,43 @@ public:
 
     /** Set for an order. */
     int32 Order = 0;
+    /** Projected completion in world seconds, unavailable while the output tray is blocked. */
+    double Due = -1.;
+    int32 LastSecond = INDEX_NONE;
 };
 
 UCLASS(Abstract, meta = (DisableNativeTick))
-class MYTHIC_API UMythicStationRowWidget : public UUserWidget, public IUserObjectListEntry {
+class MYTHIC_API UMythicStationRowWidget : public UMythicListEntry {
     GENERATED_BODY()
 
 public:
     void Show(const FMythicStationRow &Row);
+    void ShowProgress(float Progress);
 
 protected:
     virtual void NativeOnListItemObjectSet(UObject *ListItemObject) override;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UImage> Img_Icon;
+    TObjectPtr<UMythicIllustration> Img_Icon;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UImage> Pocket;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> TierMarks;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> Txt_Position;
+
+    /** Opacity from 0 to 1 for the product painting when ingredients are missing. A higher value keeps it brighter. */
+    UPROPERTY(EditDefaultsOnly, Category = "Crafting", meta = (ClampMin = "0", ClampMax = "1"))
+    float UnavailableOpacity = .6f;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> LockMark;
+
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> Txt_Name;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_Detail;
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UMythicBarWidget> Bar_Progress;
 };
 
@@ -89,6 +112,8 @@ protected:
     virtual void NativeOnDeactivated() override;
     virtual void Refresh() override;
     virtual void ShowDetails() override;
+    virtual UWidget *VisitPockets(EUINavigation Direction) override;
+    virtual UListView *PackNeighbour() const override { return RecipeList; }
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
     virtual bool CanAccept() const override;
@@ -105,11 +130,18 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_RecipesEmpty;
 
-    /** The recipe the player looked at last. */
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> Pane_Orders;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> Pane_Tray;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> Pane_Recipe;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_RecipeName;
 
-    /** What one piece of it is and how long that takes. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_RecipeFacts;
 
@@ -120,6 +152,10 @@ protected:
     /** Why the player cannot make it now. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_Lacking;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicStationRowWidget> ActiveWork;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Txt_OrdersHeader;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicStationRowWidget> Reading;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UListView> OrderList;
@@ -139,21 +175,30 @@ protected:
 
 private:
     const UMythicStationInventory &GetStation() const;
-    const UMythicStationLine *GetSelectedLine() const;
+    friend struct FMythicCollectionStudy;
+    UMythicStationLine *GetSelectedLine() const;
 
     /** Lists what the station offers, with what the player can make now first. */
     void ListRecipes();
+    void BrowseRecipes();
     void CountPieces(UMythicStationLine &Line, TConstArrayView<UMythicItemInstance *> Pack) const;
     void ListOrders();
     void ListTray();
-    void ShowOrder(UMythicStationLine &Line, const FMythicCraftingJob &Job, bool bFirst) const;
+    void ReadOrder(UMythicStationLine &Line, const FMythicCraftingJob &Job, UMythicStationRowWidget &View, double Now);
     void ShowProgress();
     bool HasRoomFor(const UMythicStationLine &Line) const;
     void HandleItemClicked(UObject *Item);
 
-    /** Where the player goes from a recipe: the orders, or the finished goods when nothing is being made. */
+    static UWidget *ResumeLine(UListView &List, UMythicStationLine *Line);
+
     UFUNCTION()
-    UWidget *FindListBesideRecipes(EUINavigation Direction);
+    UWidget *VisitWork(EUINavigation Direction);
+
+    UFUNCTION()
+    UWidget *VisitTray(EUINavigation Direction);
+
+    UFUNCTION()
+    UWidget *ReturnToRecipe(EUINavigation Direction);
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<UMythicStationLine>> Recipes;
@@ -166,7 +211,14 @@ private:
 
     /** The recipe whose details show. It stays while the player is in another list. */
     UPROPERTY(Transient)
-    TObjectPtr<const UMythicStationLine> Shown;
+    TObjectPtr<UMythicStationLine> Shown;
+
+    /** The line moves with its order when earlier jobs finish. */
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicStationLine> LastOrder;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicStationLine> LastStack;
 
     /** Runs only while a piece is being worked on. */
     FTimerHandle ProgressTimer;

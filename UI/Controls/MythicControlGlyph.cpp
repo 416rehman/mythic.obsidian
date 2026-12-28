@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Input/MythicControlsComponent.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 
 void UMythicControlGlyph::NativeOnInitialized() {
     Super::NativeOnInitialized();
@@ -39,6 +40,8 @@ void UMythicControlGlyph::NativeOnInitialized() {
     Plus->SetText(FText::FromString(TEXT("+")));
     Row->AddChildToHorizontalBox(Plus)->SetPadding(FMargin(2, 0, 2, 0));
     AddGlyph(Button, ButtonPreview, ButtonBox);
+    FMythicActionRim::Attach(*Button);
+    FMythicActionRim::Attach(*Modifier);
     Unbound = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
     Row->AddChildToHorizontalBox(Unbound)->SetVerticalAlignment(VAlign_Center);
     SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -78,8 +81,22 @@ void UMythicControlGlyph::SetControl(EMythicControl InControl) {
     Refresh();
 }
 
+void UMythicControlGlyph::SetGesture(bool bSustained, bool bActive) {
+    bSustainedPress = bSustained;
+    bGestureActive = bSustained && bActive;
+    if (Button) {
+        FMythicActionRim::SetGesture(*Button, bSustainedPress);
+        Button->OnActionProgress(bGestureActive ? 1.f : 0.f);
+    }
+}
+
 void UMythicControlGlyph::SetDisplayInputType(ECommonInputType Type) {
     DisplayInputType = Type;
+    Refresh();
+}
+
+void UMythicControlGlyph::SetBindingHint(bool bPreview) {
+    bBindingHint = bPreview;
     Refresh();
 }
 
@@ -110,11 +127,11 @@ void UMythicControlGlyph::Refresh() {
     const UCommonInputSubsystem *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     const ECommonInputType Type = DisplayInputType.Get(Input ? Input->GetCurrentInputType() : ECommonInputType::MouseAndKeyboard);
     const bool bGamepad = Type == ECommonInputType::Gamepad;
-    const bool bChord = bGamepad && UMythicControlsComponent::IsSkill(Control);
+    const bool bChord = bGamepad && UMythicControlsSettings::UsesModifier(Control);
     const FKey Key = Controls.IsValid() ? Controls->GetEffectiveKey(Control, bGamepad) : EKeys::Invalid;
     const FKey Layer = Controls.IsValid() ? Controls->GetEffectiveKey(EMythicControl::AbilityLayer, true) : EKeys::Invalid;
     const bool bBound = Key.IsValid() && (!bChord || Layer.IsValid());
-    const bool bPreview = DisplayInputType.IsSet();
+    const bool bPreview = DisplayInputType.IsSet() || bBindingHint;
 
     bool bShowGlyph = bBound;
     if (bPreview) {
@@ -131,8 +148,10 @@ void UMythicControlGlyph::Refresh() {
 
     Button->SetVisibility(bPreview ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     Modifier->SetVisibility(bPreview ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    ButtonBox->SetMaxDesiredHeight(GlyphHeight);
-    ModifierBox->SetMaxDesiredHeight(GlyphHeight);
+    const float DisplayHeight = bPreview ? GlyphHeight : FMythicUIStyle::Get().ActionRimSize;
+    ButtonBox->SetMaxDesiredHeight(DisplayHeight);
+    ModifierBox->SetMaxDesiredHeight(DisplayHeight);
+    SetGesture(bSustainedPress, bGestureActive);
     ButtonBox->SetVisibility(bShowGlyph ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     const ESlateVisibility ModifierVisibility = bShowGlyph && bChord
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;

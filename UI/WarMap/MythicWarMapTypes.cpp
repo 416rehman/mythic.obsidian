@@ -72,8 +72,7 @@ FVector2D WorldToNormalized(const FVector2D& WorldXY, const FVector2D& WorldOrig
     const float CellFY = (WorldXY.Y - WorldOrigin.Y) / CellWorldSize;
 
     const float NX = FMath::Clamp(CellFX / static_cast<float>(GridW), 0.0f, 1.0f);
-    const float NYUp = FMath::Clamp(CellFY / static_cast<float>(GridH), 0.0f, 1.0f);
-    const float NY = FMath::Clamp(1.0f - NYUp, 0.0f, 1.0f);
+    const float NY = FMath::Clamp(CellFY / static_cast<float>(GridH), 0.0f, 1.0f);
     return FVector2D(NX, NY);
 }
 
@@ -82,7 +81,7 @@ FVector2D CellToNormalized(int32 CellX, int32 CellY, int32 GridW, int32 GridH) {
         return FVector2D::ZeroVector;
     }
     const float NX = (static_cast<float>(CellX) + 0.5f) / static_cast<float>(GridW);
-    const float NY = 1.0f - (static_cast<float>(CellY) + 0.5f) / static_cast<float>(GridH);
+    const float NY = (static_cast<float>(CellY) + 0.5f) / static_cast<float>(GridH);
     return FVector2D(FMath::Clamp(NX, 0.0f, 1.0f), FMath::Clamp(NY, 0.0f, 1.0f));
 }
 
@@ -92,10 +91,10 @@ FVector2D NormalizedToWorld(const FVector2D& Normalized, const FVector2D& WorldO
         return WorldOrigin;
     }
     const float NX = FMath::Clamp(static_cast<float>(Normalized.X), 0.0f, 1.0f);
-    const float NYUp = FMath::Clamp(1.0f - static_cast<float>(Normalized.Y), 0.0f, 1.0f);
+    const float NY = FMath::Clamp(static_cast<float>(Normalized.Y), 0.0f, 1.0f);
 
     const float CellFX = NX * static_cast<float>(GridW);
-    const float CellFY = NYUp * static_cast<float>(GridH);
+    const float CellFY = NY * static_cast<float>(GridH);
 
     return FVector2D(WorldOrigin.X + CellFX * CellWorldSize, WorldOrigin.Y + CellFY * CellWorldSize);
 }

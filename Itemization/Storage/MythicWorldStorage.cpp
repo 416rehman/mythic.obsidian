@@ -94,9 +94,12 @@ UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UM
     Container->SendToVisitorsOnly(NextGroup++);
     Container->SetIsReplicated(true);
     Container->RegisterComponent();
-    if (bHasGoods && !FSerializedInventoryData::Deserialize(Container, Saved, FMythicInventoryRestoreContext::Resident(Key.Site))) {
-        Container->DestroyComponent();
-        return nullptr;
+    if (bHasGoods) {
+        Settings.FitSavedGoods(*Container, Saved.Slots);
+        if (!FSerializedInventoryData::Deserialize(Container, Saved, FMythicInventoryRestoreContext::Resident(Key.Site))) {
+            Container->DestroyComponent();
+            return nullptr;
+        }
     }
     Container->OnUnused.BindUObject(this, &ThisClass::PutAway, Key);
     Opened.Add(Key, Container);

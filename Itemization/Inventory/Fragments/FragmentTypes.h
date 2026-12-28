@@ -58,6 +58,10 @@ struct MYTHIC_API FRollDefinition {
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Presentation", meta=(ClampMin="0", ClampMax="3"))
     int32 DisplayDecimals = 0;
 
+    /** Converts simulation units for presentation only. For a distance in centimetres, use 0.01 and a metre suffix. */
+    UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Presentation", meta=(ClampMin="0.00001"))
+    float DisplayScale = 1.0f;
+
     // Unit printed after the value (" s", " m", "x"). bIsPercentage prints its % sign first.
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Presentation")
     FText DisplaySuffix;
@@ -65,12 +69,12 @@ struct MYTHIC_API FRollDefinition {
     // The number as the rich text prints it. At zero decimals the value truncates to an int, which is what talents
     // have always shown; the unit only follows the rolled value, never the range, matching the % convention.
     FString FormatForDisplay(float Value, bool bWithUnit) const {
-        const float Shown = bIsPercentage ? Value * 100.0f : Value;
+        const float Shown = Value * DisplayScale * (bIsPercentage ? 100.0f : 1.0f);
         FString Number;
         if (DisplayDecimals > 0) {
             FNumberFormattingOptions Options;
             Options.UseGrouping = false;
-            Options.MinimumFractionalDigits = DisplayDecimals;
+            Options.MinimumFractionalDigits = DisplayScale == 1.0f ? DisplayDecimals : 0;
             Options.MaximumFractionalDigits = DisplayDecimals;
             Number = FText::AsNumber(Shown, &Options).ToString();
         }
@@ -293,6 +297,57 @@ struct FAbilityRollSpec {
     }
 };
 
+class UTalentDefinition;
+
+/** An alternative to ordinary triggered statuses. Each draw replaces the last granted talent. */
+USTRUCT(BlueprintType)
+struct FMythicTalentDraw {
+    GENERATED_BODY()
+
+    /** Replace the borrowed power after this many credited kills. Use a positive count for a draw, zero for an ordinary talent. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin="0"))
+    int32 KillsPerDraw = 0;
+
+    /** Pick at least two distinct status talents. Their own host rules still apply and the last result cannot repeat. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    TArray<TObjectPtr<UTalentDefinition>> Choices;
+
+    /** Suspend the host's first native talent until the last displacing socket is removed. Keep its roll and counters. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    bool bDisplacesFirst = false;
+};
+
+/** Store a fraction of damage that would reach health, then spend the full reservoir in a burst. */
+USTRUCT(BlueprintType)
+struct FMythicTalentReservoir {
+    GENERATED_BODY()
+
+    /** Share of an incoming wound to store after armour and shields, from zero to one. An item roll can override it. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin="0", ClampMax="1"))
+    float Fraction = 0.f;
+
+    /** Optional fraction from the talent's parameter rolls. Its entire range must be above zero and at most one. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+    FGameplayTag FractionParameter;
+
+    /** Damage points that fill the reservoir and trigger a burst. Use a positive limit when this talent stores wounds. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin="0"))
+    float Capacity = 0.f;
+
+    /** Burst radius in centimetres. Raising it reaches more distant visible enemies. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin="0", Units="cm"))
+    float Radius = 0.f;
+
+    /** Multiply the stored damage by this positive factor before each target applies its own defences. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin="0"))
+    float Multiplier = 0.f;
+
+    bool IsValid() const {
+        return Fraction > 0.f && Fraction <= 1.f && Capacity > 0.f && Radius > 0.f && Multiplier > 0.f
+            && FMath::IsFinite(Radius) && FMath::IsFinite(Capacity * Multiplier);
+    }
+};
+
 UCLASS(Blueprintable, BlueprintType, EditInlineNew, meta=(ShowOnlyInnerProperties))
 class MYTHIC_API UTalentDefinition : public UDataAsset {
     GENERATED_BODY()
@@ -314,8 +369,38 @@ public:
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category = "Talent")
     TArray<FMythicTriggerSpec> Triggers;
 
+    /** Trade one active status talent for a fresh draw every few kills. Leave empty when using triggers or a reservoir. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Talent")
+    FMythicTalentDraw Draw;
+
+    /** Absorb damage and release it around the wearer. Leave zeroed when using triggers or a kill draw. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Talent")
+    FMythicTalentReservoir Reservoir;
+
     bool HasSharedRules() const {
-        return !Triggers.IsEmpty() && !Triggers.ContainsByPredicate([](const auto &Rule) { return !Rule.CanApplyToMass(); });
+        const auto Plain = [](const UTalentDefinition &Power) {
+            return !Power.Triggers.IsEmpty() && !Power.Triggers.ContainsByPredicate([](const auto &Rule) {
+                return !Rule.CanApplyToMass();
+            });
+        };
+        if (Reservoir.FractionParameter.IsValid()) {
+            const auto *Roll = AbilityDef.ParameterRolls.Find(Reservoir.FractionParameter);
+            if (!Roll || Roll->Min <= 0.f || Roll->Max > 1.f || !Reservoir.IsValid()) return false;
+        }
+        if (!Draw.Choices.IsEmpty() || Draw.KillsPerDraw || Draw.bDisplacesFirst) {
+            if (!Triggers.IsEmpty() || Reservoir.Capacity || Reservoir.Multiplier || Reservoir.Radius || Reservoir.Fraction || Draw.KillsPerDraw <= 0 || Draw.Choices.Num() < 2) return false;
+            TSet<const UTalentDefinition *> Seen;
+            for (const UTalentDefinition *Choice : Draw.Choices) {
+                if (!Choice || Choice == this || Seen.Contains(Choice) || !Plain(*Choice)
+                    || !Choice->Draw.Choices.IsEmpty() || Choice->Reservoir.Capacity) return false;
+                Seen.Add(Choice);
+            }
+            return true;
+        }
+        if (Reservoir.Capacity || Reservoir.Fraction || Reservoir.Radius || Reservoir.Multiplier) {
+            return Triggers.IsEmpty() && Reservoir.IsValid();
+        }
+        return Plain(*this);
     }
 
     // Minimum item rarity this talent is eligible to roll on. UTalentFragment::RollTalents only considers defs whose
@@ -340,8 +425,10 @@ public:
             Context.AddError(Error);
             Result = EDataValidationResult::Invalid;
         }
-        if (Triggers.IsEmpty()) {
-            Context.AddError(FText::FromString(TEXT("Add at least one rule to Triggers.")));
+        if (!HasSharedRules()) {
+            Context.AddError(FText::FromString(Triggers.IsEmpty()
+                ? TEXT("Add trigger rules, two or more distinct powers with a kill count, or a complete damage reservoir.")
+                : TEXT("Use only one effect family. Triggered statuses cannot also draw powers or store wounds.")));
             Result = EDataValidationResult::Invalid;
         }
         for (int32 Index = 0; Index < Triggers.Num(); ++Index) {

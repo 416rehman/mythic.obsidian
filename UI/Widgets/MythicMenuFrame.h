@@ -1,0 +1,27 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Components/SizeBox.h"
+#include "MythicMenuFrame.generated.h"
+
+/** Keeps the reading layers and the live character in the same field on wide displays. */
+UCLASS()
+class MYTHIC_API UMythicMenuFrame : public USizeBox {
+    GENERATED_BODY()
+
+public:
+    /** Use only on a background in an overlay inside the reading frame. Buttons stay in the inner frame. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout")
+    bool bExtendBackdrop = false;
+
+    virtual void SynchronizeProperties() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+
+private:
+    void OnViewportResized(class FViewport *Viewport, uint32);
+    void FitLocalPlayer();
+    FDelegateHandle ResizeHandle;
+    FDelegateHandle PreferencesHandle;
+};

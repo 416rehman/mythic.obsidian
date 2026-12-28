@@ -13,15 +13,15 @@
 #include "Player/MythicPlayerController.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "Objectives/ObjectiveTracker.h"
 #include "UI/MythicUIStyle.h"
 
 namespace {
-constexpr float Tracker_ArriveSeconds = 0.17f;
 constexpr float Tracker_HoldSeconds = 2.5f;
 constexpr float Tracker_FadeSeconds = 0.6f;
 constexpr float Tracker_MotionInterval = 1.0f / 30.0f;
 constexpr float Tracker_StrikeHeight = 8.0f;
-constexpr float Tracker_DimTint = 0.60f;
 const FLinearColor Tracker_InkCount(0.70f, 0.65f, 0.55f, 1.0f);
 const FName Tracker_RevealStart(TEXT("RevealStart"));
 
@@ -47,19 +47,12 @@ void UMythicObjectiveTrackerWidget::NativeConstruct() {
     if (!bBound) {
         if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
             PC->OnHudNotice.AddDynamic(this, &UMythicObjectiveTrackerWidget::HandleNotice);
+            if (auto *Tracker = PC->GetObjectiveTracker()) {
+                Tracker->OnObjectivesChanged.AddUniqueDynamic(this, &ThisClass::ReconcileTasks);
+                ReconcileTasks();
+            }
             bBound = true;
         }
-    }
-
-    if (UWorld *World = GetWorld()) {
-        TWeakObjectPtr<UMythicObjectiveTrackerWidget> WeakThis(this);
-        World->GetTimerManager().SetTimerForNextTick([WeakThis]() {
-            if (UMythicObjectiveTrackerWidget *Self = WeakThis.Get()) {
-                if (UMythicHUDLayout *Layout = Self->GetTypedOuter<UMythicHUDLayout>()) {
-                    Layout->SetElementDimTint(Self, Tracker_DimTint);
-                }
-            }
-        });
     }
 }
 
@@ -67,6 +60,9 @@ void UMythicObjectiveTrackerWidget::NativeDestruct() {
     if (bBound) {
         if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
             PC->OnHudNotice.RemoveDynamic(this, &UMythicObjectiveTrackerWidget::HandleNotice);
+            if (auto *Tracker = PC->GetObjectiveTracker()) {
+                Tracker->OnObjectivesChanged.RemoveDynamic(this, &ThisClass::ReconcileTasks);
+            }
         }
         bBound = false;
     }
@@ -110,7 +106,7 @@ void UMythicObjectiveTrackerWidget::BuildRows() {
 }
 
 void UMythicObjectiveTrackerWidget::ResetRow(FMythicTrackedObjective &Line) {
-    Line.Key = NAME_None;
+    Line.ObjectiveId = 0;
     Line.bInUse = false;
     Line.bDone = false;
     Line.DoneAge = -1.0f;
@@ -142,21 +138,56 @@ bool UMythicObjectiveTrackerWidget::AnyRowInUse() const {
     return false;
 }
 
+void UMythicObjectiveTrackerWidget::ReconcileTasks() {
+    const auto *Player = GetOwningPlayer<AMythicPlayerController>();
+    const auto *Tracker = Player ? Player->GetObjectiveTracker() : nullptr;
+    if (!Tracker) return;
+
+    const auto &Tasks = Tracker->GetActiveObjectives();
+    for (auto &Line : Lines) {
+        if (Line.bInUse && !Line.bDone && Line.ObjectiveId
+            && !Tasks.ContainsByPredicate([&](const FObjectiveProgress &Task) { return Task.TrackingId == Line.ObjectiveId; })) {
+            ResetRow(Line);
+        }
+    }
+    RefreshRoot();
+    if (AnyRowInUse()) return;
+
+    // A returning player may already have objectives when the HUD starts listening.
+    const auto *Current = Tasks.FindByPredicate([](const FObjectiveProgress &Task) {
+        return Task.Definition && !Task.bCompleted;
+    });
+    if (Current) {
+        PresentTask(UObjectiveTracker::BuildObjectiveNotice(Current->Definition->GetCalloutText(false),
+            EObjectiveNotifyCategory::Progress, EObjectiveOfferResult::Assigned, Current->CurrentCount,
+            Current->Definition->RequiredCount, Current->TrackingId), false);
+    }
+}
+
 void UMythicObjectiveTrackerWidget::HandleNotice(const FMythicHudNotice &Notice) {
     if (!FMythicHudNoticeRules::GoesToObjectiveTracker(Notice.Kind) || Lines.Num() == 0) {
         return;
     }
-    const bool bWasEmpty = !AnyRowInUse();
+    PresentTask(Notice, true);
+    if (auto *Layout = GetTypedOuter<UMythicHUDLayout>()) Layout->PokeElement(this);
+}
 
-    LeaveAge = -1.0f;
-    SetRenderOpacity(1.0f);
+void UMythicObjectiveTrackerWidget::PresentTask(const FMythicHudNotice &Notice, bool bAnimate) {
+    if (Lines.IsEmpty()) return;
+    // A single heading cannot describe two different quests.
+    if (!Notice.Detail.EqualTo(LastTitle)) {
+        for (auto &Line : Lines) ResetRow(Line);
+        LastTitle = FText();
+    }
+    const auto *Prefs = UMythicUserSettings::Get();
+    const bool bStill = !bAnimate || (Prefs && Prefs->GetReducedInterfaceMotion());
 
     if (Txt_Title) {
         if (!Notice.Detail.IsEmpty()) {
             if (!Notice.Detail.EqualTo(LastTitle)) {
                 LastTitle = Notice.Detail;
                 Txt_Title->SetText(LastTitle);
-                if (ThreadMID) {
+                if (ThreadMID && !bStill) {
                     ThreadMID->SetScalarParameterValue(Tracker_RevealStart, Tracker_MaterialNow());
                 }
             }
@@ -169,7 +200,7 @@ void UMythicObjectiveTrackerWidget::HandleNotice(const FMythicHudNotice &Notice)
 
     FMythicTrackedObjective *Target = nullptr;
     for (FMythicTrackedObjective &Line : Lines) {
-        if (Line.bInUse && Line.Key == Notice.StackKey) {
+        if (Line.bInUse && Line.ObjectiveId == Notice.ObjectiveId) {
             Target = &Line;
             break;
         }
@@ -199,7 +230,7 @@ void UMythicObjectiveTrackerWidget::HandleNotice(const FMythicHudNotice &Notice)
     if (!Target->bInUse || Target->bDone) {
         ResetRow(*Target);
     }
-    Target->Key = Notice.StackKey;
+    Target->ObjectiveId = Notice.ObjectiveId;
     Target->bInUse = true;
     if (Target->Row) {
         Target->Row->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -241,31 +272,13 @@ void UMythicObjectiveTrackerWidget::HandleNotice(const FMythicHudNotice &Notice)
             Target->Strike->SetDesiredSizeOverride(FVector2D(Width, Tracker_StrikeHeight));
             Target->Strike->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
-        if (Target->StrikeMID) {
+        if (Target->StrikeMID && !bStill) {
             Target->StrikeMID->SetScalarParameterValue(Tracker_RevealStart, Tracker_MaterialNow());
-        }
-        bool bOtherInProgress = false;
-        for (const FMythicTrackedObjective &Line : Lines) {
-            if (Line.bInUse && !Line.bDone) {
-                bOtherInProgress = true;
-                break;
-            }
-        }
-        if (!bOtherInProgress) {
-            LeaveAge = 0.0f;
         }
         SetMotionTicking(true);
     }
 
     RefreshRoot();
-    if (bWasEmpty) {
-        ArriveAge = 0.0f;
-        SetRenderOpacity(0.0f);
-        SetMotionTicking(true);
-    }
-    if (UMythicHUDLayout *Layout = GetTypedOuter<UMythicHUDLayout>()) {
-        Layout->PokeElement(this);
-    }
 }
 
 void UMythicObjectiveTrackerWidget::RefreshRoot() {
@@ -279,52 +292,20 @@ void UMythicObjectiveTrackerWidget::RefreshRoot() {
 void UMythicObjectiveTrackerWidget::TickMotion(float DeltaSeconds) {
     bool bAnyMoving = false;
 
-    if (ArriveAge >= 0.0f) {
-        ArriveAge += DeltaSeconds;
-        const float Alpha = FMath::Clamp(ArriveAge / Tracker_ArriveSeconds, 0.0f, 1.0f);
-        SetRenderOpacity(LeaveAge >= 0.0f ? 1.0f : Alpha);
-        if (ArriveAge >= Tracker_ArriveSeconds) {
-            ArriveAge = -1.0f;
+    for (FMythicTrackedObjective &Line : Lines) {
+        if (!Line.bInUse || !Line.bDone || Line.DoneAge < 0.0f) {
+            continue;
         }
-        else {
-            bAnyMoving = true;
+        Line.DoneAge += DeltaSeconds;
+        if (Line.DoneAge > Tracker_HoldSeconds && Line.Row) {
+            Line.Row->SetRenderOpacity(1.0f - FMath::Clamp((Line.DoneAge - Tracker_HoldSeconds) / Tracker_FadeSeconds, 0.0f, 1.0f));
         }
-    }
-
-    if (LeaveAge >= 0.0f) {
-        LeaveAge += DeltaSeconds;
-        if (LeaveAge > Tracker_HoldSeconds) {
-            SetRenderOpacity(1.0f - FMath::Clamp((LeaveAge - Tracker_HoldSeconds) / Tracker_FadeSeconds, 0.0f, 1.0f));
-        }
-        if (LeaveAge >= Tracker_HoldSeconds + Tracker_FadeSeconds) {
-            LeaveAge = -1.0f;
-            for (FMythicTrackedObjective &Line : Lines) {
-                ResetRow(Line);
-            }
-            LastTitle = FText::GetEmpty();
-            SetRenderOpacity(1.0f);
+        if (Line.DoneAge >= Tracker_HoldSeconds + Tracker_FadeSeconds) {
+            ResetRow(Line);
             RefreshRoot();
         }
         else {
             bAnyMoving = true;
-        }
-    }
-    else {
-        for (FMythicTrackedObjective &Line : Lines) {
-            if (!Line.bInUse || !Line.bDone || Line.DoneAge < 0.0f) {
-                continue;
-            }
-            Line.DoneAge += DeltaSeconds;
-            if (Line.DoneAge > Tracker_HoldSeconds && Line.Row) {
-                Line.Row->SetRenderOpacity(1.0f - FMath::Clamp((Line.DoneAge - Tracker_HoldSeconds) / Tracker_FadeSeconds, 0.0f, 1.0f));
-            }
-            if (Line.DoneAge >= Tracker_HoldSeconds + Tracker_FadeSeconds) {
-                ResetRow(Line);
-                RefreshRoot();
-            }
-            else {
-                bAnyMoving = true;
-            }
         }
     }
 

@@ -65,6 +65,7 @@ public:
     static bool ShouldRoutePrimaryToHarvest(bool bCombatTarget, bool bRecentCombat, bool bExactResource, bool bFocusedResource);
     bool BeginPlacement(UMythicInventoryComponent& From, int32 Slot);
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
+    FText DescribeKey(FKey Key) const;
     FText GetBindingLabel(EMythicControl Control, bool bGamepad) const;
     const UInputAction* GetInputAction(EMythicControl Control) const;
     FGameplayTag GetAbilityInputTag(EMythicControl Control) const;

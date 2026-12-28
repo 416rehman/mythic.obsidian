@@ -51,6 +51,18 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     AskAgain();
     if (!Test.TestEqual(TEXT("A living player can read it"), Offers.Num(), 1)) return false;
 
+    const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
+    Notices->Bind(Viewer);
+    const auto Here = Pawn->GetActorLocation();
+    Pawn->SetActorLocation(Here - FVector(200., 0., 0.));
+    Viewer->ServerExecuteContextAction(Instance, Offers[0].ActionTag, Offers[0].OfferRevision);
+    Test.TestEqual(TEXT("A late press out of reach is silent"), Notices->NoticeCount, 0);
+    AskAgain();
+    Test.TestTrue(TEXT("Backing away removes the offer including disabled prompts"), Offers.IsEmpty());
+    Pawn->SetActorLocation(Here);
+    AskAgain();
+    if (!Test.TestEqual(TEXT("Approaching restores one offer"), Offers.Num(), 1)) return false;
+
     // The camera stands beside the wall and sees the stone, while the character stands behind the wall.
     auto* Camera = Fixture.World->SpawnActor<AActor>();
     auto* Root = NewObject<USceneComponent>(Camera);
@@ -66,18 +78,20 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     Shape->SetWorldLocation(FVector(Place.X / 2., 0., 0.));
     Shape->RegisterComponent();
     Viewer->SetViewTarget(Camera);
+    // Obstruction can arrive between a visible prompt and the server receiving its input.
+    Viewer->ServerExecuteContextAction(Instance, Offers[0].ActionTag, Offers[0].OfferRevision);
+    Test.TestTrue(TEXT("An attempted read reports the obstruction once"),
+        Notices->NoticeCount == 1 && Notices->LastNotice.Kind == EMythicNoticeKind::Warning
+        && Notices->LastNotice.StackKey == CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag().GetTagName());
     AskAgain();
-    Test.TestTrue(TEXT("The prompt says that a wall is in the way, as the server would"), Offers.Num() == 1
-        && Offers[0].State == EMythicContextActionGrantState::UnavailableWithReason
-        && Offers[0].UnavailableReasonTag == CONTEXT_ACTION_REASON_OBSTRUCTED);
+    Test.TestTrue(TEXT("Seeing past the wall with the camera alone offers no action"), Offers.IsEmpty());
+    Test.TestEqual(TEXT("Passing the blocked stone raises no more notices"), Notices->NoticeCount, 1);
     Wall->Destroy();
     Viewer->SetViewTarget(Pawn);
     AskAgain();
     if (!Test.TestTrue(TEXT("Without the wall the offer is back"), Offers.Num() == 1
         && Offers[0].State == EMythicContextActionGrantState::Available)) return false;
 
-    const TStrongObjectPtr<UMythicCurrencyWalletNoticeListener> Notices(NewObject<UMythicCurrencyWalletNoticeListener>(Fixture.Game.Get()));
-    Notices->Bind(Viewer);
     const auto ReadsAs = [&](EMythicLifePhase Phase) {
         auto State = Life->GetLifeState();
         State.Phase = Phase;

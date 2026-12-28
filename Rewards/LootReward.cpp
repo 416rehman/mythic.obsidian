@@ -10,6 +10,7 @@
 #include "GameModes/GameState/MythicGameState.h"
 #include "Itemization/InventoryProviderInterface.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Stats/MythicTags_Stats.h"
@@ -43,19 +44,19 @@ FLootTierBonus ULootReward::PrepareLootRoll(UMythicLootManagerSubsystem *LootMan
 
 bool ULootReward::Give(FRewardContext &Context) const {
     FLootRewardContext *LootContext = static_cast<FLootRewardContext *>(&Context);
-    checkf(LootContext, TEXT("LootReward::Give - LootRewardContext is null"));
+    LootContext->bDropped = false;
 
     auto PlayerController = LootContext->PlayerController;
-    checkf(PlayerController, TEXT("LootReward::Give - PlayerController is null"));
+    if (!IsValid(PlayerController) || !PlayerController->HasAuthority() || !PlayerController->GetWorld()) return false;
 
     auto ASC = UMythicCombatComponent::Find(Context.PlayerController);
-    checkf(ASC, TEXT("AbilitySystemComponent is null"));
+    if (!IsValid(ASC)) return false;
 
     auto MythicLootManager = UWorld::GetSubsystem<UMythicLootManagerSubsystem>(PlayerController->GetWorld());
-    checkf(MythicLootManager, TEXT("LootReward::Give - MythicLootManager not found"));
+    if (!MythicLootManager) return false;
 
     auto GameState = PlayerController->GetWorld()->GetGameState<AMythicGameState>();
-    checkf(GameState, TEXT("LootReward::Give - GameState is null"));
+    if (!GameState) return false;
 
     const auto &WorldTier = GameState->GetWorldTierRates();
 
@@ -86,48 +87,38 @@ bool ULootReward::Give(FRewardContext &Context) const {
     const FLootTierBonus TierBonus = PrepareLootRoll(MythicLootManager, PlayerController, LootContext->EnemyTierInt, QuantityFind,&LootContext->Credit);
 
     const TScriptInterface<IInventoryProviderInterface> Receiver(LootContext->PutInInventory ? LootContext->PutInInventory->GetOwner() : nullptr);
-    for (auto LootTable : OverridenLootSource.LootTables) {
-        UE_LOG(Myth, Log, TEXT("LootReward::Give - Using loot source %s"), *LootTable->GetName());
-        RequestLootFromSource(CommonRate, RareRate, EpicRate, LegendaryRate, MythicRate, GoldMult, PlayerController, LootContext->ItemLevel, LootTable,
-                              Receiver, OverridenLootSource.IsPrivate, LootContext->SpawnLocation, MythicLootManager,
-                              RarityFind, TierBonus);
+    const auto Roll = [&](UMythicLootTable *Table) {
+        return RequestLootFromSource(CommonRate, RareRate, EpicRate, LegendaryRate, MythicRate, GoldMult,
+            PlayerController, LootContext->ItemLevel, Table, Receiver, OverridenLootSource.IsPrivate,
+            LootContext->SpawnLocation, MythicLootManager, RarityFind, TierBonus, LootContext->bDropped);
+    };
+    bool bSucceeded = true;
+    for (const auto &Table : OverridenLootSource.LootTables) {
+        bSucceeded = Roll(Table) && bSucceeded;
     }
-    if (OverridenLootSource.bSkipGlobal) {
-        UE_LOG(Myth, Log, TEXT("LootReward::Give - Skipping global loot source"));
-        return true;
+    if (!OverridenLootSource.bSkipGlobal) {
+        bSucceeded = Roll(MythicLootManager->GetGlobalLootTable()) && bSucceeded;
     }
-
-    UMythicLootTable *LootTable = MythicLootManager->GetGlobalLootTable();
-    if (!LootTable) {
-        UE_LOG(Myth, Error, TEXT("LootReward::Give - Global loot table not found"));
-        return false;
-    }
-
-    UE_LOG(Myth, Log, TEXT("LootReward::Give - Using global loot source"));
-    RequestLootFromSource(CommonRate, RareRate, EpicRate, LegendaryRate, MythicRate, GoldMult, PlayerController, LootContext->ItemLevel,
-                          LootTable, Receiver, OverridenLootSource.IsPrivate, LootContext->SpawnLocation,
-                          MythicLootManager, RarityFind, TierBonus);
-
-    return true;
+    return bSucceeded;
 }
 
-void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float EpicRate, float LegendaryRate, float MythicRate,
+bool ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float EpicRate, float LegendaryRate, float MythicRate,
                                         float GoldMultiplier,
                                         APlayerController *PlayerController, int32 DropLevel,
                                         UMythicLootTable *LootTable, TScriptInterface<IInventoryProviderInterface> InventoryProvider, bool isPrivate,
                                         FVector SpawnLocation,
                                         UMythicLootManagerSubsystem *MythicLootManager,
-                                        float RarityFind, const FLootTierBonus &TierBonus) {
+                                        float RarityFind, const FLootTierBonus &TierBonus, bool &bDropped) {
     if (!LootTable || LootTable->Entries.Num() == 0) {
         UE_LOG(Myth, Error, TEXT("LootReward::RequestLootFromSource - Loot table is empty or invalid"));
-        return;
+        return false;
     }
 
     float procRoll = FMath::FRand();
     if (procRoll > LootTable->DropChance) {
         UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Table failed to proc - Required: %.2f, Rolled: %.2f"),
                LootTable->DropChance, procRoll);
-        return;
+        return true;
     }
 
     constexpr int32 NumRarities = 5;
@@ -152,7 +143,7 @@ void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float 
                    TEXT("LootReward::RequestLootFromSource - ZeroVector spawn location, no inventory provider, and no "
                         "pawn to resolve a drop spot (recipient is pawn-less); skipping world-drop from table %s."),
                    *GetNameSafe(LootTable));
-            return;
+            return false;
         }
         SpawnLoc = RecipientPawn->GetActorLocation();
     }
@@ -218,7 +209,7 @@ void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float 
 
     if (ValidIndices.Num() == 0) {
         UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - No items passed the drop chance check"));
-        return;
+        return true;
     }
 
     const int32 NumItemsToDrop = FMythicLootScaling::ResolveDropCount(
@@ -226,7 +217,7 @@ void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float 
     if (NumItemsToDrop <= 0) {
         UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - The pre-loot roll suppressed every drop from table %s"),
                *LootTable->GetName());
-        return;
+        return true;
     }
     UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Will drop %d items from %d eligible items (tier extra: %d, scale: %.2f)"),
            NumItemsToDrop, ValidIndices.Num(), TierBonus.ExtraDropCount, TierBonus.DropCountScale);
@@ -288,30 +279,22 @@ void ULootReward::RequestLootFromSource(float CommonRate, float RareRate, float 
                StackSize);
 
         if (InventoryProvider) {
-            MythicLootManager->CreateAndGive(
-                SelectedEntry.Item,
-                StackSize,
-                InventoryProvider,
-                TargetRecipient,
-                DropLevel
-                );
-
-            UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Item %s spawned in inventory"), *SelectedEntry.Item->GetName());
-        }
-        else {
+            const auto Delivery = MythicLootManager->CreateAndGive(
+                SelectedEntry.Item, StackSize, InventoryProvider, TargetRecipient, DropLevel);
+            if (Delivery == EMythicItemDelivery::Refused) continue;
+            bDropped |= Delivery == EMythicItemDelivery::Dropped;
+        } else {
             if (!MythicLootManager->CreateAndSpawn(SelectedEntry.Item, SpawnLoc, TargetRecipient, DropLevel, StackSize)) {
-                UE_LOG(Myth, Warning, TEXT("LootReward::RequestLootFromSource - Failed to spawn item %s"), *SelectedEntry.Item->GetName());
                 continue;
             }
-
-            UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Item %s spawned in world"), *SelectedEntry.Item->GetName());
+            bDropped = true;
         }
-
         SuccessfulDrops++;
     }
 
     UE_LOG(Myth, Log, TEXT("LootReward::RequestLootFromSource - Loot generation complete. Successfully dropped %d/%d items from table %s"),
            SuccessfulDrops, NumItemsToDrop, *LootTable->GetName());
+    return SuccessfulDrops == NumItemsToDrop;
 }
 
 bool ULootReward::GiveLootReward(ULootReward *Reward, FLootRewardContext Context) {

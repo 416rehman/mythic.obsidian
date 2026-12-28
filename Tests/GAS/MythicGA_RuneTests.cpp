@@ -669,7 +669,7 @@ bool FMythicRuneCooldownTest::RunTest(const FString &) {
     const FSoftObjectPath Source(Ember);
     const auto Original = Skills->GetSourceCooldown(Source);
     TestEqual(TEXT("The initial duration is five seconds"), First->GetRuneCooldownRemaining(), 5.f, .01f);
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     Runes->ServerUnequipRune(1);
     Runes->ServerEquipRune(0, Other);
     AdvanceRuneAbilityTestWorld(World, 2.f);
@@ -814,7 +814,7 @@ bool FMythicRuneCommitmentTest::RunTest(const FString &) {
             Runes->CanEquipRune(0, Flight, OtherSlot) == EMythicRuneRefusal::ActiveCommitment);
         Runes->ServerUnequipRune(0);
         Runes->ServerEquipRune(0, Flight);
-        Runes->ServerMoveRune(1, 0);
+        Runes->MoveRune(1, 0);
         TestTrue(TEXT("Removing, replacing or moving over a commitment preserves both runes"),
             WornRune(*Player, *Definition) == Active && Runes->GetRuneInSlot(0) == Definition && Runes->GetRuneInSlot(1) == Other);
         Active->SetRuneHudState(EMythicRuneHudState::Hidden);

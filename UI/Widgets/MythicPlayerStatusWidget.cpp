@@ -181,6 +181,7 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
         World->GetTimerManager().ClearTimer(BindRetryTimer);
         World->GetTimerManager().ClearTimer(ChipTimer);
         World->GetTimerManager().ClearTimer(RuneTimer);
+        World->GetTimerManager().ClearTimer(RecoveryTimer);
     }
     if (ViewModel) {
         ViewModel->RemoveAllFieldValueChangedDelegates(this);
@@ -337,6 +338,9 @@ void UMythicPlayerStatusWidget::HandleFieldChanged(UObject *Object, UE::FieldNot
     }
     if (bUpdatingProjection) return;
     if (FieldId == FDesc::HealthPercent || FieldId == FDesc::ShieldPercent || FieldId == FDesc::StaminaPercent) {
+        if (UWorld *World = GetWorld()) {
+            World->GetTimerManager().SetTimer(RecoveryTimer, this, &ThisClass::RefreshSalience, RecoveryHoldSeconds);
+        }
         RefreshBars();
         RefreshSalience();
         return;
@@ -443,7 +447,8 @@ void UMythicPlayerStatusWidget::TickChip(float DeltaSeconds) {
             const float Previous = FMath::Min(Health.Target, Stamina.Target);
             RefreshBars();
             const float Current = FMath::Min(Health.Target, Stamina.Target);
-            if ((Previous < UrgentVitalFraction) != (Current < UrgentVitalFraction)) RefreshSalience();
+            if ((Previous < UrgentVitalFraction) != (Current < UrgentVitalFraction)
+                || (Previous < 0.999f) != (Current < 0.999f)) RefreshSalience();
         }
     }
     bStatesAlive |= DecayStates(Health, DeltaSeconds);
@@ -731,11 +736,7 @@ void UMythicPlayerStatusWidget::RefreshSalience() {
     if (ViewModel->GetInCombat() || LowestVital < UrgentVitalFraction || bAfflicted) {
         Want = EMythicHUDSalience::Lit;
     }
-    else if (LowestVital < 0.999f || ViewModel->GetShieldPercent() > 0.001f) {
-        Want = EMythicHUDSalience::Dim;
-    }
-    // The rune row lives inside this widget and lights itself; a hidden parent would take it down too.
-    else if (RuneRow && ViewModel->GetRuneBadges().Num() > 0) {
+    else if (ViewModel->GetStaminaPercent() < 0.999f || (GetWorld() && GetWorld()->GetTimerManager().GetTimerRemaining(RecoveryTimer) > 0.f)) {
         Want = EMythicHUDSalience::Dim;
     }
 

@@ -5,7 +5,6 @@
 #include "UI/Nameplate/MythicNameplateTypes.h"
 #include "MythicNameplateWidget.generated.h"
 
-class UBorder;
 class UHorizontalBox;
 class UImage;
 class UMythicBarWidget;
@@ -77,11 +76,6 @@ public:
     void ResetForPool();
 
 protected:
-    /** Transparent structural container; world-space nameplates never paint a card background. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate",
-              meta = (BindWidgetOptional))
-    TObjectPtr<UBorder> PlateSurface;
-
     /** Fixed maximum-bounds container selected from the resolved visual family. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate",
               meta = (BindWidgetOptional))

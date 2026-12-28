@@ -8,6 +8,7 @@
 #include "TimerManager.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
 void UMythicInventoryInteractionCoordinator::Initialize(
     FSubsystemCollectionBase &Collection) {
@@ -77,9 +78,6 @@ void UMythicInventoryInteractionCoordinator::SetFeedbackShownInWindow(
     bFeedbackShownInWindow = bShown;
     if (bShown && bHasActiveSubmission) {
         OnPendingChanged.Broadcast(true, ActiveSubmission);
-        OnFeedback.Broadcast(
-            NSLOCTEXT("MythicInventory", "RequestPending", "Updating inventory..."),
-            false);
     }
 }
 
@@ -87,7 +85,7 @@ FText UMythicInventoryInteractionCoordinator::DescribeResult(
     const EMythicInventoryActionResult Result) {
     switch (Result) {
     case EMythicInventoryActionResult::Succeeded:
-        return NSLOCTEXT("MythicInventory", "RequestSucceeded", "Inventory updated.");
+        return FText();
     case EMythicInventoryActionResult::StaleSource:
     case EMythicInventoryActionResult::StaleTarget:
         return NSLOCTEXT(
@@ -145,11 +143,7 @@ void UMythicInventoryInteractionCoordinator::HandleInventoryActionSubmitted(
     ActiveSubmission = Submission;
     bHasActiveSubmission = true;
     OnPendingChanged.Broadcast(true, ActiveSubmission);
-    if (bFeedbackShownInWindow) {
-        OnFeedback.Broadcast(
-            NSLOCTEXT("MythicInventory", "RequestPending", "Updating inventory..."),
-            false);
-    }
+    if (bFeedbackShownInWindow) OnFeedback.Broadcast(FText(), false);
 
     ClearSlowTimer();
     if (AMythicPlayerController *Controller = BoundController.Get()) {
@@ -185,7 +179,16 @@ void UMythicInventoryInteractionCoordinator::HandleInventoryActionReceipt(
     }
 
     const bool bIsError = !Receipt.WasSuccessful();
-    PresentFeedback(DescribeResult(Receipt.Result), bIsError);
+    if (auto *Player = GetLocalPlayer()) {
+        if (auto *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
+            using EAction = EMythicInventoryAction;
+            using ESound = EMythicInterfaceSound;
+            const bool bTransfer = Receipt.Action == EAction::Transfer || Receipt.Action == EAction::TakeAll;
+            Audio->Play(bIsError ? ESound::Denied : bTransfer ? ESound::Receipt :
+                Receipt.Action == EAction::Move ? ESound::Equip : ESound::Change);
+        }
+    }
+    if (bIsError || bFeedbackShownInWindow) PresentFeedback(DescribeResult(Receipt.Result), bIsError);
     OnCompleted.Broadcast(Receipt);
 }
 

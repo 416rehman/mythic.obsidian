@@ -1,4 +1,5 @@
 #include "Misc/AutomationTest.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -48,9 +49,7 @@ struct FMythicCombatTextFixture {
                 Settings->SetDamageNumberMode(PreviousMode);
             }
         }
-        if (GameInstance) {
-            GameInstance->Shutdown();
-        }
+        DestroyOwnedAbilityTestWorld(GameInstance);
     }
 };
 

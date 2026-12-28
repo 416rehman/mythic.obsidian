@@ -46,7 +46,6 @@ UMythicBoundActionButton* UMythicAppearanceWidget::Button(UPanelWidget* Host,con
     B->SetActionBarPromptOnly(false); B->SetLabelOverride(Label);
     B->SetStyle((bPrimary?Style.PrimaryActionButtonStyle:Style.SecondaryActionButtonStyle).LoadSynchronous());
     B->SetMinDimensions(64,38); B->bNavigateToNextWidgetOnDisable=true;
-    FMythicUIStyle::WireFocusRing(B);
     B->OnClicked().AddWeakLambda(this,[Action=MoveTemp(Action)](){ Action(); });
     B->OnHovered().AddWeakLambda(this,[this,B](){ if (ChoiceScroll) ChoiceScroll->ScrollWidgetIntoView(B,true,EDescendantScrollDestination::IntoView); });
     B->OnFocusReceived().AddWeakLambda(this,[this,B](){ LastFocus=B; if (ChoiceScroll) ChoiceScroll->ScrollWidgetIntoView(B,true,EDescendantScrollDestination::IntoView); });

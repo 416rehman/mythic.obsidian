@@ -2,9 +2,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Blueprint/IUserObjectListEntry.h"
-#include "Blueprint/UserWidget.h"
 #include "MVVMViewModelBase.h"
+#include "Itemization/Inventory/MythicInventoryActionTypes.h"
 #include "VendorViewModels.generated.h"
 
 class UMythicVendorInventory;
@@ -16,8 +15,6 @@ UCLASS(BlueprintType)
 class MYTHIC_API UVendorStockLineVM : public UMVVMViewModelBase {
     GENERATED_BODY()
 
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    TObjectPtr<UTexture2D> StockIcon;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     FText StockName;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
@@ -32,8 +29,6 @@ class MYTHIC_API UVendorStockLineVM : public UMVVMViewModelBase {
     FText StockQtyText;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     int32 UnitPrice = 0;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText PriceText;
     /** False greys the buy control. The row still SHOWS the price — hiding it would hide the goal. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     bool Affordable = false;
@@ -45,18 +40,12 @@ class MYTHIC_API UVendorStockLineVM : public UMVVMViewModelBase {
     /** The vendor stock slot this line came from — pass straight to ServerVendorBuy. */
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     int32 SlotIndex = INDEX_NONE;
-    /** Whole-stack price, including the merchant\’s rounding. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText BuyAllLabel;
-    /** False for a single item, so the row can hide a stack button that would do nothing different. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    bool BuyHasStack = false;
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     bool CanBuyAll = false;
 
 public:
-    void SetStockIcon(UTexture2D *In);
-    UTexture2D *GetStockIcon() const { return StockIcon; }
+    /** Loaded only when the row enters the viewport. */
+    UPROPERTY(Transient) TSoftObjectPtr<UTexture2D> Icon;
     void SetStockName(FText In);
     FText GetStockName() const { return StockName; }
     void SetStockQtyText(FText In);
@@ -65,8 +54,6 @@ public:
     int32 GetQuantity() const { return Quantity; }
     void SetUnitPrice(int32 In);
     int32 GetUnitPrice() const { return UnitPrice; }
-    void SetPriceText(FText In);
-    FText GetPriceText() const { return PriceText; }
     void SetAffordable(bool In);
     bool GetAffordable() const { return Affordable; }
     void SetShortfall(int32 In);
@@ -75,12 +62,8 @@ public:
     FLinearColor GetRarityColor() const { return RarityColor; }
     void SetSlotIndex(int32 In);
     int32 GetSlotIndex() const { return SlotIndex; }
-    void SetBuyAllLabel(FText In);
-    FText GetBuyAllLabel() const { return BuyAllLabel; }
     void SetCanBuyAll(bool In);
     bool GetCanBuyAll() const { return CanBuyAll; }
-    void SetBuyHasStack(bool In);
-    bool GetBuyHasStack() const { return BuyHasStack; }
 
     /** The vendor this line belongs to. Carried on the line so a list row needs nothing but its item object. */
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
@@ -104,75 +87,12 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Vendor")
     void RequestBuyAll();
-};
 
-UCLASS(BlueprintType)
-class MYTHIC_API UVendorSellLineVM : public UMVVMViewModelBase {
-    GENERATED_BODY()
-
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    TObjectPtr<UTexture2D> SellIcon;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText SellName;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText SellQtyText;
-    /** What the vendor pays for ONE of these, after reputation, scarcity and haggling. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText SellPriceText;
-    /** False when this vendor pays nothing for it — contraband it refuses, or a worthless item. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    bool Sellable = false;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FLinearColor SellRarityColor = FLinearColor::White;
-    /** Whole-stack price, including the merchant\’s rounding. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    FText SellAllLabel;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    bool SellHasStack = false;
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    bool CanSellAll = false;
-
-public:
-    void SetSellIcon(UTexture2D *In);
-    UTexture2D *GetSellIcon() const { return SellIcon; }
-    void SetSellName(FText In);
-    FText GetSellName() const { return SellName; }
-    void SetSellQtyText(FText In);
-    FText GetSellQtyText() const { return SellQtyText; }
-    void SetSellPriceText(FText In);
-    FText GetSellPriceText() const { return SellPriceText; }
-    void SetSellable(bool In);
-    bool GetSellable() const { return Sellable; }
-    void SetSellRarityColor(FLinearColor In);
-    FLinearColor GetSellRarityColor() const { return SellRarityColor; }
-    void SetSellAllLabel(FText In);
-    FText GetSellAllLabel() const { return SellAllLabel; }
-    void SetCanSellAll(bool In);
-    bool GetCanSellAll() const { return CanSellAll; }
-    void SetSellHasStack(bool In);
-    bool GetSellHasStack() const { return SellHasStack; }
-
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TWeakObjectPtr<UMythicVendorInventory> Vendor;
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TWeakObjectPtr<AMythicPlayerController> Patron;
-    /** The player inventory this item lives in — the sell RPC is validated against the player's own bags. */
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TWeakObjectPtr<UMythicInventoryComponent> SourceInventory;
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    int32 SourceSlotIndex = INDEX_NONE;
-
-    /** Sell Count of this line. Sends the RPC only; the server decides and the screen refreshes from the result. */
-    UFUNCTION(BlueprintCallable, Category = "Vendor")
-    void RequestSell(int32 Count = 1);
-
-    /** Sell the whole stack in one action. */
-    UFUNCTION(BlueprintCallable, Category = "Vendor")
-    void RequestSellAll();
-
-    /** How many are in this stack — what RequestSellAll sends. */
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    int32 StackCount = 1;
+    /** Identity, quantity and visit at presentation time. A refreshed line never transacts a replacement. */
+    UPROPERTY(Transient)
+    FMythicInventorySourceLocator Snapshot;
+    uint8 Visit = 0;
+    int32 TotalPrice = 0;
 };
 
 UCLASS(BlueprintType)
@@ -208,14 +128,6 @@ class MYTHIC_API UVendorMenuVM : public UMVVMViewModelBase {
     UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
     TArray<TObjectPtr<UVendorStockLineVM>> StockLines;
 
-    /** The player's own sellable goods, priced by this vendor. Empty when the vendor does not buy from players. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    TArray<TObjectPtr<UVendorSellLineVM>> SellLines;
-
-    /** True when the player has nothing this vendor will take, so the screen can explain the empty pane. */
-    UPROPERTY(BlueprintReadOnly, FieldNotify, Setter, Getter, meta = (AllowPrivateAccess))
-    bool SellEmpty = true;
-
 public:
     void SetVendorName(FText In);
     FText GetVendorName() const { return VendorName; }
@@ -235,11 +147,6 @@ public:
     bool GetStockEmpty() const { return StockEmpty; }
     void SetStockLines(TArray<TObjectPtr<UVendorStockLineVM>> In);
     const TArray<TObjectPtr<UVendorStockLineVM>> &GetStockLines() const { return StockLines; }
-    void SetSellLines(TArray<TObjectPtr<UVendorSellLineVM>> In);
-    const TArray<TObjectPtr<UVendorSellLineVM>> &GetSellLines() const { return SellLines; }
-    void SetSellEmpty(bool In);
-    bool GetSellEmpty() const { return SellEmpty; }
-
     /**
      * Rebuild every field from live vendor + player state. Safe to call every time the screen opens or the stock
      * inventory fires OnSlotUpdated. Reuses existing line objects where the slot count is unchanged so a refresh
@@ -248,11 +155,6 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Vendor")
     void RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron);
 
-private:
-    void RebuildSellLines(UMythicVendorInventory *Vendor, AMythicPlayerController *Patron);
-
-public:
-
     /**
      * Typed factory. Blueprint's generic "Construct Object from Class" returns a bare UObject that then needs a
      * cast at every call site; this hands back the concrete type, so opening a trade screen is two nodes instead
@@ -260,37 +162,4 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Vendor", meta = (DefaultToSelf = "Owner"))
     static UVendorMenuVM *CreateVendorMenuVM(UObject *Owner);
-};
-
-UCLASS(Abstract, BlueprintType)
-class MYTHIC_API UMythicVendorStockRowBase : public UUserWidget, public IUserObjectListEntry {
-    GENERATED_BODY()
-
-public:
-    /** The line this row currently shows. Valid from OnLineAssigned onward. */
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TObjectPtr<UVendorStockLineVM> Line;
-
-    /** Fired when the list hands this row a line. Bind the row's visuals here. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Vendor")
-    void OnLineAssigned(UVendorStockLineVM *InLine);
-
-protected:
-    virtual void NativeOnListItemObjectSet(UObject *ListItemObject) override;
-};
-
-UCLASS(Abstract, BlueprintType)
-class MYTHIC_API UMythicVendorSellRowBase : public UUserWidget, public IUserObjectListEntry {
-    GENERATED_BODY()
-
-public:
-    UPROPERTY(BlueprintReadOnly, Category = "Vendor")
-    TObjectPtr<UVendorSellLineVM> SellLine;
-
-    /** Fired when the list hands this row a sell line. Bind the row's visuals here. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Vendor")
-    void OnSellLineAssigned(UVendorSellLineVM *InLine);
-
-protected:
-    virtual void NativeOnListItemObjectSet(UObject *ListItemObject) override;
 };

@@ -5,6 +5,7 @@
 #include "MythicConfirmPromptWidget.generated.h"
 
 class UCommonButtonBase;
+class UCommonActionWidget;
 class UCommonTextBlock;
 
 enum class EMythicPromptAnswer : uint8 {
@@ -44,6 +45,7 @@ public:
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
+    virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
@@ -63,7 +65,11 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UCommonButtonBase> CloseBtn;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> ChooseSymbol;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> DismissSymbol;
+
 private:
+    TWeakObjectPtr<UWidget> CoveredMenu;
     void ShowButtons();
     void Report(EMythicPromptAnswer Given);
 

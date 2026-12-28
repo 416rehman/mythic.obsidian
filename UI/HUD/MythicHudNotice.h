@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/NetSerialization.h"
 #include "MythicHudNotice.generated.h"
 
 UENUM(BlueprintType)
@@ -17,6 +18,7 @@ enum class EMythicNoticeKind : uint8 {
     // job is to be READ rather than glanced at.
     Status,
     Dialogue,
+    Receipt,
 };
 
 USTRUCT(BlueprintType)
@@ -34,6 +36,10 @@ struct MYTHIC_API FMythicHudNotice {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FText Detail;
 
+    /** A receipt or till balance, or a signed change on a pickup or spend. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
+    int32 Gold = 0;
+
     /** Item rarity, objective state, refusal red. The presenter never invents a colour of its own. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FLinearColor Accent = FLinearColor::White;
@@ -44,6 +50,10 @@ struct MYTHIC_API FMythicHudNotice {
      */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FName StackKey;
+
+    /** Private tracker identity. Wording can change on completion or be shared by several tasks. */
+    UPROPERTY()
+    uint32 ObjectiveId = 0;
 
     /** How many this notice represents after any merging. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
@@ -60,6 +70,20 @@ struct MYTHIC_API FMythicHudNotice {
      */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     bool bTerminal = false;
+
+    /** An incidental encounter can be recorded quietly. Upgrades to the page still announce themselves. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
+    bool bFirstSighting = false;
+
+    /** A report about work elsewhere expires as soon as the owner sees that tray. */
+    UPROPERTY()
+    bool bUntilVisit = false;
+
+    /** Same precision as the owning player's visit, including a bench at the world origin. */
+    UPROPERTY()
+    FVector_NetQuantize10 VisitPoint = FVector::ZeroVector;
+
+    bool EndsAt(const FVector &Place) const { return bUntilVisit && VisitPoint == Place; }
 };
 
 struct MYTHIC_API FMythicHudNoticeRules {
@@ -71,6 +95,7 @@ struct MYTHIC_API FMythicHudNoticeRules {
                 return 6.0f;
             case EMythicNoticeKind::Celebration:
                 return 4.5f;
+            case EMythicNoticeKind::Receipt:
             case EMythicNoticeKind::Progression:
                 return 3.5f;
             case EMythicNoticeKind::Warning:
@@ -88,11 +113,30 @@ struct MYTHIC_API FMythicHudNoticeRules {
     static bool CanMerge(const FMythicHudNotice &Existing, const FMythicHudNotice &Incoming) {
         return Existing.Kind == Incoming.Kind
                && !Incoming.StackKey.IsNone()
+            && (Existing.Gold == 0) == (Incoming.Gold == 0)
                && Existing.StackKey == Incoming.StackKey;
+    }
+
+    static void QueueBanner(TArray<FMythicHudNotice> &Waiting, const FMythicHudNotice &Notice, int32 Capacity) {
+        if (Notice.bUntilVisit) {
+            for (auto &Earlier : Waiting) {
+                if (Earlier.EndsAt(Notice.VisitPoint)) {
+                    Earlier = Notice;
+                    return;
+                }
+            }
+        }
+        // An incidental sighting can yield its place to a message the player needs to read.
+        if (Waiting.Num() >= Capacity && !Notice.bFirstSighting) {
+            const int32 Quiet = Waiting.IndexOfByPredicate([](const auto &Entry) { return Entry.bFirstSighting; });
+            if (Quiet != INDEX_NONE) Waiting.RemoveAt(Quiet);
+        }
+        if (Waiting.Num() < Capacity) Waiting.Add(Notice);
     }
 
     static bool GoesToFeed(EMythicNoticeKind Kind) {
         return Kind == EMythicNoticeKind::Loot
+               || Kind == EMythicNoticeKind::Receipt
                || Kind == EMythicNoticeKind::Combat
                || Kind == EMythicNoticeKind::Warning;
     }

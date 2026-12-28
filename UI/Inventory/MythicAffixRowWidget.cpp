@@ -1,291 +1,246 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Inventory/MythicAffixRowWidget.h"
+#include "UI/Widgets/MythicGoldAmount.h"
 
-#include "CommonTextBlock.h"
-#include "Components/Widget.h"
-#include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
+#include "Components/RichTextBlock.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "Components/ProgressBar.h"
+#include "Engine/Texture2D.h"
+#include "Itemization/Inventory/Fragments/Passive/DurabilityFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "UI/Settings/MythicUserSettings.h"
-#include "UI/ViewModels/MythicStatDisplay.h"
+#include "UI/Widgets/MythicIllustration.h"
+#include "CommonTextBlock.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
+
+#define LOCTEXT_NAMESPACE "MythicItemRow"
 
 namespace {
-
-void SetAffixOptionalText(UCommonTextBlock *TextBlock, const FText &Text) {
-    if (!TextBlock) {
-        return;
+// Display metadata on a byte enum is editor-only. Keep every tier readable in cooked builds.
+FText RarityName(EItemRarity Tier) {
+    switch (Tier) {
+    case EItemRarity::Common: return LOCTEXT("Common", "Common");
+    case EItemRarity::Rare: return LOCTEXT("Rare", "Rare");
+    case EItemRarity::Epic: return LOCTEXT("Epic", "Epic");
+    case EItemRarity::Legendary: return LOCTEXT("Legendary", "Legendary");
+    case EItemRarity::Mythic: return LOCTEXT("Mythic", "Mythic");
+    default: return FText();
     }
-
-    TextBlock->SetText(Text);
-    TextBlock->SetVisibility(Text.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
-TArray<const FMythicAffixValueViewData *> GetDisplayOrderedValues(const FMythicAffixViewData &ViewData) {
-    TArray<const FMythicAffixValueViewData *> Result;
-    Result.Reserve(ViewData.Values.Num());
-
-    const FMythicAffixValueViewData *PrimaryValue = nullptr;
-    if (ViewData.PrimaryStatTag.IsValid()) {
-        PrimaryValue = ViewData.Values.FindByPredicate([&ViewData](const FMythicAffixValueViewData &Value) {
-            return Value.StatTag == ViewData.PrimaryStatTag;
-        });
-    }
-
-    if (PrimaryValue) {
-        Result.Add(PrimaryValue);
-    }
-
-    for (const FMythicAffixValueViewData &Value : ViewData.Values) {
-        if (&Value != PrimaryValue) {
-            Result.Add(&Value);
+FText ItemKind(const UMythicItemInstance &Item) {
+    const auto *Socketable = Item.GetFragment<UMythicGemFragment>();
+    const auto *Definition = Item.GetItemDefinition();
+    if (const auto *Kit = UMythicUIKit::Get()) {
+        FGameplayTag Kind = Socketable ? Socketable->GetGemType() : Definition->ItemType;
+        while (Kind.IsValid()) {
+            if (const FText *Name = Kit->ItemKinds.Find(Kind)) return *Name;
+            Kind = Kind.RequestDirectParent();
         }
     }
-
-    return Result;
+    return Socketable ? LOCTEXT("Gem", "Gem") : FText();
 }
 
-FText LabelChannelValue(const FMythicAffixValueViewData &Channel, const FText &Value) {
-    if (Channel.StatLabel.IsEmpty()) {
-        return Value;
-    }
-
-    return FText::Format(NSLOCTEXT("MythicAffixRow", "LabelledChannelValue", "{0}: {1}"),
-                         Channel.StatLabel, Value);
+void OptionalValue(UCommonTextBlock *Widget, const FText &Text) {
+    Widget->SetText(Text);
+    Widget->SetVisibility(Text.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
-
-FText JoinChannelText(const TArray<const FMythicAffixValueViewData *> &Channels, const bool bUseRange) {
-    TArray<FText> Parts;
-    Parts.Reserve(Channels.Num());
-
-    const bool bNeedsLabels = Channels.Num() > 1;
-    for (const FMythicAffixValueViewData *Channel : Channels) {
-        if (!Channel) {
-            continue;
-        }
-
-        const FText &Part = bUseRange ? Channel->FormattedRange : Channel->FormattedValue;
-        if (Part.IsEmpty()) {
-            continue;
-        }
-
-        Parts.Add(bNeedsLabels ? LabelChannelValue(*Channel, Part) : Part);
-    }
-
-    return Parts.Num() > 0
-               ? FText::Join(NSLOCTEXT("MythicAffixRow", "ChannelSeparator", " / "), Parts)
-               : FText::GetEmpty();
-}
-
-FText FormatLegacyValue(const FAffixDisplayData &DisplayData) {
-    FMythicStatNumberPresentation Presentation;
-    Presentation.Format = DisplayData.bIsPercentage
-        ? EMythicStatFormat::Percent
-        : EMythicStatFormat::Flat;
-    Presentation.DecimalPlaces = 2;
-    return MythicStatDisplay::FormatValue(DisplayData.Value, Presentation);
-}
-
-TArray<const FAttributeDiff *> GetVisibleDiffs(
-    const FMythicAffixRowPresentation &Presentation) {
-    TArray<const FAttributeDiff *> Result;
-    Result.Reserve(Presentation.ValueDiffs.Num());
-    for (const FAttributeDiff &Diff : Presentation.ValueDiffs) {
-        if (FMythicItemComparisonPresentation::HasVisibleDelta(Diff)) {
-            Result.Add(&Diff);
-        }
-    }
-    return Result;
-}
-
-FText LabelComparisonChannel(const FAttributeDiff &Diff, const FText &Value) {
-    return Diff.AttributeName.IsEmpty()
-        ? Value
-        : FText::Format(
-            NSLOCTEXT("MythicAffixRow", "LabelledComparisonChannel", "{0}: {1}"),
-            Diff.AttributeName,
-            Value);
-}
-
-FText BuildDeltaText(const TArray<const FAttributeDiff *> &Diffs) {
-    TArray<FText> Parts;
-    Parts.Reserve(Diffs.Num());
-    for (const FAttributeDiff *Diff : Diffs) {
-        if (!Diff) {
-            continue;
-        }
-
-        const FText Part = FMythicItemComparisonPresentation::BuildDeltaToken(*Diff);
-        if (Part.IsEmpty()) {
-            continue;
-        }
-        Parts.Add(Diffs.Num() > 1 ? LabelComparisonChannel(*Diff, Part) : Part);
-    }
-    return Parts.IsEmpty()
-        ? FText::GetEmpty()
-        : FText::Join(NSLOCTEXT("MythicAffixRow", "ComparisonChannelSeparator", " / "), Parts);
-}
-
-FText BuildMovementText(const TArray<const FAttributeDiff *> &Diffs) {
-    TArray<FText> Parts;
-    Parts.Reserve(Diffs.Num());
-    for (const FAttributeDiff *Diff : Diffs) {
-        if (!Diff) {
-            continue;
-        }
-        const FText Glyph = FMythicItemComparisonPresentation::BuildMovementGlyph(*Diff);
-        if (!Glyph.IsEmpty()) {
-            Parts.Add(Glyph);
-        }
-    }
-    return Parts.IsEmpty()
-        ? FText::GetEmpty()
-        : FText::Join(NSLOCTEXT("MythicAffixRow", "MovementSeparator", " / "), Parts);
-}
-
-FText BuildAccessibleText(const TArray<const FAttributeDiff *> &Diffs) {
-    TArray<FText> Parts;
-    Parts.Reserve(Diffs.Num());
-    for (const FAttributeDiff *Diff : Diffs) {
-        if (Diff && !Diff->AccessibleSummary.IsEmpty()) {
-            Parts.Add(Diff->AccessibleSummary);
-        }
-    }
-    return Parts.IsEmpty()
-        ? FText::GetEmpty()
-        : FText::Join(NSLOCTEXT("MythicAffixRow", "AccessibleChannelSeparator", " "), Parts);
-}
-
-FLinearColor ResolveComparisonColor(const TArray<const FAttributeDiff *> &Diffs) {
-    return FMythicItemComparisonPresentation::ResolveCombinedOutcomeColor(Diffs);
-}
-
-bool AreAllDiffsCandidateOnly(const TArray<const FAttributeDiff *> &Diffs) {
-    if (Diffs.IsEmpty()) {
-        return false;
-    }
-    for (const FAttributeDiff *Diff : Diffs) {
-        if (!Diff || !Diff->bCandidateOnly) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool AreAllDiffsBaselineOnly(const TArray<const FAttributeDiff *> &Diffs) {
-    if (Diffs.IsEmpty()) {
-        return false;
-    }
-    for (const FAttributeDiff *Diff : Diffs) {
-        if (!Diff || !Diff->bBaselineOnly) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void ClearComparisonBindings(
-    UCommonTextBlock *Delta,
-    UCommonTextBlock *Movement,
-    UCommonTextBlock *Accessible) {
-    SetAffixOptionalText(Delta, FText::GetEmpty());
-    SetAffixOptionalText(Movement, FText::GetEmpty());
-    SetAffixOptionalText(Accessible, FText::GetEmpty());
-}
-
 } // namespace
 
-void UMythicAffixRowWidget::SetFromAffixDisplayData(const FAffixDisplayData &InDisplayData) {
-    FMythicAffixRowPresentation OrdinaryPresentation;
-    OrdinaryPresentation.DisplayData = InDisplayData;
-    SetPresentation(OrdinaryPresentation);
+void UMythicItemIdentity::SetJunkMark(bool bMarked) {
+    if (JunkMark) UMythicUIManagerSubsystem::Transition(JunkMark,
+        bMarked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
-void UMythicAffixRowWidget::SetPresentation(
-    const FMythicAffixRowPresentation &InPresentation) {
-    const uint32 MutationSerial = ++PresentationMutationSerial;
-    Presentation = InPresentation;
-    ViewData = Presentation.DisplayData.ViewData;
+// Auto-wrap learns its width after layout, too late to line up the first shared stat.
+void UMythicItemIdentity::FitText(float Width) {
+    const auto Inset = [](const UWidget &Child) {
+        return CastChecked<UHorizontalBoxSlot>(Child.Slot)->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>();
+    };
+    const auto Reserved = [&Inset](const UWidget &Child) -> float {
+        return Child.IsVisible() ? Child.GetDesiredSize().X + Inset(Child) : 0.f;
+    };
+    const float TitleWidth = Width - Reserved(*Portrait->GetParent());
+    LocationLabel->SetWrapTextAt(TitleWidth);
+    ItemTitle->SetWrapTextAt(TitleWidth);
+    Tier->SetWrapTextAt(TitleWidth - Inset(*Tier) - Reserved(*ItemLevel) - Reserved(*JunkMark));
+}
 
-    FText AttributeText = ViewData.DisplayName;
-    if (AttributeText.IsEmpty()) {
-        AttributeText = Presentation.DisplayData.AttributeName;
-    }
-    if (ViewData.ApplicationScope == EMythicAffixApplicationScope::Action) {
-        AttributeText = FText::Format(NSLOCTEXT("MythicAffixes", "ConditionalAffixLabel", "{0}\n{1}"), AttributeText, ViewData.Description);
-        if (Presentation.bBaselineOnly) AttributeText = FText::Format(NSLOCTEXT("MythicAffixes", "EquippedConditionalAffix", "Equipped: {0}"), AttributeText);
-    }
-
-    const TArray<const FAttributeDiff *> VisibleDiffs = GetVisibleDiffs(Presentation);
-    const bool bCandidateOnlyRow = AreAllDiffsCandidateOnly(VisibleDiffs);
-    const bool bBaselineOnlyRow = Presentation.bBaselineOnly
-        || AreAllDiffsBaselineOnly(VisibleDiffs);
-    const bool bOneSidedRow = bCandidateOnlyRow || bBaselineOnlyRow;
-
-    const TArray<const FMythicAffixValueViewData *> Channels = GetDisplayOrderedValues(ViewData);
-    const FText RollText = bOneSidedRow && !VisibleDiffs.IsEmpty()
-        ? BuildDeltaText(VisibleDiffs)
-        : Channels.Num() > 0
-            ? JoinChannelText(Channels, false)
-            : FormatLegacyValue(Presentation.DisplayData);
-    const UMythicUserSettings *UserSettings = UMythicUserSettings::Get();
-    const bool bShowRange = !UserSettings || UserSettings->GetShowItemRollRanges();
-    const FText RangeText = !bShowRange
-        ? FText::GetEmpty()
-        : Channels.Num() > 0
-            ? JoinChannelText(Channels, true)
-            : FText::GetEmpty();
-
-    SetAffixOptionalText(Attribute, AttributeText);
-    SetAffixOptionalText(Roll, RollText);
-    SetAffixOptionalText(RollRange, RangeText);
-    if (Roll) {
-        if (!bHasCapturedDefaultRollColor) {
-            DefaultRollColor = Roll->GetColorAndOpacity();
-            bHasCapturedDefaultRollColor = true;
-        }
-        Roll->SetColorAndOpacity(DefaultRollColor);
-    }
-
-    ClearComparisonBindings(DeltaText, MovementIcon, ComparisonAccessibleText);
-    if (!VisibleDiffs.IsEmpty()) {
-        const FLinearColor ComparisonColor = ResolveComparisonColor(VisibleDiffs);
-        if (bOneSidedRow) {
-            if (Roll) {
-                Roll->SetColorAndOpacity(FSlateColor(ComparisonColor));
-            }
-        }
-        else {
-            SetAffixOptionalText(DeltaText, BuildDeltaText(VisibleDiffs));
-            SetAffixOptionalText(MovementIcon, BuildMovementText(VisibleDiffs));
-        }
-        SetAffixOptionalText(
-            ComparisonAccessibleText,
-            Presentation.AccessibleSummary.IsEmpty()
-                ? BuildAccessibleText(VisibleDiffs)
-                : Presentation.AccessibleSummary);
-        if (DeltaText) {
-            DeltaText->SetColorAndOpacity(FSlateColor(ComparisonColor));
-        }
-        if (MovementIcon) {
-            MovementIcon->SetColorAndOpacity(FSlateColor(ComparisonColor));
-        }
-    }
-
-    OnAffixPresentationUpdated(ViewData);
-    if (MutationSerial != PresentationMutationSerial) {
+void UMythicItemIdentity::Present(const UMythicItemInstance *Item, const FText &Location, bool bAlignPair) {
+    const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
+    SetVisibility(Def ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Portrait->SetItem(Def);
+    if (!Def) {
+        SetJunkMark(false);
+        Painted.Reset();
         return;
     }
-    OnAffixComparisonUpdated(Presentation);
+
+    // A matched pair shares a provenance line, even when only the worn item has a label.
+    LocationLabel->SetText(Location);
+    LocationLabel->SetVisibility(bAlignPair || !Location.IsEmpty()
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    ItemTitle->SetText(Def->Name);
+    const FText Rarity = RarityName(Def->Rarity);
+    const FText Type = ItemKind(*Item);
+    Tier->SetText(Type.IsEmpty() ? Rarity : FText::Format(LOCTEXT("TierTypeOnly", "{0} {1}"), Rarity, Type.ToLower()));
+    ItemLevel->SetText(FText::Format(LOCTEXT("Level", "Level {0}"), FText::AsNumber(Item->GetItemLevel())));
+
+    const auto &Style = FMythicUIStyle::Get();
+    const auto Source = UItemDefinition::GetRarityColor(Def->Rarity);
+    const bool bOrdinary = Def->Rarity == EItemRarity::Common;
+    const auto Pigment = Source / FMath::Max(FMath::Max3(Source.R, Source.G, Source.B), UE_SMALL_NUMBER);
+    const auto Title = bOrdinary ? Style.Ink : FMath::Lerp(Pigment, Style.Ink, Style.RarityInkMix);
+    ItemTitle->SetColorAndOpacity(FSlateColor(Title.CopyWithNewOpacity(1.f)));
+    Tier->SetColorAndOpacity(FSlateColor(FMath::Lerp(Title, Style.Ink, Style.RarityInkMix).CopyWithNewOpacity(1.f)));
+
+    RarityWash->SetVisibility(bOrdinary ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (!bOrdinary) {
+        if (auto *Wash = RarityWash->GetDynamicMaterial()) {
+            const auto *Settings = UMythicUserSettings::Get();
+            Wash->SetVectorParameterValue(TEXT("Pigment"), Pigment.CopyWithNewOpacity(1.f));
+            Wash->SetScalarParameterValue(TEXT("Richness"), float(Def->Rarity.GetValue()) / float(EItemRarity::Mythic));
+            Wash->SetScalarParameterValue(TEXT("Motion"), Settings && Settings->GetReducedInterfaceMotion() ? 0.f : 1.f);
+            if (Painted.Get() != Item) {
+                Wash->SetScalarParameterValue(TEXT("TouchTime"), float(FPlatformTime::Seconds() - GStartTime));
+            }
+        }
+    }
+    Painted = Item;
 }
 
-void UMythicAffixRowWidget::ClearDeltaPresentation() {
-    ++PresentationMutationSerial;
-    Presentation.ValueDiffs.Reset();
-    Presentation.bComparisonActive = false;
-    Presentation.bBaselineOnly = false;
-    Presentation.AccessibleSummary = FText::GetEmpty();
-    ClearComparisonBindings(DeltaText, MovementIcon, ComparisonAccessibleText);
-    if (Roll && bHasCapturedDefaultRollColor) {
-        Roll->SetColorAndOpacity(DefaultRollColor);
+void UMythicItemCondition::Present(const UMythicItemInstance *Item, TOptional<int32> Quote) {
+    const auto *Definition = Item ? Item->GetItemDefinition() : nullptr;
+    const auto *Condition = Item ? Item->GetFragment<UDurabilityFragment>() : nullptr;
+    const bool bHasWear = Condition && Condition->GetMaxDurability() > 0;
+    const bool bHasStack = Definition && Definition->StackSizeMax > 1;
+    const int32 Amount = Definition ? Quote.Get(Definition->Value) : 0;
+    Wear->SetVisibility(bHasWear ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bHasWear) {
+        const auto Current = Condition->GetCurrentDurability();
+        const auto Max = Condition->GetMaxDurability();
+        Integrity->SetPercent(FMath::Clamp(float(Current) / Max, 0.f, 1.f));
+        Remaining->SetText(FText::Format(Current > 0 ? LOCTEXT("Wear", "{0} / {1}") : LOCTEXT("Broken", "Broken · {0} / {1}"),
+                                         FText::AsNumber(Current), FText::AsNumber(Max)));
+        const auto &Style = FMythicUIStyle::Get();
+        Remaining->SetColorAndOpacity(FSlateColor(Current > 0 ? Style.Ink : Style.Negative));
     }
-    OnAffixComparisonUpdated(Presentation);
+    OptionalValue(Stack, bHasStack ? FText::Format(LOCTEXT("Stack", "Stack {0} / {1}"), FText::AsNumber(Item->GetStacks()),
+        FText::AsNumber(Definition->StackSizeMax)) : FText());
+    Value->SetPrice(Amount);
+    SetVisibility(bHasWear || Amount > 0 || bHasStack ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
+
+void UMythicItemValue::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    RollInk = Roll->GetColorAndOpacity();
+    MeasureInk = Measure->GetColorAndOpacity();
+}
+
+void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare,
+                               const FSlateBrush *GemArt) {
+    using ELine = EMythicItemLine;
+    const bool bTalent = Fact.Kind == ELine::Talent;
+    const auto &Title = bEquipped && (bTalent || !Fact.EquippedLabel.IsEmpty()) ? Fact.EquippedLabel : Fact.Label;
+    const auto &Amount = bEquipped ? Fact.Equipped : Fact.Inspected;
+    const auto &Range = bEquipped ? Fact.EquippedNote : Fact.InspectedNote;
+    const auto &Icon = bEquipped ? Fact.EquippedIcon : Fact.InspectedIcon;
+    const bool bMeasure = Fact.Kind == ELine::Measure && !Amount.IsEmpty();
+    const bool bEffect = bTalent ? !Title.IsEmpty() : Fact.Kind == ELine::Power && !Amount.IsEmpty();
+    const bool bNumber = !Amount.IsEmpty() && !bMeasure && !bEffect && Fact.Kind != ELine::Description;
+    const auto Shown = ESlateVisibility::HitTestInvisible;
+    const auto Hidden = ESlateVisibility::Collapsed;
+
+    MeasureLine->SetVisibility(bMeasure ? Shown : Hidden);
+    Property->SetVisibility(bNumber ? Shown : Hidden);
+    StoneGlyph->SetVisibility(GemArt ? Shown : Hidden);
+    if (GemArt) {
+        const auto Size = StoneGlyph->GetBrush().ImageSize;
+        auto Painting = *GemArt;
+        Painting.ImageSize = Size;
+        StoneGlyph->SetBrush(Painting);
+        StoneGlyph->SetToolTipText(bEquipped ? Fact.EquippedGem : Fact.InspectedGem);
+    }
+    Strike->SetVisibility(bMeasure ? Shown : Hidden);
+    OptionalValue(Measure, bMeasure ? Amount : FText());
+    OptionalValue(Unit, bMeasure ? Title : FText());
+    CompactLabel->SetVisibility(Hidden);
+    const bool bLabelFirst = Fact.Kind == ELine::Attribute;
+    OptionalValue(FactName, bNumber && bLabelFirst ? Title : FText());
+    OptionalValue(Attribute, bNumber && !bLabelFirst ? Title : FText());
+    OptionalValue(Roll, bNumber ? Amount : FText());
+    OptionalValue(RollRange, Range);
+    PowerField->SetVisibility(bEffect ? Shown : Hidden);
+    if (bEffect) {
+        const bool bQuiet = bEquipped ? Fact.bEquippedSuppressed : Fact.bInspectedSuppressed;
+        PowerField->SetRenderOpacity(bQuiet ? .62f : 1.f);
+        OptionalValue(PowerName, Title);
+        if (PowerSource) OptionalValue(PowerSource, bEquipped ? Fact.EquippedGem : Fact.InspectedGem);
+        PowerWords->SetText(Amount);
+        PowerWords->SetVisibility(Amount.IsEmpty() ? Hidden : Shown);
+        if (Icon.IsNull()) PowerMark->SetBrush(DefaultPowerMark);
+        else PowerMark->SetIcon(Icon);
+    }
+    OptionalValue(Narrative, Fact.Kind == ELine::Description ? Amount : FText());
+    const bool bPerfect = bEquipped ? Fact.bEquippedPerfect : Fact.bInspectedPerfect;
+    Perfect->SetVisibility(bPerfect && bNumber ? Shown : Hidden);
+
+    const bool bModifier = Fact.Kind == ELine::Modifier || Fact.bSocketBonus;
+    const bool bSingle = bModifier && !Fact.IsShared();
+    const bool bVerdict = bCompare && (bSingle || !bEquipped)
+        && Fact.Verdict != EMythicComparisonVerdict::Neutral;
+    const auto Colour = FMythicItemComparisonPresentation::ResolveOutcomeColor(Fact.Verdict);
+    // The same entry can next show a different stat or the other side of a comparison.
+    Roll->SetColorAndOpacity(bVerdict ? FSlateColor(Colour) : RollInk);
+    Measure->SetColorAndOpacity(bVerdict ? FSlateColor(Colour) : MeasureInk);
+    Modifier->SetVisibility(bModifier && bNumber && !GemArt && !bVerdict ? Shown : Hidden);
+    RollDirection->SetVisibility(bVerdict && bNumber ? Shown : Hidden);
+    if (bVerdict && bNumber) {
+        // Use the attack inset for the arrow so the numbers stay under DPS.
+        if (auto *Cell = Cast<UHorizontalBoxSlot>(RollDirection->Slot)) {
+            auto Margins = Cell->GetPadding();
+            Margins.Left = Fact.Kind == ELine::Attack ? -(RollDirection->GetBrush().ImageSize.X + Margins.Right) : 0.f;
+            Cell->SetPadding(Margins);
+        }
+    }
+    MeasureDirection->SetVisibility(bVerdict && bMeasure ? Shown : Hidden);
+    if (bVerdict) {
+        UImage *Direction = bMeasure ? MeasureDirection.Get() : RollDirection.Get();
+        const bool bBetter = Fact.Verdict == EMythicComparisonVerdict::Better;
+        Direction->SetRenderTransformAngle(bBetter ? -90.f : 90.f);
+        Direction->SetColorAndOpacity(Colour);
+        Direction->SetToolTipText(bBetter ? LOCTEXT("Better", "Improves when equipped") : LOCTEXT("Worse", "Decreases in benefit when equipped"));
+    }
+
+    const bool bDelta = !bSingle && !bEquipped && !Fact.Difference.IsEmpty();
+    OptionalValue(MeasureChange, bDelta && bMeasure ? Fact.Difference : FText());
+    OptionalValue(InlineChange, bDelta && bNumber ? Fact.Difference : FText());
+    OptionalValue(Change, bDelta && !bMeasure && !bNumber ? Fact.Difference : FText());
+    if (bDelta) {
+        auto *Delta = bMeasure ? MeasureChange.Get() : bNumber ? InlineChange.Get() : Change.Get();
+        Delta->SetColorAndOpacity(FSlateColor(Colour));
+    }
+}
+
+bool UMythicItemValue::NeedsOwnLine(float AvailableWidth) const {
+    return Property->IsVisible() && (Attribute->IsVisible() || FactName->IsVisible())
+        && Property->GetDesiredSize().X > AvailableWidth;
+}
+
+void UMythicItemValue::SeparateLabel() {
+    auto *Label = FactName->IsVisible() ? FactName.Get() : Attribute.Get();
+    if (!Label->IsVisible()) return;
+    OptionalValue(CompactLabel, Label->GetText());
+    // Keep the fill slot so rolls, ranges and differences stay on their original edge.
+    Label->SetText(FText::GetEmpty());
+}
+
+#undef LOCTEXT_NAMESPACE

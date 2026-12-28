@@ -253,7 +253,7 @@ bool FMythicRuneHudStateMoveCarriesTest::RunTest(const FString &Parameters) {
     }
     UMythicRuneTestListener *Listener = ListenToHudState(Runes);
 
-    Runes->ServerMoveRune(0, 1);
+    Runes->MoveRune(0, 1);
     TestTrue(TEXT("the rune moved"), Runes->GetRuneInSlot(1) == Rune);
     TestEqual(TEXT("the socket it left is Hidden"), Runes->GetRuneHudState(0), EMythicRuneHudState::Hidden);
     TestEqual(TEXT("the socket it reached is on cooldown"), Runes->GetRuneHudState(1), EMythicRuneHudState::Cooldown);
@@ -262,10 +262,23 @@ bool FMythicRuneHudStateMoveCarriesTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("one row, not a copy"), Runes->GetRuneHudStates().Num(), 1);
     TestEqual(TEXT("the HUD heard the move once"), Listener->ChangedCount, 1);
 
-    // The rune's own address follows it, so a passive that speaks by rune keeps reaching its badge.
-    TestEqual(TEXT("the rune is found in its new socket"), Runes->FindSlotOfRune(Rune), 1);
+    auto *Second = MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneB.T_RuneB"));
+    Runes->ServerEquipRune(0, Second);
+    Runes->SetRuneHudStateForRune(Second, EMythicRuneHudState::Ready);
+    const int32 BeforeSwap = Listener->ChangedCount;
+    Runes->MoveRune(0, 1);
+    TestEqual(TEXT("both badges change together"), Listener->ChangedCount, BeforeSwap + 1);
+    TestEqual(TEXT("each rune still has one badge"), Runes->GetRuneHudStates().Num(), 2);
+    TestEqual(TEXT("the cooldown follows its owner"), Runes->GetRuneHudState(0), EMythicRuneHudState::Cooldown);
+    TestTrue(TEXT("its clock survived the swap"), Runes->GetRuneHudRemainingSeconds(0) > 29.0f);
+    TestEqual(TEXT("the ready rune stays ready"), Runes->GetRuneHudState(1), EMythicRuneHudState::Ready);
+    for (const auto &Item : Runes->GetRuneHudStates()) {
+        if (Item.SlotIndex == 0) TestEqual(TEXT("its stacks followed"), static_cast<int32>(Item.Stacks), 2);
+    }
+
+    TestEqual(TEXT("the rune is found in its new socket"), Runes->FindSlotOfRune(Rune), 0);
     Runes->SetRuneHudStateForRune(Rune, EMythicRuneHudState::Ready);
-    TestEqual(TEXT("addressing by rune lands in the new socket"), Runes->GetRuneHudState(1), EMythicRuneHudState::Ready);
+    TestEqual(TEXT("addressing by rune lands in the new socket"), Runes->GetRuneHudState(0), EMythicRuneHudState::Ready);
 
     return true;
 }

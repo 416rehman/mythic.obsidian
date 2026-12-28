@@ -51,6 +51,16 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetMasterVolume(float NewVolume);
 
+    /** Fraction of the authored UI level, from silent to full. Master volume remains independent. */
+    UFUNCTION(BlueprintPure, Category = "Audio")
+    float GetInterfaceVolume() const;
+
+    bool HasSeenComfort() const { return bSeenComfort; }
+    void ApplyComfort() { ApplyInterfaceSettings(); SaveSettings(); }
+    void CompleteComfort() { bSeenComfort = true; SaveSettings(); }
+
+    static FName InterfaceVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, InterfaceVolume); }
+
     /** Invert the vertical look axis. Read by the camera input path. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     bool GetInvertLookY() const { return bInvertLookY; }
@@ -111,13 +121,6 @@ public:
     /** Shows or hides the harvest prompt. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetShowHarvestPrompts(bool bShow);
-
-    /** Whether to show discovery rings on nearby interactables. */
-    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
-    bool GetShowInteractionMarkers() const { return GetInteractionMarkerRange() > 0; }
-
-    UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
-    void SetShowInteractionMarkers(bool bShow);
 
     /** Camera shake preference stored as the menu option index. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
@@ -383,6 +386,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     float GetUIScale() const { return UIScale; }
 
+    static FName UIScaleKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, UIScale); }
+
     /** Sets and applies the user-interface scale multiplier, clamped to the shared UI-scale range. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetUIScale(float Scale);
@@ -461,7 +466,7 @@ public:
 
     /** Returns whether nameplate content uses the stronger localized accessibility scrim. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Nameplates")
-    bool GetHighContrastNameplates() const { return bHighContrastNameplates; }
+    bool GetHighContrastNameplates() const { return bHighContrastNameplates || bHighContrastInterface; }
 
     /** Enables or disables high-contrast nameplate rendering without changing information disclosure. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings|Nameplates")
@@ -469,7 +474,35 @@ public:
 
     /** Returns whether plate transitions use reduced motion; state timing remains identical. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Nameplates")
-    bool GetReducedNameplateMotion() const { return bReducedNameplateMotion; }
+    bool GetReducedNameplateMotion() const { return bReducedNameplateMotion || bReducedInterfaceMotion; }
+
+    /** Keeps useful progress while stopping decorative motion on controls, plates and combat text. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
+    bool GetReducedInterfaceMotion() const { return bReducedInterfaceMotion; }
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
+    bool GetHighContrastInterface() const { return bHighContrastInterface; }
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
+    uint8 GetFocusColour() const { return FocusColour; }
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
+    uint8 GetSignalPalette() const { return SignalPalette; }
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Camera")
+    bool GetFrameMenuSubject() const { return bFrameMenuSubject && !bReducedInterfaceMotion; }
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Camera")
+    bool GetCameraVignette() const { return bCameraVignette; }
+
+    /** Preview the current shoulder and field of view without writing pending settings to disk. */
+    float GetSignedShoulderOffset() const;
+    float GetThirdPersonDistance() const;
+    float GetThirdPersonFOV() const;
+    float GetFirstPersonFOV() const;
+
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings|HUD")
+    bool GetAnnounceSightings() const { return bAnnounceSightings; }
 
     /** Enables or disables reduced-motion nameplate fades and movement, then refreshes local presentation. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings|Nameplates")
@@ -513,6 +546,14 @@ private:
     UPROPERTY(Config)
     float MasterVolume = 1.0f;
 
+    /** Skip the initial comfort page after this player accepts it. Settings remain available from the title. */
+    UPROPERTY(Config)
+    bool bSeenComfort = false;
+
+    /** Lower this from one to zero to quiet navigation, action hints, feedback and notifications. */
+    UPROPERTY(Config)
+    float InterfaceVolume = 1.0f;
+
     UPROPERTY(Config)
     bool bInvertLookY = false;
 
@@ -540,13 +581,10 @@ private:
     UPROPERTY(Config, Getter = GetShowHarvestPrompts, Setter = SetShowHarvestPrompts)
     bool bShowHarvestPrompts = true;
 
-    /** Saved for compatibility with config files from before marker distance was configurable. */
-    UPROPERTY(Config, Getter = GetShowInteractionMarkers, Setter = SetShowInteractionMarkers)
-    bool bShowInteractionMarkers = true;
-
-    /** MAX_uint8 means an older config still uses the boolean setting. */
+    enum class EMarkerRange : uint8 { Off, Near, Standard, Far };
+    /** Local discovery ring distance from Off through Far. A higher choice reveals more objects without increasing action reach. */
     UPROPERTY(Config, Getter = GetInteractionMarkerRange, Setter = SetInteractionMarkerRange)
-    uint8 InteractionMarkerRange = MAX_uint8;
+    uint8 InteractionMarkerRange = static_cast<uint8>(EMarkerRange::Standard);
 
     static constexpr uint8 DefaultCameraShakeIntensity = 1;
 
@@ -648,11 +686,11 @@ private:
 
     /** Saved global preference for showing authored roll ranges throughout Item Details. */
     UPROPERTY(Config)
-    bool bShowItemRollRanges = true;
+    bool bShowItemRollRanges = false;
 
     /** Saved preference for comparing one-sided affixes instead of only stats present on both items. */
     UPROPERTY(Config)
-    bool bCompareAllItemAffixes = true;
+    bool bCompareAllItemAffixes = false;
 
     /** Saved presentation ceiling; private config is read through documented Blueprint getters. */
     UPROPERTY(Config)
@@ -677,6 +715,67 @@ private:
     /** Saved reduced-motion preference for plate transitions and anchor interpolation. */
     UPROPERTY(Config)
     bool bReducedNameplateMotion = false;
+
+    /** Enable to settle cloth, suppress animated hit text and limit plate movement. Timed holds still show progress. */
+    UPROPERTY(Config)
+    bool bReducedInterfaceMotion = false;
+
+    /** Enable stronger backing for names and interface text in bright light. Off preserves the normal weave. */
+    UPROPERTY(Config)
+    bool bHighContrastInterface = false;
+
+    /** Index into the focus dyes, starting at zero for the original scarf. A different dye changes selection marks only. */
+    UPROPERTY(Config)
+    uint8 FocusColour = 0;
+
+    /** Selects the local set of danger, recovery and item colours. Zero uses the authored colours. */
+    UPROPERTY(Config)
+    uint8 SignalPalette = 0;
+
+    /** Permit short framing moves during safe interactions. Off keeps the current camera. Reduced motion always wins. */
+    UPROPERTY(Config)
+    bool bFrameMenuSubject = true;
+
+    /** Allow the current scene to darken the edges of the local view. Off keeps peripheral detail clear. */
+    UPROPERTY(Config)
+    bool bCameraVignette = false;
+
+    /** Choose which shoulder the third-person camera looks over. Only affects the local camera. */
+    UPROPERTY(Config)
+    bool bLeftShoulder = false;
+
+    struct FCameraRange {
+        float Min, Max, Default;
+        float Clamp(float Value) const { return FMath::IsFinite(Value) ? FMath::Clamp(Value, Min, Max) : Default; }
+    };
+
+    static constexpr FCameraRange ShoulderOffsetRange{0.f, 100.f, 55.f};
+
+    /** Shoulder displacement in centimetres. Zero centres the camera, larger values leave aim clear. */
+    UPROPERTY(Config)
+    float ShoulderOffset = ShoulderOffsetRange.Default;
+
+    static constexpr FCameraRange ThirdPersonDistanceRange{0.65f, 1.6f, 1.f};
+
+    /** Multiplier for the third-person rig length. Larger values bring more surroundings into view. */
+    UPROPERTY(Config)
+    float ThirdPersonDistance = ThirdPersonDistanceRange.Default;
+
+    static constexpr FCameraRange ThirdPersonFOVRange{60.f, 110.f, 80.f};
+
+    /** Horizontal field of view in degrees for play over the shoulder. */
+    UPROPERTY(Config)
+    float ThirdPersonFOV = ThirdPersonFOVRange.Default;
+
+    static constexpr FCameraRange FirstPersonFOVRange{70.f, 115.f, 100.f};
+
+    /** Horizontal field of view in degrees when looking through the character's eyes. */
+    UPROPERTY(Config)
+    float FirstPersonFOV = FirstPersonFOVRange.Default;
+
+    /** Announce the first sighting of each kind with a banner and a page sound. The journal records it either way. */
+    UPROPERTY(Config)
+    bool bAnnounceSightings = false;
 
     void ApplyInterfaceSettings();
 

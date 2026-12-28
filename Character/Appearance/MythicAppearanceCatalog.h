@@ -146,4 +146,14 @@ class MYTHIC_API UMythicAppearanceSettings : public UDeveloperSettings {
     GENERATED_BODY()
 public:
     UPROPERTY(Config, EditAnywhere, Category="Appearance") TSoftObjectPtr<UMythicAppearanceCatalog> Catalog;
+
+    /** Time allowed to prepare an ambient body or get the first pose from a loaded outfit. */
+    UPROPERTY(Config, EditAnywhere, Category="Appearance", meta=(ClampMin="0.1", Units="s"))
+    float FirstPoseTimeout = 5.f;
+
+    /** Component tag shared by authored body parts and their streamed replacements. */
+    UPROPERTY(Config, EditAnywhere, Category="Appearance") FName BodyTag;
+
+    /** Component tag to omit from the owner's view when the lens is inside the head. */
+    UPROPERTY(Config, EditAnywhere, Category="Appearance") FName OwnerHeadTag;
 };
