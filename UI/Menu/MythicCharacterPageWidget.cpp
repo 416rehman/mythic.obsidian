@@ -1180,10 +1180,14 @@ void UMythicCharacterPageWidget::KitChanged() {
     RefreshInventoryActionBar();
 }
 
-void UMythicCharacterPageWidget::SetPrompt(UMythicBoundActionButton *Button, bool bVisible, const FText &Label, bool bEnabled) {
+void UMythicCharacterPageWidget::SetPrompt(UMythicBoundActionButton *Button, bool bVisible, const FText &Label,
+                                           bool bEnabled, const FText &Alternate) {
     if (!Button) return;
     Button->SetIsEnabled(bVisible && bEnabled);
-    if (bVisible) Button->SetLabelOverride(Label);
+    if (bVisible) {
+        Button->SetLabelOverride(Label);
+        Button->FitAlternateLabel(Alternate);
+    }
     UMythicUIManagerSubsystem::Transition(Button, bVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 }
 
@@ -1283,9 +1287,9 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
         SetPrompt(DetailsCard->GetSocketButton(), bOnItem && DetailsCard->FirstSocket(),
             NSLOCTEXT("MythicInventory", "SetGem", "Socket"), !bPending);
     }
-    SetPrompt(JunkButton, bUnworn, bUnworn && SlotVM->GetIsManuallyMarkedJunk()
-        ? NSLOCTEXT("MythicInventory", "Keep", "Keep")
-        : NSLOCTEXT("MythicInventory", "MarkJunk", "Mark as junk"), !bPending);
+    const bool bMarked = bUnworn && SlotVM->GetIsManuallyMarkedJunk();
+    SetPrompt(JunkButton, bUnworn, bMarked ? UnmarkJunkLabel : MarkJunkLabel, !bPending,
+              bMarked ? MarkJunkLabel : UnmarkJunkLabel);
     SetPrompt(DropButton, bUnworn, NSLOCTEXT("MythicInventory", "Drop", "Drop"), !bPending);
 }
 

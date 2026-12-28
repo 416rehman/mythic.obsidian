@@ -32,6 +32,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Input")
     void SetLabelOverride(const FText &InLabel);
 
+    /** Keeps the key in place when a reversible action changes its label. Empty releases the space. */
+    void FitAlternateLabel(const FText &Alternate);
+
     /** Returns the button to the localized display name supplied by its represented action. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Input")
     void ClearLabelOverride();

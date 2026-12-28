@@ -244,7 +244,8 @@ private:
     void SetKitFocus(bool bFocused);
     void KitChanged();
     void ShowKitActions();
-    void SetPrompt(UMythicBoundActionButton *Button, bool bVisible, const FText &Label, bool bEnabled = true);
+    void SetPrompt(UMythicBoundActionButton *Button, bool bVisible, const FText &Label, bool bEnabled = true,
+                   const FText &Alternate = FText());
     void ActivateItem(UItemSlotVM *SlotVM);
     bool bKitFocus = false;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicLoadoutPage> FieldKit;
@@ -358,6 +359,14 @@ private:
     TObjectPtr<UMythicBoundActionButton> TargetActionButton;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicBoundActionButton> JunkButton;
+
+    /** Action on an unmarked item. Both translations share the width of the longer one. */
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory|Actions")
+    FText MarkJunkLabel;
+
+    /** Action that removes the junk mark while keeping the item in the same pocket. */
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory|Actions")
+    FText UnmarkJunkLabel;
 
     /** Selects the first slot that actually holds something, so the detail column opens with content. */
     void SelectFirstOccupiedSlot();

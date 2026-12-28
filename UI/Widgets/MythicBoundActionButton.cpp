@@ -3,7 +3,10 @@
 #include "MythicBoundActionButton.h"
 
 #include "CommonActionWidget.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
 #include "ICommonInputModule.h"
+#include "Rendering/SlateRenderer.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "CommonTextBlock.h"
@@ -109,6 +112,17 @@ void UMythicBoundActionButton::SetLabelOverride(const FText &InLabel) {
     LabelOverride = InLabel;
     bHasLabelOverride = true;
     UpdateInputActionWidget();
+}
+
+void UMythicBoundActionButton::FitAlternateLabel(const FText &Alternate) {
+    if (!Text_ActionName) return;
+    float Width = 0.f;
+    if (!Alternate.IsEmpty()) {
+        const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+        const auto &Font = Text_ActionName->GetFont();
+        Width = FMath::CeilToFloat(FMath::Max(Measure->Measure(LabelOverride, Font).X, Measure->Measure(Alternate, Font).X));
+    }
+    if (Text_ActionName->GetMinDesiredWidth() != Width) Text_ActionName->SetMinDesiredWidth(Width);
 }
 
 void UMythicBoundActionButton::ClearLabelOverride() {

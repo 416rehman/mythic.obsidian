@@ -15,6 +15,7 @@
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
+#include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableActionFragment.h"
 #include "Itemization/Cooking/MythicCookingRecipe.h"
 #include "Itemization/Cooking/MythicCookingCore.h"
@@ -266,6 +267,16 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestTrue(TEXT("Healing Draught is explicitly Healing only"), PotionConfig->bHealing && !PotionConfig->bUtility);
     TestEqual(TEXT("Apple retains three authored effects"), AppleConfig->Effects.Num(), 3);
     TestEqual(TEXT("Draught retains one authored effect"), PotionConfig->Effects.Num(), 1);
+    const auto Food = AppleEffect->GetCombinedRichText();
+    for (const bool bRanges : {true, false}) {
+        const FString Card = FMythicItemFacts::FormatEffect(Food, bRanges).ToString();
+        TArray<FString> Rows;
+        Card.ParseIntoArrayLines(Rows);
+        TestEqual(TEXT("each apple effect and the stack limit have their own line"), Rows.Num(), AppleConfig->Effects.Num() + 1);
+        TestTrue(TEXT("the stack limit stays with the periodic heal"), Rows.IsValidIndex(2) && Rows[2].Contains(TEXT("<Stack>")));
+        TestFalse(TEXT("the card contains no raw image tag"), Card.Contains(TEXT("<img")));
+        TestFalse(TEXT("the player sees the resource the meal restores"), Card.Contains(STAT_NOURISHMENT_CHANGE.GetTag().GetTagLeafName().ToString()));
+    }
     TestTrue(TEXT("neither stack duplicates its definition"), AppleEffect->ConsumableEffectConfig.Effects.IsEmpty()
         && PotionEffect->ConsumableEffectConfig.Effects.IsEmpty());
     TestTrue(TEXT("tagless Apple has inventory use admission"),Inventory->CanUseItemInSlot(0));

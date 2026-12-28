@@ -1,24 +1,30 @@
 #include "ConsumableEffectFragment.h"
 
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "GAS/Effects/MythicVitalEffect.h"
 #include "GAS/MythicEffectProjection.h"
-#include "Itemization/Inventory/MythicItemInstance.h"
 #include "GAS/Effects/MythicEffect.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/MythicItemInstance.h"
+#include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 FText FMythicEffectModifierDisplayData::GetAttributeDisplayName() const {
-    if (!Attribute.IsValid()) {
-        return FText::FromString(TEXT("Unknown"));
-    }
-    return FText::FromString(Attribute.GetName());
+    if (!StatName.IsEmpty()) return StatName;
+    if (!Attribute.IsValid()) return {};
+    return FText::FromString(FName::NameToDisplayString(Attribute.GetName(), false));
 }
 
 FText FMythicEffectModifierDisplayData::GetMagnitudeText() const {
     if (MagnitudeSource == EMythicEffectAmountSource::Calculated) return FText::FromString(TEXT("?"));
-    if (!bIsPercentage) {
-        return FText::FromString(FString::Printf(TEXT("%s%.0f"), bIsPositive ? TEXT("+") : TEXT(""), Magnitude));
-    }
-    const float Percent = (ModifierOp == EMassAbilityOperation::DivideAdditive ? Magnitude : Magnitude - 1.f) * 100.f;
-    return FText::FromString(FString::Printf(TEXT("%s%.0f%%"), Percent >= 0.f ? TEXT("+") : TEXT(""), Percent));
+    if (ModifierOp == EMassAbilityOperation::Override) return FText::AsNumber(Magnitude);
+    const FNumberFormattingOptions Signed = FNumberFormattingOptions().SetAlwaysSign(true);
+    if (!bIsPercentage) return FText::AsNumber(Magnitude, &Signed);
+    const bool bDivide = ModifierOp == EMassAbilityOperation::DivideAdditive;
+    if (bDivide && Magnitude == 0.f) return FText::GetEmpty();
+    const float Factor = bDivide ? 1.f / Magnitude : Magnitude;
+    return FText::AsPercent(Factor - 1.f, &Signed);
 }
 
 FText FMythicEffectModifierDisplayData::GetFormattedText() const {
@@ -27,9 +33,10 @@ FText FMythicEffectModifierDisplayData::GetFormattedText() const {
 }
 
 FText FMythicEffectModifierDisplayData::GetRichText() const {
-    FString Tag = bIsPositive ? TEXT("Pos") : TEXT("Neg");
-    return FText::FromString(FString::Printf(TEXT("<%s>%s %s</>"),
-                                             *Tag, *GetMagnitudeText().ToString(), *GetAttributeDisplayName().ToString()));
+    const FText Pattern = bIsPositive
+        ? NSLOCTEXT("Mythic", "EffectGain", "<Pos>{0}</> {1}")
+        : NSLOCTEXT("Mythic", "EffectLoss", "<Neg>{0}</> {1}");
+    return FText::Format(Pattern, GetMagnitudeText(), GetAttributeDisplayName());
 }
 
 FText FMythicEffectDurationDisplayData::GetFormattedText() const {
@@ -39,55 +46,41 @@ FText FMythicEffectDurationDisplayData::GetFormattedText() const {
     case EMassEffectLifetime::Infinite:
         return NSLOCTEXT("Mythic", "Perm", "permanent");
     case EMassEffectLifetime::Timed:
-        if (IsPeriodic()) {
-            return FText::Format(NSLOCTEXT("Mythic", "Periodic", "every <Val>{0}s</> for <Val>{1}s</>"),
-                                 FText::AsNumber(Period), FText::AsNumber(Duration));
+        if (!IsPeriodic()) {
+            return FText::Format(NSLOCTEXT("Mythic", "EffectTime", "for <Val>{0}\u00a0s</>"), FText::AsNumber(Duration));
         }
-        return FText::Format(NSLOCTEXT("Mythic", "Timed", "for <Val>{0}s</>"), FText::AsNumber(Duration));
+        if (Period == 1.f) {
+            return FText::Format(NSLOCTEXT("Mythic", "EffectPerSecond", "per second for <Val>{0}\u00a0s</>"), FText::AsNumber(Duration));
+        }
+        return FText::Format(NSLOCTEXT("Mythic", "EffectPeriod", "every <Val>{0}\u00a0s</> for <Val>{1}\u00a0s</>"),
+                             FText::AsNumber(Period), FText::AsNumber(Duration));
     default:
         return FText::GetEmpty();
     }
 }
 
 FText FMythicEffectStackingDisplayData::GetFormattedText() const {
-    if (!CanStack()) {
-        return FText::GetEmpty();
-    }
-    if (StackLimit <= 0) {
-        return NSLOCTEXT("Mythic", "StacksUnlim", "stacks infinitely");
-    }
-    return FText::Format(NSLOCTEXT("Mythic", "Stacks", "stacks {0}x"), FText::AsNumber(StackLimit));
+    if (!CanStack()) return {};
+    if (StackLimit <= 0) return NSLOCTEXT("Mythic", "UnlimitedStacks", "No stack limit");
+    return FText::Format(NSLOCTEXT("Mythic", "EffectStacks", "Up to {0} stacks"), FText::AsNumber(StackLimit));
 }
 
 FText FMythicEffectStackingDisplayData::GetRichText() const {
-    FText St = GetFormattedText();
-    if (St.IsEmpty()) {
-        return St;
-    }
-    return FText::FromString(FString::Printf(TEXT("<img id=\"Stack\"/> <Stack>%s</>"), *St.ToString()));
+    if (!CanStack()) return {};
+    return FText::Format(NSLOCTEXT("Mythic", "StackNote", "<Stack>{0}</>"), GetFormattedText());
 }
 
-
 FText FMythicEffectDisplayData::GetRichText() const {
-    TArray<FString> Parts;
+    TArray<FText> Parts;
+    Parts.Reserve(Modifiers.Num());
+    for (const auto &Mod : Modifiers) Parts.Add(Mod.GetRichText());
+    if (Parts.IsEmpty()) return {};
 
-    for (const auto &Mod : Modifiers) {
-        Parts.Add(Mod.GetRichText().ToString());
-    }
-
-    FString Result = FString::Join(Parts, TEXT(", "));
-
-    FText Dur = Duration.GetFormattedText();
-    if (!Dur.IsEmpty()) {
-        Result += TEXT(" ") + Dur.ToString();
-    }
-
-    FText St = Stacking.GetRichText();
-    if (!St.IsEmpty()) {
-        Result += TEXT(" ") + St.ToString();
-    }
-
-    return FText::FromString(Result);
+    FText Result = FText::Join(NSLOCTEXT("Mythic", "EffectSeparator", ", "), Parts);
+    const FText Time = Duration.GetFormattedText();
+    if (!Time.IsEmpty()) Result = FText::Format(NSLOCTEXT("Mythic", "EffectWithTime", "{0} {1}"), Result, Time);
+    if (Stacking.CanStack()) Result = FText::Join(FText::FromString(TEXT("\n")), Result, Stacking.GetRichText());
+    return Result;
 }
 
 bool FConsumableEffectConfig::IsValid() const {
@@ -151,9 +144,16 @@ const float *FConsumableEffectEntry::FindMagnitude(FGameplayTag Tag, TConstArray
 }
 
 namespace {
+const FMythicStatRegistry *FindEffectStats(const UWorld *World) {
+    const auto *Game = World ? World->GetGameInstance() : nullptr;
+    const auto *Items = Game ? Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>() : nullptr;
+    return Items ? &Items->GetStatRegistry() : nullptr;
+}
+
 struct FConsumableEffectView {
     const FConsumableEffectEntry &Entry;
     TConstArrayView<FMythicConsumableRoll> Rolls;
+    const FMythicStatRegistry *Stats = nullptr;
 
     float Read(const FMythicEffectAmount &Amount) const {
         float Value = 0.f;
@@ -166,13 +166,18 @@ struct FConsumableEffectView {
 FMythicEffectModifierDisplayData ParseModifier(const FMythicEffectModifier &Modifier, const FConsumableEffectView &View) {
     FMythicEffectModifierDisplayData Data;
     Data.Attribute = Modifier.Stat;
+    if (View.Stats) {
+        const FMythicStat Target = Modifier.Stat == STAT_NOURISHMENT_CHANGE ? FMythicStat(STAT_NOURISHMENT) : Modifier.Stat;
+        if (const auto *Stat = View.Stats->FindStat(Target)) Data.StatName = Stat->DisplayName;
+    }
     Data.ModifierOp = Modifier.Operation;
     Data.MagnitudeSource = Modifier.Amount.Source;
     Data.Magnitude = View.Read(Modifier.Amount);
     Data.bIsPercentage = Modifier.Operation == EMassAbilityOperation::MultiplyAdditive
         || Modifier.Operation == EMassAbilityOperation::MultiplyCompound
         || Modifier.Operation == EMassAbilityOperation::DivideAdditive;
-    Data.bIsPositive = Data.Magnitude >= (Data.bIsPercentage ? 1.f : 0.f);
+    Data.bIsPositive = Modifier.Operation == EMassAbilityOperation::DivideAdditive
+        ? Data.Magnitude <= 1.f : Data.Magnitude >= (Data.bIsPercentage ? 1.f : 0.f);
     return Data;
 }
 
@@ -229,14 +234,15 @@ FMythicEffectDisplayData UConsumableEffectFragment::GetEffectDisplayData(TSubcla
 FMythicEffectDisplayData UConsumableEffectFragment::GetPrimaryEffectDisplayData() const {
     const auto *Config = GetDefinitionConfig();
     if (!Config || Config->Effects.IsEmpty()) return {};
-    return DescribeConsumableEffect({Config->Effects[0], Rolls});
+    return DescribeConsumableEffect({Config->Effects[0], Rolls, FindEffectStats(GetWorld())});
 }
 
 TArray<FMythicEffectDisplayData> UConsumableEffectFragment::GetAllEffectDisplayData() const {
     TArray<FMythicEffectDisplayData> Result;
     if (const auto *Config = GetDefinitionConfig()) {
+        const auto *Stats = FindEffectStats(GetWorld());
         Result.Reserve(Config->Effects.Num());
-        for (const auto &Entry : Config->Effects) Result.Add(DescribeConsumableEffect({Entry, Rolls}));
+        for (const auto &Entry : Config->Effects) Result.Add(DescribeConsumableEffect({Entry, Rolls, Stats}));
     }
     return Result;
 }
@@ -244,12 +250,14 @@ TArray<FMythicEffectDisplayData> UConsumableEffectFragment::GetAllEffectDisplayD
 FText UConsumableEffectFragment::GetCombinedRichText() const {
     const auto *Config = GetDefinitionConfig();
     if (!Config) return FText::GetEmpty();
+    const auto *Stats = FindEffectStats(GetWorld());
     TArray<FText> Lines;
     Lines.Reserve(Config->Effects.Num());
     for (const auto &Entry : Config->Effects) {
-        Lines.Add(Entry.DisplayTextOverride.IsEmpty()
-            ? DescribeConsumableEffect({Entry, Rolls}).GetRichText()
-            : Entry.DisplayTextOverride);
+        const FText Line = Entry.DisplayTextOverride.IsEmpty()
+            ? DescribeConsumableEffect({Entry, Rolls, Stats}).GetRichText()
+            : Entry.DisplayTextOverride;
+        if (!Line.IsEmpty()) Lines.Add(Line);
     }
     return FText::Join(FText::FromString(TEXT("\n")), Lines);
 }

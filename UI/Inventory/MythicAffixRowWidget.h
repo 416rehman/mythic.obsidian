@@ -82,6 +82,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PowerField;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> PowerName;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> PowerSource;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> MarkSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> PowerMark;
 
     /** Painting used when a triggered effect has no illustration of its own. */

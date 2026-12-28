@@ -209,6 +209,7 @@ FText FMythicItemFacts::FormatEffect(const FText &Description, bool bShowRanges)
     FDefaultRichTextMarkupParser::GetStaticInstance()->Process(Lines, Description.ToString(), Output);
     // Walk backwards so edits to an optional interval never invalidate the next range.
     for (int32 Index = Lines.Num() - 1; Index >= 0; --Index) {
+        const int32 LineStart = Lines[Index].Range.BeginIndex;
         const auto &Runs = Lines[Index].Runs;
         for (int32 RunIndex = Runs.Num() - 1; RunIndex >= 0; --RunIndex) {
             const auto &Run = Runs[RunIndex];
@@ -222,15 +223,17 @@ FText FMythicItemFacts::FormatEffect(const FText &Description, bool bShowRanges)
             }
             if (bContext) {
                 int32 Start = Run.OriginalRange.BeginIndex;
-                if (Start > 0 && Output[Start - 1] == TEXT(' ')) --Start;
+                if (Start > LineStart && Output[Start - 1] == TEXT(' ')) --Start;
                 if (!bShowRanges) {
                     Output.RemoveAt(Start, Run.OriginalRange.EndIndex - Start, EAllowShrinking::No);
-                } else if (Start > 0 && Output[Start - 1] != TEXT('\n')) {
+                } else if (Start > LineStart) {
                     if (Start == Run.OriginalRange.BeginIndex) Output.InsertAt(Start, TEXT('\u00a0'));
                     else Output[Start] = TEXT('\u00a0');
                 }
             }
         }
+        // Slate returns the rows as one string with their boundaries stored separately.
+        if (Index > 0) Output.InsertAt(LineStart, TEXT('\n'));
     }
     return FText::FromString(Output);
 }

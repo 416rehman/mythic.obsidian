@@ -200,8 +200,9 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
         if (PowerSource) OptionalValue(PowerSource, bEquipped ? Fact.EquippedGem : Fact.InspectedGem);
         PowerWords->SetText(Amount);
         PowerWords->SetVisibility(Amount.IsEmpty() ? Hidden : Shown);
-        if (Icon.IsNull()) PowerMark->SetBrush(DefaultPowerMark);
-        else PowerMark->SetIcon(Icon);
+        MarkSize->SetVisibility(bTalent || !Icon.IsNull() ? Shown : Hidden);
+        if (!Icon.IsNull()) PowerMark->SetIcon(Icon);
+        else if (bTalent) PowerMark->SetBrush(DefaultPowerMark);
     }
     OptionalValue(Narrative, Fact.Kind == ELine::Description ? Amount : FText());
     const bool bPerfect = bEquipped ? Fact.bEquippedPerfect : Fact.bInspectedPerfect;

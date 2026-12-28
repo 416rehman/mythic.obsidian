@@ -15,6 +15,10 @@ struct MYTHIC_API FMythicEffectModifierDisplayData {
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     FMythicStat Attribute;
 
+    /** The stat the player receives. An internal change such as eating can feed a different stat. */
+    UPROPERTY(BlueprintReadOnly, Category = "Effect")
+    FText StatName;
+
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
 

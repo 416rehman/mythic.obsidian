@@ -310,6 +310,13 @@ bool FMythicItemReadingTest::RunTest(const FString &) {
     TestEqual(TEXT("unrolled endpoints stay with each other even when extra ranges are off"),
         FMythicItemFacts::FormatEffect(Unrolled, false).ToString(),
         FString(TEXT("Restore <Roll>10\u221220%</> within <Roll>4\u22126\u00a0s</>.")));
+    const auto Both = FText::Join(FText::FromString(TEXT("\n")), Description, Unrolled);
+    for (const bool bRanges : {true, false}) {
+        TestEqual(TEXT("Reading several effects keeps the same lines as reading them separately"),
+            FMythicItemFacts::FormatEffect(Both, bRanges).ToString(),
+            FMythicItemFacts::FormatEffect(Description, bRanges).ToString() + TEXT("\n")
+            + FMythicItemFacts::FormatEffect(Unrolled, bRanges).ToString());
+    }
     const auto Breaks = FBreakIterator::CreateLineBreakIterator();
     for (const FString &Span : {FString(TEXT("10\u221220%")), FString(TEXT("4\u22126\u00a0s")), FString(TEXT("[6\u221212]"))}) {
         Breaks->SetString(Span);
