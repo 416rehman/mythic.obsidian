@@ -146,7 +146,7 @@ void UMythicItemValue::NativeOnInitialized() {
 }
 
 void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare,
-                               const FSlateBrush *GemArt) {
+                               const FSlateBrush *GemArt, bool bStackRanges) {
     using ELine = EMythicItemLine;
     const bool bTalent = Fact.Kind == ELine::Talent;
     const auto &Title = bEquipped && (bTalent || !Fact.EquippedLabel.IsEmpty()) ? Fact.EquippedLabel : Fact.Label;
@@ -177,7 +177,9 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
     OptionalValue(FactName, bNumber && bLabelFirst ? Title : FText());
     OptionalValue(Attribute, bNumber && !bLabelFirst ? Title : FText());
     OptionalValue(Roll, bNumber ? Amount : FText());
-    OptionalValue(RollRange, Range);
+    OptionalValue(ForEquipment, bEquipped ? FText() : Fact.Destination);
+    OptionalValue(RollRange, bStackRanges ? FText() : Range);
+    OptionalValue(UnderRoll, bStackRanges ? Range : FText());
     PowerField->SetVisibility(bEffect ? Shown : Hidden);
     if (bEffect) {
         const bool bQuiet = bEquipped ? Fact.bEquippedSuppressed : Fact.bInspectedSuppressed;

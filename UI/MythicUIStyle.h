@@ -334,6 +334,10 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "20", ClampMax = "110"))
     float VisitViewFOV;
 
+    /** Height angle in degrees for a conversation or staffed counter. Raise it to see more ground and move the nearer person lower in the frame. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "-30", ClampMax = "45"))
+    float VisitViewPitch;
+
     /** Speaker centre across the reading area, 0 at the left and 1 at the right. Increase to move the speaker toward the stock or replies. */
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "1"))
     float VisitSubjectX;

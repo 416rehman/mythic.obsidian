@@ -87,7 +87,10 @@ void UMythicGameInstance::OnStart() {
     GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [] {
         UMythicAssetManager::Get().LoadCues();
     }));
-    if (auto *Player = Cast<UMythicLocalPlayer>(GetFirstGamePlayer())) {
+    // Network PIE assigns identities before play. A second EOS login races the listen session's AutoLogin.
+    const UWorld *World = GetWorld();
+    const bool bNetworkPreview = World && World->WorldType == EWorldType::PIE && World->GetNetMode() != NM_Standalone;
+    if (auto *Player = Cast<UMythicLocalPlayer>(GetFirstGamePlayer()); Player && !bNetworkPreview) {
         Player->LoginToOnlineService();
     }
     if (auto *Viewport = GetGameViewportClient()) {

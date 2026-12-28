@@ -70,6 +70,8 @@ protected:
 
 private:
     TWeakObjectPtr<UWidget> CoveredMenu;
+    bool bMenuWasEnabled = false;
+
     void ShowButtons();
     void Report(EMythicPromptAnswer Given);
 

@@ -11,7 +11,9 @@
 #include "Components/TileView.h"
 #include "Components/ScaleBox.h"
 #include "Components/VerticalBox.h"
+#include "UI/HUD/MythicHudFeedWidget.h"
 #include "UI/HUD/MythicHudNotice.h"
+#include "UI/HUD/MythicObjectiveTrackerWidget.h"
 #include "UI/Widgets/MythicCollectionBar.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Engine/AssetManager.h"
@@ -209,6 +211,59 @@ bool FMythicDeferredBannerTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTaskReadingsTest,
+    "Mythic.Arch.UI.TaskReadings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicTaskReadingsTest::RunTest(const FString &) {
+    const auto *Kit = UMythicUIKit::Get();
+    const auto *Shade = Kit ? Kit->Find(TEXT("Ground.Shade")) : nullptr;
+    if (!TestNotNull(TEXT("Soft local contrast"), Shade)) return false;
+    const auto *Ground = Shade->Normal.LoadSynchronous();
+    auto Readings = [this, Ground]<typename T>() -> const UWidgetTree * {
+        TArray<const T *> Defaults;
+        GatherAuthoredDefaults(Defaults);
+        if (!TestEqual(T::StaticClass()->GetName(), Defaults.Num(), 1)) return nullptr;
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Defaults[0]->GetClass())->GetWidgetTreeArchetype();
+        const auto *Image = Tree ? Cast<UImage>(Tree->FindWidget(TEXT("ReadingShade"))) : nullptr;
+        TestTrue(TEXT("The words keep their own shade over pale skies"),
+            Image && Ground && Image->GetBrush().GetResourceObject() == Ground);
+        return Tree;
+    };
+    auto Wraps = [](const UWidgetTree *Tree, FName Name) {
+        const auto *Label = Cast<UCommonTextBlock>(Tree->FindWidget(Name));
+        return Label && !Label->GetAutoWrapText() && Label->GetWrapTextAt() > 0;
+    };
+    const auto *Feed = Readings.operator()<UMythicHudFeedLine>();
+    TestTrue(TEXT("A short report cannot shrink the next one's line length"), Feed && Wraps(Feed, TEXT("Message")));
+    const auto *Tasks = Readings.operator()<UMythicObjectiveTrackerWidget>();
+    const auto *List = Tasks ? Cast<UVerticalBox>(Tasks->FindWidget(TEXT("ObjectiveList"))) : nullptr;
+    if (!TestTrue(TEXT("Concurrent tasks can occupy separate rows"), List && List->GetChildrenCount() > 1)) return false;
+    TestTrue(TEXT("Long quest names have a reading width"), Wraps(Tasks, TEXT("Txt_Title")));
+    for (int32 Index = 0; Index < List->GetChildrenCount(); ++Index) {
+        TestTrue(TEXT("Long instructions have a reading width"),
+            Wraps(Tasks, *FString::Printf(TEXT("Txt_Line_%d"), Index)));
+        TestNotNull(TEXT("Progress has a separate place"),
+            Cast<UCommonTextBlock>(Tasks->FindWidget(*FString::Printf(TEXT("Txt_Count_%d"), Index))));
+        const auto *Done = Cast<UImage>(Tasks->FindWidget(*FString::Printf(TEXT("Img_Done_%d"), Index)));
+        if (TestNotNull(TEXT("Each task has a completion mark"), Done)) {
+            const FBox2f Region = Done->GetBrush().GetUVRegion();
+            TestTrue(TEXT("The completed task uses a single mark from the atlas"),
+                Done->GetBrush().GetResourceObject() && Region.bIsValid && Region.GetArea() > 0.f);
+        }
+        TestNull(TEXT("The instruction stays readable"), Tasks->FindWidget(*FString::Printf(TEXT("Img_Strike_%d"), Index)));
+    }
+
+    FMythicTrackedObjective Free, Older, Recent, Done;
+    Older.LastChange = 1;
+    Recent.LastChange = 2;
+    Done.LastChange = 3;
+    Done.Notice.bTerminal = true;
+    TestTrue(TEXT("Use empty space, then completed work and finally the oldest active task"),
+        Free.ReuseBefore(Done) && Done.ReuseBefore(Older) && Older.ReuseBefore(Recent)
+        && !Older.ReuseBefore(Done) && !Recent.ReuseBefore(Free));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMenuLayersTest,
     "Mythic.Arch.UI.MenuLayers", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -376,6 +431,16 @@ bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
     const auto *Values = TreeFor.operator()<UMythicItemValue>();
     if (!Values) return false;
     const auto *Property = Cast<UHorizontalBox>(Values->FindWidget(TEXT("Property")));
+    const auto *Limit = Cast<USizeBox>(Details->FindWidget(TEXT("TooltipLimit")));
+    TestTrue(TEXT("narrow comparisons reserve a readable column"), Limit && Limit->GetMinDesiredWidth() > 0.f
+        && Limit->GetMinDesiredWidth() * 2.f < Limit->GetMaxDesiredWidth());
+    const auto *Where = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("ForEquipment")));
+    const auto *Under = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("UnderRoll")));
+    const auto *Block = Property ? Property->GetParent() : nullptr;
+    TestTrue(TEXT("socket destinations lead each grant and a narrow range can sit below the roll"),
+        Block && Where && Under && Where->GetParent() == Block && Under->GetParent() == Block
+        && Block->GetChildIndex(Where) < Block->GetChildIndex(Property)
+        && Block->GetChildIndex(Property) < Block->GetChildIndex(Under));
     const auto *NameFirst = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("FactName")));
     const auto *Space = NameFirst ? Cast<UHorizontalBoxSlot>(NameFirst->Slot) : nullptr;
     const auto *Numbers = Values->FindWidget(TEXT("AmountWidth"));

@@ -431,11 +431,6 @@ void DescribeStone(const UMythicItemInstance &Item, const UMythicGemFragment &Ge
     for (const auto &Use : Gem.Recipe().Uses) {
         if (Host && Match != &Use) continue;
         const auto DestinationName = Host ? FText() : Destination(Use);
-        const auto Identify = [&](FText &Label) {
-            if (!DestinationName.IsEmpty()) {
-                Label = FText::Format(LOCTEXT("Where", "{0} · {1}"), DestinationName, Label);
-            }
-        };
         TArray<FRolledAffix> Rolls;
         TArray<FTalentSpec> Powers;
         if (!Gem.ReadUse(&Use, Rolls, Powers)) continue;
@@ -443,14 +438,15 @@ void DescribeStone(const UMythicItemInstance &Item, const UMythicGemFragment &Ge
             const auto Grants = GemGrants(&Item, nullptr, INDEX_NONE, Registry, Rolls);
             const int32 First = Out.Num();
             FMythicItemFacts::AppendAffixes(Grants, {}, bShowRanges, false, Out);
-            for (int32 Row = First; Row < Out.Num(); ++Row) Identify(Out[Row].Label);
+            if (Out.Num() > First) Out[First].Destination = DestinationName;
         }
+        const int32 FirstTalent = Out.Num();
         for (const auto &Power : Powers) {
             auto &Line = Out.AddDefaulted_GetRef();
             Line.Kind = EMythicItemLine::Talent;
             ReadTalent(Power, bShowRanges, Line.Label, Line.Inspected, Line.InspectedIcon);
-            Identify(Line.Label);
         }
+        if (Out.Num() > FirstTalent) Out[FirstTalent].Destination = DestinationName;
     }
 }
 } // namespace

@@ -7,6 +7,7 @@
 #include "CommonUserWidget.h"
 #include "UI/Inventory/MythicGemSelection.h"
 #include "Blueprint/IUserObjectListEntry.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
 #include "CommonActionWidget.h"
 #include "CommonTextBlock.h"
 #include "Components/HorizontalBoxSlot.h"
@@ -704,12 +705,14 @@ void UMythicInventoryCell::NativeOnDragDetected(const FGeometry &Geometry, const
     Drag->SourcePack = GetOwningListView()->GetTypedOuter<UMythicBackpackWidget>();
     auto *Icon = NewObject<UMythicIllustration>(Drag);
     Icon->SetBrush(IconImage->GetBrush());
-    const float Side = FMath::Clamp(float(Geometry.GetLocalSize().GetMin()) * .83f, 36.f, 64.f);
-    Icon->SetDesiredSizeOverride(FVector2D(Side));
+    // The dragged icon no longer inherits the scale of the pack.
+    const float Scale = UWidgetLayoutLibrary::GetViewportScale(this);
+    const FVector2D Size = IconImage->GetCachedGeometry().GetAbsoluteSize() / Scale;
+    Icon->SetDesiredSizeOverride(Size);
     Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
     Drag->DefaultDragVisual = Icon;
-    Drag->Pivot = EDragPivot::CenterCenter;
-    Drag->Offset = FVector2D(.25f, .21f);
+    Drag->Pivot = EDragPivot::TopLeft;
+    Drag->Offset = DragClearance;
     Operation = Drag;
 }
 

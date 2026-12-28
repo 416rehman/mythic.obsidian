@@ -36,6 +36,7 @@ struct MYTHIC_API FMythicItemFact {
     int32 SocketIndex = INDEX_NONE;
     FText InspectedGem;
     FText EquippedGem;
+    FText Destination;
     bool HasInspected() const { return !(Kind == EMythicItemLine::Talent ? Label : Inspected).IsEmpty(); }
     bool HasEquipped() const { return !(Kind == EMythicItemLine::Talent ? EquippedLabel : Equipped).IsEmpty(); }
     bool IsShared() const { return HasInspected() && HasEquipped(); }

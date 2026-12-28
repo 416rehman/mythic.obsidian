@@ -72,14 +72,20 @@ void UMythicConfirmPromptWidget::NativeOnActivated() {
     auto *Player = Cast<UCommonLocalPlayer>(GetOwningLocalPlayer());
     auto *Layout = Player ? UPrimaryGameLayout::GetPrimaryGameLayout(Player) : nullptr;
     if (auto *Layer = Layout ? Layout->GetLayerWidget(UI_LAYER_MENU) : nullptr) {
-        if (!Layer->GetActiveWidget() || Layer->GetActiveWidget() == this) return;
+        // A disconnect can open this prompt before the title arrives on the stack.
+        if (Layer->GetActiveWidget() == this) return;
         CoveredMenu = Layer;
+        bMenuWasEnabled = Layer->GetIsEnabled();
+        Layer->SetIsEnabled(false);
         UMythicUIManagerSubsystem::Transition(Layer, Layer->GetVisibility(), {}, 0.f);
     }
 }
 
 void UMythicConfirmPromptWidget::NativeOnDeactivated() {
-    if (auto *Menu = CoveredMenu.Get()) UMythicUIManagerSubsystem::Transition(Menu, Menu->GetVisibility());
+    if (auto *Menu = CoveredMenu.Get()) {
+        Menu->SetIsEnabled(bMenuWasEnabled);
+        UMythicUIManagerSubsystem::Transition(Menu, Menu->GetVisibility());
+    }
     CoveredMenu.Reset();
     Super::NativeOnDeactivated();
     if (bAsking) Report(EMythicPromptAnswer::Dismissed);

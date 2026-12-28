@@ -30,6 +30,13 @@ struct FMythicPortraitPath {
         return FVector2D(Bearing + Angle, Bearing + 180. - Angle);
     }
 
+    // Resizing can turn the view past 180 degrees and swap sides.
+    static double NearestAngle(double Yaw, const FVector2D &Pair) {
+        const double First = FMath::UnwindDegrees(Pair.X - Yaw);
+        const double Second = FMath::UnwindDegrees(Pair.Y - Yaw);
+        return Yaw + (FMath::Abs(First) <= FMath::Abs(Second) ? First : Second);
+    }
+
     // Keep the width of both bodies clear along the shorter arc, including at the yaw seam.
     bool CanSweep(double Start, double End, double Reach) const {
         const double Arc = FMath::FindDeltaAngleDegrees(Start, End);

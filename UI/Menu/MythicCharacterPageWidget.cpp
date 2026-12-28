@@ -589,8 +589,9 @@ void UMythicCharacterPageWidget::FollowPointer() {
 }
 
 bool UMythicCharacterPageWidget::IsPointerOverDetails() const {
-    return DetailsCard && FSlateApplication::IsInitialized()
-        && DetailsCard->ContainsPointer(FSlateApplication::Get().GetCursorPos());
+    // When CommonUI restores the mouse after gamepad input, Slate can enter a well before the cursor position updates.
+    return DetailsCard && DetailsCard->IsVisible() && (DetailsCard->IsHovered()
+        || (FSlateApplication::IsInitialized() && DetailsCard->ContainsPointer(FSlateApplication::Get().GetCursorPos())));
 }
 
 void UMythicCharacterPageWidget::RefreshPointerDetails() {
@@ -610,7 +611,11 @@ void UMythicCharacterPageWidget::RefreshPointerDetails() {
 FReply UMythicCharacterPageWidget::NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Event) {
     const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     if ((!Input || Input->GetCurrentInputType() != ECommonInputType::Gamepad) && !Event.GetCursorDelta().IsNearlyZero()) {
-        if (!DeferPointer(nullptr)) FollowPointer();
+        if (DetailsCard && DetailsCard->ContainsPointer(Event.GetScreenSpacePosition())) {
+            FTSTicker::RemoveTicker(PointerDwell);
+        } else if (!DeferPointer(nullptr)) {
+            FollowPointer();
+        }
     }
     return Super::NativeOnMouseMove(Geometry, Event);
 }

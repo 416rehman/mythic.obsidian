@@ -8,7 +8,6 @@
 #include "MythicObjectiveTrackerWidget.generated.h"
 
 class UImage;
-class UMaterialInstanceDynamic;
 class UPanelWidget;
 class UTextBlock;
 
@@ -26,19 +25,19 @@ struct FMythicTrackedObjective {
     TObjectPtr<UTextBlock> Count;
 
     UPROPERTY()
-    TObjectPtr<UImage> Strike;
+    TObjectPtr<UImage> Completed;
 
     UPROPERTY()
-    TObjectPtr<UMaterialInstanceDynamic> StrikeMID;
+    FMythicHudNotice Notice;
 
-    UPROPERTY()
-    uint32 ObjectiveId = 0;
+    FTimerHandle Expiry;
+    uint64 LastChange = 0;
 
-    bool bInUse = false;
-
-    bool bDone = false;
-
-    float DoneAge = -1.0f;
+    bool ReuseBefore(const FMythicTrackedObjective &Other) const {
+        if (!LastChange || !Other.LastChange) return LastChange < Other.LastChange;
+        if (Notice.bTerminal != Other.Notice.bTerminal) return Notice.bTerminal;
+        return LastChange < Other.LastChange;
+    }
 };
 
 UCLASS()
@@ -50,25 +49,17 @@ protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 
-    /** The whole pin: title, thread, list. Collapsed when nothing is tracked so an empty tracker leaves no furniture. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    /** Keep the local shade with the last row until its fade ends. */
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UWidget> TrackerRoot;
 
-    /** The quest's name over the thread. Collapsed when the notice carried no quest. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    /** A heading belongs to the list only when all the visible tasks share that quest. */
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_Title;
 
-    /** The stone and its thread (MI_UI_Thread_Pin). The thread redraws itself when the quest changes. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UImage> Img_Thread;
-
-    /** The rows live here. With the authored Row_N widgets missing, plain text rows are pooled into it instead. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    /** Each authored row gives another task a place without scrolling. */
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UPanelWidget> ObjectiveList;
-
-    /** Pooled rows, and the hard cap on how many objectives show at once. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD", meta = (ClampMin = "1", ClampMax = "6"))
-    int32 MaxTracked = 3;
 
 private:
     UFUNCTION()
@@ -77,24 +68,13 @@ private:
     UFUNCTION()
     void ReconcileTasks();
 
-    void PresentTask(const FMythicHudNotice &Notice, bool bAnimate);
-    void BuildRows();
-    void ResetRow(FMythicTrackedObjective &Line);
-    bool AnyRowInUse() const;
+    void PresentTask(const FMythicHudNotice &Notice);
+    void ShowRow(int32 Index);
+    void RetireRow(int32 Index);
     void RefreshRoot();
 
-    void TickMotion(float DeltaSeconds);
-    void SetMotionTicking(bool bEnabled);
-
-    UPROPERTY()
+    UPROPERTY(Transient)
     TArray<FMythicTrackedObjective> Lines;
 
-    UPROPERTY(Transient)
-    TObjectPtr<UMaterialInstanceDynamic> ThreadMID;
-
-    FText LastTitle;
-
-    FTimerHandle MotionTimer;
-    bool bRowsBuilt = false;
-    bool bBound = false;
+    uint64 ChangeNumber = 0;
 };

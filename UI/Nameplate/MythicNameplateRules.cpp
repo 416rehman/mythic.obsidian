@@ -407,14 +407,27 @@ FVector2D FMythicNameplateRules::PromptCenter(FVector2D Anchor, FVector2D Size, 
     else Center.Y = Fit(Anchor.Y - Half.Y - Gap, Min.Y, Max.Y);
 
     if (!Viewer.bIsValid || !FBox2D(Viewer.Min - Half, Viewer.Max + Half).IsInside(Center)) return Center;
-    // Slide along the viewer's silhouette. Prefer the awning to a jump across the character.
+    // A low chest and a high awning can share a bearing. Keep the prompt near its own anchor.
     const double Above = Viewer.Min.Y - Half.Y;
-    if (Above >= Min.Y) return FVector2D(Center.X, Above);
+    const double Below = Viewer.Max.Y + Half.Y;
     const double Left = Viewer.Min.X - Half.X;
     const double Right = Viewer.Max.X + Half.X;
-    if (Left >= Min.X && (Right > Max.X || Center.X <= Viewer.GetCenter().X)) return FVector2D(Left, Center.Y);
-    if (Right <= Max.X) return FVector2D(Right, Center.Y);
-    return FVector2D(Center.X, Fit(Viewer.Max.Y + Half.Y, Min.Y, Max.Y));
+    if (Above >= Min.Y && Anchor.Y <= Viewer.Min.Y + Half.Y) return FVector2D(Center.X, Above);
+    FVector2D Best(Center.X, Fit(Below, Min.Y, Max.Y));
+    double Nearest = TNumericLimits<double>::Max();
+    const auto TryEdge = [&](FVector2D Point) {
+        if (Point.X < Min.X || Point.X > Max.X || Point.Y < Min.Y || Point.Y > Max.Y) return;
+        const double Distance = (Point - Center).SizeSquared();
+        if (Distance < Nearest) {
+            Nearest = Distance;
+            Best = Point;
+        }
+    };
+    TryEdge({Center.X, Above});
+    TryEdge({Center.X, Below});
+    TryEdge({Left, Center.Y});
+    TryEdge({Right, Center.Y});
+    return Best;
 }
 
 bool FMythicNameplateRules::ResolveDeclutteredPlacement(

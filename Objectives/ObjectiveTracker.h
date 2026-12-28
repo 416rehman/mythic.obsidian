@@ -195,6 +195,8 @@ public:
     bool FindObjectiveProgress(const UObjectiveDefinition *Def, FObjectiveProgress &OutProgress) const;
 
     const TArray<FObjectiveProgress> &GetActiveObjectives() const { return ActiveObjectives; }
+    /** The same wording and quest title for a live update and for a returning player. */
+    FMythicHudNotice DescribeTask(const FObjectiveProgress &Task) const;
 
     // Server-side task-completion signal — see FMythicOnObjectivesChanged. BlueprintAssignable so UI/systems can react.
     /** Broadcasts after replicated or authoritative objective state changes so UI and gameplay listeners can refresh. */

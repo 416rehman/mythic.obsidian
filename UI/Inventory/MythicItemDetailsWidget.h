@@ -161,6 +161,8 @@ private:
     void UnbindItemizationRegistry();
     void HandleSemanticDataChanged(uint64 SemanticRevision);
     void RefreshReadingPreferences();
+    void OnViewportResized(class FViewport *Viewport, uint32);
+    float MeasureColumn() const;
     void BeginSemanticReadyPresentation();
     void RebuildItemStatSections(
         UMythicItemInstance *CandidateItem,
@@ -178,6 +180,7 @@ private:
     UMythicItemValue *AcquireAffixRow(int32 PoolIndex);
     void ClearAffixPanels();
     void AlignSharedValues(TConstArrayView<FMythicItemFact> Facts);
+    void AlignAfterWrap(int32 Index, float Shift, float HeaderDifference);
     void CancelPendingAffixRefresh();
 
     UPROPERTY(Transient)
@@ -197,6 +200,7 @@ private:
 
     TOptional<FText> InspectionSource;
     int32 InspectionPrice = 0;
+    float ReadingWidth = 0.f;
 
     /** High-water affix-row pool; rows are detached, cleared, and reused rather than destroyed per selection. */
     UPROPERTY(Transient)

@@ -176,6 +176,7 @@ struct FMythicMenuView {
     bool bClosing = false;
     TOptional<double> PortraitYaw;
     double StartYaw = 0.;
+    double FramedAspect = 0.;
     bool bFirstPerson = false;
     float OpeningTime = FMythicUIStyle::Get().CharacterOpenSeconds;
     float ClosingTime = FMythicUIStyle::Get().CharacterCloseSeconds;
@@ -364,6 +365,13 @@ struct FMythicMenuView {
         }
     }
 
+    FVector2D ConversationAngles(const FVector &Pivot, double Distance, double Span) const {
+        const auto &Style = FMythicUIStyle::Get();
+        const FVector Offset = Companion.Get(Partner.GetValue()) - Pivot;
+        const double Slope = Span * (Style.VisitSubjectX - Style.PackSubjectX);
+        return FMythicPortraitPath::SpeakerYaws(Offset, Style.VisitViewPitch, Distance, Slope);
+    }
+
     // A post can hide a shoulder even when the head and feet are clear.
     double FindPortraitYaw(const ACharacter &Body, const FVector &Pivot, double Distance, double Span) const {
         const auto &Style = FMythicUIStyle::Get();
@@ -382,7 +390,7 @@ struct FMythicMenuView {
             if (!FreeEnd) FreeEnd = Yaw;
             if (!Path.CanSweep(StartYaw, Yaw, Distance)) return false;
             if (!FreeArc) FreeArc = Yaw;
-            const FRotator Orbit(Style.PackViewPitch, Yaw, 0.);
+            const FRotator Orbit(Partner ? Style.VisitViewPitch : Style.PackViewPitch, Yaw, 0.);
             const FVector End = Pivot + Orbit.Vector() * Distance;
             const FVector Rise = FVector::UpVector * (Capsule->GetScaledCapsuleHalfHeight() - Style.MenuCameraRadius);
             const FVector Shoulder = Orbit.RotateVector(FVector::RightVector) * Capsule->GetScaledCapsuleRadius();
@@ -391,9 +399,7 @@ struct FMythicMenuView {
         };
         const double Front = Body.GetActorRotation().Yaw;
         if (Partner) {
-            const FVector Offset = Companion.Get(Partner.GetValue()) - Pivot;
-            const double Slope = Span * (Style.VisitSubjectX - Style.PackSubjectX);
-            auto Pair = FMythicPortraitPath::SpeakerYaws(Offset, Style.PackViewPitch, Distance, Slope);
+            auto Pair = ConversationAngles(Pivot, Distance, Span);
             if (FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.Y)) < FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.X))) {
                 Swap(Pair.X, Pair.Y);
             }
@@ -434,20 +440,28 @@ struct FMythicMenuView {
         const bool bClose = bFirstPerson || From.Size() < HalfHeight;
         const FRotator Start = bClose ? (-View.Rotation.Vector()).Rotation() : From.Rotation();
         ReadSurroundings(Body, Pivot, FMath::Max(Distance, From.Size()));
+        const double Span = 2. * HalfWidth * Field;
         if (!PortraitYaw) {
             StartYaw = Start.Yaw;
-            PortraitYaw = FindPortraitYaw(Body, Pivot, Distance, 2. * HalfWidth * Field);
+            const double End = FindPortraitYaw(Body, Pivot, Distance, Span);
+            PortraitYaw = StartYaw + FMath::FindDeltaAngleDegrees(StartYaw, End);
+        } else if (Partner && !FMath::IsNearlyEqual(FramedAspect, double(Aspect))) {
+            const double Previous = PortraitYaw.GetValue();
+            const double Next = FMythicPortraitPath::NearestAngle(Previous, ConversationAngles(Pivot, Distance, Span));
+            if (Path.CanSweep(Previous, Next, Distance)) PortraitYaw = Next;
         }
-        const double Sweep = FMath::FindDeltaAngleDegrees(StartYaw, PortraitYaw.GetValue());
+        FramedAspect = Aspect;
+        const double Sweep = PortraitYaw.GetValue() - StartYaw;
         const double Pull = bClose ? FMath::SmoothStep(0., double(Style.PortraitPullFraction), double(Blend)) : double(Blend);
         const double Turn = bClose ? FMath::SmoothStep(Radius / Distance, 1., double(Blend)) : double(Blend);
         const double Pan = StartYaw + FMath::FindDeltaAngleDegrees(StartYaw, Start.Yaw) * (1. - Turn) + Sweep * Turn;
-        const double Pitch = FMath::Lerp(Start.Pitch, double(Style.PackViewPitch), double(Blend));
+        const double Pitch = FMath::Lerp(Start.Pitch, double(Partner ? Style.VisitViewPitch : Style.PackViewPitch), double(Blend));
         const FVector Centre = bClose ? FMath::Lerp(View.Location, Pivot, Pull) : Pivot;
-        // A fixed arm makes the player shrink and grow as the lens narrows.
+        // Interpolate visible width so the character cannot shrink in the middle of a lens change.
         const float FieldAngle = FMath::Lerp(View.FOV, TargetFov, Blend);
-        const double Scale = HalfWidth / FMath::Tan(FMath::DegreesToRadians(FieldAngle * .5));
-        const double Arm = bClose ? Distance * Scale * Pull : FMath::Lerp(From.Size(), Distance, Pull);
+        const double StartWidth = bClose ? 0. : From.Size() * FMath::Tan(FMath::DegreesToRadians(View.FOV * .5));
+        const double Arm = FMath::Lerp(StartWidth, Distance * HalfWidth, Pull)
+            / FMath::Tan(FMath::DegreesToRadians(FieldAngle * .5));
         const FRotator AimOffset = bClose ? FRotator::ZeroRotator : (View.Rotation - (-From).Rotation()).GetNormalized();
         const double Lift = Path.Lift(Pan, Pitch, Arm);
         const double Raised = FMath::Lerp(Pitch, Lift, FMath::SmoothStep(0., double(Style.PortraitClearFraction), double(Blend)));

@@ -237,6 +237,10 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> BrokenMark;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> JunkMark;
 
+    /** Distance right and down from the pointer measured in icon widths and heights. Raise either from 0 to 1 to uncover more of a drop target. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory", meta = (ClampMin = "0", ClampMax = "1"))
+    FVector2D DragClearance = FVector2D(.4, .3);
+
     /** Normal pack view. Lower from 1 to 0 to fade the junk icon and rarity wash without hiding the quantity or selection. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory", meta = (ClampMin = "0", ClampMax = "1"))
     float DiscardOpacity = .45f;

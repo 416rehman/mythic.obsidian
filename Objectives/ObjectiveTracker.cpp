@@ -777,6 +777,14 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
     }
 }
 
+FMythicHudNotice UObjectiveTracker::DescribeTask(const FObjectiveProgress &Task) const {
+    if (!Task.Definition) return {};
+    return BuildObjectiveNotice(Task.Definition->GetCalloutText(Task.bCompleted),
+        Task.bCompleted ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress,
+        EObjectiveOfferResult::Assigned, Task.CurrentCount, Task.Definition->RequiredCount, Task.TrackingId,
+        QuestTitleForTask(Cast<APlayerController>(GetOwner()), Task.Definition));
+}
+
 void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, int32 Done) {
     if (!GetOwner() || !GetOwner()->HasAuthority() || Declined.Contains(&Definition)) return;
     auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
@@ -791,10 +799,7 @@ void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, in
     Row->bCompleted = Count == Definition.RequiredCount;
     if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
     if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
-        const auto Event = Row->bCompleted ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress;
-        Player->ClientRaiseHudNotice(BuildObjectiveNotice(Definition.GetCalloutText(Row->bCompleted), Event,
-            EObjectiveOfferResult::Assigned, Row->CurrentCount, Definition.RequiredCount, Row->TrackingId,
-            QuestTitleForTask(Player, &Definition)));
+        Player->ClientRaiseHudNotice(DescribeTask(*Row));
     }
     OnObjectivesChanged.Broadcast();
 }

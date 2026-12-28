@@ -44,6 +44,17 @@ bool FMythicPromptPlacement::RunTest(const FString &) {
         const FVector2D Clear = FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true, Body);
         TestTrue(TEXT("Both verbs clear the player's head"), Clear.Y + Size.Y * .5 <= Body.Min.Y);
         TestTrue(TEXT("The lifted prompt remains on screen"), View.IsInsideOrOn(Clear - Size * .5));
+        const FBox2D Standing(FVector2D(614, 225), FVector2D(754, 632));
+        const FVector2D Small = FVector2D(146, 38) * Scale;
+        const FVector2D AtFeet(685, 577);
+        const auto Chest = FMythicNameplateRules::PromptCenter(AtFeet, Small, View, 12 * Scale, true, Standing);
+        TestTrue(TEXT("A low chest stays near the feet even with a stall behind the player"),
+            Chest.X == AtFeet.X && Chest.Y - Small.Y * .5 >= Standing.Max.Y);
+        for (const double X : {Standing.Min.X, Standing.Max.X}) {
+            const auto Edge = FMythicNameplateRules::PromptCenter({X, 433}, Small, View, 12 * Scale, true, Standing);
+            TestTrue(TEXT("Whichever shoulder covers a site, use the closer side"),
+                X == Standing.Min.X ? Edge.X + Small.X * .5 <= X : Edge.X - Small.X * .5 >= X);
+        }
         const FBox2D Close(FVector2D(622, 90), Body.Max);
         const FVector2D Side = FMythicNameplateRules::PromptCenter(Stall, Size, View, 12 * Scale, true, Close);
         TestTrue(TEXT("Use the open side if there is no headroom"), Side.X + Size.X * .5 <= Close.Min.X);

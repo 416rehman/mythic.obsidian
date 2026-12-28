@@ -8,6 +8,11 @@
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "UnrealClient.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/ItemTooltipVM.h"
@@ -23,6 +28,7 @@
 
 void UMythicItemDetailsWidget::NativeConstruct() {
     Super::NativeConstruct();
+    FViewport::ViewportResizedEvent.AddUObject(this, &ThisClass::OnViewportResized);
     if (auto *Settings = UMythicUserSettings::Get()) {
         Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RefreshReadingPreferences);
     }
@@ -183,6 +189,7 @@ void UMythicItemDetailsWidget::ReleaseSlateResources(bool bReleaseChildren) {
 }
 
 void UMythicItemDetailsWidget::NativeDestruct() {
+    FViewport::ViewportResizedEvent.RemoveAll(this);
     if (auto *Settings = UMythicUserSettings::Get()) Settings->OnInterfaceChanged.RemoveAll(this);
     CancelPendingAffixRefresh();
     UnbindItemizationRegistry();
@@ -240,6 +247,26 @@ bool UMythicItemDetailsWidget::OnSocketPath(const FGeometry &From, const FVector
     const double Fraction = (Point.X - Cell.Left) / (Card.Left - Cell.Left);
     return Point.Y >= FMath::Lerp(Cell.Top, FMath::Min(Cell.Top, Card.Top), Fraction)
         && Point.Y <= FMath::Lerp(Cell.Bottom, FMath::Max(Cell.Bottom, Card.Bottom), Fraction);
+}
+
+float UMythicItemDetailsWidget::MeasureColumn() const {
+    if (!bRequestedComparisonActive || !TooltipLimit) return ColumnWidth;
+    const auto *Player = GetOwningLocalPlayer();
+    const auto *Client = Player ? Player->ViewportClient.Get() : nullptr;
+    if (!Client || !Client->Viewport) return ColumnWidth;
+    const auto Size = Client->Viewport->GetSizeXY();
+    const float Narrow = TooltipLimit->GetMinDesiredWidth();
+    // Reflow when the window has lost at least as much width as the compact card saves.
+    const double Width = Size.X * Player->Size.X;
+    const double Height = Size.Y * Player->Size.Y;
+    return Width > 0. && Narrow > 0.f && Narrow < ColumnWidth
+        && Width * ColumnWidth <= Height * FMythicUIStyle::Get().ReadingAspect * Narrow ? Narrow : ColumnWidth;
+}
+
+void UMythicItemDetailsWidget::OnViewportResized(FViewport *Viewport, uint32) {
+    const auto *Player = GetOwningLocalPlayer();
+    if (bRequestedComparisonActive && Player && Player->ViewportClient && Player->ViewportClient->Viewport == Viewport
+        && ReadingWidth != MeasureColumn()) RefreshReadingPreferences();
 }
 
 void UMythicItemDetailsWidget::RefreshReadingPreferences() {
@@ -401,7 +428,8 @@ void UMythicItemDetailsWidget::UpdateComparisonContextPresentation() {
     const auto WornLabel = Context.bCanCycleTarget && !Context.TargetLabel.IsEmpty()
         ? FText::Format(LOCTEXT("Position", "Equipped · {0}"), Context.TargetLabel) : LOCTEXT("Worn", "Equipped");
 
-    const float Width = ColumnWidth * (Context.bComparisonActive ? 2.f : 1.f);
+    ReadingWidth = MeasureColumn();
+    const float Width = ReadingWidth * (Context.bComparisonActive ? 2.f : 1.f);
     if (TooltipLimit) TooltipLimit->SetWidthOverride(Width);
     if (FitPlate) {
         FitPlate->SetWidthOverride(Width);
@@ -536,7 +564,7 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         ++ActiveAffixRowCount;
         const auto *Wells = bWorn ? WornSocketRow.Get() : SocketRow.Get();
         const auto *GemArt = Fact.bSocketBonus && Wells ? Wells->BonusMark(Fact.SocketIndex) : nullptr;
-        Value->Present(Fact, bWorn, bRequestedComparisonActive, GemArt);
+        Value->Present(Fact, bWorn, bRequestedComparisonActive, GemArt, ReadingWidth < ColumnWidth);
         Value->SetVisibility(ESlateVisibility::HitTestInvisible);
         return true;
     };
@@ -558,7 +586,7 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         const auto *Facts = Header.GetParent();
         const auto *Inset = Cast<UOverlaySlot>(Facts->Slot);
         const auto *Cell = Cast<UHorizontalBoxSlot>(Facts->GetParent()->Slot);
-        return ColumnWidth - (Inset ? Inset->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>() : 0.f)
+        return ReadingWidth - (Inset ? Inset->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>() : 0.f)
             - (Cell ? Cell->GetPadding().GetTotalSpaceAlong<Orient_Horizontal>() : 0.f);
     };
     const float LeftWidth = LineWidth(*SelectedIdentity);
@@ -650,6 +678,8 @@ void UMythicItemDetailsWidget::ClearAffixPanels() {
 void UMythicItemDetailsWidget::AlignSharedValues(TConstArrayView<FMythicItemFact> Facts) {
     float Left = SelectedIdentity->GetDesiredSize().Y;
     float Right = EquippedIdentity->GetDesiredSize().Y;
+    const float HeaderDifference = Right - Left;
+    bool bFirstPair = true;
     int32 Index = 0;
     for (const auto &Fact : Facts) {
         if (Fact.Kind > EMythicItemLine::Modifier) break;
@@ -669,9 +699,32 @@ void UMythicItemDetailsWidget::AlignSharedValues(TConstArrayView<FMythicItemFact
             Top += Margins.GetTotalSpaceAlong<Orient_Vertical>() + Value->GetDesiredSize().Y;
         };
         const float Shift = A && B ? Start(*B, Right) - Start(*A, Left) : 0.f;
+        if (bFirstPair && A && B) {
+            bFirstPair = false;
+            AlignAfterWrap(Index - 2, Shift, HeaderDifference);
+        }
         Advance(A, Left, Shift);
         Advance(B, Right, -Shift);
     }
+}
+
+// A title can wrap once the scale box sets the font scale.
+void UMythicItemDetailsWidget::AlignAfterWrap(int32 Index, float Shift, float HeaderDifference) {
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this,
+        [this, Index, Shift, HeaderDifference, Serial = AffixRefreshSerial] {
+            if (Serial != AffixRefreshSerial || Index + 1 >= ActiveAffixRowCount) return;
+            const float Measured = EquippedIdentity->GetDesiredSize().Y - SelectedIdentity->GetDesiredSize().Y;
+            if (FMath::IsNearlyEqual(Measured, HeaderDifference)) return;
+            const float Updated = Shift + Measured - HeaderDifference;
+            const auto Adjust = [](UMythicItemValue &Value, float Before, float After) {
+                auto *Cell = CastChecked<UGridSlot>(Value.Slot);
+                auto Padding = Cell->GetPadding();
+                Padding.Top += FMath::Max(After, 0.f) - FMath::Max(Before, 0.f);
+                Cell->SetPadding(Padding);
+            };
+            Adjust(*AffixRowPool[Index], Shift, Updated);
+            Adjust(*AffixRowPool[Index + 1], -Shift, -Updated);
+        }));
 }
 
 void UMythicItemDetailsWidget::CancelPendingAffixRefresh() {

@@ -44,7 +44,7 @@ class MYTHIC_API UMythicItemValue : public UCommonUserWidget {
     GENERATED_BODY()
 
 public:
-    void Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare, const FSlateBrush *GemArt);
+    void Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare, const FSlateBrush *GemArt, bool bStackRanges);
     bool NeedsOwnLine(float AvailableWidth) const;
     void SeparateLabel();
 
@@ -53,6 +53,8 @@ protected:
     FSlateColor RollInk;
     FSlateColor MeasureInk;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ForEquipment;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> UnderRoll;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> MeasureLine;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Property;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Measure;

@@ -99,7 +99,15 @@ FGuid FMythicGuestProof::Verify(const FGuid &Nonce) const {
 void AMythicPlayerController::ClientProveGuest_Implementation(FGuid Nonce) {
     const ULocalPlayer *Local = GetLocalPlayer();
     const int32 Index = Local ? Local->GetLocalPlayerIndex() : INDEX_NONE;
-    const FString Profile = FPaths::ProjectSavedDir() / UMythicLocalPlayer::StaticClass()->GetName() / LexToString(Index);
+    FString Slot = LexToString(Index);
+#if WITH_EDITOR
+    // Separate PIE clients share a save directory and each has a local player zero.
+    if (const UWorld *World = GetWorld(); World && World->WorldType == EWorldType::PIE) {
+        const int32 Instance = World->GetPackage()->GetPIEInstanceID();
+        if (Instance != INDEX_NONE) Slot = UWorld::BuildPIEPackagePrefix(Instance) + Slot;
+    }
+#endif
+    const FString Profile = FPaths::ProjectSavedDir() / UMythicLocalPlayer::StaticClass()->GetName() / Slot;
     ServerProveGuest(Index >= 0 ? FMythicGuestProof::Sign(Nonce, Profile) : FMythicGuestProof{});
 }
 

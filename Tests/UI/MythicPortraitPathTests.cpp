@@ -36,6 +36,27 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
             TestTrue(TEXT("both conversation angles leave the same room before the goods"), FMath::IsNearlyEqual(Right / Depth, Slope));
         }
     }
+    TestEqual(TEXT("resizing across the yaw seam keeps the same side of the keeper"),
+        FMythicPortraitPath::NearestAngle(179., {-178., 32.}), 182.);
+    TestEqual(TEXT("moving the window back follows the same arc"),
+        FMythicPortraitPath::NearestAngle(-181., {55., 176.}), -184.);
+    const auto &VisitStyle = FMythicUIStyle::Get();
+    const double VisitHalf = FMath::Tan(FMath::DegreesToRadians(VisitStyle.VisitViewFOV * .5));
+    const double Span = (VisitStyle.VisitSubjectX - VisitStyle.PackSubjectX) * 2. * VisitHalf;
+    const FVector Seller(110., 236., -57.);
+    TOptional<double> NearSide;
+    for (const double Ratio : {16./9., 32./9., 4./3., 21./9., 16./9.}) {
+        const double Distance = Path.HalfHeight * FMath::Max(Ratio, double(VisitStyle.ReadingAspect)) / (VisitHalf * VisitStyle.PackBodyFraction);
+        const double Aim = Span * FMythicUIStyle::ReadingFraction(Ratio);
+        const auto Pair = FMythicPortraitPath::SpeakerYaws(Seller, VisitStyle.VisitViewPitch, Distance, Aim);
+        const double Yaw = FMythicPortraitPath::NearestAngle(NearSide.Get(Pair.X), Pair);
+        const FRotator Orbit(VisitStyle.VisitViewPitch, Yaw, 0.);
+        const double Forward = FVector::DotProduct(Orbit.Vector(), Seller);
+        const double Side = -FVector::DotProduct(Orbit.RotateVector(FVector::RightVector), Seller);
+        TestTrue(TEXT("resize keeps the keeper between gear and stock at the same depth ordering"),
+            Forward > 0. && FMath::IsNearlyEqual(Side / (Distance - Forward), Aim, 1.e-6));
+        NearSide = Yaw;
+    }
     const auto Close = FMythicPortraitPath::SpeakerYaws(FVector::ForwardVector, Pitch, Reach, .2);
     TestTrue(TEXT("a nearby face stays on the open side even when the target gap is impossible"),
         FMath::IsNearlyEqual(Close.X, Close.Y));
