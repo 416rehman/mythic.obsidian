@@ -5,6 +5,8 @@
 #include "CommonActionWidget.h"
 #include "CommonButtonBase.h"
 #include "Components/EditableText.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/ListView.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
@@ -15,6 +17,7 @@
 #include "InputAction.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
 #include "UI/Controls/MythicUIActionRouter.h"
+#include "UI/Inventory/MythicBackpackWidget.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
@@ -83,6 +86,11 @@ int32 FMythicCollectionFilter::PageTarget(int32 Selected, int32 Count, int32 Pag
 
 void UMythicCollectionBar::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    if (bSeparateHeading) {
+        HeadingRow->AddChildToHorizontalBox(CategoryLabel)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
+        HeadingRow->AddChildToHorizontalBox(PageTotals)->SetVerticalAlignment(VAlign_Center);
+    }
+    GroupSpan = TabRoom->GetWidthOverride();
     Search->OnTextChanged.AddUniqueDynamic(this, &ThisClass::QueryChanged);
     Search->OnTextCommitted.AddUniqueDynamic(this, &ThisClass::QueryCommitted);
     const auto AddTab = [this](const FText &Name, UTexture2D *Mark) {
@@ -92,6 +100,7 @@ void UMythicCollectionBar::NativeOnInitialized() {
     };
     AddTab(LOCTEXT("All", "All"), AllIcon);
     for (const auto &Group : Groups) AddTab(Group.Name, Group.Icon);
+    UMythicPackTab::BindCaption(*GroupTabs, *GroupName, *TabPreview);
     GroupTabs->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectGroup);
     ClearButton->OnClicked().AddUObject(this, &ThisClass::ClearFilters);
     // Submitting a query can move focus from Search to Clear without leaving this bar.
@@ -154,21 +163,24 @@ void UMythicCollectionBar::Connect(UListView &List) {
         Window->OnReflow.BindUObject(this, &ThisClass::FitResults);
     }
     List.SetScrollbarVisibility(ESlateVisibility::Collapsed);
+    List.OnItemSelectionChanged().AddWeakLambda(this, [this](UObject *Item) {
+        // A temporary search result must not replace the place the player left in the full group.
+        if (Item && Filter.Words.IsEmpty()) ChoiceByGroup.Add(Filter.Group, Item);
+    });
     List.OnItemScrolledIntoView().AddWeakLambda(this, [this](UObject *Item, UUserWidget &) {
         if (Item == PendingReveal) PendingReveal.Reset();
     });
-    List.OnListViewScrolled().AddWeakLambda(this, [this](float, float) { UpdatePageHints(); });
-    List.OnEntryWidgetGenerated().AddWeakLambda(this, [this](UUserWidget &) {
-        if (auto *Target = PendingReveal.Get()) {
-            PendingReveal.Reset();
-            UListView *ListView = Grid.Get();
-            // Recycled rows can restore the previous scroll offset over a new selection.
-            if (ListView && Target == ListView->GetSelectedItem() && !ListView->GetEntryWidgetFromItem(Target)) {
-                if (auto *Window = Cast<UMythicRowWindow>(ListView->GetParent())) Window->ReframeSelection();
-            }
-        }
+    List.OnListViewScrolled().AddWeakLambda(this, [this, &List](float Offset, float) {
         UpdatePageHints();
+        auto *Target = PendingReveal.Get();
+        if (!Target || List.GetSelectedItem() != Target) return;
+        // A shorter category can reuse the entire last row. No new tile announces the restored end offset.
+        if (Offset > List.GetIndexForItem(Target)) {
+            PendingReveal.Reset();
+            if (auto *Window = Cast<UMythicRowWindow>(List.GetParent())) Window->ReframeSelection();
+        }
     });
+    List.OnEntryWidgetGenerated().AddWeakLambda(this, [this](UUserWidget &) { UpdatePageHints(); });
     SetUpNavigation();
 }
 
@@ -188,6 +200,7 @@ void UMythicCollectionBar::Reset() {
     Search->SetText(FText());
     Filter = {};
     LastMatch.Reset();
+    ChoiceByGroup.Reset();
     bPointingAtClear = false;
     PendingReveal.Reset();
     bSubmitting = false;
@@ -256,7 +269,9 @@ void UMythicCollectionBar::UpdateTabs() {
     for (int32 Index : Rotation) Items.Add(Tabs[Index + 1]);
     if (GroupTabs->GetListItems() != Items) {
         GroupTabs->SetListItems(Items);
-        TabRoom->SetWidthOverride(Items.Num() * TabRoom->GetHeightOverride());
+        // A mark needs a full square to stay legible on a narrow shelf.
+        TabRoom->SetWidthOverride(FMath::Min(GroupSpan, Items.Num() * TabRoom->GetHeightOverride()));
+        if (auto *Current = GroupTabs->GetSelectedItem()) GroupTabs->RequestScrollItemIntoView(Current);
     }
     TabRow->SetVisibility(Rotation.Num() > 1 ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
@@ -340,7 +355,9 @@ bool UMythicCollectionBar::PresentControlAction(FUIActionBindingHandle Accept) c
     if (!HasControlsFocus()) return false;
     const bool bClear = !bSubmitting && Filter.IsActive() && HasCollectionFocus(*ClearButton);
     if (bClear) Accept.SetDisplayName(ResetLabel->GetText());
-    Accept.SetDisplayInActionBar(bClear);
+    const bool bBrowse = !bSubmitting && !Results.IsEmpty() && HasCollectionFocus(*GroupTabs);
+    if (bBrowse) Accept.SetDisplayName(NSLOCTEXT("MythicPack", "BrowseCategory", "Browse"));
+    Accept.SetDisplayInActionBar(bClear || bBrowse);
     return true;
 }
 
@@ -400,6 +417,9 @@ void UMythicCollectionBar::LightControls() {
 }
 
 UObject *UMythicCollectionBar::PreviousChoice() const {
+    if (Filter.Words.IsEmpty()) {
+        if (auto *Remembered = ChoiceByGroup.FindRef(Filter.Group).Get(); Remembered && Results.Contains(Remembered)) return Remembered;
+    }
     if (Grid.IsValid() && Results.Contains(Grid->GetSelectedItem())) return Grid->GetSelectedItem();
     return Results.Contains(LastMatch.Get()) ? LastMatch.Get() : nullptr;
 }
@@ -433,6 +453,8 @@ void UMythicCollectionBar::ReturnToChoices() {
         auto *Item = List->GetSelectedItem();
         const int32 Index = FMath::Max(0, List->GetIndexForItem(Item));
         Reveal(List->GetItemAt(Index));
+        // Give the list focus while the destination tile is being made.
+        if (!HasCollectionFocus(*List)) List->SetUserFocus(GetOwningPlayer());
         List->NavigateToIndex(Index);
     } else {
         EmptyTarget()->SetUserFocus(GetOwningPlayer());

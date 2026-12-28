@@ -38,7 +38,7 @@ void UAffixesFragment::PostLoad() {
 void UAffixesFragment::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION_NOTIFY(ThisClass, AffixesConfig, COND_InitialOrOwner, REPNOTIFY_Always);
-    DOREPLIFETIME_CONDITION(ThisClass, AffixSnapshots, COND_OwnerOnly);
+    DOREPLIFETIME(ThisClass, AffixSnapshots);
     DOREPLIFETIME_CONDITION(ThisClass, AffixesRuntimeReplicatedData, COND_InitialOrOwner);
 }
 

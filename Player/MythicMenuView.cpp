@@ -155,6 +155,9 @@ struct FMythicMenuView {
     TArray<USkeletalMeshComponent *> Clothes;
     uint64 LastViewFrame = MAX_uint64;
     float Position = 0.f;
+    float StartX = FMythicUIStyle::Get().PackSubjectX;
+    float TargetX = StartX;
+    float Alignment = 1.f;
     bool bClosing = false;
     TOptional<double> PortraitYaw;
     double StartYaw = 0.;
@@ -213,6 +216,11 @@ struct FMythicMenuView {
         const float Step = FMath::Clamp(float(FApp::GetDeltaTime()), 0.f, 1.f / FMythicUIStyle::Get().PortraitMinimumFPS);
         const float Delta = bClosing ? -Step / ClosingTime : Step / OpeningTime;
         Position = FMath::Clamp(Position + Delta, 0.f, 1.f);
+        Alignment = FMath::Min(1.f, Alignment + Step / OpeningTime);
+    }
+
+    float SubjectX() const {
+        return FMath::Lerp(StartX, TargetX, FMath::SmoothStep(0.f, 1.f, Alignment));
     }
 
     void RevealPanel(float ProgressRatio) const {
@@ -463,7 +471,7 @@ struct FMythicMenuView {
         // Shifting the lens keeps the body in the same gap at every aspect ratio.
         View.FOV = FieldAngle;
         if (!View.bConstrainAspectRatio) View.AspectRatio = FMath::Lerp(View.AspectRatio, Aspect, Blend);
-        const auto Framing = FVector2D((1. - 2. * Style.PackSubjectX) * Field, 2. * Style.PackSubjectY - 1.);
+        const auto Framing = FVector2D((1. - 2. * SubjectX()) * Field, 2. * Style.PackSubjectY - 1.);
         View.OffCenterProjectionOffset = FMath::Lerp(View.OffCenterProjectionOffset, Framing, double(Blend));
 
         Focus(View, Pivot, HalfHeight, Blend);
@@ -483,6 +491,7 @@ void UMythicLocalPlayer::FrameCharacter(const UObject &Owner) {
         if (MenuView->Owner != &Owner) MenuView->RevealPanel(1.f);
         MenuView->Owner = &Owner;
         MenuView->bClosing = false;
+        AlignMenuView(Owner, Style.PackSubjectX);
         MenuView->RevealPanel(MenuView->Position);
         return;
     }
@@ -514,6 +523,7 @@ void UMythicLocalPlayer::FrameConversation(const UObject &Owner, const FVector &
         if (MenuView->Owner != &Owner) MenuView->RevealPanel(1.f);
         MenuView->Owner = &Owner;
         MenuView->bClosing = false;
+        AlignMenuView(Owner, FMythicUIStyle::Get().PackSubjectX);
         MenuView->Partner = Subject;
         MenuView->RevealPanel(MenuView->Position);
         return;
@@ -525,6 +535,14 @@ void UMythicLocalPlayer::FrameConversation(const UObject &Owner, const FVector &
         MenuView->OpeningTime = FMythicUIStyle::Get().VisitOpenSeconds;
         MenuView->ClosingTime = FMythicUIStyle::Get().VisitCloseSeconds;
     }
+}
+
+void UMythicLocalPlayer::AlignMenuView(const UObject &Owner, float Centre) {
+    if (!MenuView || MenuView->Owner != &Owner || FMath::IsNearlyEqual(Centre, MenuView->TargetX)) return;
+    // A dialogue can hand off a shot already in progress. Ease only the lateral shift.
+    MenuView->StartX = MenuView->SubjectX();
+    MenuView->TargetX = Centre;
+    MenuView->Alignment = MenuView->Position > 0.f ? 0.f : 1.f;
 }
 
 bool UMythicLocalPlayer::IsFramingPlayer(const APawn &Pawn) const {

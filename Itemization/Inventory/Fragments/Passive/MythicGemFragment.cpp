@@ -43,8 +43,8 @@ void UMythicGemFragment::PostLoad() {
 void UMythicGemFragment::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION(ThisClass, GemType, COND_InitialOrOwner);
-    DOREPLIFETIME_CONDITION(ThisClass, GrantedAffixSnapshots, COND_OwnerOnly);
-    DOREPLIFETIME_CONDITION(ThisClass, RolledPowers, COND_OwnerOnly);
+    DOREPLIFETIME(ThisClass, GrantedAffixSnapshots);
+    DOREPLIFETIME(ThisClass, RolledPowers);
 }
 
 bool UMythicGemFragment::HasServerAuthority() const {

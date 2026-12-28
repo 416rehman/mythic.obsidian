@@ -149,7 +149,8 @@ private:
         UnregisterFromOwner();
         OwningActor = NewOwner;
         OwningComponent = nullptr;
-        OwningActor->AddReplicatedSubObject(this);
+        // Loose items can be staged on GameState. Only an inventory can share a roll with its visitors.
+        OwningActor->AddReplicatedSubObject(this, COND_OwnerOnly);
     }
 
     void UpdateComponentOwnership(AActor *NewOwner, UActorComponent *NewComponent) {

@@ -35,7 +35,8 @@ void UMythicContainerInventory::SendToVisitorsOnly(int32 GroupNumber) {
 }
 
 ELifetimeCondition UMythicContainerInventory::GetReplicationCondition() const {
-    return VisitorGroup.IsNone() ? Super::GetReplicationCondition() : COND_NetGroup;
+    // A running host can start replication during NewObject, before the visitor group has a name.
+    return COND_NetGroup;
 }
 
 bool UMythicContainerInventory::IsInReach(const AActor *Visitor) const {

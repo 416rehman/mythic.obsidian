@@ -6,6 +6,7 @@
 #include "UI/HUD/MythicHudNotice.h"
 
 #include "Components/TextBlock.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/TileView.h"
 #include "UI/Inventory/MythicBackpackWidget.h"
@@ -122,9 +123,6 @@ void UMythicContainerMenuWidget::ShowCollection(UListView &List, UTextBlock &Emp
         ? NSLOCTEXT("MythicCollection", "NoResults", "No matches. Clear the filters to see everything.")
         : EmptyCollection);
     const auto &Results = CollectionBar->Matches();
-    if (auto *Pack = BorrowedBackpack.Get(); Pack && VendorShelf) {
-        Pack->ShowStock(VendorShelf, *CastChecked<UTileView>(&List), Results.Num());
-    }
     if (!bFilterChanged) {
         ShowRows(List, Empty, Results);
         return;
@@ -164,13 +162,17 @@ void UMythicContainerMenuWidget::BorrowPack() {
     FCustomWidgetNavigationDelegate ToCounter;
     ToCounter.BindDynamic(this, &ThisClass::ReturnToCounter);
     Widget->GetAccessories()->SetNavigationRuleCustom(EUINavigation::Right, ToCounter);
-    if (VendorShelf) Widget->GetCategories()->SetNavigationRuleCustom(EUINavigation::Up, ToCounter);
+    if (VendorShelf) {
+        if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
+            const auto *Lane = CastChecked<UHorizontalBoxSlot>(PackHost->GetParent()->Slot);
+            Local->AlignMenuView(*this, Lane->GetSize().Value * Widget->WearerCentre());
+        }
+    }
     Grid->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Stop);
     FCustomWidgetNavigationDelegate ToPack;
     ToPack.BindDynamic(this, &ThisClass::VisitPockets);
     for (UListView *List : Lists) {
-        if (VendorShelf) List->SetNavigationRuleCustom(EUINavigation::Down, ToPack);
-        else List->SetNavigationRuleCustom(EUINavigation::Left, ToPack);
+        List->SetNavigationRuleCustom(EUINavigation::Left, ToPack);
     }
     for (UTileView *List : Widget->GetSlotViews()) {
         List->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, static_cast<UListView *>(List));
@@ -250,7 +252,7 @@ void UMythicContainerMenuWidget::CloseInspection() {
     InspectedItem.Invalidate();
     UMythicUIManagerSubsystem::Transition(Inspection, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(InspectCard.Get(), &UMythicItemDetailsWidget::ClearPresentedItem));
-    if (VendorShelf) return;
+    if (VendorShelf) return FrameOffer(false);
     UMythicUIManagerSubsystem::Transition(Counter, ESlateVisibility::SelfHitTestInvisible);
     if (IsActivated() && !IsInPack() && !IsEquipment() && CurrentList) {
         CurrentList->SetUserFocus(GetOwningPlayer());
@@ -344,7 +346,14 @@ void UMythicContainerMenuWidget::UpdateInspection() {
         Context.bTargetEmpty = false;
         Context.ExpectedBaselineGuid = Entry.SlottedItemInstance->GetItemInstanceGuid();
     }
+    if (VendorShelf) FrameOffer(Context.bComparisonActive);
     InspectCard->PresentItemStatSections(Item, Context);
+}
+
+void UMythicContainerMenuWidget::FrameOffer(bool bPair) {
+    // Only a comparison needs the keeper's space.
+    KeeperSpace->SetVisibility(bPair ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(PairShade, bPair ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 UWidget *UMythicContainerMenuWidget::NativeGetDesiredFocusTarget() const {
@@ -382,6 +391,7 @@ UWidget *UMythicContainerMenuWidget::ReturnToCounter(EUINavigation Direction) {
     auto *List = CounterList.Get();
     if (!List || !List->GetNumItems()) List = PackNeighbour();
     if (!List->GetNumItems()) List = Lists[0];
+    if (VendorShelf && !List->GetNumItems()) return CollectionBar->EmptyTarget();
     if (List->GetNumItems() > 0) {
         // A sale can reorder stock while the player is still in their own bag.
         const int32 Match = List->GetIndexForItem(CounterItem.Get());
@@ -403,12 +413,6 @@ void UMythicContainerMenuWidget::ReturnPack() {
     CounterRow = 0;
     if (auto *Widget = BorrowedBackpack.Get()) {
         Widget->HighlightEquipment({});
-        if (VendorShelf) {
-            Widget->ClearStock();
-            Counter->AddChild(VendorShelf);
-            Widget->GetCategories()->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
-            Lists[0]->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Escape);
-        }
         Widget->OnActivateItem.Unbind();
         auto *Grid = Widget->GetPackGrid();
         for (UTileView *List : Widget->GetSlotViews()) {

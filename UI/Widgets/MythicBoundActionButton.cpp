@@ -97,8 +97,9 @@ void UMythicBoundActionButton::NativeOnCurrentTextStyleChanged() {
 
 void UMythicBoundActionButton::RefreshVerbStyle() {
     if (!Text_ActionName || !PrimaryStyle || !SecondaryStyle) return;
-    const auto *Confirm = ICommonInputModule::GetSettings().GetEnhancedInputClickAction();
-    const bool bConfirm = Confirm && MythicBindingHandle.IsValid() && MythicBindingHandle.GetActionName() == Confirm->GetFName();
+    // The designer can preview an unbound button before CommonInput loads.
+    const auto *Confirm = MythicBindingHandle.IsValid() ? ICommonInputModule::GetSettings().GetEnhancedInputClickAction() : nullptr;
+    const bool bConfirm = Confirm && MythicBindingHandle.GetActionName() == Confirm->GetFName();
     Text_ActionName->SetStyle(bPrimaryVerb || bConfirm ? PrimaryStyle : SecondaryStyle);
 
     // CommonUI swaps the entire face on hover. Only the ink may change under the pointer.

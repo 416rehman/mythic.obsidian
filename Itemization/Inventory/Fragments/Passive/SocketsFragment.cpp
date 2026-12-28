@@ -224,7 +224,7 @@ void USocketsFragment::PostLoad() {
 
 void USocketsFragment::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
-    DOREPLIFETIME_CONDITION(ThisClass, SocketStates, COND_OwnerOnly);
+    DOREPLIFETIME(ThisClass, SocketStates);
     DOREPLIFETIME_CONDITION(ThisClass, InlaidStones, COND_OwnerOnly);
 }
 

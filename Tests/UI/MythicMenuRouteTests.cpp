@@ -68,6 +68,7 @@
 #include "UI/Menu/MythicRuneSocketWidget.h"
 #include "CommonTextBlock.h"
 #include "Components/SizeBox.h"
+#include "Components/SizeBoxSlot.h"
 #include "Components/GridPanel.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/OverlaySlot.h"
@@ -255,10 +256,15 @@ bool FMythicChapterFeedbackTest::RunTest(const FString &) {
     GatherAuthoredDefaults(Shells);
     TSet<const UClass *> Seen;
     for (const auto *Shell : Shells) {
+        TSet<FSoftObjectPath> Icons;
         for (const auto &Page : Shell->GetPages()) {
+            const auto Emblem = Page.TabIcon.ToSoftObjectPath();
+            TestTrue(Page.PageId.ToString() + TEXT(" has its own chapter mark"), !Icons.Contains(Emblem) && Page.TabIcon.LoadSynchronous());
+            Icons.Add(Emblem);
             const auto *Tab = Cast<UWidgetBlueprintGeneratedClass>(Shell->GetTabButtonClass(Page).Get());
             if (!TestNotNull(TEXT("Tab design"), Tab)) return false;
             if (Seen.Contains(Tab)) continue;
+            TestNotNull(TEXT("The chapter mark sits with the name"), Tab->GetWidgetTreeArchetype()->FindWidget(TEXT("Img_Emblem")));
             Seen.Add(Tab);
             int32 Count = 0;
             Tab->GetWidgetTreeArchetype()->ForEachWidget([this, &Count](UWidget *Widget) {
@@ -719,9 +725,12 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
         while (Area && !Area->IsA<UVerticalBox>()) Area = Area->GetParent();
         const bool bPicker = std::is_same_v<T, UMythicAbilityPickerWidget> || std::is_same_v<T, UMythicRunePickerWidget>;
         if constexpr (std::is_same_v<T, UMythicVendorMenuWidget>) {
-            TestTrue(TEXT("The stock moves with the pack and the reading has a separate column"),
-                Area && Area == Tree->FindWidget(TEXT("VendorShelf")) && Tree->FindWidget(TEXT("InspectCard"))
-                && Area->GetParent() == Tree->FindWidget(TEXT("Counter")));
+            const auto *Fit = Cast<UScaleBox>(Tree->FindWidget(TEXT("StockFit")));
+            const auto *Measure = Cast<USizeBox>(Tree->FindWidget(TEXT("StockMeasure")));
+            TestTrue(TEXT("Fit the shop and its controls together beside the reading"),
+                Fit && Measure && Area && Area == Tree->FindWidget(TEXT("VendorShelf"))
+                && Area->GetParent() == Measure && Measure->GetParent() == Fit && Fit->GetParent() == Tree->FindWidget(TEXT("Counter"))
+                && Fit->GetStretch() == EStretch::ScaleToFitX && Measure->IsWidthOverride() && Measure->GetWidthOverride() > Grid->GetEntryWidth());
             TestNull(TEXT("No name-only reading under the shop"), Tree->FindWidget(TEXT("Txt_Offer")));
         } else {
             const auto *Reading = Tree->FindWidget(bPicker ? TEXT("DetailCard") : TEXT("DetailRoom"));
@@ -753,6 +762,18 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
             TestNotNull(Part, Controls->FindWidget(Part));
         }
         TestNull(TEXT("no availability checkbox or reserved slot"), Controls->FindWidget(TEXT("AvailableSize")));
+        const auto *TabRoom = Cast<USizeBox>(Controls->FindWidget(TEXT("TabRoom")));
+        const auto *Label = Cast<USizeBox>(Controls->FindWidget(TEXT("CategoryLabel")));
+        const auto *Heading = FindFProperty<FBoolProperty>(Bar->GetClass(), TEXT("bSeparateHeading"));
+        TestTrue(TEXT("Only the narrow shop gives the category and count their own row"),
+            Heading && Heading->GetPropertyValue_InContainer(Bar) == std::is_same_v<T, UMythicVendorMenuWidget>
+            && Controls->FindWidget(TEXT("HeadingRow")) && Controls->FindWidget(TEXT("PageTotals")));
+        TestNotNull(TEXT("A pointer can read a category before opening it"), Controls->FindWidget(TEXT("TabPreview")));
+        TestTrue(TEXT("Categories have a stable name and a window for whole tabs"),
+            TabRoom && Label && Label->IsWidthOverride() && TabRoom->IsWidthOverride() && TabRoom->IsHeightOverride()
+            && TabRoom->GetHeightOverride() > 0.f && Label->GetWidthOverride() >= 3.f * TabRoom->GetHeightOverride()
+            && TabRoom->GetWidthOverride() >= TabRoom->GetHeightOverride()
+            && FMath::IsNearlyZero(FMath::Fmod(TabRoom->GetWidthOverride(), TabRoom->GetHeightOverride())));
         TSet<const UObject *> Commands;
         for (const auto *Name : {TEXT("FindChoice"), TEXT("PreviousPage"), TEXT("NextPage"), TEXT("PreviousGroup"), TEXT("NextGroup")}) {
             const auto *Property = FindFProperty<FObjectProperty>(Bar->GetClass(), Name);
@@ -775,8 +796,7 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
     const auto *Mapping = FindFProperty<FObjectProperty>(UCommonActivatableWidget::StaticClass(), TEXT("InputMapping"));
     if (!TestNotNull(TEXT("CommonUI input context"), Mapping)) return false;
     const UObject *Inspection = nullptr;
-    float PackWidth = 0.f;
-    auto Check = [this, Mapping, &Inspection, &PackWidth]<class T>() {
+    auto Check = [this, Mapping, &Inspection]<class T>() {
         TArray<const T *> Menus;
         GatherAuthoredDefaults(Menus);
         const FString Name = T::StaticClass()->GetName();
@@ -802,9 +822,8 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
             TestNull(TEXT("The station reserves no space for a comparison"), Tree->FindWidget(TEXT("Inspection")));
             return;
         }
-        TestTrue(Name + TEXT(" shades just the cards and keeps a single reading out by the edge"),
-            CardSlot && CardSlot->GetHorizontalAlignment() == HAlign_Right
-            && Inspector->GetParent() && Inspector->GetParent()->GetChildrenCount() == 1);
+        TestTrue(Name + TEXT(" anchors the reading at the right edge of its own column"),
+            CardSlot && CardSlot->GetHorizontalAlignment() == HAlign_Right);
         const auto *Pack = Tree->FindWidget(TEXT("PackHost"));
         const auto *Room = Pack ? Pack->GetParent() : nullptr;
         const auto *Lane = Room ? Cast<UHorizontalBoxSlot>(Room->Slot) : nullptr;
@@ -818,12 +837,40 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
             AddError(Name + TEXT(" must reserve the pack and the view during inspection"));
             return;
         }
-        if (!PackWidth) PackWidth = Lane->GetSize().Value;
-        TestTrue(Name + TEXT(" holds the equipment column still under comparison"), PackWidth > 0.f
-            && Lane->GetSize().SizeRule == ESlateSizeRule::Fill && Reserved->GetSize().SizeRule == ESlateSizeRule::Fill
-            && FMath::IsNearlyEqual(PackWidth, Lane->GetSize().Value)
-            && FMath::IsNearlyEqual(PackWidth + Opening->GetSize().Value, Reserved->GetSize().Value)
-            && FMath::IsNearlyEqual(Reserved->GetSize().Value + Reading->GetSize().Value, 1.f));
+        const auto *Panel = Tree->FindWidget(TEXT("Counter"));
+        const auto *Counter = Panel ? Panel->GetParent() : nullptr;
+        const auto *Stock = Counter ? Cast<UHorizontalBoxSlot>(Counter->Slot) : nullptr;
+        if (!TestNotNull(Name + TEXT(" has its own counter space"), Stock)) return;
+        const float PackWidth = Lane->GetSize().Value;
+        const float OpeningWidth = Opening->GetSize().Value;
+        const float StockWidth = Stock->GetSize().Value;
+        TestTrue(Name + TEXT(" keeps a fixed pack, view and counter"), PackWidth > 0.f && OpeningWidth > 0.f && StockWidth > 0.f
+            && Lane->GetSize().SizeRule == ESlateSizeRule::Fill && Opening->GetSize().SizeRule == ESlateSizeRule::Fill
+            && Stock->GetSize().SizeRule == ESlateSizeRule::Fill && FMath::IsNearlyEqual(PackWidth + OpeningWidth + StockWidth, 1.f));
+        if constexpr (std::is_same_v<T, UMythicVendorMenuWidget>) {
+            const auto *Keeper = Cast<USizeBox>(Tree->FindWidget(TEXT("KeeperSpace")));
+            const auto *Shade = Tree->FindWidget(TEXT("PairShade"));
+            TestTrue(TEXT("Only a pair can use the keeper's space"),
+                Keeper && Keeper->IsWidthOverride() && Keeper->GetWidthOverride() > 0.f
+                && Inspector && Inspector->GetParent() == Keeper->GetParent() && !Keeper->GetContent() && Keeper->GetVisibility() == ESlateVisibility::HitTestInvisible
+                && Shade && Shade->GetParent() == Info && Shade->GetVisibility() == ESlateVisibility::Collapsed);
+            const auto *End = Tree->FindWidget(TEXT("StockSpace"));
+            const auto *Margin = End ? Cast<UHorizontalBoxSlot>(End->Slot) : nullptr;
+            const auto *Meeting = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("Meeting")));
+            const auto *Layout = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("Inspection")));
+            TestTrue(TEXT("Shop and bag stay on opposite edges as the card expands"),
+                Meeting && Meeting->GetChildAt(0) == Room && Meeting->GetChildAt(1) == World && Meeting->GetChildAt(2) == Counter
+                && Layout && Layout->GetChildAt(0) == Blank && Layout->GetChildAt(1) == Info && Layout->GetChildAt(2) == End
+                && Margin && Margin->GetSize().SizeRule == ESlateSizeRule::Fill
+                && FMath::IsNearlyEqual(Margin->GetSize().Value, StockWidth)
+                && FMath::IsNearlyEqual(Reserved->GetSize().Value, PackWidth)
+                && FMath::IsNearlyEqual(Reading->GetSize().Value, OpeningWidth));
+        } else {
+            TestTrue(TEXT("Chest inspection replaces only the contents"),
+                Inspector && Inspector->GetParent() && Inspector->GetParent()->GetChildrenCount() == 1
+                && FMath::IsNearlyEqual(PackWidth + OpeningWidth, Reserved->GetSize().Value)
+                && FMath::IsNearlyEqual(Reading->GetSize().Value, StockWidth));
+        }
     };
     Check.operator()<UMythicVendorMenuWidget>();
     Check.operator()<UMythicStorageMenuWidget>();
@@ -854,6 +901,17 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     const auto *Market = TreeFor.operator()<UMythicVendorMenuWidget>();
     const auto *Workshop = TreeFor.operator()<UMythicStationMenuWidget>();
     if (!Workshop || !Market) return false;
+    const auto CheckWash = [this](const UWidgetTree *Tree, FName Part) {
+        const auto *Image = Cast<UImage>(Tree->FindWidget(Part));
+        const auto *Material = Image ? Cast<UMaterialInterface>(Image->GetBrush().GetResourceObject()) : nullptr;
+        FLinearColor Wash;
+        TestTrue(Part.ToString() + TEXT(" uses warm ink"),
+            Material && Material->GetVectorParameterValue(FName(TEXT("Wash")), Wash)
+            && Wash.R > Wash.G && Wash.G > Wash.B && Wash.A > 0.f);
+    };
+    CheckWash(Market, TEXT("TradeGround"));
+    CheckWash(Market, TEXT("PairShade"));
+    CheckWash(Workshop, TEXT("ForgeGround"));
     const auto *Recipes = Cast<UTileView>(Workshop->FindWidget(TEXT("RecipeList")));
     const auto *Type = Recipes ? Cast<UWidgetBlueprintGeneratedClass>(Recipes->GetEntryWidgetClass().Get()) : nullptr;
     const auto *Recipe = Type ? Type->GetWidgetTreeArchetype() : nullptr;
@@ -910,18 +968,26 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
         const auto *Slot = Text ? Cast<UHorizontalBoxSlot>(Text->Slot) : nullptr;
         return Slot && Slot->GetHorizontalAlignment() == HAlign_Fill;
     };
-    const auto *StockMount = Cast<USizeBox>(Pack->FindWidget(TEXT("StockMount")));
-    TestTrue(TEXT("A stall reserves room for its controls and at least one complete row above the pack"),
-        StockMount && StockMount->IsMinDesiredHeightOverride() && StockMount->IsMaxDesiredHeightOverride()
-        && StockMount->GetMinDesiredHeight() > 0.f && StockMount->GetMaxDesiredHeight() >= StockMount->GetMinDesiredHeight()
-            + StockGrid->GetEntryHeight());
+    TestNull(TEXT("A stall cannot take rows from the bag"), Pack->FindWidget(TEXT("StockMount")));
+    const auto *BodyPage = Pack->FindWidget(TEXT("BodyPage"));
+    const auto *BodySlot = BodyPage ? Cast<UHorizontalBoxSlot>(BodyPage->Slot) : nullptr;
+    const auto *Satchel = Pack->FindWidget(TEXT("SatchelPage"));
+    const auto *BagSlot = Satchel ? Cast<UHorizontalBoxSlot>(Satchel->Slot) : nullptr;
+    TestTrue(TEXT("The second page frames the player at its centre"),
+        BodySlot && BagSlot && BodyPage->GetParent() == Satchel->GetParent()
+        && BodyPage->GetParent()->GetChildAt(0) == Satchel && BodyPage->GetParent()->GetChildAt(1) == BodyPage
+        && BodySlot->GetSize().SizeRule == ESlateSizeRule::Fill && BagSlot->GetSize().SizeRule == ESlateSizeRule::Fill
+        && FMath::IsNearlyEqual(BodySlot->GetSize().Value + BagSlot->GetSize().Value, 1.f));
     TestNull(TEXT("Recipes stay at the workbench"), Workshop->FindWidget(TEXT("VendorShelf")));
     for (const UWidgetTree *Counter : {Market, Workshop}) {
         const auto *Receipt = Counter->FindWidget(TEXT("ReceiptLine"));
         const auto *Message = Cast<UCommonTextBlock>(Counter->FindWidget(TEXT("Txt_Receipt")));
         const auto *Fee = Cast<UMythicGoldAmount>(Counter->FindWidget(TEXT("PaidAmount")));
-        TestTrue(TEXT("the receipt scales as a unit"), Receipt && Cast<UScaleBox>(Receipt->GetParent())
-            && Message && !Message->GetAutoWrapText());
+        const auto *Fit = Receipt ? Cast<UScaleBox>(Receipt->GetParent()) : nullptr;
+        const auto *Lane = Fit ? Cast<USizeBoxSlot>(Fit->Slot) : nullptr;
+        TestTrue(TEXT("A hidden receipt keeps its width for the first purchase"),
+            Lane && Lane->GetHorizontalAlignment() == HAlign_Fill && Fit->GetStretch() == EStretch::ScaleToFitX);
+        TestTrue(TEXT("The amount stays on the same line as the receipt"), Message && !Message->GetAutoWrapText());
         TestTrue(TEXT("transaction receipts group their outcome with the charge"),
             Receipt && FillsLine(Message) && Message->GetParent() == Receipt && Fee && Fee->GetParent() == Receipt);
     }

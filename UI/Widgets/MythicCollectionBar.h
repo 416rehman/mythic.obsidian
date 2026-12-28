@@ -88,6 +88,9 @@ protected:
     virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UEditableText> Search;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UHorizontalBox> HeadingRow;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CategoryLabel;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PageTotals;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TabRow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> TabRoom;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> SearchHint;
@@ -98,12 +101,17 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> AfterGroup;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> SearchGlyph;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ClearButton;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> TabPreview;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> GroupName;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ResetLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ClearLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ResultCount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousGlyph;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextGlyph;
+
+    /** Give the category name and count a row above the tabs on narrow shelves. Leave off to keep more room for results. */
+    UPROPERTY(EditAnywhere, Category = "Collection")
+    bool bSeparateHeading = false;
 
     /** Ordered groups for this collection. A player always starts with all choices. */
     UPROPERTY(EditAnywhere, Category = "Collection", meta = (TitleProperty = "Name"))
@@ -155,12 +163,14 @@ private:
     UPROPERTY(Transient) TArray<TObjectPtr<UInventoryTabVM>> Tabs;
     TArray<FUIActionBindingHandle> Bindings;
     TWeakObjectPtr<UListView> Grid;
+    TMap<int32, TWeakObjectPtr<UObject>> ChoiceByGroup;
     TWeakObjectPtr<UObject> LastMatch;
     TWeakObjectPtr<UObject> PendingReveal;
     bool bPointingAtClear = false;
     bool bSubmitting = false;
     TArray<FMythicCollectionChoice> Source;
     TArray<int32> Rotation;
+    float GroupSpan = 0.f;
     TArray<UObject *> Results;
     FMythicCollectionFilter Filter;
     bool bUpdating = false;

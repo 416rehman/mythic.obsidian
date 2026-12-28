@@ -301,8 +301,10 @@ void UMythicMenuShell::CyclePage(int32 Delta) {
 
 void UMythicMenuShell::ApplyTabSelectionVisuals() {
     for (const TPair<FName, TObjectPtr<UTextBlock>> &Pair : TabLabels) {
-        if (UTextBlock *Label = Pair.Value) {
-            Label->SetColorAndOpacity(FSlateColor(Pair.Key == ActivePageId ? SelectedTabColor : UnselectedTabColor));
+        const auto &Ink = Pair.Key == ActivePageId ? SelectedTabColor : UnselectedTabColor;
+        Pair.Value->SetColorAndOpacity(FSlateColor(Ink));
+        if (auto *Button = TabList->GetTabButtonBaseByID(Pair.Key)) {
+            if (auto *Icon = Cast<UImage>(Button->GetWidgetFromName(TabIconWidgetName))) Icon->SetColorAndOpacity(Ink);
         }
     }
 }

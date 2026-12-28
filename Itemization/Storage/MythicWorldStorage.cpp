@@ -11,6 +11,7 @@
 #include "Itemization/Storage/MythicContainerComponent.h"
 #include "Itemization/Storage/MythicContainerInventory.h"
 #include "Mythic.h"
+#include "Net/Iris/ReplicationSystem/ReplicationSystemUtil.h"
 #include "Rewards/LootReward.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -94,6 +95,8 @@ UMythicContainerInventory *UMythicWorldStorage::Unpack(const FKey &Key, const UM
     Container->SendToVisitorsOnly(NextGroup++);
     Container->SetIsReplicated(true);
     Container->RegisterComponent();
+    // Iris needs the registered component's handle to apply the visitor group to its entire inventory.
+    UE::Net::FReplicationSystemUtil::UpdateSubObjectGroupMemberships(Container, GetWorld());
     if (bHasGoods) {
         Settings.FitSavedGoods(*Container, Saved.Slots);
         if (!FSerializedInventoryData::Deserialize(Container, Saved, FMythicInventoryRestoreContext::Resident(Key.Site))) {

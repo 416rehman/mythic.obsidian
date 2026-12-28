@@ -13,6 +13,7 @@
 class UCommonActionWidget;
 class UMythicBoundActionButton;
 class UCommonTextBlock;
+class UTextBlock;
 class USizeBox;
 class UInputAction;
 class UImage;
@@ -55,8 +56,7 @@ public:
     void AllowSorting(bool bAllowed);
     void MountGear(UWidget *Header, UWidget *Side, UWidget *Base);
     void AllowKitInput(bool bAllow);
-    void ShowStock(UWidget *Shelf, const UTileView &Tiles, int32 Count);
-    void ClearStock();
+    float WearerCentre() const;
 
     DECLARE_DELEGATE_TwoParams(FMoveItem, const FMythicInventorySourceLocator &, int32);
     FMoveItem OnMove;
@@ -84,7 +84,6 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> BookSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> PocketSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> ProfileMount;
-    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<USizeBox> StockMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> RunesMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> AbilitiesMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> MoreAbove;
@@ -109,6 +108,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Backpack", meta = (BindWidget)) TObjectPtr<UTileView> BagGrid;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> PackCount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicGoldAmount> Wallet;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PackFooter;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TabPreview;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ActiveCategory;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> EmptyGems;
 
@@ -149,7 +150,6 @@ private:
     UFUNCTION()
     void OnPackReceipt(const FMythicInventoryActionReceipt &Receipt);
     float GearWidth = 0.f;
-    float GearHeight = 0.f;
     float PageTrim = 0.0f;
     float GridTrim = 0.0f;
     int32 LastPageOffset = 0;
@@ -191,9 +191,16 @@ UCLASS(Abstract)
 class MYTHIC_API UMythicPackTab : public UMythicListEntry {
     GENERATED_BODY()
 
-    void RefreshCategoryActions();
+public:
+    static void BindCaption(UListView &Tabs, UWidget &Current, UTextBlock &Preview);
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> FocusMark;
+    void RefreshCategoryActions(bool bFocused);
 
 protected:
+    virtual void NativeOnListItemObjectSet(UObject *Item) override;
+    virtual void NativeOnEntryReleased() override;
     virtual void NativeOnAddedToFocusPath(const FFocusEvent &Event) override;
     virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
     virtual void NativeOnDragEnter(const FGeometry &Geometry, const FDragDropEvent &Event, UDragDropOperation *Operation) override;

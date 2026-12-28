@@ -67,8 +67,10 @@ protected:
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> Inspection;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> Counter;
 
-    /** Shop stock joins the player's pack so a card never replaces either collection. */
+    /** At a stall the shop and pack remain usable during inspection. */
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> VendorShelf;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> KeeperSpace;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> PairShade;
 
     /** The same player-owned pack is loaned to shops, chests and workstations. */
     UPROPERTY(meta = (BindWidgetOptional))
@@ -139,6 +141,7 @@ private:
     TWeakObjectPtr<UListView> HoveredList;
     void Inspect();
     void UpdateInspection();
+    void FrameOffer(bool bPair);
     void InteractSelection();
     void UpdateCommands();
     void PriceAction(FUIActionBindingHandle Binding, const FText &Verb, int32 Price);

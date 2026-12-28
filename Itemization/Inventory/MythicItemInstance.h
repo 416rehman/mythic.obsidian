@@ -56,7 +56,7 @@ protected:
      * Stable identity for this physical item. Affix rolls and socket provenance derive from it, so it persists across
      * save, replication, transfer, and reconnect.
      */
-    UPROPERTY(Replicated, BlueprintReadOnly, Category = "Item|Identity", SaveGame)
+    UPROPERTY(ReplicatedUsing=NotifyReplicatedItemState, BlueprintReadOnly, Category = "Item|Identity", SaveGame)
     FGuid ItemInstanceGuid;
 
     /** Dynamic gameplay tags assigned to this item instance at runtime. */
@@ -100,6 +100,7 @@ public:
     virtual void Serialize(FArchive &Ar) override;
 
     /** Presentation-only replication arrival. Never refresh a replacement item in our former slot. */
+    UFUNCTION()
     void NotifyReplicatedItemState();
 
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override {
@@ -110,7 +111,7 @@ public:
         DOREPLIFETIME(UMythicItemInstance, SlotIndex);
         DOREPLIFETIME(UMythicItemInstance, ItemFragments);
         DOREPLIFETIME(UMythicItemInstance, ItemLevel);
-        DOREPLIFETIME_CONDITION(UMythicItemInstance, ItemInstanceGuid, COND_OwnerOnly);
+        DOREPLIFETIME(UMythicItemInstance, ItemInstanceGuid);
         DOREPLIFETIME(UMythicItemInstance, ItemTags);
         DOREPLIFETIME(UMythicItemInstance, bMarkedJunk);
         DOREPLIFETIME(UMythicItemInstance, StolenFrom);

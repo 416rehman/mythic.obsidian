@@ -10,6 +10,8 @@
 #include "Blueprint/WidgetLayoutLibrary.h"
 #include "CommonActionWidget.h"
 #include "CommonTextBlock.h"
+#include "CommonInputSubsystem.h"
+#include "UI/Controls/MythicUIActionRouter.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
 #include "Input/CommonUIInputTypes.h"
@@ -42,6 +44,7 @@ void UMythicBackpackWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     Gems = NewObject<UInventoryTabVM>(this);
     Gems->Initialize(LOCTEXT("GemsTab", "Gems"), GemsIcon, {}, true, false, {});
+    UMythicPackTab::BindCaption(*Compartments, *PackFooter, *TabPreview);
     Compartments->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectCategory);
     Compartments->OnItemClicked().AddUObject(this, &ThisClass::SelectCategory);
     BagGrid->OnItemSelectionChanged().AddWeakLambda(this, [this](UObject *Item) {
@@ -51,7 +54,6 @@ void UMythicBackpackWidget::NativeOnInitialized() {
 
     // Preserve the Blueprint's title, footer and protruding selection stamp at any row count.
     GearWidth = BookSize->GetWidthOverride();
-    GearHeight = BookSize->GetHeightOverride() + ProfileMount->GetHeightOverride() + AbilitiesMount->GetHeightOverride();
     PageTrim = BookSize->GetHeightOverride() - PocketSize->GetHeightOverride();
     GridTrim = FMath::Fmod(PocketSize->GetHeightOverride(), FMath::Max(1.f, BagGrid->GetEntryHeight()));
     BagGrid->OnListViewScrolled().AddUObject(this, &ThisClass::UpdateOverflow);
@@ -198,42 +200,17 @@ void UMythicBackpackWidget::AllowKitInput(bool bAllow) {
     }
 }
 
-void UMythicBackpackWidget::ShowStock(UWidget *Shelf, const UTileView &Tiles, int32 Count) {
-    if (!StockMount || !Shelf) return;
-    if (StockMount->GetContent() != Shelf) StockMount->SetContent(Shelf);
-    const float Heading = StockMount->GetMinDesiredHeight();
-    const float Extent = FMath::Max(1.f, Tiles.GetEntryHeight() + Tiles.GetVerticalEntrySpacing());
-    const float Pitch = FMath::Max(1.f, Tiles.GetEntryWidth() + Tiles.GetHorizontalEntrySpacing());
-    const int32 Columns = FMath::Max(1, FMath::FloorToInt(PocketSize->GetWidthOverride() / Pitch));
-    const int32 Limit = FMath::Max(1, FMath::FloorToInt((StockMount->GetMaxDesiredHeight() - Heading) / Extent));
-    const int32 Rows = FMath::Clamp(FMath::DivideAndRoundUp(Count, Columns), 1, Limit);
-    StockMount->SetHeightOverride(Heading + Rows * Extent);
-    StockMount->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    ResizePockets(BagGrid->GetNumItems());
-}
-
-void UMythicBackpackWidget::ClearStock() {
-    if (!StockMount || !StockMount->GetContent()) return;
-    StockMount->ClearChildren();
-    StockMount->SetVisibility(ESlateVisibility::Collapsed);
-    ResizePockets(BagGrid->GetNumItems());
+float UMythicBackpackWidget::WearerCentre() const {
+    // The two pages share a unit width. The body is between the rails of the second page.
+    return 1.f - CastChecked<UHorizontalBoxSlot>(BodyPage->Slot)->GetSize().Value * .5f;
 }
 
 void UMythicBackpackWidget::ResizePockets(int32 Capacity) {
     const float Width = FMath::Max(1.f, BagGrid->GetEntryWidth());
     const int32 Columns = FMath::Max(1, FMath::FloorToInt(PocketSize->GetWidthOverride() / Width));
     const int32 Rows = FMath::DivideAndRoundUp(Capacity, Columns);
-    int32 Limit = VisibleRowsLimit;
-    float Controls = 0.f;
-    if (StockMount && StockMount->GetContent()) {
-        // A longer catalogue must scroll before it shrinks the keys or moves the player.
-        Controls = StockMount->GetHeightOverride();
-        const float Room = GearHeight - PageTrim - GridTrim - Controls;
-        Limit = FMath::Clamp(FMath::RoundToInt(Room / FMath::Max(1.f, BagGrid->GetEntryHeight())), 1, Limit);
-    } else if (ProfileMount->GetContent()) {
-        Controls = ProfileMount->GetHeightOverride() + AbilitiesMount->GetHeightOverride();
-    }
-    const float Height = GridTrim + FMath::Min(Rows, Limit) * BagGrid->GetEntryHeight();
+    const float Controls = ProfileMount->GetContent() ? ProfileMount->GetHeightOverride() + AbilitiesMount->GetHeightOverride() : 0.f;
+    const float Height = GridTrim + FMath::Min(Rows, VisibleRowsLimit) * BagGrid->GetEntryHeight();
     PocketSize->SetHeightOverride(Height);
     // A counter borrows the bag without its runes. Leaving their margin in the
     // scale box would shrink every item, key and label in the borrowed bag.
@@ -243,8 +220,8 @@ void UMythicBackpackWidget::ResizePockets(int32 Capacity) {
     BookSize->SetWidthOverride(bWithRunes ? GearWidth : GearWidth - RailWidth);
     const float RuneHeight = bWithRunes ? RunesMount->GetHeightOverride() : 0.f;
     BookSize->SetHeightOverride(PageTrim + FMath::Max(Height, RuneHeight) + Controls);
-    LastPageOffset = FMath::Max(Rows - Limit, 0) * Columns;
-    UpdateOverflow(BagGrid->GetScrollOffset(), Rows - Limit);
+    LastPageOffset = FMath::Max(Rows - VisibleRowsLimit, 0) * Columns;
+    UpdateOverflow(BagGrid->GetScrollOffset(), Rows - VisibleRowsLimit);
 }
 
 void UMythicBackpackWidget::UpdateOverflow(float Offset, float) {
@@ -596,7 +573,42 @@ void UMythicBackpackWidget::DragAcrossCategory(UObject *Category) {
     if (auto *Tab = Cast<UInventoryTabVM>(Category)) ChooseTab(Tab, true);
 }
 
-void UMythicPackTab::RefreshCategoryActions() {
+void UMythicPackTab::BindCaption(UListView &Tabs, UWidget &Current, UTextBlock &Preview) {
+    const auto Restore = [&Current, &Preview] {
+        if (!Preview.IsVisible()) return;
+        UMythicUIManagerSubsystem::Transition(&Preview, ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::Transition(&Current, ESlateVisibility::HitTestInvisible);
+    };
+    Tabs.OnItemIsHoveredChanged().AddWeakLambda(&Preview, [&Tabs, &Current, &Preview, Restore](UObject *Item, bool bOver) {
+        if (!bOver || !Item || Item == Tabs.GetSelectedItem()) return Restore();
+        if (!UMythicUIActionRouter::IsPointerMoving(Tabs.GetOwningLocalPlayer())) return;
+        Preview.SetText(CastChecked<UInventoryTabVM>(Item)->GetTabName());
+        UMythicUIManagerSubsystem::Transition(&Current, ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::Transition(&Preview, ESlateVisibility::HitTestInvisible);
+    });
+    Tabs.OnItemSelectionChanged().AddWeakLambda(&Preview, [Restore](UObject *) { Restore(); });
+    if (auto *Input = UCommonInputSubsystem::Get(Tabs.GetOwningLocalPlayer())) {
+        Input->OnInputMethodChangedNative.AddWeakLambda(&Preview, [Restore](ECommonInputType) { Restore(); });
+    }
+}
+
+void UMythicPackTab::NativeOnListItemObjectSet(UObject *Item) {
+    Super::NativeOnListItemObjectSet(Item);
+#if WITH_ACCESSIBILITY
+    if (auto Row = GetCachedWidget()) {
+        Row->SetAccessibleBehavior(EAccessibleBehavior::Custom, CastChecked<UInventoryTabVM>(Item)->GetTabName());
+    }
+#endif
+}
+
+void UMythicPackTab::NativeOnEntryReleased() {
+    UMythicUIManagerSubsystem::CancelTransition(FocusMark);
+    FocusMark->SetVisibility(ESlateVisibility::Collapsed);
+    Super::NativeOnEntryReleased();
+}
+
+void UMythicPackTab::RefreshCategoryActions(bool bFocused) {
+    UMythicUIManagerSubsystem::Transition(FocusMark, bFocused ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     const auto *List = GetOwningListView();
     const auto *Pack = List ? List->GetTypedOuter<UMythicBackpackWidget>() : nullptr;
     // Slate is still moving focus. Resolve the action after it reaches the destination.
@@ -605,12 +617,12 @@ void UMythicPackTab::RefreshCategoryActions() {
 
 void UMythicPackTab::NativeOnAddedToFocusPath(const FFocusEvent &Event) {
     Super::NativeOnAddedToFocusPath(Event);
-    RefreshCategoryActions();
+    RefreshCategoryActions(true);
 }
 
 void UMythicPackTab::NativeOnRemovedFromFocusPath(const FFocusEvent &Event) {
     Super::NativeOnRemovedFromFocusPath(Event);
-    RefreshCategoryActions();
+    RefreshCategoryActions(false);
 }
 
 void UMythicPackTab::NativeOnDragEnter(const FGeometry &Geometry, const FDragDropEvent &Event, UDragDropOperation *Operation) {
