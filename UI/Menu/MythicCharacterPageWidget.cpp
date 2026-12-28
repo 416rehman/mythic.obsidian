@@ -124,13 +124,26 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
 }
 
 UWidget *UMythicCharacterPageWidget::NativeGetDesiredFocusTarget() const {
+    // Common UI asks again before delivering the first key from a different device.
+    const auto EntryOrList = [](UListView *List) -> UWidget * {
+        if (List && List->GetSelectedItem()) {
+            if (auto *Entry = List->GetEntryWidgetFromItem(List->GetSelectedItem())) return Entry;
+        }
+        return List;
+    };
+    if (DetailsCard && (InventoryPageState == EInventoryPageState::ChoosingWell
+        || (InventoryPageState == EInventoryPageState::Browsing && DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())))) {
+        if (const auto *Row = DetailsCard->GetSocketRow()) {
+            if (auto *Well = Row->FocusedWell()) return Well->GetFocusWidget();
+            if (UWidget *First = Row->FirstAction()) return First;
+        }
+    }
     if (IsFitting()) {
-        if (InventoryPageState == EInventoryPageState::ChoosingWell && DetailsCard) return DetailsCard->FirstSocket();
-        if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) return Pack->GetPackGrid();
+        if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) return EntryOrList(Pack->GetPackGrid());
     }
     if (HasInventoryModal()) return KeepStack;
     if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get()); Pack && Pack->HasCategoryFocus()) {
-        return Pack->GetCategories();
+        return EntryOrList(Pack->GetCategories());
     }
     if (FieldKit && bKitFocus) {
         if (auto *Focused = FieldKit->FocusedControl()) return Focused;
@@ -138,7 +151,7 @@ UWidget *UMythicCharacterPageWidget::NativeGetDesiredFocusTarget() const {
     if (const UItemSlotVM *Selected = GetSelectedSlot()) {
         for (const TWeakObjectPtr<UListViewBase> &WeakList : BoundSlotLists) {
             if (UListView *List = Cast<UListView>(WeakList.Get())) {
-                if (List->GetIndexForItem(const_cast<UItemSlotVM *>(Selected)) != INDEX_NONE) return List;
+                if (List->GetIndexForItem(const_cast<UItemSlotVM *>(Selected)) != INDEX_NONE) return EntryOrList(List);
             }
         }
     }
@@ -471,7 +484,14 @@ void UMythicCharacterPageWidget::UnbindSlotSelection() {
 
 void UMythicCharacterPageWidget::HandleSlotSelectionChanged(UObject *Item) {
     UItemSlotVM *SlotVM = Cast<UItemSlotVM>(Item);
-    if (IsFitting() && !bSynchronizingSelection) return PickGem(SlotVM);
+    if (IsFitting() && !bSynchronizingSelection) {
+        if (InventoryPageState == EInventoryPageState::ChoosingGem) return PickGem(SlotVM);
+        auto *Host = DisplayedDetailsSlot.Get();
+        if (SlotVM && Host && Host != SlotVM && Host->TryGetItemInstance() == GemHost.ExpectedItem) {
+            SetSelectedSlot(Host, FindListContaining(Host));
+        }
+        return;
+    }
     if (bSynchronizingSelection || (InventoryPageState != EInventoryPageState::Browsing
         && InventoryPageState != EInventoryPageState::MoveTarget)) {
         return;
@@ -1399,9 +1419,12 @@ void UMythicCharacterPageWidget::HandleToggleInventoryJunk() {
 }
 
 void UMythicCharacterPageWidget::HandleSocketInventoryAction() {
-    UItemSlotVM *Candidate = SelectInventoryShortcutSlot();
-    if (!Candidate || Candidate != DisplayedDetailsSlot.Get() || !DetailsCard || !DetailsCard->FirstSocket()) return;
-    PinnedDetailsGuid = SelectedItemGuid;
+    if (!IsActivated() || InventoryPageState != EInventoryPageState::Browsing || IsMutationPending()
+        || (AppearanceEditor && AppearanceEditor->IsOnLayer()) || !DetailsCard || !DetailsCard->FirstSocket()) return;
+    auto *Host = DisplayedDetailsSlot.Get();
+    if (!Host || !Host->TryGetItemInstance() || !GetInventoryComponent()) return;
+    // A device change can return focus to the bag mid-press. Confirm must still belong to the socket.
+    StartFitting(Host, EInventoryPageState::ChoosingWell);
     DetailsCard->StartSocketSelection();
 }
 
@@ -1816,6 +1839,7 @@ void UMythicCharacterPageWidget::ShowDetailsFor(UObject *SlotVM) {
         }
     }
     FMythicItemDetailsComparisonContext Context;
+    Context.FittingHost = GemHost.ExpectedItem.Get();
     if (const auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && Local->GearComparison.IsEnabled() && !IsFitting()) {
         const auto Occupied = ComparisonSlots(SelectedSlot);
         const int32 Target = Local->GearComparison.Resolve(Occupied);
@@ -1833,7 +1857,7 @@ void UMythicCharacterPageWidget::ShowDetailsFor(UObject *SlotVM) {
     }
     DisplayedDetailsSlot = SelectedSlot;
     DetailsCard->PresentItemStatSections(SelectedItem, Context);
-    if (UWidget *Socket = DetailsCard->FirstSocket(); Socket && SelectedList.IsValid()) {
+    if (UWidget *Socket = DetailsCard->FirstSocket(); !IsFitting() && Socket && SelectedList.IsValid()) {
         Socket->SetNavigationRuleExplicit(EUINavigation::Left, SelectedList.Get());
     }
 }

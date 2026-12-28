@@ -159,6 +159,7 @@ struct FMythicMenuView {
     TOptional<double> PortraitYaw;
     double StartYaw = 0.;
     double FramedAspect = 0.;
+    double ConversationDepth = 0.;
     bool bFirstPerson = false;
     float OpeningTime = FMythicUIStyle::Get().CharacterOpenSeconds;
     float ClosingTime = FMythicUIStyle::Get().CharacterCloseSeconds;
@@ -335,7 +336,8 @@ struct FMythicMenuView {
         }
         const auto *Rows = World->GetSubsystem<UMythicNpcReplicationSubsystem>();
         if (!Rows) return;
-        Rows->GatherNearby(Pivot, Reach + HalfHeight, Nearby);
+        const double Extra = Companion ? FVector::Dist(Pivot, *Companion) : 0.;
+        Rows->GatherNearby(Pivot, Reach + HalfHeight + Extra, Nearby);
         const double Now = UMythicClockSubsystem::Now(*World);
         for (const auto Entity : Nearby) {
             const auto *Row = Rows->Find(Entity);
@@ -419,11 +421,17 @@ struct FMythicMenuView {
         // Limit the portrait by width too, or equipment overlaps the shoulders in narrow windows.
         const double Field = FMythicUIStyle::ReadingFraction(Aspect);
         const double FrameAspect = FMath::Max(double(Aspect), double(Style.ReadingAspect));
-        const double Distance = HalfHeight * FrameAspect / (Style.PackBodyFraction * HalfWidth);
+        const double PortraitDistance = HalfHeight * FrameAspect / (Style.PackBodyFraction * HalfWidth);
         const bool bClose = bFirstPerson || From.Size() < HalfHeight;
         const FRotator Start = bClose ? (-View.Rotation.Vector()).Rotation() : From.Rotation();
-        ReadSurroundings(Body, Pivot, FMath::Max(Distance, From.Size()));
+        ReadSurroundings(Body, Pivot, FMath::Max(PortraitDistance, From.Size()));
         const double Span = 2. * HalfWidth * Field;
+        if (!PortraitYaw && Companion) {
+            // Keep the frame steady when the speaker shifts weight or the player switches to trade.
+            const double Across = Span * PortraitDistance * (Style.VisitSubjectX - Style.PackSubjectX);
+            ConversationDepth = FMythicPortraitPath::ConversationDepth(*Companion - Pivot, Style.VisitViewPitch, Across);
+        }
+        const double Distance = PortraitDistance + ConversationDepth;
         if (!PortraitYaw) {
             StartYaw = Start.Yaw;
             const double End = FindPortraitYaw(Body, Pivot, Distance, Span);

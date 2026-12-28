@@ -43,6 +43,7 @@ public:
     void Present(UMythicItemInstance *Item, bool bCanEdit);
     const FSlateBrush *BonusMark(int32 Index) const;
     UWidget *FirstAction() const;
+    UMythicRuneSocketWidget *FocusedWell() const;
     void StartSelection();
     UMythicBoundActionButton *GetSocketButton() const { return SocketButton; }
     void ConfirmFocused();

@@ -151,9 +151,9 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonTextBlock> Txt_ProductType;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UWrapBox> ProductTraits;
 
-    /** Typeface and weight for each guaranteed benefit. Larger type moves whole benefits onto the next line. */
-    UPROPERTY(EditDefaultsOnly, Category = "Crafting|Product")
-    TSubclassOf<class UCommonTextStyle> BenefitStyle;
+    /** Text styles for the stat name, fixed Roll and optional Context range in the product preview. */
+    UPROPERTY(EditDefaultsOnly, Category = "Crafting|Product", meta = (RequiredAssetDataTags = "RowStructure=/Script/UMG.RichTextStyleRow"))
+    TObjectPtr<class UDataTable> BenefitStyles;
 
     /** What one piece takes. These rows are only read, so no key can land on them. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))

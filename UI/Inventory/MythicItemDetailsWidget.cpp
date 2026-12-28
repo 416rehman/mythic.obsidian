@@ -10,10 +10,12 @@
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
+#include "Engine/UserInterfaceSettings.h"
 #include "UnrealClient.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/ItemTooltipVM.h"
 #include "UI/Inventory/MythicAffixRowWidget.h"
@@ -250,22 +252,33 @@ bool UMythicItemDetailsWidget::OnSocketPath(const FGeometry &From, const FVector
 }
 
 float UMythicItemDetailsWidget::MeasureColumn() const {
-    if (!bRequestedComparisonActive || !TooltipLimit) return ColumnWidth;
+    if (!TooltipLimit || (!bRequestedComparisonActive && !RequestedHost.IsValid())) return ColumnWidth;
     const auto *Player = GetOwningLocalPlayer();
     const auto *Client = Player ? Player->ViewportClient.Get() : nullptr;
     if (!Client || !Client->Viewport) return ColumnWidth;
     const auto Size = Client->Viewport->GetSizeXY();
-    const float Narrow = TooltipLimit->GetMinDesiredWidth();
-    // Reflow when the window has lost at least as much width as the compact card saves.
     const double Width = Size.X * Player->Size.X;
     const double Height = Size.Y * Player->Size.Y;
-    return Width > 0. && Narrow > 0.f && Narrow < ColumnWidth
-        && Width * ColumnWidth <= Height * FMythicUIStyle::Get().ReadingAspect * Narrow ? Narrow : ColumnWidth;
+    if (Width <= 0. || Height <= 0.) return ColumnWidth;
+    const float Scale = GetDefault<UUserInterfaceSettings>()->GetDPIScaleBasedOnSize(Size);
+    if (Scale <= 0.f) return ColumnWidth;
+
+    // Split the reading side between the two cards before allowing the text to shrink.
+    const double Side = Width * FMythicUIStyle::ReadingFraction(Width / Height) * .5 / Scale;
+    const float PerItem = FMath::FloorToFloat(Side * .5);
+    const auto NeedsRoom = [](const UMythicItemInstance *Item) {
+        const auto *Sockets = Item ? Item->GetFragment<USocketsFragment>() : nullptr;
+        return Sockets && (Sockets->GetSocketCount() > 1 || Sockets->GetFilledSocketCount() > 0);
+    };
+    const auto *Host = RequestedHost.Get();
+    const bool bInlaid = NeedsRoom(Host ? Host : RequestedCandidateItem.Get()) || NeedsRoom(RequestedBaselineItem.Get());
+    const float Minimum = bInlaid ? InlaidColumnWidth : TooltipLimit->GetMinDesiredWidth();
+    return FMath::Clamp(PerItem, Minimum, ColumnWidth);
 }
 
 void UMythicItemDetailsWidget::OnViewportResized(FViewport *Viewport, uint32) {
     const auto *Player = GetOwningLocalPlayer();
-    if (bRequestedComparisonActive && Player && Player->ViewportClient && Player->ViewportClient->Viewport == Viewport
+    if (Player && Player->ViewportClient && Player->ViewportClient->Viewport == Viewport
         && ReadingWidth != MeasureColumn()) RefreshReadingPreferences();
 }
 
@@ -537,7 +550,9 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
     TArray<FMythicItemFact> Rows;
     FMythicItemFacts::AppendAttacks(CandidateAttack, BaselineAttack, Rows);
     FMythicItemFacts::AppendAffixes(CandidateAffixes, BaselineAffixes, bRanges, bAllDeltas, Rows);
-    FMythicItemFacts::AppendDetails(*CandidateItem, BaselineItem, bRanges, Rows, Registry, bAllDeltas, RequestedHost.Get());
+    const auto *Host = RequestedHost.Get();
+    FMythicItemFacts::AppendDetails(*CandidateItem, BaselineItem, bRanges, Rows, Registry, bAllDeltas,
+        Host == CandidateItem ? nullptr : Host);
     FMythicItemFacts::JoinSocketLabels(Rows);
     if (!IsCommitCurrent()) return;
 
@@ -564,7 +579,7 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         ++ActiveAffixRowCount;
         const auto *Wells = bWorn ? WornSocketRow.Get() : SocketRow.Get();
         const auto *GemArt = Fact.bSocketBonus && Wells ? Wells->BonusMark(Fact.SocketIndex) : nullptr;
-        Value->Present(Fact, bWorn, bRequestedComparisonActive, GemArt, ReadingWidth < ColumnWidth);
+        Value->Present(Fact, bWorn, bRequestedComparisonActive, GemArt, ReadingWidth <= InlaidColumnWidth);
         Value->SetVisibility(ESlateVisibility::HitTestInvisible);
         return true;
     };
@@ -580,8 +595,12 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         }
     }
     if (!IsCommitCurrent()) return;
-    // Translated labels and actual rolls determine whether either side needs a second line.
-    ForceLayoutPrepass();
+    // The outer card can still be collapsed on the first selection. Measure its live contents directly.
+    const auto MeasureCards = [this] {
+        SelectedIdentity->GetParent()->ForceLayoutPrepass();
+        if (bRequestedComparisonActive) EquippedIdentity->GetParent()->ForceLayoutPrepass();
+    };
+    MeasureCards();
     const auto LineWidth = [this](const UMythicItemIdentity &Header) {
         const auto *Facts = Header.GetParent();
         const auto *Inset = Cast<UOverlaySlot>(Facts->Slot);
@@ -604,8 +623,12 @@ void UMythicItemDetailsWidget::RebuildItemStatSections(
         }
     }
     if (bRequestedComparisonActive) {
-        ForceLayoutPrepass();
+        MeasureCards();
         AlignSharedValues(Rows);
+    }
+    if (DetailsScrollBox && SocketRow && (Host == CandidateItem || SocketRow->OnRecover.IsBound())) {
+        DetailsScrollBox->ScrollWidgetIntoView(SocketRow, !Settings || !Settings->GetReducedInterfaceMotion(),
+            EDescendantScrollDestination::IntoView);
     }
     SetAffixSectionState(EMythicAffixSectionState::Ready);
     if (IsCommitCurrent()) OnReadingChanged.ExecuteIfBound();

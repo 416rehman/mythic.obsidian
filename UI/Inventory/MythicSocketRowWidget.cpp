@@ -5,6 +5,7 @@
 #include "CommonTextBlock.h"
 #include "Components/GridPanel.h"
 #include "Components/GridSlot.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/Fragments/Passive/SocketsFragment.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -122,6 +123,9 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
     }
     if (!Count || !WellClass || !GemPositions) return;
 
+    // Keep the name beside a single stone. A longer row shares its space with the name.
+    auto *RowSlot = CastChecked<UHorizontalBoxSlot>(GemPositions->GetParent()->Slot);
+    RowSlot->SetSize(FSlateChildSize(Count == 1 ? ESlateSizeRule::Automatic : ESlateSizeRule::Fill));
     const int32 PerRow = FMath::Max(1, WellsPerRow);
 
     while (Wells.Num() < Count) {
@@ -192,6 +196,9 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
     if (bRecover) {
         const bool bKeep = Wells.IsValidIndex(RecoveryIndex) && Wells[RecoveryIndex]->GetFocusWidget();
         ShowFitting(bKeep ? RecoveryIndex : FirstAvailable);
+    } else if (bCanEdit && FirstAvailable == INDEX_NONE && Sockets->HasStoredGems() && !StoneFilter.IsValid()) {
+        FMythicUIStyle::SetOptionalText(FittingName,
+            NSLOCTEXT("MythicItems", "TakeOutAtShop", "Removal at a jeweller"), FMythicUIStyle::Get().InkSubtle);
     }
     if (FilledFocus != INDEX_NONE) RestoreSocketFocus(FilledFocus);
 }
@@ -249,15 +256,18 @@ void UMythicSocketRowWidget::StartSelection() {
     if (First) ChooseWell(First->GetSlotIndex());
 }
 
-void UMythicSocketRowWidget::ConfirmFocused() {
-    if (!bInteractive) return;
-    for (auto &Well : Wells) {
-        const UWidget *Hit = Well->GetFocusWidget();
-        if (Hit && (Hit->HasUserFocus(GetOwningPlayer()) || Hit->HasUserFocusedDescendants(GetOwningPlayer()))) {
-            ChooseWell(Well->GetSlotIndex());
-            return;
+UMythicRuneSocketWidget *UMythicSocketRowWidget::FocusedWell() const {
+    if (bInteractive) {
+        for (const auto &Well : Wells) {
+            if (Well->GetFocusWidget() && Well->HasUserFocusedDescendants(GetOwningPlayer())) return Well.Get();
         }
     }
+    return nullptr;
+}
+
+void UMythicSocketRowWidget::ConfirmFocused() {
+    if (!bInteractive) return;
+    if (const auto *Well = FocusedWell()) return ChooseWell(Well->GetSlotIndex());
     // A mouse click can move focus to the action bar before the socket receives confirmation.
     if (OnRecover.IsBound() && RecoveryIndex != INDEX_NONE) ChooseWell(RecoveryIndex);
 }

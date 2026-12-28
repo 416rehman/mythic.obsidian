@@ -84,10 +84,10 @@ void UMythicItemIdentity::FitText(float Width) {
     const auto Reserved = [&Inset](const UWidget &Child) -> float {
         return Child.IsVisible() ? Child.GetDesiredSize().X + Inset(Child) : 0.f;
     };
-    const float TitleWidth = Width - Reserved(*Portrait->GetParent());
-    LocationLabel->SetWrapTextAt(TitleWidth);
-    ItemTitle->SetWrapTextAt(TitleWidth);
-    Tier->SetWrapTextAt(TitleWidth - Inset(*Tier) - Reserved(*ItemLevel) - Reserved(*JunkMark));
+    const float SourceWidth = Width - Inset(*LocationLabel) - Reserved(*ItemLevel) - Reserved(*JunkMark);
+    LocationLabel->SetWrapTextAt(FMath::Max(1.f, SourceWidth));
+    ItemTitle->SetWrapTextAt(Width - Reserved(*Portrait->GetParent()));
+    Tier->SetWrapTextAt(Width - Inset(*Tier));
 }
 
 void UMythicItemIdentity::Present(const UMythicItemInstance *Item, const FText &Location, bool bAlignPair) {
@@ -158,7 +158,7 @@ void UMythicItemValue::NativeOnInitialized() {
 }
 
 void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare,
-                               const FSlateBrush *GemArt, bool bStackRanges) {
+                               const FSlateBrush *GemArt, bool bCompact) {
     using ELine = EMythicItemLine;
     const bool bTalent = Fact.Kind == ELine::Talent;
     const auto &Title = bEquipped && (bTalent || !Fact.EquippedLabel.IsEmpty()) ? Fact.EquippedLabel : Fact.Label;
@@ -172,7 +172,8 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
     const auto Hidden = ESlateVisibility::Collapsed;
 
     MeasureLine->SetVisibility(bMeasure ? Shown : Hidden);
-    Property->SetVisibility(bNumber ? Shown : Hidden);
+    // A scale box retains its last measurement when only its contents disappear.
+    Property->GetParent()->SetVisibility(bNumber ? Shown : Hidden);
     StoneGlyph->SetVisibility(GemArt ? Shown : Hidden);
     if (GemArt) {
         const auto Size = StoneGlyph->GetBrush().ImageSize;
@@ -190,8 +191,7 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
     OptionalValue(Attribute, bNumber && !bLabelFirst ? Title : FText());
     OptionalValue(Roll, bNumber ? Amount : FText());
     OptionalValue(ForEquipment, bEquipped ? FText() : Fact.Destination);
-    OptionalValue(RollRange, bStackRanges ? FText() : Range);
-    OptionalValue(UnderRoll, bStackRanges ? Range : FText());
+    OptionalValue(RollRange, Range);
     PowerField->SetVisibility(bEffect ? Shown : Hidden);
     if (bEffect) {
         const bool bQuiet = bEquipped ? Fact.bEquippedSuppressed : Fact.bInspectedSuppressed;
@@ -238,24 +238,26 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
     const bool bDelta = !bSingle && !bEquipped && !Fact.Difference.IsEmpty();
     OptionalValue(MeasureChange, bDelta && bMeasure ? Fact.Difference : FText());
     OptionalValue(InlineChange, bDelta && bNumber ? Fact.Difference : FText());
-    OptionalValue(Change, bDelta && !bMeasure && !bNumber ? Fact.Difference : FText());
     if (bDelta) {
-        auto *Delta = bMeasure ? MeasureChange.Get() : bNumber ? InlineChange.Get() : Change.Get();
+        auto *Delta = bMeasure ? MeasureChange.Get() : InlineChange.Get();
         Delta->SetColorAndOpacity(FSlateColor(Colour));
     }
+
+    // Either the name or the change takes the remaining space, even when this row came from the pool.
+    CastChecked<UHorizontalBoxSlot>(InlineChange->Slot)->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+    if (bCompact && Fact.Kind == ELine::Modifier && bNumber) SeparateLabel();
 }
 
 bool UMythicItemValue::NeedsOwnLine(float AvailableWidth) const {
-    return Property->IsVisible() && (Attribute->IsVisible() || FactName->IsVisible())
-        && Property->GetDesiredSize().X > AvailableWidth;
+    // A tool has its own value column. Moving its number to the left would break that column.
+    return Attribute->IsVisible() && Property->GetParent()->GetDesiredSize().X > AvailableWidth;
 }
 
 void UMythicItemValue::SeparateLabel() {
-    auto *Label = FactName->IsVisible() ? FactName.Get() : Attribute.Get();
-    if (!Label->IsVisible()) return;
-    OptionalValue(CompactLabel, Label->GetText());
-    // Keep the fill slot so rolls, ranges and differences stay on their original edge.
-    Label->SetText(FText::GetEmpty());
+    if (!Attribute->IsVisible()) return;
+    OptionalValue(CompactLabel, Attribute->GetText());
+    Attribute->SetVisibility(ESlateVisibility::Collapsed);
+    CastChecked<UHorizontalBoxSlot>(InlineChange->Slot)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -51,6 +51,8 @@
 #include "UI/Menu/MythicAbilityPickerWidget.h"
 #include "UI/Menu/MythicCharacterPageWidget.h"
 #include "UI/Menu/MythicLoadoutPage.h"
+#include "Itemization/MythicTags_Inventory.h"
+#include "Itemization/Sockets/MythicTags_Sockets.h"
 #include "UI/MythicUIKit.h"
 #include "UI/Widgets/MythicClothImage.h"
 #include "UI/Widgets/MythicGoldAmount.h"
@@ -358,6 +360,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSharedItemSurfacesTest,
 bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
     const auto *Kit = UMythicUIKit::Get();
     if (!TestNotNull(TEXT("shared interface catalogue"), Kit)) return false;
+    const auto *Material = Kit->ItemKinds.Find(ITEMIZATION_TYPE_MINING);
+    const auto *Stone = Kit->ItemKinds.Find(ITEMIZATION_TYPE_MINING_GEM);
+    const auto *Gem = Kit->ItemKinds.Find(ITEMIZATION_GEM);
+    TestTrue(TEXT("Mined Obsidian and a socketable gem have distinct item types"),
+        Material && Gem && !Gem->EqualTo(Stone ? *Stone : *Material));
     const auto *Pocket = Kit->Find(TEXT("Cell.Pocket"));
     const auto *Card = Kit->Find(TEXT("Item.Hide"));
     if (!TestNotNull(TEXT("connected slots"), Pocket) || !TestNotNull(TEXT("item surface"), Card)) return false;
@@ -411,6 +418,11 @@ bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
         const auto *Part = Header->FindWidget(Name);
         TestTrue(FString::Printf(TEXT("%s shares the measured header width"), Name), Part && Cast<UHorizontalBoxSlot>(Part->Slot));
     }
+    const auto *Source = Header->FindWidget(TEXT("LocationLabel"));
+    const auto *Level = Header->FindWidget(TEXT("ItemLevel"));
+    const auto *Tier = Header->FindWidget(TEXT("Tier"));
+    TestTrue(TEXT("The level shares the source line and leaves the full width to the item type"),
+        Source && Level && Tier && Source->GetParent() == Level->GetParent() && Tier->GetParent() != Level->GetParent());
     CheckImage(Details, TEXT("ReadGround"), Card->Normal.LoadSynchronous());
     CheckImage(Details, TEXT("EquippedGround"), Card->Normal.LoadSynchronous());
     TestNotNull(TEXT("both columns scroll together"), Cast<UScrollBox>(Details->FindWidget(TEXT("DetailsScrollBox"))));
@@ -494,12 +506,17 @@ bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
     TestTrue(TEXT("narrow comparisons reserve a readable column"), Limit && Limit->GetMinDesiredWidth() > 0.f
         && Limit->GetMinDesiredWidth() * 2.f < Limit->GetMaxDesiredWidth());
     const auto *Where = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("ForEquipment")));
-    const auto *Under = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("UnderRoll")));
-    const auto *Block = Property ? Property->GetParent() : nullptr;
-    TestTrue(TEXT("socket destinations lead each grant and a narrow range can sit below the roll"),
-        Block && Where && Under && Where->GetParent() == Block && Under->GetParent() == Block
-        && Block->GetChildIndex(Where) < Block->GetChildIndex(Property)
-        && Block->GetChildIndex(Property) < Block->GetChildIndex(Under));
+    const auto *Caption = Values->FindWidget(TEXT("CompactLabel"));
+    const auto *FitRow = Property ? Cast<UScaleBox>(Property->GetParent()) : nullptr;
+    const auto *Block = FitRow ? FitRow->GetParent() : nullptr;
+    const auto *Range = Values->FindWidget(TEXT("RollRange"));
+    const auto *Difference = Values->FindWidget(TEXT("InlineChange"));
+    TestTrue(TEXT("Socket rules and the compact stat name precede the value, range and change."),
+        Block && Where && Caption && Range && Difference && FitRow->GetStretchDirection() == EStretchDirection::DownOnly
+        && Block->GetChildIndex(Where) >= 0 && Block->GetChildIndex(Where) < Block->GetChildIndex(Caption)
+        && Block->GetChildIndex(Caption) < Block->GetChildIndex(FitRow)
+        && Property->GetChildIndex(Range) > Property->GetChildIndex(Values->FindWidget(TEXT("Perfect")))
+        && Property->GetChildIndex(Difference) > Property->GetChildIndex(Range));
     const auto *NameFirst = Cast<UCommonTextBlock>(Values->FindWidget(TEXT("FactName")));
     const auto *Space = NameFirst ? Cast<UHorizontalBoxSlot>(NameFirst->Slot) : nullptr;
     const auto *Numbers = Values->FindWidget(TEXT("AmountWidth"));
@@ -679,7 +696,10 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     if (!Settings) return false;
     const auto *Fitting = Cast<UCommonTextBlock>(Settings->FindWidget(TEXT("FittingName")));
     TestTrue(TEXT("recovery can name the chosen fitting alongside the settings"),
-        Fitting && Fitting->GetParent() == Settings->FindWidget(TEXT("WellHost")));
+        Fitting && Fitting->GetParent() == Settings->FindWidget(TEXT("WellHost")) && Fitting->GetAutoWrapText());
+    const auto *Wells = Settings->FindWidget(TEXT("GemPositions"));
+    TestTrue(TEXT("A single stone's name can sit beside its natural width"),
+        Wells && Wells->GetParent() && Cast<UHorizontalBoxSlot>(Wells->GetParent()->Slot));
     const auto *Pair = TreeFor.operator()<UMythicGoldAmount>();
     const auto *Row = TreeFor.operator()<UMythicVendorStockRowBase>();
     const auto *Market = TreeFor.operator()<UMythicVendorMenuWidget>();
@@ -703,7 +723,9 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     if (!Pair || !Row || !Market || !Workshop || !Storage || !Condition || !Pack || !Recipe) return false;
     const auto *Product = Cast<UCommonTextBlock>(Workshop->FindWidget(TEXT("Txt_ProductType")));
     TestTrue(TEXT("long product categories can wrap"), Product && Product->GetAutoWrapText());
-    TestNotNull(TEXT("each guaranteed benefit wraps as a unit"), Cast<UWrapBox>(Workshop->FindWidget(TEXT("ProductTraits"))));
+    const auto *Traits = Cast<UWrapBox>(Workshop->FindWidget(TEXT("ProductTraits")));
+    TestTrue(TEXT("each guaranteed benefit wraps as a unit with room between two forecasts"),
+        Traits && Traits->GetInnerSlotPadding().X > 0.f && Traits->GetInnerSlotPadding().Y > 0.f);
     const auto *ReadingSpace = Cast<USizeBox>(Workshop->FindWidget(TEXT("DetailRoom")));
     TestTrue(TEXT("an order reserves space for the recipe reading"), ReadingSpace && ReadingSpace->GetMinDesiredHeight() > 0.f);
     TestTrue(TEXT("the first stock stamp can extend past the tile"), StockGrid->GetClipping() == EWidgetClipping::Inherit);

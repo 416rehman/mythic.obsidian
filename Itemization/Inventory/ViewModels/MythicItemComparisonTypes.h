@@ -176,7 +176,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicItemDetailsComparisonContext {
     GENERATED_BODY()
 
-    /** Only a stone presented beside an actual host should narrow its grants. */
+    /** Both fitting cards share the reading space. Only the stone filters its grants by this item. */
     TWeakObjectPtr<UMythicItemInstance> FittingHost;
 
     /** True when ItemDetails should project candidate-versus-equipped inline deltas. */

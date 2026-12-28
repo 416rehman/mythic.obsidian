@@ -94,7 +94,9 @@ void UMythicCharacterPageWidget::StartFitting(UItemSlotVM *Target, EInventoryPag
 
 void UMythicCharacterPageWidget::ChooseWell(int32 Index, const FMythicInventorySourceLocator *Drag) {
     if (!IsActivated() || GemRequest.IsValid() || IsMutationPending() || !DetailsCard) return;
-    if (InventoryPageState == EInventoryPageState::ChoosingWell) return PlaceStone(Drag ? *Drag : Stone, Index);
+    if (InventoryPageState == EInventoryPageState::ChoosingWell && (Drag || Stone.ExpectedItem)) {
+        return PlaceStone(Drag ? *Drag : Stone, Index);
+    }
 
     auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
     auto *Target = DisplayedDetailsSlot.Get();
@@ -105,13 +107,17 @@ void UMythicCharacterPageWidget::ChooseWell(int32 Index, const FMythicInventoryS
     if (!Pack || !Settings || Index < 0 || Index >= Settings->GetSocketCount() || Settings->IsSocketFilled(Index)) {
         return StoneRefused();
     }
-    if (!IsFitting()) {
+    if (IsFitting()) {
+        if (!StillCarried(GemHost) || GemHost.ExpectedItem != Host) return StoneRefused();
+        InventoryPageState = EInventoryPageState::ChoosingGem;
+    } else {
         if (InventoryPageState != EInventoryPageState::Browsing) return;
         StartFitting(Target, EInventoryPageState::ChoosingGem);
     }
     if (Drag) return PlaceStone(*Drag, Index);
     ChosenWell = Index;
     DetailsCard->GetSocketRow()->Indicate(Index);
+    ClearOtherListSelections(Pack->GetPackGrid());
     Pack->BrowseGems(Host, Settings->GetSocketColor(Index));
     PickGem(Pack->GetPackGrid()->GetSelectedItem<UItemSlotVM>());
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
@@ -145,7 +151,9 @@ void UMythicCharacterPageWidget::PreviewStone(const FMythicInventorySourceLocato
 void UMythicCharacterPageWidget::ConfirmGem() {
     if (!IsFitting() || GemRequest.IsValid()) return;
     if (InventoryPageState == EInventoryPageState::ChoosingWell) {
-        if (DetailsCard) DetailsCard->ChooseSocket();
+        if (!DetailsCard) return;
+        if (DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())) DetailsCard->ChooseSocket();
+        else DetailsCard->StartSocketSelection();
         return;
     }
     if (Stone.IsStructurallyValid()) PlaceStone(Stone, ChosenWell);
@@ -184,8 +192,10 @@ void UMythicCharacterPageWidget::StoneRefused() {
 
 void UMythicCharacterPageWidget::ShowGemActions() {
     const bool bChoose = InventoryPageState == EInventoryPageState::ChoosingWell;
-    const bool bReady = !GemRequest.IsValid() && Stone.IsStructurallyValid();
-    SetPrompt(PrimaryActionButton, bReady, bChoose ? LOCTEXT("ChooseSocket", "Fit here") : LOCTEXT("PlaceGem", "Fit"));
+    const bool bReady = !GemRequest.IsValid() && (bChoose || Stone.IsStructurallyValid());
+    const FText Action = !bChoose ? LOCTEXT("PlaceGem", "Fit")
+        : Stone.ExpectedItem ? LOCTEXT("ChooseSocket", "Fit here") : NSLOCTEXT("MythicInventory", "ChooseSetting", "Socket");
+    SetPrompt(PrimaryActionButton, bReady, Action);
     SetPrompt(JunkButton, false, {});
     SetPrompt(TargetActionButton, false, {});
     SetPrompt(MoveButton, false, {});
@@ -224,7 +234,7 @@ void UMythicCharacterPageWidget::FinishFitting(bool bReturn) {
     bDetailsFromNavigation = false;
     PinnedDetailsGuid = SelectedItemGuid;
     RestoreSelectionByGuid(false);
-    if (Wells && Wells->FirstAction()) Wells->RestoreSocketFocus(Index);
+    if (Index != INDEX_NONE && Wells && Wells->FirstAction()) Wells->RestoreSocketFocus(Index);
     else ScheduleRestoreSelection(true);
     RefreshInventoryActionBar();
 }

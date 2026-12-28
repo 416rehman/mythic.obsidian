@@ -125,6 +125,11 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "1.0"))
     float ColumnWidth;
 
+    /** Minimum column width in design units for multiple sockets or an inlaid stone. Increase it to keep
+     * stone bonuses on one line at the cost of slightly smaller type when two readings share the screen. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "1.0"))
+    float InlaidColumnWidth;
+
     /** Indentation of the secondary weapon values below the DPS figure, in design units. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Item Details", meta = (ClampMin = "0.0"))
     float CoreInset = 24.f;

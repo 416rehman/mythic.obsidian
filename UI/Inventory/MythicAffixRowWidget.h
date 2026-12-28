@@ -48,7 +48,7 @@ class MYTHIC_API UMythicItemValue : public UCommonUserWidget {
     GENERATED_BODY()
 
 public:
-    void Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare, const FSlateBrush *GemArt, bool bStackRanges);
+    void Present(const FMythicItemFact &Fact, bool bEquipped, bool bCompare, const FSlateBrush *GemArt, bool bCompact);
     bool NeedsOwnLine(float AvailableWidth) const;
     void SeparateLabel();
 
@@ -58,7 +58,6 @@ protected:
     FSlateColor MeasureInk;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ForEquipment;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> UnderRoll;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> MeasureLine;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Property;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Measure;
@@ -71,7 +70,6 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Roll;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> RollRange;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> InlineChange;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Change;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Narrative;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class URichTextBlock> PowerWords;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Modifier;

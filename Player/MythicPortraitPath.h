@@ -32,7 +32,20 @@ struct FMythicPortraitSight {
         const FMatrix Inverse = ToWorld.Inverse();
         const FBox Body = FBox(Centre - Extent, Centre + Extent).TransformBy(Inverse);
         const FMythicPortraitSight LocalSight{FVector(Inverse.TransformPosition(Origin)), Body.GetCenter(), Body.GetExtent()};
-        return LocalSight.Intersects(Local);
+        if (!LocalSight.Intersects(Local)) return false;
+
+        // A rotated box overstates the round shoulders. Reject a prop wholly outside either tangent.
+        const FVector Eye = Origin - Centre;
+        const double Radius = FMath::Max(Extent.X, Extent.Y);
+        const double Run = Eye.Size2D();
+        if (Run <= Radius) return true;
+        const FVector Facing(Eye.X / Run, Eye.Y / Run, 0.);
+        const FVector Right(-Facing.Y, Facing.X, 0.);
+        const double Sine = Radius / Run;
+        const FVector Middle = FVector(ToWorld.TransformPosition(Local.GetCenter())) - Origin;
+        const FVector Normal = Facing * Sine + Right * FMath::CopySign(FMath::Sqrt(1. - Sine * Sine), Middle | Right);
+        const FVector LocalNormal(ToWorld.GetTransposed().TransformVector(Normal));
+        return (Middle | Normal) <= (Local.GetExtent() | LocalNormal.GetAbs());
     }
 };
 
@@ -86,6 +99,13 @@ struct FMythicPortraitPath {
         const double PairStop = FMath::Min(Rest, Open * FMath::Max(1., Spread / Allowance));
         Lens.FStop = FMath::Lerp(Open, PairStop, Weight);
         return Lens;
+    }
+
+    // Frame the nearer speaker at the solo scale. The rest of the separation is along the lens.
+    static double ConversationDepth(const FVector &Offset, double Pitch, double Across) {
+        const double Run = FMath::Sqrt(FMath::Max(0., Offset.SizeSquared2D() - FMath::Square(Across)));
+        const double Tilt = FMath::DegreesToRadians(Pitch);
+        return FMath::Max(0., Run * FMath::Cos(Tilt) + Offset.Z * FMath::Sin(Tilt));
     }
 
     // Solve sideways / forward = slope in the tilted lens. Both ends of the

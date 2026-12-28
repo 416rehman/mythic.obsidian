@@ -36,6 +36,20 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     TestTrue(TEXT("the camera inside a post sees the player"), FromRoad.IntersectsLocal(Stand,
         FTransform(FromRoad.Origin).ToMatrixWithScale()));
 
+    const FVector Keeper(75., 207., -56.);
+    const FMatrix Corner = FTransform(FRotator(0., -161., 0.), FVector(115., 55., -102.)).ToMatrixWithScale();
+    const FMythicPortraitSight FromCounter{{-162., 1171., 21.}, FVector::ZeroVector, {34., 34., 89.}};
+    TestFalse(TEXT("The stand outside the round shoulders stays in view"), FromCounter.IntersectsLocal(Stand, Corner));
+    const FMythicPortraitSight Closer{{-44., 988., 17.}, FromCounter.Centre, FromCounter.Extent};
+    TestTrue(TEXT("A post crossing even one shoulder needs the cutaway"), Closer.IntersectsLocal(Stand, Corner));
+    const double Separation = 102.;
+    const double ReachWithKeeper = Reach + FMythicPortraitPath::ConversationDepth(Keeper, Pitch, Separation);
+    const double YawWithKeeper = FMythicPortraitPath::SpeakerYaws(Keeper, Pitch, ReachWithKeeper, Separation / Reach).X;
+    const double KeeperDepth = ReachWithKeeper - (Keeper | FRotator(Pitch, YawWithKeeper, 0.).Vector());
+    TestTrue(TEXT("The nearer person fits the same height as a solo portrait"), FMath::IsNearlyEqual(KeeperDepth, Reach));
+    TestEqual(TEXT("Two people already side by side need no extra distance"),
+        FMythicPortraitPath::ConversationDepth({0., Separation, 0.}, Pitch, Separation), 0.);
+
     for (const auto Offset : {FVector(150., 110., -38.), FVector(-140., -90., 64.)}) {
         constexpr double Slope = .18;
         const auto Angles = FMythicPortraitPath::SpeakerYaws(Offset, Pitch, Reach, Slope);
@@ -158,6 +172,9 @@ bool FMythicPortraitMaterialTest::RunTest(const FString &) {
     for (const FName Parameter : {Style.PortraitMaskParameter, Style.PortraitAmountParameter}) {
         TestTrue(Parameter.ToString(), Grade->GetScalarParameterValue(Parameter, Depth));
     }
+    float BootFill = 0.f;
+    TestTrue(TEXT("Reflected light reaches the boots without lighting the whole floor"),
+        Grade->GetScalarParameterValue(FName(TEXT("BootFill")), BootFill) && BootFill > 0.f && BootFill < 1.f);
     FLinearColor Vector;
     for (const FName Parameter : {Style.PortraitAnchorParameter, Style.PortraitCompanionParameter,
             Style.PortraitLightParameter, Style.PortraitRimParameter}) {

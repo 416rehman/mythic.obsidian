@@ -2,6 +2,8 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
+#include "Components/RichTextBlock.h"
+#include "Engine/DataTable.h"
 #include "Components/DynamicEntryBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -441,21 +443,25 @@ void UMythicStationMenuWidget::DescribeOutcome(const UConversionRecipe &Recipe) 
             }
         }
         if (const auto *Tool = UItemDefinition::GetFragment<UHarvestToolFragment>(Item)) {
-            Benefits.Add(FText::Format(LOCTEXT("HarvestTool", "Tier {0}  ·  {1} work per swing"), Tool->ToolTier, Tool->BaseWork));
+            Benefits.Add(FText::Format(LOCTEXT("ToolForecast", "Tier <Roll>{0}</>  ·  <Roll>{1}</> work per swing"), Tool->ToolTier, Tool->BaseWork));
         }
     }
     FMythicUIStyle::SetOptionalText(Txt_ProductType, Kind, Style.InkSubtle);
     while (ProductTraits->GetChildrenCount() < Benefits.Num()) {
-        auto *Label = WidgetTree->ConstructWidget<UCommonTextBlock>();
-        Label->SetStyle(BenefitStyle);
+        auto *Label = WidgetTree->ConstructWidget<URichTextBlock>();
+        Label->SetTextStyleSet(BenefitStyles);
         ProductTraits->AddChildToWrapBox(Label);
     }
     // Auto-wrap would reuse the previous benefit's width and split a short stat into several lines.
     const float FullLine = ProductTraits->GetCachedGeometry().GetLocalSize().X;
     for (int32 Index = 0; Index < ProductTraits->GetChildrenCount(); ++Index) {
-        auto *Label = CastChecked<UCommonTextBlock>(ProductTraits->GetChildAt(Index));
-        Label->SetWrapTextAt(FullLine);
-        FMythicUIStyle::SetOptionalText(Label, Benefits.IsValidIndex(Index) ? Benefits[Index] : FText(), Style.Ink);
+        auto *Label = CastChecked<URichTextBlock>(ProductTraits->GetChildAt(Index));
+        const bool bShown = Benefits.IsValidIndex(Index);
+        Label->SetVisibility(bShown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (bShown) {
+            Label->SetWrapTextAt(FullLine);
+            Label->SetText(Benefits[Index]);
+        }
     }
     ProductTraits->SetVisibility(Benefits.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }

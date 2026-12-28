@@ -248,7 +248,10 @@ FText UMythicAffixViewDataLibrary::Forecast(const FCompiledAffix &Affix, const F
     const auto Value = Low == High ? FormatModifierValue(Low, Definition.ModifierOp, Preview.NumberPresentation)
         : Preview.FormattedRange;
     if (Value.IsEmpty()) return Stat->DisplayName;
-    return FText::Format(NSLOCTEXT("MythicAffixes", "GrantBand", "{0} {1}"), Stat->DisplayName, Value);
+    const auto Format = Low == High
+        ? NSLOCTEXT("MythicAffixes", "FixedGrant", "{0} <Roll>{1}</>")
+        : NSLOCTEXT("MythicAffixes", "PossibleGrant", "{0} <Context>{1}</>");
+    return FText::Format(Format, Stat->DisplayName, Value);
 }
 
 bool UMythicAffixViewDataLibrary::BuildViewData(
