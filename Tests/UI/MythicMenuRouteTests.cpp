@@ -212,6 +212,31 @@ bool FMythicDeferredBannerTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCombatHudTest,
+    "Mythic.Arch.UI.CombatRow", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicCombatHudTest::RunTest(const FString &) {
+    TArray<const UMythicHUDLayout *> Layouts;
+    GatherAuthoredDefaults(Layouts);
+    if (!TestFalse(TEXT("A gameplay HUD is authored"), Layouts.IsEmpty())) return false;
+    for (const auto *Layout : Layouts) {
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Layout->GetClass())->GetWidgetTreeArchetype();
+        const auto *Row = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("CombatRow")));
+        if (!TestTrue(TEXT("Two side spaces share the remaining width"), Row && Row->GetChildrenCount() == 3)) return false;
+        const auto *Left = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(0)->Slot);
+        const auto *Keys = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(1)->Slot);
+        const auto *Right = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(2)->Slot);
+        TestTrue(TEXT("The health track yields room to the longest active chord"),
+            Row->GetChildAt(0) == Tree->FindWidget(TEXT("PlayerStatus")) && Left->GetSize().SizeRule == ESlateSizeRule::Fill
+            && Left->GetHorizontalAlignment() == HAlign_Left && Right->GetSize().SizeRule == ESlateSizeRule::Fill
+            && Right->GetSize().Value == Left->GetSize().Value);
+        TestTrue(TEXT("The actions keep a gap on both sides of centre"),
+            Row->GetChildAt(1) == Tree->FindWidget(TEXT("AbilityHUD")) && Keys->GetSize().SizeRule == ESlateSizeRule::Automatic
+            && Keys->GetPadding().Left > 0.f && Keys->GetPadding().Left == Keys->GetPadding().Right);
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicTaskReadingsTest,
     "Mythic.Arch.UI.TaskReadings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -234,6 +259,29 @@ bool FMythicTaskReadingsTest::RunTest(const FString &) {
         const auto *Label = Cast<UCommonTextBlock>(Tree->FindWidget(Name));
         return Label && !Label->GetAutoWrapText() && Label->GetWrapTextAt() > 0;
     };
+    FMythicFeedEntry Row;
+    FMythicHudNotice Pulse;
+    Pulse.Kind = EMythicNoticeKind::Warning;
+    Pulse.StackKey = TEXT("Dehydrated");
+    Row.Update(Pulse, 0., false);
+    const double Initial = Row.ExpiresAt;
+    Row.Update(Pulse, 1., FMythicHudNoticeRules::CanMerge(Row.Notice, Pulse));
+    TestTrue(TEXT("Repeated warnings renew one state"), Row.ExpiresAt > Initial && Row.Notice.Count == 1);
+    Pulse.bTerminal = true;
+    Row.Update(Pulse, 2., FMythicHudNoticeRules::CanMerge(Row.Notice, Pulse));
+    TestTrue(TEXT("Recovery replaces onset"), Row.Notice.bTerminal && Row.Notice.Count == 1);
+    Pulse = FMythicHudNotice();
+    Pulse.StackKey = TEXT("Wood");
+    Pulse.Count = 7;
+    Row.Update(Pulse, 3., false);
+    Row.Update(Pulse, 4., FMythicHudNoticeRules::CanMerge(Row.Notice, Pulse));
+    TestEqual(TEXT("Picked up goods combine"), Row.Notice.Count, 14);
+    Pulse.StackKey = TEXT("Currency.Gold");
+    Pulse.Gold = Pulse.Count;
+    Row.Update(Pulse, 5., FMythicHudNoticeRules::CanMerge(Row.Notice, Pulse));
+    Row.Update(Pulse, 6., FMythicHudNoticeRules::CanMerge(Row.Notice, Pulse));
+    TestEqual(TEXT("The purse change combines amounts"), Row.Notice.Gold, 14);
+
     const auto *Feed = Readings.operator()<UMythicHudFeedLine>();
     TestTrue(TEXT("A short report cannot shrink the next one's line length"), Feed && Wraps(Feed, TEXT("Message")));
     const auto *Tasks = Readings.operator()<UMythicObjectiveTrackerWidget>();

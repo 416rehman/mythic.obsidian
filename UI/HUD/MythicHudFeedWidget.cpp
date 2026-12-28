@@ -58,6 +58,16 @@ void UMythicHudFeedWidget::ReleaseSlateResources(bool bReleaseChildren) {
     LinePool.ReleaseAllSlateResources();
 }
 
+void FMythicFeedEntry::Update(const FMythicHudNotice &Latest, double Now, bool bMerge) {
+    const int32 Collected = bMerge && Latest.Kind == EMythicNoticeKind::Loot ? Notice.Count : 0;
+    Notice = Latest;
+    if (Collected > 0) {
+        Notice.Count = int32(FMath::Min<int64>(int64(Collected) + Latest.Count, MAX_int32));
+        if (Latest.Gold) Notice.Gold = Notice.Count;
+    }
+    ExpiresAt = Now + FMythicHudNoticeRules::LifetimeFor(Latest.Kind);
+}
+
 void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
     if (!FMythicHudNoticeRules::GoesToFeed(Notice.Kind)) {
         return;
@@ -76,12 +86,9 @@ void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
         if (Entry.ExpiresAt < Entries[Target].ExpiresAt) Target = Index;
     }
     auto &Line = Entries[Target];
-    const int32 Previous = bMerge ? Line.Notice.Count : 0;
-    Line.Notice = Notice;
-    Line.Notice.Count = int32(FMath::Min<int64>(int64(Previous) + Notice.Count, MAX_int32));
-    if (Notice.Kind == EMythicNoticeKind::Loot && Notice.Gold) Line.Notice.Gold = Line.Notice.Count;
-    Line.ExpiresAt = Now + FMythicHudNoticeRules::LifetimeFor(Notice.Kind);
-    if (!bMerge && Line.Row->IsVisible()) {
+    const bool bReplace = !bMerge || Line.Notice.bTerminal != Notice.bTerminal;
+    Line.Update(Notice, Now, bMerge);
+    if (bReplace && Line.Row->IsVisible()) {
         UMythicUIManagerSubsystem::Transition(Line.Row, ESlateVisibility::Collapsed,
             FSimpleDelegate::CreateUObject(this, &ThisClass::ShowLine, Target));
     } else {
@@ -102,9 +109,6 @@ void UMythicHudFeedLine::Present(const FMythicHudNotice &Notice) {
     if (bPickup && !Notice.bTerminal && !Notice.Gold) {
         Line = FText::Format(NSLOCTEXT("Mythic", "FeedLootQuantity", "+{0} {1}"),
             FText::AsNumber(Notice.Count), Notice.Text);
-    } else if (!Notice.Gold && Notice.Count > 1 && !Notice.StackKey.IsNone()) {
-        Line = FText::Format(NSLOCTEXT("Mythic", "FeedStacked", "{0}  ×{1}"),
-            Notice.Text, FText::AsNumber(Notice.Count));
     }
     const auto &Ink = bPickup ? MythicInteractionColors::Success : Notice.Accent;
     FMythicUIStyle::SetOptionalText(Message, Line, Ink);

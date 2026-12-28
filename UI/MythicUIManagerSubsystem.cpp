@@ -4,6 +4,7 @@
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Materials/MaterialInterface.h"
 #include "GAS/MythicStatSummary.h"
 #include "System/MythicAssetManager.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
@@ -30,6 +31,14 @@ void UMythicUIManagerSubsystem::Initialize(FSubsystemCollectionBase &Collection)
     Super::Initialize(Collection);
 
     if (!GetGameInstance()->IsDedicatedServerInstance()) {
+        UMythicAssetManager::LoadAsync(this, FMythicUIStyle::Get().SubjectMaterial,
+            [this](UMaterialInterface *Material) {
+                PortraitMaterial = Material;
+#if WITH_EDITOR
+                // The editor defers some shaders until a first draw that our readiness check prevents.
+                if (Material && !Material->IsComplete()) Material->CacheShaders(EMaterialShaderPrecompileMode::Background);
+#endif
+            });
         UMythicAssetManager::LoadAsync(this, GetDefault<UMythicStatDisplaySettings>()->SummaryLibrary,
             [this](UMythicStatSummaryLibrary *Library) { StatSummaries = Library; });
     }

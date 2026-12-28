@@ -34,6 +34,9 @@ struct FMythicFeedEntry {
     FMythicHudNotice Notice;
 
     double ExpiresAt = 0.;
+
+    /** Repeated warnings describe one state. Only pickups add to the amount. */
+    void Update(const FMythicHudNotice &Latest, double Now, bool bMerge);
 };
 
 UCLASS()

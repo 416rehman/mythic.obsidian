@@ -2807,7 +2807,7 @@ void AMythicPlayerController::ClientNotifyTradeResult_Implementation(EMythicTrad
 void AMythicPlayerController::ClientNotifyEnvironmentHazard_Implementation(const FText &HazardName, bool bOnset) {
     FMythicHudNotice Notice;
     Notice.Kind = EMythicNoticeKind::Warning;
-    Notice.Text = bOnset ? HazardName : FText::Format(NSLOCTEXT("Mythic", "HazardEnded", "{0} passed"), HazardName);
+    Notice.Text = bOnset ? HazardName : FText::Format(NSLOCTEXT("Mythic", "HazardEnded", "{0} ended"), HazardName);
     Notice.Accent = bOnset ? FLinearColor(0.85f, 0.55f, 0.22f) : FLinearColor(0.60f, 0.66f, 0.60f);
     Notice.StackKey = FName(*HazardName.ToString());
     Notice.bTerminal = !bOnset;
@@ -2823,6 +2823,7 @@ void AMythicPlayerController::ClientNotifyItemDurability_Implementation(const FT
             Notice.Accent = FLinearColor(0.80f, 0.28f, 0.24f);
             break;
         case EMythicItemDurabilityBeat::Repaired:
+            Notice.bTerminal = true;
             Notice.Text = FText::Format(NSLOCTEXT("Mythic", "ItemRepaired", "{0} repaired"), ItemName);
             Notice.Accent = FLinearColor(0.45f, 0.72f, 0.42f);
             break;

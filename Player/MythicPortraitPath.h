@@ -58,6 +58,14 @@ struct FMythicPortraitPath {
         return Height + Radius;
     }
 
+    // Cross above the crown so the shoulders enter from below the frame.
+    FVector Retreat(const FVector &Eye, double Arm, double Pull) const {
+        const double Across = FMath::Max(HalfHeight, Eye.Size2D() + Shoulder);
+        const double Crest = HalfHeight + BodyClearance(HalfHeight, Shoulder);
+        const double Rise = FMath::Max(0., Crest - Eye.Z) * FMath::SmoothStep(0., Across, Arm);
+        return (Eye + FVector::UpVector * Rise) * (1. - Pull);
+    }
+
     double FocusWeight(double Depth) const {
         const double Clear = BodyClearance(HalfHeight, Shoulder);
         return FMath::SmoothStep(Clear, Clear + HalfHeight, Depth);

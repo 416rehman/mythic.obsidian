@@ -55,6 +55,13 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     TestEqual(TEXT("the hidden shoulder cannot pull focus"), Path.FocusWeight(Clear), 0.);
     TestEqual(TEXT("focus eases in as the shoulder comes into view"), Path.FocusWeight(Clear + Path.HalfHeight * .5), .5);
     TestEqual(TEXT("the settled portrait reaches full focus"), Path.FocusWeight(Reach), 1.);
+    for (const FVector Eye : {FVector(96., 0., 29.), FVector(60., 0., 81.), FVector(45., 0., 90.)}) {
+        TestEqual(TEXT("The retreat starts at the eyes"), Path.Retreat(Eye, 0., 0.), Eye);
+        TestEqual(TEXT("The final portrait stays at the pivot"), Path.Retreat(Eye, Reach, 1.), FVector::ZeroVector);
+        const double Pullback = Eye.Size2D() + Path.Shoulder;
+        const FVector Overhead = Path.Retreat(Eye, Pullback, Pullback / Reach);
+        TestTrue(TEXT("The lens clears the crown before framing the shoulders"), Overhead.Z > Clear);
+    }
     const auto ReadLens = [&](double Distance, double Travel = 1.) {
         return Path.Focus(Reach, Distance, VisitStyle.SubjectFStop, VisitStyle.PortraitRestFStop, Travel);
     };

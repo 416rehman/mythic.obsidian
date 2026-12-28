@@ -435,16 +435,16 @@ struct FMythicMenuView {
         }
         FramedAspect = Aspect;
         const double Sweep = PortraitYaw.GetValue() - StartYaw;
-        const double Pull = bClose ? FMath::SmoothStep(0., double(Style.PortraitPullFraction), double(Blend)) : double(Blend);
+        const double Pull = bClose ? FMath::SmoothStep(0., double(Style.PortraitPullFraction), double(Position)) : double(Blend);
         const double Turn = bClose ? FMath::SmoothStep(Radius / Distance, 1., double(Blend)) : double(Blend);
         const double Pan = StartYaw + FMath::FindDeltaAngleDegrees(StartYaw, Start.Yaw) * (1. - Turn) + Sweep * Turn;
-        const double Pitch = FMath::Lerp(Start.Pitch, double(Partner ? Style.VisitViewPitch : Style.PackViewPitch), double(Blend));
-        const FVector Centre = bClose ? FMath::Lerp(View.Location, Pivot, Pull) : Pivot;
+        const double Pitch = FMath::Lerp(Start.Pitch, double(Partner ? Style.VisitViewPitch : Style.PackViewPitch), Pull);
         // Interpolate visible width so the character cannot shrink in the middle of a lens change.
         const float FieldAngle = FMath::Lerp(View.FOV, TargetFov, Blend);
         const double StartWidth = bClose ? 0. : From.Size() * FMath::Tan(FMath::DegreesToRadians(View.FOV * .5));
         const double Arm = FMath::Lerp(StartWidth, Distance * HalfWidth, Pull)
             / FMath::Tan(FMath::DegreesToRadians(FieldAngle * .5));
+        const FVector Centre = bClose ? Pivot + Path.Retreat(From, Arm, Pull) : Pivot;
         const FRotator AimOffset = bClose ? FRotator::ZeroRotator : (View.Rotation - (-From).Rotation()).GetNormalized();
         const double Lift = Path.Lift(Pan, Pitch, Arm);
         const double Raised = FMath::Lerp(Pitch, Lift, FMath::SmoothStep(0., double(Style.PortraitClearFraction), double(Blend)));
@@ -478,14 +478,13 @@ void UMythicLocalPlayer::FrameCharacter(const UObject &Owner) {
         MenuView->RevealPanel(MenuView->Position);
         return;
     }
-    if (!SubjectGrade && !Style.SubjectMaterial.IsNull()) {
-        if (auto *Material = Style.SubjectMaterial.LoadSynchronous()) {
-            SubjectGrade = UMaterialInstanceDynamic::Create(Material, this);
-        }
-    }
     if (MenuView) MenuView->RevealPanel(1.f);
     MenuView = MakeShared<FMythicMenuView>();
-    MenuView->SubjectGrade = SubjectGrade;
+    // Unreal's fallback post-process material draws a bright border. Never introduce it mid-turn.
+    if (auto *Material = Style.SubjectMaterial.Get(); Material && Material->IsComplete()) {
+        if (!SubjectGrade) SubjectGrade = UMaterialInstanceDynamic::Create(Material, this);
+        MenuView->SubjectGrade = SubjectGrade;
+    }
     if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(this); Layout && Layout->WidgetTree) {
         Layout->WidgetTree->ForEachWidget([this](UWidget *Widget) {
             // The page verbs and CommonUI Back share the row but have separate input owners.

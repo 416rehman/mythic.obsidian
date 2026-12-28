@@ -94,7 +94,8 @@ public:
     static void SetColorOverride(ESlateColorOverride InColorOverride, FLinearColor InColor);
 
 private:
-    // Gear can open on the first playable frame. Keep its three measures resident across map travel.
+    // Gear can open immediately after travel, before a cold shader finishes loading.
+    UPROPERTY(Transient) TObjectPtr<class UMaterialInterface> PortraitMaterial;
     UPROPERTY(Transient) TObjectPtr<class UMythicStatSummaryLibrary> StatSummaries;
 
     struct FTransition {

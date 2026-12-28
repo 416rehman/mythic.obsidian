@@ -5,6 +5,7 @@
 #include "Components/Image.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
+#include "Components/ScaleBox.h"
 #include "Components/VerticalBox.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
@@ -26,8 +27,15 @@ void UMythicQuickUseHudCell::Build() {
     Empty = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
     Empty->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Ink));
     auto* EmptySlot=Well.Layers->AddChildToOverlay(Empty); EmptySlot->SetHorizontalAlignment(HAlign_Center); EmptySlot->SetVerticalAlignment(VAlign_Center);
-    Count=FMythicUIStyle::MakeText(this,EMythicTextRole::Body); auto Font=Count->GetFont(); Font.Size=14; Count->SetFont(Font);
-    auto* CountSlot=Well.Layers->AddChildToOverlay(Count); CountSlot->SetHorizontalAlignment(HAlign_Right); CountSlot->SetVerticalAlignment(VAlign_Bottom); CountSlot->SetPadding(FMargin(0,0,4,1));
+    Count = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
+    auto *Fit = WidgetTree->ConstructWidget<UScaleBox>();
+    Fit->SetStretch(EStretch::ScaleToFit);
+    Fit->SetStretchDirection(EStretchDirection::DownOnly);
+    Fit->SetContent(Count);
+    auto *CountSlot = Well.Layers->AddChildToOverlay(Fit);
+    CountSlot->SetHorizontalAlignment(HAlign_Right);
+    CountSlot->SetVerticalAlignment(VAlign_Bottom);
+    CountSlot->SetPadding(FMargin(0.f, 0.f, FMythicUIStyle::Get().SpaceXS, 0.f));
     SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 void UMythicQuickUseHudCell::NativeConstruct() {
