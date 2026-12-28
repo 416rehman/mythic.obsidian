@@ -6,7 +6,10 @@
 #include "AssetRegistry/IAssetRegistry.h"
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
+#include "CommonActivatableWidgetSwitcher.h"
 #include "CommonSessionSubsystem.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/DynamicEntryBox.h"
 #include "Components/ListView.h"
 #include "Components/TileView.h"
@@ -19,6 +22,7 @@
 #include "UI/Widgets/MythicCollectionBar.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Engine/AssetManager.h"
+#include "Engine/Texture2D.h"
 #include "GameMapsSettings.h"
 #include "OnlineSessionSettings.h"
 #include "Settings/MythicSessionSettings.h"
@@ -71,6 +75,7 @@
 #include "Components/SizeBoxSlot.h"
 #include "Components/GridPanel.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/Image.h"
@@ -256,8 +261,30 @@ bool FMythicChapterFeedbackTest::RunTest(const FString &) {
     GatherAuthoredDefaults(Shells);
     TSet<const UClass *> Seen;
     for (const auto *Shell : Shells) {
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Shell->GetClass())->GetWidgetTreeArchetype();
+        const auto *Turn = Cast<UCommonActivatableWidgetSwitcher>(Tree->FindWidget(TEXT("ContentSwitcher")));
+        const auto *Duration = FindFProperty<FFloatProperty>(UCommonAnimatedSwitcher::StaticClass(), TEXT("TransitionDuration"));
+        // CommonUI divides its duration equally between the outgoing and incoming pages.
+        TestTrue(TEXT("The old page gets the full fade before the camera moves"), Turn && Duration
+            && Duration->GetPropertyValue_InContainer(Turn) >= 2.f * FMythicUIStyle::Get().RetireSeconds);
+        const auto *Slot = FindFProperty<FNameProperty>(Shell->GetClass(), TEXT("PageActionSlot"));
+        const auto *Source = FindFProperty<FNameProperty>(Shell->GetClass(), TEXT("PageActionSource"));
+        if (!Slot || !Source) return false;
+        TArray<const UPrimaryGameLayout *> Layouts;
+        GatherAuthoredDefaults(Layouts);
+        for (const auto *Layout : Layouts) {
+            const auto *Root = CastChecked<UWidgetBlueprintGeneratedClass>(Layout->GetClass())->GetWidgetTreeArchetype();
+            const auto *Dock = Cast<USizeBox>(Root->FindWidget(Slot->GetPropertyValue_InContainer(Shell)));
+            TestTrue(TEXT("The action row has one free space for the active page"), Dock && !Dock->GetContent());
+        }
         TSet<FSoftObjectPath> Icons;
         for (const auto &Page : Shell->GetPages()) {
+            if (Page.PageClass && (Page.PageClass->IsChildOf(UMythicCharacterPageWidget::StaticClass())
+                || Page.PageClass->IsChildOf(UMythicProficiencyPageWidget::StaticClass()))) {
+                const auto *Sheet = CastChecked<UWidgetBlueprintGeneratedClass>(Page.PageClass.Get())->GetWidgetTreeArchetype();
+                const auto *Seat = Cast<USizeBox>(Sheet->FindWidget(Source->GetPropertyValue_InContainer(Shell)));
+                TestTrue(TEXT("The page lends its controls to the common row"), Seat && Seat->GetContent());
+            }
             const auto Emblem = Page.TabIcon.ToSoftObjectPath();
             TestTrue(Page.PageId.ToString() + TEXT(" has its own chapter mark"), !Icons.Contains(Emblem) && Page.TabIcon.LoadSynchronous());
             Icons.Add(Emblem);
@@ -290,11 +317,88 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
     const auto *Page = Pages[0];
     const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Page->GetClass())->GetWidgetTreeArchetype();
     const auto *Trades = Cast<UListView>(Tree->FindWidget(TEXT("Trades")));
-    const auto *Lines = Cast<UDynamicEntryBox>(Tree->FindWidget(TEXT("MilestoneRows")));
     TestTrue(TEXT("Recycled tracks retain rank and selection"), Trades && Trades->GetEntryWidgetClass()
         && Trades->GetEntryWidgetClass()->IsChildOf(UMythicProficiencyEntry::StaticClass()));
-    TestTrue(TEXT("Each unlock has a threshold and reward"), Lines && Lines->GetEntryWidgetClass()
-        && Lines->GetEntryWidgetClass()->IsChildOf(UMythicMilestoneLine::StaticClass()));
+    TestNotNull(TEXT("Milestones lie on the illustrated road"), Cast<UCanvasPanel>(Tree->FindWidget(TEXT("Stops"))));
+    const auto HasRoom = [](const UWidgetTree *Widgets, FName Name) {
+        const auto *Fit = Cast<UScaleBox>(Widgets->FindWidget(Name));
+        const auto *Line = Fit ? Cast<UCanvasPanelSlot>(Fit->Slot) : nullptr;
+        return Line && !Line->GetAutoSize() && Line->GetSize().GetMin() > 0.f;
+    };
+    TestTrue(TEXT("The first title, rank gain and reward have room before layout"), HasRoom(Tree, TEXT("TitleFit"))
+        && HasRoom(Tree, TEXT("GainFit")) && HasRoom(Tree, TEXT("InspectedFit")));
+    const auto *Hang = Cast<UImage>(Tree->FindWidget(TEXT("Fall")));
+    const auto *Cloth = Hang ? Cast<UMaterialInterface>(Hang->GetBrush().GetResourceObject()) : nullptr;
+    FLinearColor Shadow;
+    FLinearColor Tint;
+    TestTrue(TEXT("The cloth keeps its pigment and casts a neutral shadow"), Cloth
+        && Cloth->GetVectorParameterValue(FName(TEXT("Tint")), Tint) && Tint.Equals(FLinearColor::White)
+        && Cloth->GetVectorParameterValue(FName(TEXT("ShadowTone")), Shadow)
+        && FMath::IsNearlyEqual(Shadow.R, Shadow.G) && FMath::IsNearlyEqual(Shadow.G, Shadow.B));
+    const auto *Drawings = FindFProperty<FMapProperty>(Page->GetClass(), TEXT("Drawings"));
+    const auto *Bends = FindFProperty<FArrayProperty>(Page->GetClass(), TEXT("BendParameters"));
+    const auto *Button = FindFProperty<FClassProperty>(Page->GetClass(), TEXT("MilestoneClass"));
+    if (!Drawings || !Bends || !Button) return false;
+    const auto &Studies = *Drawings->ContainerPtrToValuePtr<TMap<FGameplayTag, FMythicTradeDrawing>>(Page);
+    const auto &Positions = *Bends->ContainerPtrToValuePtr<TArray<FName>>(Page);
+    const auto *Seal = Cast<UWidgetBlueprintGeneratedClass>(Button->GetObjectPropertyValue_InContainer(Page));
+    TestTrue(TEXT("A reader can focus each seal"), Seal && Seal->IsChildOf(UMythicMilestoneLine::StaticClass())
+        && HasRoom(Seal->GetWidgetTreeArchetype(), TEXT("NoteFit"))
+        && Seal->GetWidgetTreeArchetype()->FindWidget(TEXT("Threshold"))
+        && Seal->GetWidgetTreeArchetype()->FindWidget(TEXT("Plate"))
+        && Seal->GetWidgetTreeArchetype()->FindWidget(TEXT("Annotation"))
+        && Seal->GetWidgetTreeArchetype()->FindWidget(TEXT("Illustration"))
+        && Seal->GetWidgetTreeArchetype()->FindWidget(TEXT("WorkingPart")));
+    if (!Seal) return false;
+    auto FillPaper = [this](const UWidgetTree &Root, const TCHAR *Name) {
+        const auto *Image = Cast<UImage>(Root.FindWidget(FName(Name)));
+        const auto *Slot = Image ? Cast<UOverlaySlot>(Image->Slot) : nullptr;
+        TestTrue(FString::Printf(TEXT("%s covers its layer"), Name), Slot
+            && Slot->GetHorizontalAlignment() == HAlign_Fill && Slot->GetVerticalAlignment() == VAlign_Fill);
+    };
+    for (const auto *Name : {TEXT("LeafShade"), TEXT("Underleaf"), TEXT("Paper"), TEXT("Landscape"), TEXT("Road"), TEXT("Pennant"), TEXT("Scrap")}) {
+        FillPaper(*Tree, Name);
+    }
+    for (const auto *Name : {TEXT("Illustration"), TEXT("WorkingPart"), TEXT("Detail"), TEXT("Seal"), TEXT("Annotation")}) {
+        FillPaper(*Seal->GetWidgetTreeArchetype(), Name);
+    }
+    const auto *Field = Cast<UOverlay>(Tree->FindWidget(TEXT("Field")));
+    if (TestNotNull(TEXT("The landmark layers share a field"), Field)) {
+        const auto *Marks = Tree->FindWidget(TEXT("Stops"));
+        const auto *Road = Tree->FindWidget(TEXT("Road"));
+        const auto *Flag = Tree->FindWidget(TEXT("Pennant"));
+        TestTrue(TEXT("Draw the flag over the stops and the road underneath"),
+            Road && Marks && Flag && Field->GetChildIndex(Road) >= 0
+            && Field->GetChildIndex(Road) < Field->GetChildIndex(Marks)
+            && Field->GetChildIndex(Marks) < Field->GetChildIndex(Flag));
+    }
+    const auto *Fallback = FindFProperty<FStructProperty>(Page->GetClass(), TEXT("Unillustrated"));
+    if (!Fallback) return false;
+    const auto &Plain = *Fallback->ContainerPtrToValuePtr<FMythicTradeDrawing>(Page);
+    TestTrue(TEXT("A new pursuit can show its marks before its painting arrives"),
+        Plain.Painting.IsNull() && Plain.Bends.Num() == Positions.Num() && !Plain.Landmarks.IsEmpty());
+    const auto &Style = FMythicUIStyle::Get();
+    for (const FName Layer : {FName(TEXT("Paper")), FName(TEXT("Landscape")), FName(TEXT("Road")), FName(TEXT("Pennant"))}) {
+        const auto *Image = Cast<UMythicClothImage>(Tree->FindWidget(Layer));
+        const auto *Brush = Image ? Cast<UMaterialInterface>(Image->GetBrush().GetResourceObject()) : nullptr;
+        float Motion;
+        if (!TestTrue(Layer.ToString(), Brush && Brush->GetScalarParameterValue(Style.ClothMotionParameter, Motion)
+            && Brush->GetScalarParameterValue(Style.ClothFocusParameter, Motion))) continue;
+        if (Layer == TEXT("Road") || Layer == TEXT("Pennant")) {
+            const bool bFlag = Layer == TEXT("Pennant");
+            float Flag;
+            float Path;
+            TestTrue(TEXT("The flag and ink have independent coverage"),
+                Brush->GetScalarParameterValue(FName(TEXT("Coverage")), Path)
+                && Brush->GetScalarParameterValue(FName(TEXT("FlagOpacity")), Flag)
+                && (bFlag ? Flag > 0.f && Path == 0.f : Path > 0.f && Flag == 0.f));
+            for (const FName Bend : Positions) {
+                FLinearColor Knot;
+                TestTrue(Bend.ToString(), Brush->GetVectorParameterValue(Bend, Knot));
+            }
+        }
+    }
+    TMap<FSoftObjectPath, TSet<FVector4>> Regions;
     TestNotNull(TEXT("Long reward lists can be read"), Cast<UScrollBox>(Tree->FindWidget(TEXT("Transcript"))));
 
     const auto *Property = CastFieldChecked<FArrayProperty>(Page->GetClass()->FindPropertyByName(TEXT("Families")));
@@ -316,6 +420,41 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
         if (!Track) continue;
         TestTrue(Asset.AssetName.ToString(), !Track->Description.IsEmpty() && Placed.Remove(Track->TrackTag) == 1);
 
+        const auto *Study = Studies.Find(Track->TrackTag);
+        if (!TestNotNull(Track->Name.ToString(), Study)) continue;
+        const auto Path = Study->Painting.ToSoftObjectPath();
+        auto *Source = Study->Painting.LoadSynchronous();
+        if (!TestNotNull(Path.ToString(), Source)) continue;
+#if WITH_EDITOR
+        // A cold editor returns its one-mip stand-in while it builds the drawing.
+        Source->BlockOnAnyAsyncBuild();
+#endif
+        TestTrue(Path.ToString() + TEXT(" has mipmaps"), Source->GetNumMips() > 1);
+        auto &Used = Regions.FindOrAdd(Path);
+        bool bMoves = false;
+        for (const auto &Landmark : Study->Landmarks) {
+            if (Landmark.Detail != EMythicPenDetail::None) {
+                TestTrue(TEXT("Motion starts inside the drawing"), Landmark.Origin.X > 0 && Landmark.Origin.X < 1
+                    && Landmark.Origin.Y > 0 && Landmark.Origin.Y < 1);
+                bMoves = true;
+            }
+            const auto &Area = Landmark.Region;
+            TestTrue(TEXT("The landmark has its own drawing on the sheet"), !Used.Contains(Area)
+                && Area.X >= 0 && Area.Y >= 0 && Area.Z > 0 && Area.W > 0 && Area.X + Area.Z <= 1 && Area.Y + Area.W <= 1
+                && Landmark.Size.X > 0 && Landmark.Size.Y > 0);
+            Used.Add(Area);
+            if (Landmark.Wheel.Z > 0) {
+                bMoves = true;
+                TestTrue(TEXT("An animated drawing has a separate moving part"), Landmark.Wheel != Area
+                    && Landmark.Wheel.W > 0 && Landmark.Axle.Z > 0 && Landmark.Axle.W > 0);
+            }
+        }
+        TestTrue(TEXT("Each trade has a separate animated detail"), bMoves);
+        if (!TestTrue(TEXT("The brush follows the bend inputs in order"), Positions.Num() > 1 && Positions.Num() == Study->Bends.Num())) continue;
+        for (int32 Knot = 0; Knot < Study->Bends.Num(); ++Knot) {
+            const float Distance = float(Knot) / (Study->Bends.Num() - 1);
+            TestTrue(Track->Name.ToString(), Study->PointAt(Distance).Equals(Study->Bends[Knot], UE_KINDA_SMALL_NUMBER));
+        }
         const int32 Index = Roster->Proficiencies.AddDefaulted();
         auto &Trade = Roster->Proficiencies[Index];
         Trade.Definition = Track;
@@ -327,9 +466,29 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
             const auto &Grants = Trade.Track[Level].Rewards;
             const FString At = FString::Printf(TEXT("%s after level %d"), *Asset.AssetName.ToString(), Level);
             TestEqual(At, Reading.Level, Level);
+            TestEqual(At, Reading.MaxLevel, Track->MaxLevel);
             if (!TestFalse(At, Grants.IsEmpty()) || !TestNotNull(At, Grants.Last())) continue;
             TestFalse(At, Reading.NextLevelGain.IsEmpty());
             TestEqual(At, Reading.NextLevelGain.ToString(), Grants.Last()->GetPreviewText().ToString());
+        }
+        Trade.SavedXP = UProficiencyDefinition::CalcCumulativeXPForLevel(Track->MaxLevel, Track);
+        const auto Last = Roster->GetSummary(Index);
+        TestTrue(TEXT("Mastery has no further promise"), Last.bMastered && Last.ProgressFraction == 1.f && Last.NextLevelGain.IsEmpty());
+        TestEqual(TEXT("Every milestone is illustrated"), Study->Landmarks.Num(), Last.Milestones.Num());
+        int32 Previous = 0;
+        for (const auto &Mark : Last.Milestones) {
+            const auto Place = Study->PointAt(float(Mark.Level) / Last.MaxLevel);
+            TestEqual(TEXT("A mastered trade owes no XP to any title"), Mark.RemainingXP, 0);
+            if (Mark.Benefits.IsEmpty() && Trade.Track.IsValidIndex(Mark.Level - 1)) {
+                const auto &Granted = Trade.Track[Mark.Level - 1].Rewards;
+                if (!Granted.IsEmpty() && Granted.Last()) {
+                    TestEqual(TEXT("A title alone explains the regular gain"), Mark.RegularGain.ToString(),
+                        Granted.Last()->GetPreviewText().ToString());
+                }
+            }
+            TestTrue(Mark.Name.ToString(), Mark.Level > Previous && Mark.Level <= Last.MaxLevel
+                && Place.X > 0 && Place.X < 1 && Place.Y > 0 && Place.Y < 1);
+            Previous = Mark.Level;
         }
     }
     TestFalse(TEXT("The proficiency roster exists"), Roster->Proficiencies.IsEmpty());
@@ -905,9 +1064,9 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
         const auto *Image = Cast<UImage>(Tree->FindWidget(Part));
         const auto *Material = Image ? Cast<UMaterialInterface>(Image->GetBrush().GetResourceObject()) : nullptr;
         FLinearColor Wash;
-        TestTrue(Part.ToString() + TEXT(" uses warm ink"),
+        TestTrue(Part.ToString() + TEXT(" keeps the shade neutral"),
             Material && Material->GetVectorParameterValue(FName(TEXT("Wash")), Wash)
-            && Wash.R > Wash.G && Wash.G > Wash.B && Wash.A > 0.f);
+            && FMath::IsNearlyEqual(Wash.R, Wash.G) && FMath::IsNearlyEqual(Wash.G, Wash.B) && Wash.A > 0.f);
     };
     CheckWash(Market, TEXT("TradeGround"));
     CheckWash(Market, TEXT("PairShade"));

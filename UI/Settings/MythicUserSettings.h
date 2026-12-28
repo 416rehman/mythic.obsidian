@@ -490,7 +490,7 @@ public:
     uint8 GetSignalPalette() const { return SignalPalette; }
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Camera")
-    bool GetFrameMenuSubject() const { return bFrameMenuSubject && !bReducedInterfaceMotion; }
+    bool GetFrameMenuSubject() const { return bFrameMenuSubject; }
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Camera")
     bool GetCameraVignette() const { return bCameraVignette; }
@@ -732,7 +732,7 @@ private:
     UPROPERTY(Config)
     uint8 SignalPalette = 0;
 
-    /** Permit short framing moves during safe interactions. Off keeps the current camera. Reduced motion always wins. */
+    /** Keep the subject in sight during safe interactions. Off keeps the current camera. Reduced motion skips the move. */
     UPROPERTY(Config)
     bool bFrameMenuSubject = true;
 

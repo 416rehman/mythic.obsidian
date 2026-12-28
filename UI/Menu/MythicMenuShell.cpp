@@ -15,6 +15,8 @@
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
+#include "Components/SizeBox.h"
+#include "PrimaryGameLayout.h"
 #include "Components/TextBlock.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
@@ -78,6 +80,7 @@ void UMythicMenuShell::BuildPages() {
         return;
     }
     bPagesBuilt = true;
+    ContentSwitcher->OnActiveWidgetIndexChanged.AddUObject(this, &ThisClass::ShowPage);
 
     for (const FMythicMenuPage &Page : Pages) {
         if (Page.PageId.IsNone() || !Page.PageClass) {
@@ -205,6 +208,7 @@ void UMythicMenuShell::NativeOnActivated() {
 }
 
 void UMythicMenuShell::NativeOnDeactivated() {
+    FinishTurn();
     if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->ReleaseMenuView(*this);
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
@@ -249,15 +253,13 @@ void UMythicMenuShell::OpenPage(FName PageId) {
     }
 
     if (!ActivePageId.IsNone() && ActivePageId != PageId && IsActivated()) {
-        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
-    }
-    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && IsActivated()) {
-        const bool bShowCharacter = Target->IsA<UMythicCharacterPageWidget>() || Target->IsA<UMythicProficiencyPageWidget>();
-        if (bShowCharacter) Local->FrameCharacter(*this);
-        else Local->ReleaseMenuView(*this, true);
+        UMythicInterfaceAudioSubsystem::Respond(this, Target->IsA<UMythicProficiencyPageWidget>()
+            ? EMythicInterfaceSound::Leaf : EMythicInterfaceSound::Page);
     }
     ActivePageId = PageId;
+    const bool bAlreadyHere = ContentSwitcher->GetActiveWidget() == Target;
     ContentSwitcher->SetActiveWidget(Target);
+    if (bAlreadyHere && !ContentSwitcher->IsTransitionPlaying()) ShowPage(Target, ContentSwitcher->GetActiveWidgetIndex());
 
     if (IsActivated() && Target->IsActivated()) {
         FocusPageNextFrame(PageId);
@@ -274,6 +276,53 @@ void UMythicMenuShell::OpenPage(FName PageId) {
     }
 
     OnPageChanged(PageId);
+}
+
+void UMythicMenuShell::ReleaseWhenHidden(UWidget &Page, FSimpleDelegate Release) {
+    // CommonUI stops input at the start of the fade but keeps painting the old page.
+    auto *Switcher = Cast<UCommonActivatableWidgetSwitcher>(Page.GetParent());
+    auto *Shell = Switcher ? Switcher->GetTypedOuter<UMythicMenuShell>() : nullptr;
+    if (Shell && Switcher->IsCurrentlySwitching() && Shell->IsActivated()) {
+        Shell->ReleasePage = MoveTemp(Release);
+        UMythicUIManagerSubsystem::Transition(Shell->PageActions.Get(), ESlateVisibility::Collapsed);
+    } else {
+        Release.ExecuteIfBound();
+    }
+}
+
+void UMythicMenuShell::FinishTurn() {
+    if (auto *Dock = PageActions.Get()) {
+        UMythicUIManagerSubsystem::CancelTransition(Dock);
+        if (auto *Source = ActionSpace.Get()) Source->SetContent(Dock->GetContent());
+        Dock->SetRenderOpacity(1.f);
+        Dock->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    }
+    ActionSpace.Reset();
+    PageActions.Reset();
+    FSimpleDelegate Release = MoveTemp(ReleasePage);
+    Release.ExecuteIfBound();
+}
+
+void UMythicMenuShell::ShowPage(UWidget *Target, int32) {
+    FinishTurn();
+    if (!IsActivated() || !Target) return;
+    auto *Page = CastChecked<UUserWidget>(Target);
+    auto *Source = Cast<USizeBox>(Page->GetWidgetFromName(PageActionSource));
+    auto *Layout = Source && Source->GetContent() ? UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningLocalPlayer()) : nullptr;
+    if (auto *Dock = Layout ? Cast<USizeBox>(Layout->GetWidgetFromName(PageActionSlot)) : nullptr) {
+        ActionSpace = Source;
+        PageActions = Dock;
+        Dock->SetContent(Source->GetContent());
+    }
+    const auto *Book = Cast<UMythicProficiencyPageWidget>(Target);
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
+        if (Book || Target->IsA<UMythicCharacterPageWidget>()) {
+            Local->FrameCharacter(*this);
+            Local->AlignMenuView(*this, Book ? Book->ReaderCentre() : FMythicUIStyle::Get().PackSubjectX, Target, PageActions.Get());
+        } else {
+            Local->ReleaseMenuView(*this, true);
+        }
+    }
 }
 
 FName UMythicMenuShell::GetFirstPageId() const {

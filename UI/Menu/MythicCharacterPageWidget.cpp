@@ -2,12 +2,11 @@
 
 #include "MythicCharacterPageWidget.h"
 #include "MythicLoadoutPage.h"
+#include "MythicMenuShell.h"
 #include "MythicRuneSocketWidget.h"
 
 #include "UI/MythicUIManagerSubsystem.h"
 #include "Components/HorizontalBox.h"
-#include "PrimaryGameLayout.h"
-#include "Components/SizeBox.h"
 #include "UI/MythicUIKit.h"
 #include "UI/Menu/MythicAppearanceWidget.h"
 #include "UI/Inventory/MythicBackpackWidget.h"
@@ -111,9 +110,6 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
     BindInventoryEvents();
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
         Coordinator->SetFeedbackShownInWindow(true);
-    }
-    if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningLocalPlayer())) {
-        if (auto *Dock = Cast<USizeBox>(Layout->GetWidgetFromName(PageActionSlot))) Dock->SetContent(InventoryActionBar);
     }
     BindInventoryInputs();
     RestoreSelectionByGuid(true);
@@ -360,8 +356,15 @@ void UMythicCharacterPageWidget::NativeOnDeactivated() {
     ReleaseInventoryInputs();
     ReleaseInventoryEvents();
     UnbindSlotSelection();
-    ReturnInventory();
     Super::NativeOnDeactivated();
+}
+
+void UMythicCharacterPageWidget::DeactivateMappingContext() {
+    // CommonInput needs the mapping to draw the keys after the bindings stop taking input.
+    UMythicMenuShell::ReleaseWhenHidden(*this, FSimpleDelegate::CreateWeakLambda(this, [this] {
+        Super::DeactivateMappingContext();
+        ReturnInventory();
+    }));
 }
 
 void UMythicCharacterPageWidget::ReleaseSlateResources(bool bReleaseChildren) {
@@ -472,7 +475,6 @@ void UMythicCharacterPageWidget::UnbindSlotSelection() {
     UnderCursor.Reset();
     HoveredDetailsSlot.Reset(); NavigatedDetailsSlot.Reset(); bDetailsFromNavigation = false;
     PinnedDetailsGuid.Invalidate();
-    ShowDetailsFor(nullptr);
 }
 
 void UMythicCharacterPageWidget::HandleSlotSelectionChanged(UObject *Item) {
@@ -1963,7 +1965,7 @@ void UMythicCharacterPageWidget::BorrowInventory() {
 }
 
 void UMythicCharacterPageWidget::ReturnInventory() {
-    if (ActionSpace && ActionSpace->GetContent() != InventoryActionBar) ActionSpace->SetContent(InventoryActionBar);
+    ShowDetailsFor(nullptr);
     if (FieldKit) FieldKit->Disconnect();
     bKitFocus = false;
     RestoreInventoryFooterNavigation();

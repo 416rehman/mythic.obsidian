@@ -151,6 +151,8 @@ struct FMythicMenuView {
     TOptional<FVector> Companion;
     TWeakObjectPtr<UMaterialInstanceDynamic> SubjectGrade;
     TWeakObjectPtr<UWidget> Commands;
+    TWeakObjectPtr<UWidget> IncomingPage;
+    TWeakObjectPtr<UWidget> IncomingActions;
     TArray<TWeakObjectPtr<USkeletalMeshComponent>> AddedDepth;
     TArray<USkeletalMeshComponent *> Clothes;
     uint64 LastViewFrame = MAX_uint64;
@@ -167,7 +169,15 @@ struct FMythicMenuView {
     float OpeningTime = FMythicUIStyle::Get().CharacterOpenSeconds;
     float ClosingTime = FMythicUIStyle::Get().CharacterCloseSeconds;
 
+    void FinishPage() {
+        if (auto *Page = IncomingPage.Get()) Page->SetRenderOpacity(1.f);
+        if (auto *Actions = IncomingActions.Get()) Actions->SetRenderOpacity(1.f);
+        IncomingPage.Reset();
+        IncomingActions.Reset();
+    }
+
     ~FMythicMenuView() {
+        FinishPage();
         for (const auto &Part : AddedDepth) {
             if (auto *Mesh = Part.Get()) Mesh->SetRenderCustomDepth(false);
         }
@@ -209,26 +219,44 @@ struct FMythicMenuView {
         View.FinalPostProcessSettings.UserFlags |= 1 << Bit;
     }
 
-    void Advance() {
+    void Advance(bool bReducedMotion) {
         // Deprojection and secondary views can request the same frame several times.
         if (LastViewFrame == GFrameCounter) return;
         LastViewFrame = GFrameCounter;
-        const float Step = FMath::Clamp(float(FApp::GetDeltaTime()), 0.f, 1.f / FMythicUIStyle::Get().PortraitMinimumFPS);
+        // A still view needs the same clear gap between the cloth and the page.
+        if (bReducedMotion) {
+            Position = bClosing ? 0.f : 1.f;
+            Alignment = 1.f;
+            return;
+        }
+        const auto &Style = FMythicUIStyle::Get();
+        const float Step = FMath::Clamp(float(FApp::GetDeltaTime()), 0.f, 1.f / Style.PortraitMinimumFPS);
         const float Delta = bClosing ? -Step / ClosingTime : Step / OpeningTime;
         Position = FMath::Clamp(Position + Delta, 0.f, 1.f);
-        Alignment = FMath::Min(1.f, Alignment + Step / OpeningTime);
+        if (Alignment < 1.f) {
+            const float Duration = IncomingPage.IsValid() ? Style.RetireSeconds + Style.RevealSeconds : OpeningTime;
+            Alignment = FMath::Min(1.f, Alignment + Step / Duration);
+        }
     }
 
     float SubjectX() const {
         return FMath::Lerp(StartX, TargetX, FMath::SmoothStep(0.f, 1.f, Alignment));
     }
 
-    void RevealPanel(float ProgressRatio) const {
+    void RevealPanel(float ProgressRatio) {
         const auto *Screen = Cast<UUserWidget>(Owner.Get());
         UWidget *Panel = Screen ? Screen->GetRootWidget() : nullptr;
         const auto &Style = FMythicUIStyle::Get();
         const float Alpha = Panel ? FMath::SmoothStep(Style.MenuClearFraction, 1.f, ProgressRatio) : 1.f;
         if (Panel && Panel->GetRenderOpacity() != Alpha) Panel->SetRenderOpacity(Alpha);
+        // The switcher can finish its fade before the shoulder clears the next sheet.
+        if (auto *Page = IncomingPage.Get()) {
+            const float Arrival = FMath::SmoothStep(Style.MenuClearFraction, 1.f, Alignment);
+            if (Alignment >= 1.f) FinishPage();
+            else if (Page->GetRenderOpacity() != Arrival) Page->SetRenderOpacity(Arrival);
+            if (auto *Actions = IncomingActions.Get(); Actions && Actions->GetRenderOpacity() != Arrival)
+                Actions->SetRenderOpacity(Arrival);
+        }
         if (auto *Bar = Commands.Get(); Bar && Bar->GetRenderOpacity() != Alpha) Bar->SetRenderOpacity(Alpha);
     }
 
@@ -537,12 +565,19 @@ void UMythicLocalPlayer::FrameConversation(const UObject &Owner, const FVector &
     }
 }
 
-void UMythicLocalPlayer::AlignMenuView(const UObject &Owner, float Centre) {
-    if (!MenuView || MenuView->Owner != &Owner || FMath::IsNearlyEqual(Centre, MenuView->TargetX)) return;
-    // A dialogue can hand off a shot already in progress. Ease only the lateral shift.
-    MenuView->StartX = MenuView->SubjectX();
-    MenuView->TargetX = Centre;
-    MenuView->Alignment = MenuView->Position > 0.f ? 0.f : 1.f;
+void UMythicLocalPlayer::AlignMenuView(const UObject &Owner, float Centre, UWidget *IncomingPage, UWidget *PageActions) {
+    if (!MenuView || MenuView->Owner != &Owner) return;
+    if (!FMath::IsNearlyEqual(Centre, MenuView->TargetX)) {
+        MenuView->StartX = MenuView->SubjectX();
+        MenuView->TargetX = Centre;
+        MenuView->Alignment = MenuView->Position > 0.f ? 0.f : 1.f;
+    }
+    if (IncomingPage && MenuView->Alignment < 1.f && MenuView->IncomingPage != IncomingPage) {
+        MenuView->FinishPage();
+        MenuView->IncomingPage = IncomingPage;
+        MenuView->IncomingActions = PageActions;
+        MenuView->RevealPanel(MenuView->Position);
+    }
 }
 
 bool UMythicLocalPlayer::IsFramingPlayer(const APawn &Pawn) const {
@@ -552,6 +587,7 @@ bool UMythicLocalPlayer::IsFramingPlayer(const APawn &Pawn) const {
 void UMythicLocalPlayer::ReleaseMenuView(const UObject &Owner, bool bKeepPanelVisible) {
     if (!MenuView || MenuView->Owner != &Owner) return;
     MenuView->bClosing = true;
+    MenuView->FinishPage();
     if (bKeepPanelVisible) {
         MenuView->RevealPanel(1.f);
         MenuView->Owner.Reset();
@@ -560,12 +596,12 @@ void UMythicLocalPlayer::ReleaseMenuView(const UObject &Owner, bool bKeepPanelVi
 
 FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector &Location, FRotator &Rotation,
     FViewport *Viewport, FViewElementDrawer *Drawer, int32 StereoViewIndex) {
+    const auto *Settings = UMythicUserSettings::Get();
     if (MenuView) {
-        MenuView->Advance();
+        MenuView->Advance(Settings && Settings->GetReducedInterfaceMotion());
         if (const auto *Body = MenuView->Character.Get()) MenuView->UpdatePortraitDepth(*Body);
     }
     FSceneView *View = Super::CalcSceneView(Family, Location, Rotation, Viewport, Drawer, StereoViewIndex);
-    const auto *Settings = UMythicUserSettings::Get();
     if (MenuView) MenuView->RevealPanel(MenuView->Position);
     if (View && (MenuView || CameraPreview.IsValid())) {
         // The loot beams share one effect that can extend far beyond the picked item.

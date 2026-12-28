@@ -13,6 +13,7 @@ class UCommonActionWidget;
 class UCommonTabListWidgetBase;
 class UTexture2D;
 class UCommonTextBlock;
+class USizeBox;
 class UInputAction;
 class UTextBlock;
 
@@ -57,6 +58,8 @@ public:
     /** Open on a specific page. An unknown or locked id falls back to the first available page. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Menu")
     void OpenPage(FName PageId);
+
+    static void ReleaseWhenHidden(UWidget &Page, FSimpleDelegate Release);
 
     /** Read-only, for the validator that checks tab ids and the hotkeys aimed at them. */
     const TArray<FMythicMenuPage> &GetPages() const { return Pages; }
@@ -164,9 +167,19 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Menu")
     FName TabIconWidgetName = TEXT("Img_Emblem");
 
+    /** Each page lends its actions to the slot beside Back. Both boxes use the same scale. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    FName PageActionSlot;
+
+    /** Name of the size box on pages that supply their own actions. Leave it out on pages with only standard bindings. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    FName PageActionSource;
+
 private:
     void BuildPages();
     void FocusPageNextFrame(FName PageId);
+    void ShowPage(UWidget *Target, int32 Index);
+    void FinishTurn();
 
     void RegisterTabs();
 
@@ -185,6 +198,10 @@ private:
 
     UPROPERTY()
     TMap<FName, TObjectPtr<UCommonActivatableWidget>> PageWidgets;
+
+    TWeakObjectPtr<USizeBox> ActionSpace;
+    TWeakObjectPtr<USizeBox> PageActions;
+    FSimpleDelegate ReleasePage;
 
     FUIActionBindingHandle PrevTabBinding;
     FUIActionBindingHandle NextTabBinding;

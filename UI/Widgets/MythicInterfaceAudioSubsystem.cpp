@@ -22,7 +22,8 @@ float InterfaceLevel() {
 }
 
 bool IsMovement(EGesture Gesture) {
-    return Gesture == EGesture::Focus || Gesture == EGesture::Change;
+    return Gesture == EGesture::Focus || Gesture == EGesture::Change
+        || Gesture == EGesture::LeafBack || Gesture == EGesture::Stroke;
 }
 }
 

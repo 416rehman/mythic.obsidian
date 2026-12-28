@@ -7,6 +7,7 @@
 #include "MythicLocalPlayer.generated.h"
 
 class IOnlineIdentity;
+class UWidget;
 struct FMythicMenuView;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicLoginResult, bool);
@@ -50,7 +51,7 @@ public:
 	/** Local scene framing only. A closing widget may release only the shot it opened. */
 	void FrameCharacter(const UObject& Owner);
 	void FrameConversation(const UObject& Owner, const FVector& Subject, const struct FMythicEntityPresentationInstance& Speaker);
-    void AlignMenuView(const UObject& Owner, float Centre);
+    void AlignMenuView(const UObject& Owner, float Centre, UWidget* IncomingPage = nullptr, UWidget* PageActions = nullptr);
 	void ReleaseMenuView(const UObject& Owner, bool bKeepPanelVisible = false);
 	bool IsFramingPlayer(const APawn& Pawn) const;
 	void SetCameraPreview(const UObject& Owner, bool bPreview) {

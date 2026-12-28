@@ -5,6 +5,8 @@
 #include "Mythic.h"
 #include "ProficiencyDefinition.h"
 #include "Net/UnrealNetwork.h"
+#include "Progression/Skills/MythicSkillDefinition.h"
+#include "Rewards/AbilityReward.h"
 #include "Rewards/AttributeReward.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -625,7 +627,15 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     Summary.LevelXPStart = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level, Prof.Definition);
     Summary.LevelXPEnd = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level + 1, Prof.Definition);
 
-    Summary.bMastered = Summary.Level >= Prof.Definition->MaxLevel;
+    // The server builds the reward objects. The client can read the same goal from the definition.
+    const auto DescribeLevel = [&](int32 Level) {
+        if (Prof.Definition->AttributeGoals.IsEmpty()) return FText::GetEmpty();
+        float Amount;
+        const auto &Gain = LevelGain(*Prof.Definition, Level - 1, Amount);
+        return UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
+    };
+    Summary.MaxLevel = Prof.Definition->MaxLevel;
+    Summary.bMastered = Summary.Level >= Summary.MaxLevel;
     if (Summary.bMastered) {
         Summary.ProgressFraction = 1.0f;
     } else {
@@ -633,12 +643,7 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
         if (Cost > 0.0f) {
             Summary.ProgressFraction = FMath::Clamp((Summary.CurrentXP - Summary.LevelXPStart) / Cost, 0.0f, 1.0f);
         }
-        if (!Prof.Definition->AttributeGoals.IsEmpty()) {
-            // The client has the definition and XP. Only the server builds the reward objects.
-            float Amount;
-            const auto &Gain = LevelGain(*Prof.Definition, Summary.Level, Amount);
-            Summary.NextLevelGain = UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
-        }
+        Summary.NextLevelGain = DescribeLevel(Summary.Level + 1);
     }
 
     const auto &Milestones = Prof.Definition->KeyMilestones;
@@ -646,16 +651,24 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     for (int32 i = 0; i < Milestones.Num(); ++i) {
         const auto &Milestone = Milestones[i];
         TArray<FText> Grants;
+        TSoftObjectPtr<UTexture2D> SkillIcon;
         for (const URewardBase *Reward : Milestone.Rewards) {
             if (!Reward) continue;
             const FText Grant = Reward->GetPreviewText();
-            if (!Grant.IsEmpty()) Grants.Add(Grant);
+            if (Grant.IsEmpty()) continue;
+            Grants.Add(Grant);
+            const auto *Skill = Cast<UAbilityReward>(Reward);
+            if (SkillIcon.IsNull() && Skill && Skill->SkillDefinition) SkillIcon = Skill->SkillDefinition->Icon;
         }
         if (Milestone.Name.IsEmpty() && Grants.IsEmpty()) continue;
         auto &Preview = Summary.Milestones.AddDefaulted_GetRef();
         Preview.Level = Prof.Definition->GetMilestoneLevel(i);
         Preview.Name = Milestone.Name;
-        Preview.Benefits = FText::Join(NSLOCTEXT("MythicProgress", "Together", "  ·  "), Grants);
+        Preview.LearnedSkillIcon = SkillIcon;
+        Preview.Benefits = FText::Join(FText::FromString(TEXT("\n")), Grants);
+        if (Grants.IsEmpty()) Preview.RegularGain = DescribeLevel(Preview.Level);
+        const float Threshold = UProficiencyDefinition::CalcCumulativeXPForLevel(Preview.Level, Prof.Definition);
+        Preview.RemainingXP = FMath::Max(0, FMath::CeilToInt(Threshold - Summary.CurrentXP));
         if (Preview.Level > Summary.Level && Summary.NextMilestoneName.IsEmpty() && !Preview.Name.IsEmpty()) {
             Summary.NextMilestoneName = Preview.Name;
             Summary.NextMilestoneLevel = Preview.Level;

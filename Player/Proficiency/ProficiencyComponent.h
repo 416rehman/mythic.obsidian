@@ -25,9 +25,21 @@ struct FProficiencyMilestonePreview {
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
     FText Name;
 
+    /** Ordinary gain at this level for a mark that grants its title alone. */
+    UPROPERTY(BlueprintReadOnly, Category = "Progression")
+    FText RegularGain;
+
+    /** Whole XP to reach the title, rounded up. Zero once earned. */
+    UPROPERTY(BlueprintReadOnly, Category = "Progression")
+    int32 RemainingXP = 0;
+
     /** Benefits in addition to the regular level gain. Empty for a title alone. */
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
     FText Benefits;
+
+    /** Picture of the skill taught here, if the milestone teaches one. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    TSoftObjectPtr<UTexture2D> LearnedSkillIcon;
 };
 
 /** Replication-safe, presentation-ready snapshot of one player's proficiency progress. */
@@ -50,6 +62,10 @@ struct FProficiencySummary {
     /** Current level reached on this track. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Summary")
     int32 Level = 0;
+
+    /** Last level on this track, used to place milestones along its full length. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
+    int32 MaxLevel = 0;
 
     /** Current lifetime XP accumulated on this track. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Summary")
