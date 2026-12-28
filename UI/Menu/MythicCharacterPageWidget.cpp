@@ -6,6 +6,8 @@
 
 #include "UI/MythicUIManagerSubsystem.h"
 #include "Components/HorizontalBox.h"
+#include "PrimaryGameLayout.h"
+#include "Components/SizeBox.h"
 #include "UI/MythicUIKit.h"
 #include "UI/Menu/MythicAppearanceWidget.h"
 #include "UI/Inventory/MythicBackpackWidget.h"
@@ -110,6 +112,9 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
     if (UMythicInventoryInteractionCoordinator *Coordinator = GetInventoryInteractionCoordinator()) {
         Coordinator->SetFeedbackShownInWindow(true);
     }
+    if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningLocalPlayer())) {
+        if (auto *Dock = Cast<USizeBox>(Layout->GetWidgetFromName(PageActionSlot))) Dock->SetContent(InventoryActionBar);
+    }
     BindInventoryInputs();
     RestoreSelectionByGuid(true);
     RefreshInventoryActionBar();
@@ -124,6 +129,9 @@ UWidget *UMythicCharacterPageWidget::NativeGetDesiredFocusTarget() const {
         if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) return Pack->GetPackGrid();
     }
     if (HasInventoryModal()) return KeepStack;
+    if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get()); Pack && Pack->HasCategoryFocus()) {
+        return Pack->GetCategories();
+    }
     if (FieldKit && bKitFocus) {
         if (auto *Focused = FieldKit->FocusedControl()) return Focused;
     }
@@ -231,6 +239,16 @@ FReply UMythicCharacterPageWidget::NativeOnPreviewMouseButtonDown(
                 }
             }
         }
+    }
+    // Common Input can restore a cursor outside the window between a well's press and release.
+    if (InventoryPageState == EInventoryPageState::Browsing && InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton
+        && DetailsCard && DetailsCard->IsVisible() && InMouseEvent.GetEventPath()
+        && InMouseEvent.GetEventPath()->ContainsWidget(DetailsCard->GetCachedWidget().Get())) {
+        FTSTicker::RemoveTicker(PointerDwell);
+        if (const auto *Entry = DisplayedDetailsSlot.Get()) {
+            if (const auto *Item = Entry->TryGetItemInstance()) PinnedDetailsGuid = Item->GetItemInstanceGuid();
+        }
+        return Super::NativeOnPreviewMouseButtonDown(InGeometry, InMouseEvent);
     }
     if (UnderCursor.IsValid() && (InMouseEvent.GetEffectingButton() == EKeys::RightMouseButton
         || InMouseEvent.GetEffectingButton() == EKeys::LeftMouseButton)) FollowPointer();
@@ -647,8 +665,9 @@ void UMythicCharacterPageWidget::HandleOwnerFocusChanging(const FFocusEvent &Eve
         return;
     }
     const auto* Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
     const bool bNavigation = Event.GetCause() == EFocusCause::Navigation
-        || (bKitFocus && Event.GetCause() != EFocusCause::Mouse)
+        || (Event.GetCause() != EFocusCause::Mouse && (bKitFocus || (Pack && Pack->HasCategoryFocus())))
         || (Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad);
     for (const auto& WeakList : BoundSlotLists) if (auto* List = Cast<UListView>(WeakList.Get())) {
         for (auto* Entry : List->GetDisplayedEntryWidgets()) {
@@ -767,6 +786,7 @@ UItemSlotVM *UMythicCharacterPageWidget::GetSelectedSlot() const {
 
 UItemSlotVM *UMythicCharacterPageWidget::GetBrowsingActionSlot() const {
     if (bKitFocus) return nullptr;
+    if (const auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get()); Pack && Pack->HasCategoryFocus()) return nullptr;
     return bDetailsFromNavigation ? NavigatedDetailsSlot.Get() : GetSelectedSlot();
 }
 
@@ -1179,7 +1199,8 @@ void UMythicCharacterPageWidget::ShowKitActions() {
 
 void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
     const bool bBrowsing = InventoryPageState == EInventoryPageState::Browsing;
-    if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) {
+    auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get());
+    if (Pack) {
         Pack->AllowSorting(bBrowsing && !IsMutationPending() && !(FieldKit && (FieldKit->HasPicker() || FieldKit->IsReading())));
     }
     if (InventoryActionBar) {
@@ -1198,7 +1219,7 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
     const bool bCanMove = bBrowsing && bHasItem && Inventory && Inventory->CanPlayerTakeFromSlot(SlotVM->GetAbsoluteIndex());
     const TArray<FEquipmentTarget> EquipmentTargets =
         bHasItem && !SlotVM->GetIsEquipped() ? BuildEquipmentTargets(SlotVM) : TArray<FEquipmentTarget>();
-    if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get())) {
+    if (Pack) {
         TArray<int32, TInlineAllocator<4>> Positions;
         if (bMoveTarget || ((bDetailsFromNavigation || HoveredDetailsSlot.IsValid()) && DisplayedDetailsSlot.Get() == SlotVM)) {
             for (const FEquipmentTarget &Target : EquipmentTargets) Positions.Add(Target.SlotIndex);
@@ -1210,7 +1231,12 @@ void UMythicCharacterPageWidget::RefreshInventoryActionBar() {
         FText Label;
         bool bRelevant = false;
         bool bEnabled = false;
-        if (bMoveTarget) {
+        if (Pack && Pack->HasCategoryFocus()) {
+            Label = Pack->CategoryAction();
+            bRelevant = !Label.IsEmpty();
+            bEnabled = bRelevant;
+        }
+        else if (bMoveTarget) {
             Label = NSLOCTEXT("MythicInventory", "MoveHereAction", "Move Here");
             bRelevant = true;
             bEnabled = ActiveTargetSlotIndex != INDEX_NONE
@@ -1268,6 +1294,9 @@ void UMythicCharacterPageWidget::HandlePrimaryInventoryAction() {
         return;
     }
     if (IsFitting()) return ConfirmGem();
+    if (!HasInventoryModal()) {
+        if (auto *Pack = Cast<UMythicBackpackWidget>(BorrowedInventory.Get()); Pack && Pack->HasCategoryFocus()) return Pack->OpenCategory();
+    }
     if (InventoryPageState == EInventoryPageState::MoveTarget) {
         ConfirmMoveTarget();
         return;
@@ -1903,6 +1932,9 @@ void UMythicCharacterPageWidget::BorrowInventory() {
         Pack->OnCheckMove.BindUObject(this, &ThisClass::CanDragTo);
         Pack->OnStepCategory.BindUObject(this, &ThisClass::CycleBagCategory);
         Pack->OnChooseCategory.BindUObject(this, &ThisClass::BrowseCategory);
+        Pack->OnCategoryFocusChanged.BindWeakLambda(this, [this] {
+            if (IsActivated()) RefreshInventoryActionBar();
+        });
     }
     if (Activatable && GetOwningLocalPlayer()) {
         Activatable->ActivateWidget();
@@ -1910,6 +1942,7 @@ void UMythicCharacterPageWidget::BorrowInventory() {
 }
 
 void UMythicCharacterPageWidget::ReturnInventory() {
+    if (ActionSpace && ActionSpace->GetContent() != InventoryActionBar) ActionSpace->SetContent(InventoryActionBar);
     if (FieldKit) FieldKit->Disconnect();
     bKitFocus = false;
     RestoreInventoryFooterNavigation();

@@ -28,6 +28,7 @@ class MYTHIC_API UMythicContainerMenuWidget : public UMythicActivatableWidget {
 public:
     /** CommonUI carries the spoken label. The visible action shows the verb, coin and number side by side. */
     int32 GetActionPrice(FUIActionBindingHandle Binding, FText &Verb) const;
+    bool IsWaitingForReceipt(FUIActionBindingHandle Binding) const;
 
 protected:
     virtual void NativeOnActivated() override;
@@ -58,13 +59,16 @@ protected:
     virtual FReply NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) override;
     virtual FReply NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Event) override;
     void CloseInspection();
-    bool IsInspecting() const { return QuotedFee > 0 || (InspectedItem.IsValid() && !IsInPack() && !IsEquipment()); }
+    bool IsInspecting() const { return QuotedFee > 0 || (!VendorShelf && InspectedItem.IsValid() && !IsInPack() && !IsEquipment()); }
 
     /** The mapped action that opens item details. Use the same Enhanced Input action as the pack's slot comparison. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inspect") TObjectPtr<UInputAction> InspectAction;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UMythicItemDetailsWidget> InspectCard;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> Inspection;
-    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> Counter;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> Counter;
+
+    /** Shop stock joins the player's pack so a card never replaces either collection. */
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> VendorShelf;
 
     /** The same player-owned pack is loaned to shops, chests and workstations. */
     UPROPERTY(meta = (BindWidgetOptional))
@@ -83,6 +87,7 @@ protected:
     void ConnectCollection(UListView &List, UTextBlock &Empty);
     void ShowCollection(UListView &List, UTextBlock &Empty, bool bFilterChanged = false);
     bool CanConfirm() const;
+    bool CanTrade() const;
     void ProtectReplacement();
 
     /** Names the lists, the one to start in first. Call once, before the window first opens. */
@@ -138,6 +143,8 @@ private:
     void UpdateCommands();
     void PriceAction(FUIActionBindingHandle Binding, const FText &Verb, int32 Price);
     void HideReceipt();
+    bool bWaitingForReceipt = false;
+    void RefreshReceiptState();
     FTimerHandle ReceiptTimer;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonTextBlock> Txt_Receipt;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicGoldAmount> PaidAmount;
@@ -151,6 +158,7 @@ private:
     FUIActionBindingHandle InspectBinding;
 
     void BorrowPack();
+    bool HasCategoryFocus() const;
     void EnterCategory();
     void ReturnPack();
 
@@ -158,6 +166,7 @@ private:
     UWidget *ReturnToCounter(EUINavigation Direction);
 
     TWeakObjectPtr<UListView> CounterList;
+    TWeakObjectPtr<UObject> CounterItem;
     int32 CounterRow = 0;
     void AcceptSelection();
     FUIActionBindingHandle BindKey(const UInputAction *Action, FSimpleDelegate Press);
@@ -178,7 +187,6 @@ private:
     FUIActionBindingHandle AcceptBinding;
     FUIActionBindingHandle InteractBinding;
 
-    bool CanTrade() const;
     int32 RecoveryQuote() const;
     void BeginRecovery(int32 Fee);
     void RecoverStone(int32 Index);

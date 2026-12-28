@@ -9,6 +9,7 @@
 #include "CommonSessionSubsystem.h"
 #include "Components/ListView.h"
 #include "Components/TileView.h"
+#include "Components/WrapBox.h"
 #include "Components/ScaleBox.h"
 #include "Components/VerticalBox.h"
 #include "UI/HUD/MythicHudFeedWidget.h"
@@ -493,9 +494,15 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
         const UPanelWidget *Area = Grid ? Grid->GetParent() : nullptr;
         while (Area && !Area->IsA<UVerticalBox>()) Area = Area->GetParent();
         const bool bPicker = std::is_same_v<T, UMythicAbilityPickerWidget> || std::is_same_v<T, UMythicRunePickerWidget>;
-        const auto *Reading = Tree->FindWidget(bPicker ? TEXT("DetailCard")
-            : std::is_same_v<T, UMythicStationMenuWidget> ? TEXT("DetailRoom") : TEXT("FootRoom"));
-        TestTrue(GridName.ToString() + TEXT(" shares the column with its reading"), Area && Reading && Area == Reading->GetParent());
+        if constexpr (std::is_same_v<T, UMythicVendorMenuWidget>) {
+            TestTrue(TEXT("The stock moves with the pack and the reading has a separate column"),
+                Area && Area == Tree->FindWidget(TEXT("VendorShelf")) && Tree->FindWidget(TEXT("InspectCard"))
+                && Area->GetParent() == Tree->FindWidget(TEXT("Counter")));
+            TestNull(TEXT("No name-only reading under the shop"), Tree->FindWidget(TEXT("Txt_Offer")));
+        } else {
+            const auto *Reading = Tree->FindWidget(bPicker ? TEXT("DetailCard") : TEXT("DetailRoom"));
+            TestTrue(GridName.ToString() + TEXT(" shares the column with its reading"), Area && Reading && Area == Reading->GetParent());
+        }
         if (bPicker) {
             TestNotNull(TEXT("the reading owns the shade"), Tree->FindWidget(TEXT("ReadingShade")));
             TestNull(TEXT("no second blur over the player"), Tree->FindWidget(TEXT("ViewBlur")));
@@ -503,6 +510,9 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
         if constexpr (std::is_same_v<T, UMythicStationMenuWidget>) {
             Check(Cast<UListView>(Tree->FindWidget(TEXT("OrderList"))), Orient_Horizontal);
             Check(Cast<UListView>(Tree->FindWidget(TEXT("TrayList"))), Orient_Horizontal);
+            TestNotNull(TEXT("a single job keeps its name and timer beside the cancel target"), Tree->FindWidget(TEXT("InlineWork")));
+            const auto *OrderBand = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("OrderPair")));
+            TestTrue(TEXT("one order pairs the tile and its reading"), OrderBand && OrderBand->GetChildrenCount() == 2);
             const auto *Work = Tree->FindWidget(TEXT("Pane_Orders"));
             const auto *Tray = Tree->FindWidget(TEXT("Pane_Tray"));
             const auto *Active = Tree->FindWidget(TEXT("ActiveWork"));
@@ -515,15 +525,10 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
         if (!TestNotNull(TEXT("Shared filters"), Bar)) return;
         const auto *Controls = CastChecked<UWidgetBlueprintGeneratedClass>(Bar->GetClass())->GetWidgetTreeArchetype();
         for (const auto *Part : {TEXT("Search"), TEXT("SearchHint"), TEXT("GroupTabs"), TEXT("ClearButton"),
-            TEXT("AvailableButton"), TEXT("ResultCount"), TEXT("PreviousGlyphDock"), TEXT("NextGlyphDock"),
-            TEXT("AvailableMount"), TEXT("AvailableLight"), TEXT("ClearLight")}) {
+            TEXT("ResultCount"), TEXT("PreviousGlyphDock"), TEXT("NextGlyphDock"), TEXT("ClearLight")}) {
             TestNotNull(Part, Controls->FindWidget(Part));
         }
-        const auto *Off = Cast<UImage>(Controls->FindWidget(TEXT("ReadyOff")));
-        const auto *On = Cast<UImage>(Controls->FindWidget(TEXT("ReadyMark")));
-        TestTrue(TEXT("Availability has distinct painted off and on states"), Off && On &&
-            Off->GetBrush().GetResourceObject() && On->GetBrush().GetResourceObject() &&
-            Off->GetBrush().GetResourceObject() != On->GetBrush().GetResourceObject());
+        TestNull(TEXT("no availability checkbox or reserved slot"), Controls->FindWidget(TEXT("AvailableSize")));
         TSet<const UObject *> Commands;
         for (const auto *Name : {TEXT("FindChoice"), TEXT("PreviousPage"), TEXT("NextPage"), TEXT("PreviousGroup"), TEXT("NextGroup")}) {
             const auto *Property = FindFProperty<FObjectProperty>(Bar->GetClass(), Name);
@@ -556,7 +561,9 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
         if (!Inspection) Inspection = Context;
         TestTrue(Name + TEXT(" shares inspection controls"), Context && Context == Inspection);
         const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Menus[0]->GetClass())->GetWidgetTreeArchetype();
+        constexpr bool bCrafting = std::is_same_v<T, UMythicStationMenuWidget>;
         for (const TCHAR *Part : {TEXT("Meeting"), TEXT("PackHost"), TEXT("Counter"), TEXT("Inspection")}) {
+            if (bCrafting && !FCString::Strcmp(Part, TEXT("Inspection"))) continue;
             const auto *Child = Tree->FindWidget(Part);
             const auto *Slot = Child ? Cast<UOverlaySlot>(Child->Slot) : nullptr;
             TestTrue(Name + TEXT(" keeps space around ") + Part, Slot && Slot->GetHorizontalAlignment() == HAlign_Fill
@@ -564,6 +571,13 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
         }
         const auto *Inspector = Tree->FindWidget(TEXT("InspectCard"));
         const auto *CardSlot = Inspector ? Cast<UOverlaySlot>(Inspector->Slot) : nullptr;
+        if constexpr (bCrafting) {
+            const auto *Binding = FindFProperty<FObjectProperty>(T::StaticClass(), TEXT("InspectAction"));
+            TestTrue(TEXT("The station cannot compare an unrolled result"), Binding && !Binding->GetObjectPropertyValue_InContainer(Menus[0]));
+            TestNull(TEXT("The station has no comparison card"), Inspector);
+            TestNull(TEXT("The station reserves no space for a comparison"), Tree->FindWidget(TEXT("Inspection")));
+            return;
+        }
         TestTrue(Name + TEXT(" shades just the cards and keeps a single reading out by the edge"),
             CardSlot && CardSlot->GetHorizontalAlignment() == HAlign_Right
             && Inspector->GetParent() && Inspector->GetParent()->GetChildrenCount() == 1);
@@ -617,7 +631,8 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     const auto *Type = Recipes ? Cast<UWidgetBlueprintGeneratedClass>(Recipes->GetEntryWidgetClass().Get()) : nullptr;
     const auto *Recipe = Type ? Type->GetWidgetTreeArchetype() : nullptr;
     TestNotNull(TEXT("the recipe grid uses authored tiles"), Recipe);
-    TestNotNull(TEXT("stock is a grid"), Cast<UTileView>(Market->FindWidget(TEXT("StockList"))));
+    const auto *StockGrid = Cast<UTileView>(Market->FindWidget(TEXT("StockList")));
+    if (!TestNotNull(TEXT("stock is a grid"), StockGrid)) return false;
     for (const UWidgetTree *Counter : {Market, Workshop}) {
         TestNotNull(TEXT("counter filters"), Cast<UMythicCollectionBar>(Counter->FindWidget(TEXT("CollectionBar"))));
     }
@@ -628,6 +643,12 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     const auto *Condition = TreeFor.operator()<UMythicItemCondition>();
     const auto *Pack = TreeFor.operator()<UMythicBackpackWidget>();
     if (!Pair || !Row || !Market || !Workshop || !Storage || !Condition || !Pack || !Recipe) return false;
+    const auto *Product = Cast<UCommonTextBlock>(Workshop->FindWidget(TEXT("Txt_ProductType")));
+    TestTrue(TEXT("long product categories can wrap"), Product && Product->GetAutoWrapText());
+    TestNotNull(TEXT("each guaranteed benefit wraps as a unit"), Cast<UWrapBox>(Workshop->FindWidget(TEXT("ProductTraits"))));
+    const auto *ReadingSpace = Cast<USizeBox>(Workshop->FindWidget(TEXT("DetailRoom")));
+    TestTrue(TEXT("an order reserves space for the recipe reading"), ReadingSpace && ReadingSpace->GetMinDesiredHeight() > 0.f);
+    TestTrue(TEXT("the first stock stamp can extend past the tile"), StockGrid->GetClipping() == EWidgetClipping::Inherit);
     const auto *Duration = Cast<UCommonTextBlock>(Workshop->FindWidget(TEXT("Txt_RecipeFacts")));
     TestTrue(TEXT("a short workbench duration stays on one line"), Duration && !Duration->GetAutoWrapText());
     const auto *Lock = Cast<UImage>(Recipe->FindWidget(TEXT("LockMark")));
@@ -660,7 +681,12 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
         const auto *Slot = Text ? Cast<UHorizontalBoxSlot>(Text->Slot) : nullptr;
         return Slot && Slot->GetHorizontalAlignment() == HAlign_Fill;
     };
-    TestTrue(TEXT("the offer uses the line beside its price"), FillsLine(Market->FindWidget(TEXT("Txt_Offer"))));
+    const auto *StockMount = Cast<USizeBox>(Pack->FindWidget(TEXT("StockMount")));
+    TestTrue(TEXT("A stall reserves room for its controls and at least one complete row above the pack"),
+        StockMount && StockMount->IsMinDesiredHeightOverride() && StockMount->IsMaxDesiredHeightOverride()
+        && StockMount->GetMinDesiredHeight() > 0.f && StockMount->GetMaxDesiredHeight() >= StockMount->GetMinDesiredHeight()
+            + StockGrid->GetEntryHeight());
+    TestNull(TEXT("Recipes stay at the workbench"), Workshop->FindWidget(TEXT("VendorShelf")));
     for (const UWidgetTree *Counter : {Market, Workshop}) {
         const auto *Receipt = Counter->FindWidget(TEXT("ReceiptLine"));
         const auto *Message = Cast<UCommonTextBlock>(Counter->FindWidget(TEXT("Txt_Receipt")));
@@ -1045,6 +1071,7 @@ bool FMythicRunePickerContentTest::RunTest(const FString &Parameters) {
     GatherAuthoredDefaults(Hosts);
     TestFalse(TEXT("Gear owns the ability and rune input context"), Hosts.IsEmpty());
     for (const UMythicCharacterPageWidget *Page : Hosts) {
+        TestFalse(TEXT("switching devices respects the current pocket instead of a stale focus target"), Page->AutoRestoresFocus());
         if (const FObjectProperty *Property = FindFProperty<FObjectProperty>(Page->GetClass(), TEXT("InputMapping"))) {
             if (const UInputMappingContext *Context = Cast<UInputMappingContext>(Property->GetObjectPropertyValue_InContainer(Page))) {
                 PageContexts.Add(Context);

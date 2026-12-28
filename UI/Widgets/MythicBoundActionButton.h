@@ -60,6 +60,7 @@ protected:
     virtual void NativeOnActionProgress(float HeldPercent) override;
     virtual void NativeOnActionComplete() override;
     virtual void NativeOnReleased() override;
+    virtual void NativeOnCurrentTextStyleChanged() override;
     virtual bool NativeOnHoldProgressRollback(float DeltaTime) override;
 
     /** Optional: a button that only wants a label simply leaves this out. */
@@ -72,14 +73,28 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Mythic|Input")
     bool bActionBarPromptOnly = true;
 
+    /** The local action that performs the main task when a page supplies its own bindings. */
+    UPROPERTY(EditAnywhere, Category = "Mythic|Input")
+    bool bPrimaryVerb = false;
+
+    /** Typeface for the page's primary action and CommonUI confirm binding. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Input")
+    TSubclassOf<class UCommonTextStyle> PrimaryStyle;
+
+    /** Typeface for secondary actions and back. Keep verbs close to the size of their keys. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Input")
+    TSubclassOf<class UCommonTextStyle> SecondaryStyle;
+
 private:
     void RefreshInteractionMode();
     void RefreshGlyph();
     void RefreshHoldIndicator();
     void RefreshBarLabel();
     void RefreshLegend();
+    void RefreshVerbStyle();
     void StopWatchingBar();
     FDelegateHandle BarChanged;
+    bool bWaitingForReceipt = false;
 
     FUIActionBindingHandle MythicBindingHandle;
     FMythicHoldIndicator HoldIndicator;

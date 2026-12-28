@@ -52,7 +52,7 @@ void UMythicVendorMenuWidget::NativeOnInitialized() {
     SetLists({StockList});
     ConnectCollection(*StockList, *Txt_StockEmpty);
     StockList->OnItemClicked().AddWeakLambda(this, [this](UObject *Entry) {
-        if (IsActivated() && !IsInspecting() && Entry && GetSelectedRow() == Entry && CanConfirm() && CanAccept()) Accept();
+        if (IsActivated() && Entry && GetSelectedRow() == Entry && CanTrade() && CanConfirm() && CanAccept()) Accept();
     });
 }
 
@@ -79,9 +79,12 @@ void UMythicVendorMenuWidget::Refresh() {
     TArray<FMythicCollectionChoice> Stock;
     Stock.Reserve(ViewModel->GetStockLines().Num());
     for (UVendorStockLineVM *Line : ViewModel->GetStockLines()) {
-        auto &Choice = Stock.Emplace_GetRef(Line, Line->GetStockName(), Line->GetAffordable());
+        auto &Choice = Stock.Emplace_GetRef(Line, Line->GetStockName());
         if (const auto *Item = Line->Snapshot.ExpectedItem.Get()) {
-            if (const auto *Definition = Item->GetItemDefinition()) Choice.Tags.AddTag(Definition->ItemType);
+            if (const auto *Definition = Item->GetItemDefinition()) {
+                Choice.Tags.AddTag(Definition->ItemType);
+                Choice.Include(Definition->Description);
+            }
         }
     }
     CollectionBar->Present(MoveTemp(Stock));
@@ -102,17 +105,13 @@ void UMythicVendorMenuWidget::ShowDetails() {
     StackGold = 0;
     if (!GetContainer() || !GetPatron()) return;
     auto *Shop = CastChecked<UMythicVendorInventory>(GetContainer());
-    FText Summary;
     int32 Missing = 0;
     const auto &Style = FMythicUIStyle::Get();
-    auto Tint = Style.Ink;
     if (auto *Goods = Cast<UVendorStockLineVM>(GetSelectedRow())) {
         Offer.Source = Goods->Snapshot;
         Offer.Gold = Goods->GetUnitPrice();
         Offer.Visit = Goods->Visit;
         StackGold = Goods->GetCanBuyAll() ? Goods->TotalPrice : 0;
-        Summary = Goods->GetStockName();
-        Tint = FMath::Lerp(Style.Ink, Goods->GetRarityColor(), Style.RarityInkMix);
         if (Offer.Gold > 0 && !Goods->GetAffordable()) Missing = Goods->GetShortfall();
     } else if (auto *Own = Cast<UItemSlotVM>(GetSelectedRow()); Own && Own->TryGetItemInstance()) {
         auto *Inventory = Own->TryGetOwningInventoryComponent();
@@ -123,19 +122,23 @@ void UMythicVendorMenuWidget::ShowDetails() {
             Offer.Gold = Shop->GetSalePriceForItem(Offer.Source.ExpectedItem, 1, Customer);
             StackGold = Shop->GetSalePriceForItem(Offer.Source.ExpectedItem, Offer.Source.ExpectedQuantity, Customer);
         }
-        Summary = IsInPack() && Offer.Gold <= 0
-            ? FText::Format(LOCTEXT("NoBid", "No offer for {0}"), Own->GetItemName())
-            : Own->GetItemName();
     }
     Offer.Quantity = 1;
-    FMythicUIStyle::SetOptionalText(Txt_Offer, Summary, Tint);
     FText Note;
     if (Missing > 0) Note = LOCTEXT("Shortfall", "Short by");
+    else if (IsInPack() && SelectedItem() && Offer.Gold <= 0) Note = LOCTEXT("Declined", "No offer");
     else if (IsIn(*StockList) && Offer.Source.ExpectedItem.Get() && Offer.Gold <= 0) {
         Note = MythicTrade::DescribeResult(EMythicTradeResult::NotForSale);
     }
-    FMythicUIStyle::SetOptionalText(Shortfall, Note, Style.InkLabel);
-    UnitOffer->SetPrice(IsInPack() ? Offer.Gold : Missing, Missing == 0);
+    FMythicUIStyle::SetOptionalText(Shortfall, Note, Missing > 0 ? Style.Negative : Style.InkLabel);
+    UnitOffer->SetPrice(Missing, false);
+}
+
+FText UMythicVendorMenuWidget::InspectionSource() const {
+    if (IsEquipment()) return Super::InspectionSource();
+    if (Offer.Gold <= 0) return FText();
+    if (Offer.Source.ExpectedQuantity <= 1) return GetAcceptLabel();
+    return IsInPack() ? LOCTEXT("SellOne", "Sell each") : LOCTEXT("BuyOne", "Buy each");
 }
 
 FText UMythicVendorMenuWidget::GetAcceptLabel() const {
@@ -166,7 +169,6 @@ void UMythicVendorMenuWidget::Submit(bool bStack) {
     auto *Player = GetPatron();
     auto *Shop = Cast<UMythicVendorInventory>(GetContainer());
     if (!Shop || !Player) return;
-    CloseInspection();
     auto Request = Offer;
     const bool bSale = IsInPack();
     if (bStack) {

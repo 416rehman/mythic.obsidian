@@ -22,6 +22,12 @@
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
 namespace {
+int32 TileColumns(const UTileView &Tiles) {
+    const float Width = Tiles.GetCachedGeometry().GetLocalSize().X;
+    const float Pitch = Tiles.GetEntryWidth() + Tiles.GetHorizontalEntrySpacing();
+    return FMath::Max(1, FMath::FloorToInt(Width / FMath::Max(1.f, Pitch)));
+}
+
 class SMythicRowWindow final : public SBox {
 public:
     FSimpleDelegate SizeChanged;
@@ -61,9 +67,7 @@ TSharedRef<SWidget> UMythicRowWindow::RebuildWidget() {
 void UMythicRowWindow::FitRows(int32 ResultCount) {
     const auto *Tiles = Cast<UTileView>(GetContent());
     if (!Tiles || Tiles->GetOrientation() != Orient_Vertical || IsDesignTime()) return;
-    const float Width = Tiles->GetCachedGeometry().GetLocalSize().X;
-    const float Pitch = Tiles->GetEntryWidth() + Tiles->GetHorizontalEntrySpacing();
-    if (Width <= 0.f || Pitch <= 0.f) return;
+    if (Tiles->GetCachedGeometry().GetLocalSize().X <= 0.f) return;
 
     // Limit empty space below the final row without moving the search controls.
     UWidget *Area = this;
@@ -72,7 +76,7 @@ void UMythicRowWindow::FitRows(int32 ResultCount) {
     if (!Column) return;
     const auto Box = StaticCastSharedPtr<SVerticalBox>(Column->GetCachedWidget());
     if (!Box) return;
-    const int32 Columns = FMath::Max(1, FMath::FloorToInt(Width / Pitch));
+    const int32 Columns = TileColumns(*Tiles);
     const int32 Rows = FMath::Max(1, FMath::DivideAndRoundUp(ResultCount, Columns));
     const float Height = Rows * Tiles->GetEntryHeight() + (Rows - 1) * Tiles->GetVerticalEntrySpacing();
     Box->GetSlot(Column->GetChildIndex(Area)).SetMaxHeight(Height);
@@ -93,7 +97,14 @@ void UMythicRowWindow::FinishLayout() {
 
     // Slate can restore the previous end offset while recycling the old rows.
     const int32 Index = List->GetIndexForItem(List->GetSelectedItem());
-    if (Index == INDEX_NONE) return;
+    if (Index == INDEX_NONE) {
+        // An unfocused counter can keep an end offset from a different number of columns.
+        const auto *Tiles = Cast<UTileView>(List);
+        if (!Tiles || Tiles->GetOrientation() != Orient_Vertical || Tiles->GetScrollOffset() <= 0.f) return;
+        const int32 Columns = TileColumns(*Tiles);
+        List->SetScrollOffset(FMath::RoundToInt(Tiles->GetScrollOffset() / Columns) * Columns);
+        return;
+    }
     if (Index == 0) List->ScrollToTop();
     else if (Index == List->GetNumItems() - 1) List->ScrollToBottom();
     else List->ScrollIndexIntoView(Index);

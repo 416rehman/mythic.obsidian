@@ -41,6 +41,7 @@ protected:
     virtual void Refresh() override;
     virtual void ShowDetails() override;
     virtual UMythicItemInstance *SelectedItem() const override;
+    virtual FText InspectionSource() const override;
     virtual int32 GetInspectionPrice() const override { return Offer.Gold; }
     virtual int32 GetStackPrice() const override { return StackGold; }
     virtual FText GetAcceptLabel() const override;
@@ -54,7 +55,6 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Txt_Standing;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> StockList;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Txt_StockEmpty;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_Offer;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Shortfall;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicGoldAmount> UnitOffer;
 

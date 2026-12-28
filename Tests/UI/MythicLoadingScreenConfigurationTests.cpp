@@ -88,7 +88,9 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
             if (!Effect->FocusMark.IsNone()) {
                 TestNotNull(TEXT("the focus mark resolves"), Tree->FindWidget(Effect->FocusMark));
             }
-            if (!Effect->ChoiceLabel.IsNone()) {
+            if (Type->IsChildOf(UMythicBoundActionButton::StaticClass())) {
+                TestTrue(TEXT("the action binding keeps its typeface on press"), Effect->ChoiceLabel.IsNone());
+            } else if (!Effect->ChoiceLabel.IsNone()) {
                 TestNotNull(TEXT("the choice label resolves"), Cast<UCommonTextBlock>(Tree->FindWidget(Effect->ChoiceLabel)));
             }
             const auto *Material = Cast<UMaterialInterface>(Effect->GetBrush().GetResourceObject());

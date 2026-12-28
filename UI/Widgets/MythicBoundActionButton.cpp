@@ -3,6 +3,7 @@
 #include "MythicBoundActionButton.h"
 
 #include "CommonActionWidget.h"
+#include "ICommonInputModule.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "CommonTextBlock.h"
@@ -74,12 +75,34 @@ void UMythicBoundActionButton::RefreshBarLabel() {
 
 void UMythicBoundActionButton::RefreshLegend() {
     FText Name = bHasLabelOverride ? LabelOverride : MythicBindingHandle.GetDisplayName();
-    if (ActionCost) {
-        const auto *Menu = !bHasLabelOverride && MythicBindingHandle.IsValid()
-            ? Cast<UMythicContainerMenuWidget>(MythicBindingHandle.GetBoundWidget()) : nullptr;
-        ActionCost->SetPrice(Menu ? Menu->GetActionPrice(MythicBindingHandle, Name) : 0);
+    const auto *Menu = !bHasLabelOverride && MythicBindingHandle.IsValid()
+        ? Cast<UMythicContainerMenuWidget>(MythicBindingHandle.GetBoundWidget()) : nullptr;
+    if (ActionCost) ActionCost->SetPrice(Menu ? Menu->GetActionPrice(MythicBindingHandle, Name) : 0);
+    const bool bWaiting = Menu && Menu->IsWaitingForReceipt(MythicBindingHandle);
+    if (bWaitingForReceipt != bWaiting) {
+        bWaitingForReceipt = bWaiting;
+        SetIsEnabled(!bWaitingForReceipt);
     }
+    RefreshVerbStyle();
     if (Text_ActionName && !Text_ActionName->GetText().EqualTo(Name)) Text_ActionName->SetText(Name);
+}
+
+void UMythicBoundActionButton::NativeOnCurrentTextStyleChanged() {
+    Super::NativeOnCurrentTextStyleChanged();
+    RefreshVerbStyle();
+}
+
+void UMythicBoundActionButton::RefreshVerbStyle() {
+    if (!Text_ActionName || !PrimaryStyle || !SecondaryStyle) return;
+    const auto *Confirm = ICommonInputModule::GetSettings().GetEnhancedInputClickAction();
+    const bool bConfirm = Confirm && MythicBindingHandle.IsValid() && MythicBindingHandle.GetActionName() == Confirm->GetFName();
+    Text_ActionName->SetStyle(bPrimaryVerb || bConfirm ? PrimaryStyle : SecondaryStyle);
+
+    // CommonUI swaps the entire face on hover. Only the ink may change under the pointer.
+    const auto *State = GetCurrentTextStyle();
+    if (State && State != GetStyleCDO()->GetNormalTextStyle()) {
+        Text_ActionName->SetColorAndOpacity(FSlateColor(State->Color));
+    }
 }
 
 void UMythicBoundActionButton::SetLabelOverride(const FText &InLabel) {

@@ -21,6 +21,10 @@ public:
 
     void FitText(float Width);
 
+    /** Shared by actual items and the unrolled product named in a recipe. */
+    static FText Category(const class UItemDefinition &Definition);
+    static FLinearColor TitleInk(const UItemDefinition &Definition);
+
     /** The slot may be marked or unmarked while the player is still inspecting this card. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Inventory")
     void SetJunkMark(bool bMarked);

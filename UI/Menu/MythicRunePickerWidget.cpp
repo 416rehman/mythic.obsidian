@@ -506,7 +506,7 @@ void UMythicRunePickerWidget::RefreshCells() {
         Entry.WornSlot = Runes ? Runes->FindSlotOfRune(Rune) : INDEX_NONE;
         Entry.Worn = Entry.WornSlot == INDEX_NONE ? EMythicRuneWorn::None
             : Entry.WornSlot == SelectedSlot ? EMythicRuneWorn::Here : EMythicRuneWorn::Elsewhere;
-        auto &Choice = Choices.Emplace_GetRef(&Entry, Rune->Name, Entry.bUnlocked);
+        auto &Choice = Choices.Emplace_GetRef(&Entry, Rune->Name);
         Choice.Tags = Rune->CategoryTags;
         Choice.Include(Rune->Description);
     }

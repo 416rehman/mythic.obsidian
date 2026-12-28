@@ -146,6 +146,13 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
         Line->TotalPrice = Total;
         Line->SetCanBuyAll(Total > 0 && Purse >= Total);
     }
+    Lines.StableSort([](const UVendorStockLineVM &A, const UVendorStockLineVM &B) {
+        const auto *Left = A.Snapshot.ExpectedItem->GetItemDefinition();
+        const auto *Right = B.Snapshot.ExpectedItem->GetItemDefinition();
+        if (Left->Rarity != Right->Rarity) return Left->Rarity > Right->Rarity;
+        if (Left->ItemType != Right->ItemType) return Left->ItemType.GetTagName().LexicalLess(Right->ItemType.GetTagName());
+        return Left != Right && Left->Name.CompareTo(Right->Name) < 0;
+    });
     SetStockEmpty(Lines.IsEmpty());
     SetStockLines(MoveTemp(Lines));
 }

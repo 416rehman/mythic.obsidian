@@ -29,21 +29,17 @@ bool PickTierFromProgression(
     OutTier = nullptr;
     if (!OutProgression
         || !MythicAffixGrant::IsTierSelectionValid(TierMode, ExactTierRank)) return false;
+    const auto Eligible = [&](const FCompiledAffixTier &Tier) {
+        return Tier.AllowsGrant(TierMode, ExactTierRank, Context.ItemLevel, bUnlimitedBudget ? MAX_int64 : RemainingBudget);
+    };
     if (TierMode == EMythicAffixGrantTierMode::ExactTier) {
-        OutTier = OutProgression->Tiers.FindByPredicate(
-            [ExactTierRank](const FCompiledAffixTier &Tier) {
-                return Tier.TierRank == ExactTierRank;
-            });
-        // An exact grant is an explicit content decision (for example, a gem grade or
-        // weapon implicit), so its tier rank overrides random-roll item-level
-        // availability. Budget enforcement remains authoritative.
-        return OutTier && (bUnlimitedBudget || OutTier->BudgetCost <= RemainingBudget);
+        OutTier = OutProgression->Tiers.FindByPredicate(Eligible);
+        return OutTier != nullptr;
     }
     TArray<const FCompiledAffixTier *, TInlineAllocator<16>> Tiers;
     TArray<int64, TInlineAllocator<16>> Weights;
     for (const FCompiledAffixTier &Tier : OutProgression->Tiers) {
-        if (Tier.MinItemLevel <= Context.ItemLevel
-            && (bUnlimitedBudget || Tier.BudgetCost <= RemainingBudget)) {
+        if (Eligible(Tier)) {
             Tiers.Add(&Tier);
             Weights.Add(Tier.TierWeight);
         }

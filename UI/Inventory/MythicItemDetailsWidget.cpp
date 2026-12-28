@@ -655,6 +655,7 @@ UMythicItemValue *UMythicItemDetailsWidget::AcquireAffixRow(
 }
 
 void UMythicItemDetailsWidget::ClearAffixPanels() {
+    FirstPair = {};
     const uint32 ClearSerial = AffixRefreshSerial;
     const int32 RowsToClear = ActiveAffixRowCount;
     ActiveAffixRowCount = 0;
@@ -679,7 +680,6 @@ void UMythicItemDetailsWidget::AlignSharedValues(TConstArrayView<FMythicItemFact
     float Left = SelectedIdentity->GetDesiredSize().Y;
     float Right = EquippedIdentity->GetDesiredSize().Y;
     const float HeaderDifference = Right - Left;
-    bool bFirstPair = true;
     int32 Index = 0;
     for (const auto &Fact : Facts) {
         if (Fact.Kind > EMythicItemLine::Modifier) break;
@@ -699,32 +699,44 @@ void UMythicItemDetailsWidget::AlignSharedValues(TConstArrayView<FMythicItemFact
             Top += Margins.GetTotalSpaceAlong<Orient_Vertical>() + Value->GetDesiredSize().Y;
         };
         const float Shift = A && B ? Start(*B, Right) - Start(*A, Left) : 0.f;
-        if (bFirstPair && A && B) {
-            bFirstPair = false;
-            AlignAfterWrap(Index - 2, Shift, HeaderDifference);
-        }
+        if (FirstPair.Index == INDEX_NONE && A && B) FirstPair = {Index - 2, Shift, HeaderDifference};
         Advance(A, Left, Shift);
         Advance(B, Right, -Shift);
     }
 }
 
-// A title can wrap once the scale box sets the font scale.
-void UMythicItemDetailsWidget::AlignAfterWrap(int32 Index, float Shift, float HeaderDifference) {
-    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this,
-        [this, Index, Shift, HeaderDifference, Serial = AffixRefreshSerial] {
-            if (Serial != AffixRefreshSerial || Index + 1 >= ActiveAffixRowCount) return;
-            const float Measured = EquippedIdentity->GetDesiredSize().Y - SelectedIdentity->GetDesiredSize().Y;
-            if (FMath::IsNearlyEqual(Measured, HeaderDifference)) return;
-            const float Updated = Shift + Measured - HeaderDifference;
-            const auto Adjust = [](UMythicItemValue &Value, float Before, float After) {
-                auto *Cell = CastChecked<UGridSlot>(Value.Slot);
-                auto Padding = Cell->GetPadding();
-                Padding.Top += FMath::Max(After, 0.f) - FMath::Max(Before, 0.f);
-                Cell->SetPadding(Padding);
-            };
-            Adjust(*AffixRowPool[Index], Shift, Updated);
-            Adjust(*AffixRowPool[Index + 1], -Shift, -Updated);
-        }));
+// The scale box can change the title break several frames after the source item arrived.
+int32 UMythicItemDetailsWidget::NativePaint(const FPaintArgs &Args, const FGeometry &Geometry,
+    const FSlateRect &CullingRect, FSlateWindowElementList &Elements, int32 Layer, const FWidgetStyle &Style,
+    bool bParentEnabled) const {
+    Layer = Super::NativePaint(Args, Geometry, CullingRect, Elements, Layer, Style, bParentEnabled);
+    if (FirstPair.Index != INDEX_NONE && !FirstPair.bPending) {
+        const float Measured = EquippedIdentity->GetDesiredSize().Y - SelectedIdentity->GetDesiredSize().Y;
+        if (!FMath::IsNearlyEqual(Measured, FirstPair.HeaderDifference)) {
+            FirstPair.bPending = true;
+            UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(
+                this, &ThisClass::AlignAfterWrap, AffixRefreshSerial));
+        }
+    }
+    return Layer;
+}
+
+void UMythicItemDetailsWidget::AlignAfterWrap(uint32 Serial) const {
+    const int32 Index = FirstPair.Index;
+    if (Serial != AffixRefreshSerial || Index == INDEX_NONE || Index + 1 >= ActiveAffixRowCount) return;
+    FirstPair.bPending = false;
+    const float Measured = EquippedIdentity->GetDesiredSize().Y - SelectedIdentity->GetDesiredSize().Y;
+    const float Updated = FirstPair.Shift + Measured - FirstPair.HeaderDifference;
+    const auto Adjust = [](UMythicItemValue &Value, float Before, float After) {
+        auto *Cell = CastChecked<UGridSlot>(Value.Slot);
+        auto Padding = Cell->GetPadding();
+        Padding.Top += FMath::Max(After, 0.f) - FMath::Max(Before, 0.f);
+        Cell->SetPadding(Padding);
+    };
+    Adjust(*AffixRowPool[Index], FirstPair.Shift, Updated);
+    Adjust(*AffixRowPool[Index + 1], -FirstPair.Shift, -Updated);
+    FirstPair.HeaderDifference = Measured;
+    FirstPair.Shift = Updated;
 }
 
 void UMythicItemDetailsWidget::CancelPendingAffixRefresh() {

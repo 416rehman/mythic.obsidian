@@ -43,6 +43,9 @@ public:
     UInventoryVM *GetInventory() const;
     UFUNCTION()
     UWidget *ReturnToPockets(EUINavigation Direction);
+    bool HasCategoryFocus() const;
+    FText CategoryAction() const;
+    void OpenCategory();
     void CycleCategory(int32 Step);
     void BrowseGems(UMythicItemInstance *Host, FGameplayTag Restriction);
     void ReturnFromGems();
@@ -52,6 +55,8 @@ public:
     void AllowSorting(bool bAllowed);
     void MountGear(UWidget *Header, UWidget *Side, UWidget *Base);
     void AllowKitInput(bool bAllow);
+    void ShowStock(UWidget *Shelf, const UTileView &Tiles, int32 Count);
+    void ClearStock();
 
     DECLARE_DELEGATE_TwoParams(FMoveItem, const FMythicInventorySourceLocator &, int32);
     FMoveItem OnMove;
@@ -65,6 +70,8 @@ public:
     DECLARE_DELEGATE_OneParam(FStepCategory, int32);
     FStepCategory OnStepCategory;
     FSimpleDelegate OnChooseCategory;
+    FSimpleDelegate OnCategoryFocusChanged;
+    FSimpleDelegate OnPocketReplaced;
     UTileView *GetWeapon() const { return Weapon; }
     UTileView *GetPouches() const { return Pouches; }
 
@@ -77,6 +84,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> BookSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> PocketSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> ProfileMount;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<USizeBox> StockMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> RunesMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> AbilitiesMount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> MoreAbove;
@@ -141,6 +149,7 @@ private:
     UFUNCTION()
     void OnPackReceipt(const FMythicInventoryActionReceipt &Receipt);
     float GearWidth = 0.f;
+    float GearHeight = 0.f;
     float PageTrim = 0.0f;
     float GridTrim = 0.0f;
     int32 LastPageOffset = 0;
@@ -182,7 +191,11 @@ UCLASS(Abstract)
 class MYTHIC_API UMythicPackTab : public UMythicListEntry {
     GENERATED_BODY()
 
+    void RefreshCategoryActions();
+
 protected:
+    virtual void NativeOnAddedToFocusPath(const FFocusEvent &Event) override;
+    virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
     virtual void NativeOnDragEnter(const FGeometry &Geometry, const FDragDropEvent &Event, UDragDropOperation *Operation) override;
     virtual bool NativeOnDrop(const FGeometry &Geometry, const FDragDropEvent &Event, UDragDropOperation *Operation) override;
 };

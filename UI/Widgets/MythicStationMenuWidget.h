@@ -28,6 +28,7 @@ struct FMythicStationRow {
     int32 Tier = 0;
     FText Place;
     FText Batch;
+    bool bLoneOrder = false;
     bool bAvailable = true;
 
     FText Name;
@@ -73,6 +74,7 @@ class MYTHIC_API UMythicStationRowWidget : public UMythicListEntry {
 public:
     void Show(const FMythicStationRow &Row);
     void ShowProgress(float Progress);
+    void UseTilePortrait();
 
 protected:
     virtual void NativeOnListItemObjectSet(UObject *ListItemObject) override;
@@ -80,6 +82,7 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UMythicIllustration> Img_Icon;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Box_Icon;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UImage> Pocket;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UPanelWidget> TierMarks;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UTextBlock> Txt_Position;
@@ -145,6 +148,13 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_RecipeFacts;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonTextBlock> Txt_ProductType;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UWrapBox> ProductTraits;
+
+    /** Typeface and weight for each guaranteed benefit. Larger type moves whole benefits onto the next line. */
+    UPROPERTY(EditDefaultsOnly, Category = "Crafting|Product")
+    TSubclassOf<class UCommonTextStyle> BenefitStyle;
+
     /** What one piece takes. These rows are only read, so no key can land on them. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UDynamicEntryBox> IngredientBox;
@@ -153,6 +163,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UTextBlock> Txt_Lacking;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> OrderWindow;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicStationRowWidget> InlineWork;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicStationRowWidget> ActiveWork;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Txt_OrdersHeader;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicStationRowWidget> Reading;
@@ -183,6 +195,8 @@ private:
     void BrowseRecipes();
     void CountPieces(UMythicStationLine &Line, TConstArrayView<UMythicItemInstance *> Pack) const;
     void ListOrders();
+    UMythicStationRowWidget &WorkReading() const;
+    void DescribeOutcome(const UConversionRecipe &Recipe);
     void ListTray();
     void ReadOrder(UMythicStationLine &Line, const FMythicCraftingJob &Job, UMythicStationRowWidget &View, double Now);
     void ShowProgress();

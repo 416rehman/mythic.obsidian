@@ -1,17 +1,26 @@
 #include "UI/Widgets/MythicStationMenuWidget.h"
 
+#include "Blueprint/WidgetTree.h"
+#include "CommonTextBlock.h"
 #include "Components/DynamicEntryBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/TextBlock.h"
 #include "Components/PanelWidget.h"
+#include "Components/WrapBox.h"
 #include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "GAS/MythicTagComponent.h"
+#include "Itemization/Affixes/MythicAffixCompiler.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Conversion/ConversionRecipe.h"
 #include "Itemization/Conversion/ConversionSubsystem.h"
 #include "Itemization/Conversion/MythicCraftingOrder.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
+#include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/HarvestToolFragment.h"
+#include "Itemization/Inventory/Fragments/Passive/MythicGemFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
@@ -20,6 +29,9 @@
 #include "TimerManager.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Inventory/MythicAffixRowWidget.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/ViewModels/MythicAffixViewData.h"
 #include "UI/Widgets/MythicBarWidget.h"
 #include "UI/Widgets/MythicCollectionBar.h"
 #include "UI/Widgets/MythicIllustration.h"
@@ -72,7 +84,7 @@ void UMythicStationRowWidget::Show(const FMythicStationRow &Row) {
         }
 #endif
     }
-    if (Txt_Position) Txt_Position->SetText(Row.Place);
+    if (Txt_Position) Txt_Position->SetText(Row.bLoneOrder ? FText::GetEmpty() : Row.Place);
     if (Txt_Name) {
         Txt_Name->SetText(Row.Name);
         Txt_Name->SetColorAndOpacity(Row.NameColor);
@@ -91,6 +103,10 @@ void UMythicStationRowWidget::Show(const FMythicStationRow &Row) {
     if (Bar_Progress) ShowProgress(Row.Progress);
 }
 
+void UMythicStationRowWidget::UseTilePortrait() {
+    Box_Icon->SetVisibility(ESlateVisibility::Collapsed);
+}
+
 void UMythicStationRowWidget::ShowProgress(float Progress) {
     Bar_Progress->SetVisibility(Progress < 0.f ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     if (Progress >= 0.f) Bar_Progress->SetPercent(Progress);
@@ -106,6 +122,7 @@ void UMythicStationMenuWidget::NativeOnInitialized() {
     TrayList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
     // Whoever comes back for finished goods starts on them.
     SetLists({TrayList, RecipeList, OrderList});
+    InlineWork->UseTilePortrait();
     ConnectCollection(*RecipeList, *Txt_RecipesEmpty);
     FCustomWidgetNavigationDelegate Return;
     Return.BindDynamic(this, &ThisClass::ReturnToRecipe);
@@ -172,10 +189,14 @@ void UMythicStationMenuWidget::Refresh() {
         const auto Pack = FMythicCraftingOrder::FindStacks(*GetPatron());
         for (UMythicStationLine *Line : Recipes) CountPieces(*Line, Pack);
     }
+    Recipes.StableSort([](const UMythicStationLine &A, const UMythicStationLine &B) {
+        const auto Rank = [](const UMythicStationLine &Line) { return Line.Row.bAvailable ? 0 : Line.Row.LockReason.IsEmpty() ? 1 : 2; };
+        return Rank(A) != Rank(B) ? Rank(A) < Rank(B) : A.Row.Name.CompareTo(B.Row.Name) < 0;
+    });
     const bool bInTray = IsIn(*TrayList);
     const bool bInWork = IsIn(*OrderList);
-    ListOrders();
     ListTray();
+    ListOrders();
     const bool bEmptied = (bInTray && Tray.IsEmpty()) || (bInWork && Orders.IsEmpty());
     if (Orders.IsEmpty()) LastOrder = nullptr;
     if (Tray.IsEmpty()) LastStack = nullptr;
@@ -200,7 +221,7 @@ void UMythicStationMenuWidget::BrowseRecipes() {
     Choices.Reserve(Recipes.Num());
     for (UMythicStationLine *Line : Recipes) {
         const auto &Recipe = *Line->Recipe;
-        auto &Choice = Choices.Emplace_GetRef(Line, Line->Row.Name, Line->Affordable > 0);
+        auto &Choice = Choices.Emplace_GetRef(Line, Line->Row.Name);
         Choice.Tags.AddTag(Recipe.ProcessCategory);
         for (const auto &Output : Recipe.Products) {
             if (const auto *Item = Output.GetDefinition()) {
@@ -214,7 +235,13 @@ void UMythicStationMenuWidget::BrowseRecipes() {
         }
     }
     CollectionBar->Present(MoveTemp(Choices));
+    const int32 Before = RecipeList->GetIndexForItem(Shown.Get());
     ShowCollection(*RecipeList, *Txt_RecipesEmpty);
+    const int32 After = RecipeList->GetIndexForItem(Shown.Get());
+    if (IsIn(*RecipeList) && Before != INDEX_NONE && After != INDEX_NONE && Before != After) {
+        RecipeList->ScrollIndexIntoView(After);
+        if (!CollectionBar->HasControlsFocus()) RecipeList->NavigateToIndex(After);
+    }
 }
 
 void UMythicStationMenuWidget::ListRecipes() {
@@ -238,10 +265,6 @@ void UMythicStationMenuWidget::ListRecipes() {
         CountPieces(*Line, Pack);
         Recipes.Add(Line);
     }
-    Recipes.Sort([](const UMythicStationLine &A, const UMythicStationLine &B) {
-        const auto Rank = [](const UMythicStationLine &Line) { return Line.Affordable ? 0 : Line.Row.LockReason.IsEmpty() ? 1 : 2; };
-        return Rank(A) != Rank(B) ? Rank(A) < Rank(B) : A.Row.Name.CompareTo(B.Row.Name) < 0;
-    });
 }
 
 void UMythicStationMenuWidget::CountPieces(UMythicStationLine &Line, TConstArrayView<UMythicItemInstance *> Pack) const {
@@ -251,10 +274,14 @@ void UMythicStationMenuWidget::CountPieces(UMythicStationLine &Line, TConstArray
     if (!bAvailable && Line.Row.LockReason.IsEmpty()) Line.Row.LockReason = LOCTEXT("NotHere", "Use a different station");
     Line.Affordable = bAvailable ? FMythicCraftingOrder::CountAffordable(*Line.Recipe, Pack) : 0;
     const auto &Style = FMythicUIStyle::Get();
-    Line.Row.bAvailable = Line.Affordable > 0;
-    Line.Row.NameColor = Line.Affordable ? Style.Ink : Style.InkLabel;
-    Line.Row.Detail = Line.Affordable ? FText::Format(LOCTEXT("Pieces", "×{0}"), Line.Affordable) : FText::GetEmpty();
+    Line.Row.bAvailable = Line.Affordable > 0 && HasRoomFor(Line);
+    Line.Row.NameColor = Line.Row.bAvailable ? Style.Ink : Style.InkLabel;
+    Line.Row.Detail = Line.Row.bAvailable ? FText::Format(LOCTEXT("Pieces", "×{0}"), Line.Affordable) : FText::GetEmpty();
     Line.Row.DetailColor = Style.InkSubtle;
+}
+
+UMythicStationRowWidget &UMythicStationMenuWidget::WorkReading() const {
+    return !Orders.IsEmpty() && Orders[0]->Row.bLoneOrder ? *InlineWork : *ActiveWork;
 }
 
 void UMythicStationMenuWidget::ListOrders() {
@@ -271,6 +298,7 @@ void UMythicStationMenuWidget::ListOrders() {
         Line->Order = Job.Number;
         Line->Row.Slot = Orders.Num();
         Line->Row.Place = FText::AsNumber(Orders.Num() + 1);
+        Line->Row.bLoneOrder = Jobs.Num() == 1 && Tray.IsEmpty();
         if (!Kept) {
             const auto *Known = Recipes.FindByPredicate([&Job](const auto &Offer) { return Offer->Recipe->RecipeId == Job.Recipe; });
             if (Known) {
@@ -288,8 +316,15 @@ void UMythicStationMenuWidget::ListOrders() {
         Line->Row.DetailColor = Style.InkSubtle;
         Orders.Add(Line);
     }
+    const bool bInline = &WorkReading() == InlineWork;
+    CastChecked<UHorizontalBoxSlot>(OrderWindow->Slot)->SetSize(FSlateChildSize(bInline ? ESlateSizeRule::Automatic : ESlateSizeRule::Fill));
+    if (bInline) OrderWindow->SetWidthOverride(OrderWindow->GetHeightOverride());
+    else OrderWindow->ClearWidthOverride();
+    InlineWork->SetVisibility(bInline ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    ActiveWork->SetVisibility(!Orders.IsEmpty() && !bInline ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Txt_OrdersHeader->SetVisibility(bInline ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     if (!Orders.IsEmpty()) {
-        ReadOrder(*Orders[0], Jobs[0], *ActiveWork, UMythicClockSubsystem::Now(*GetWorld()));
+        ReadOrder(*Orders[0], Jobs[0], WorkReading(), UMythicClockSubsystem::Now(*GetWorld()));
         Txt_OrdersHeader->SetText(FText::Format(LOCTEXT("QueueSize", "Work   {0} / {1}"), Orders.Num(), Station.GetMaxOrders()));
     }
     auto &Timers = GetWorld()->GetTimerManager();
@@ -302,7 +337,7 @@ void UMythicStationMenuWidget::ListOrders() {
 
 void UMythicStationMenuWidget::ReadOrder(UMythicStationLine &Line, const FMythicCraftingJob &Job,
     UMythicStationRowWidget &View, double Now) {
-    const bool bActive = &View == ActiveWork;
+    const bool bActive = &View == &WorkReading();
     auto &Row = Line.Row;
     Row.Progress = bActive && Line.Due >= 0. && Job.Seconds > 0.f
         ? FMath::Clamp(static_cast<float>((Now - Job.Started) / Job.Seconds), 0.f, 1.f) : -1.f;
@@ -333,7 +368,7 @@ void UMythicStationMenuWidget::ShowProgress() {
     const auto Jobs = GetContainer() ? GetStation().GetJobs() : TConstArrayView<FMythicCraftingJob>();
     if (Jobs.IsEmpty() || Orders.IsEmpty() || Orders[0]->Order != Jobs[0].Number) return;
     const double Now = UMythicClockSubsystem::Now(*GetWorld());
-    ReadOrder(*Orders[0], Jobs[0], *ActiveWork, Now);
+    ReadOrder(*Orders[0], Jobs[0], WorkReading(), Now);
     auto *Line = GetSelectedLine();
     if (Line && Line->Order && Line != Orders[0] && Jobs.IsValidIndex(Line->Row.Slot)) {
         const auto &Job = Jobs[Line->Row.Slot];
@@ -364,6 +399,67 @@ void UMythicStationMenuWidget::ListTray() {
     }
 }
 
+void UMythicStationMenuWidget::DescribeOutcome(const UConversionRecipe &Recipe) {
+    const auto &Style = FMythicUIStyle::Get();
+    const FText Products = DescribeProducts(Recipe);
+    Txt_RecipeName->SetText(Products.IsEmpty() ? Recipe.DisplayName : Products);
+    Txt_RecipeFacts->SetText(Recipe.Process.Duration > 0.f
+        ? DescribeSeconds(Recipe.Process.Duration) : LOCTEXT("Instant", "Instant"));
+
+    // A list of possible products cannot inherit the properties of just the first one.
+    const auto *Product = Recipe.Products.Num() == 1 ? &Recipe.Products[0] : nullptr;
+    const auto *Item = Product ? Product->GetDefinition() : nullptr;
+    Txt_RecipeName->SetColorAndOpacity(Item ? UMythicItemIdentity::TitleInk(*Item) : Style.Ink);
+    FText Kind = Item ? UMythicItemIdentity::Category(*Item) : FText();
+    TArray<FText> Benefits;
+    if (Item && Product->Mode == EConversionProductMode::Create) {
+        const auto *Settings = UMythicUserSettings::Get();
+        const auto *Registry = GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+        const FGameplayTagContainer Type(Item->ItemType);
+        const int32 Level = Product->LevelMode == EProductLevelMode::FixedLevel ? Product->FixedLevel : INDEX_NONE;
+        const auto Show = [&](const auto &Grant, bool bPredictable) {
+            const auto Trait = UMythicAffixViewDataLibrary::Forecast(Grant.Affix, Grant.Spec, *Registry, Type,
+                bPredictable ? Level : INDEX_NONE, Settings && Settings->GetShowItemRollRanges());
+            if (!Trait.IsEmpty()) Benefits.Add(Trait);
+        };
+        if (const auto *Gear = UItemDefinition::GetFragment<UAffixesFragment>(Item); Gear && Registry) {
+            const auto Profile = Registry->FindCompiledProfile(Gear->AffixesConfig.AffixProfile.GetPrimaryAssetId());
+            const auto *Budget = Profile ? Profile->Policy.Budgets.Find(Item->Rarity) : nullptr;
+            if (Budget) {
+                // A preceding draw can change eligibility when guaranteed grants spend a finite budget.
+                const bool bIndependent = Budget->bUnlimitedMagnitudeBudget || !Profile->Policy.bGuaranteedConsumesMagnitudeBudget;
+                for (const auto &Grant : Profile->GuaranteedGrants) Show(Grant, bIndependent);
+                if (Budget->RandomRollCount > 0 && !Profile->RandomSlices.IsEmpty()) {
+                    Kind = FText::Format(LOCTEXT("RandomAffixes", "{0}  ·  Up to {1} extra {1}|plural(one=affix,other=affixes)"),
+                        Kind, Budget->RandomRollCount);
+                }
+            }
+        }
+        if (const auto *Gem = UItemDefinition::GetFragment<UMythicGemFragment>(Item); Gem && Registry) {
+            for (const auto &Spec : Gem->GrantSpecs) {
+                if (const auto Grant = Registry->FindCompiledGrant(Spec)) Show(*Grant, true);
+            }
+        }
+        if (const auto *Tool = UItemDefinition::GetFragment<UHarvestToolFragment>(Item)) {
+            Benefits.Add(FText::Format(LOCTEXT("HarvestTool", "Tier {0}  ·  {1} work per swing"), Tool->ToolTier, Tool->BaseWork));
+        }
+    }
+    FMythicUIStyle::SetOptionalText(Txt_ProductType, Kind, Style.InkSubtle);
+    while (ProductTraits->GetChildrenCount() < Benefits.Num()) {
+        auto *Label = WidgetTree->ConstructWidget<UCommonTextBlock>();
+        Label->SetStyle(BenefitStyle);
+        ProductTraits->AddChildToWrapBox(Label);
+    }
+    // Auto-wrap would reuse the previous benefit's width and split a short stat into several lines.
+    const float FullLine = ProductTraits->GetCachedGeometry().GetLocalSize().X;
+    for (int32 Index = 0; Index < ProductTraits->GetChildrenCount(); ++Index) {
+        auto *Label = CastChecked<UCommonTextBlock>(ProductTraits->GetChildAt(Index));
+        Label->SetWrapTextAt(FullLine);
+        FMythicUIStyle::SetOptionalText(Label, Benefits.IsValidIndex(Index) ? Benefits[Index] : FText(), Style.Ink);
+    }
+    ProductTraits->SetVisibility(Benefits.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+}
+
 void UMythicStationMenuWidget::ShowDetails() {
     auto *Selected = GetSelectedLine();
     if (Selected && Selected->Recipe && IsIn(*RecipeList)) {
@@ -377,7 +473,6 @@ void UMythicStationMenuWidget::ShowDetails() {
     };
     Reveal(Pane_Orders, !Orders.IsEmpty());
     Reveal(Pane_Tray, !Tray.IsEmpty());
-    ActiveWork->SetVisibility(Orders.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     const bool bShowRecipe = Selected && Selected->Recipe && IsIn(*RecipeList);
     const bool bQueued = Selected && Selected->Order && Selected->Row.Slot > 0;
     const bool bReading = Selected && (bQueued || Selected->Stack);
@@ -392,10 +487,7 @@ void UMythicStationMenuWidget::ShowDetails() {
     if (!bShowRecipe) return;
 
     const auto &Recipe = *Shown->Recipe;
-    const FText Products = DescribeProducts(Recipe);
-    Txt_RecipeName->SetText(Products.IsEmpty() ? Shown->Row.Name : Products);
-    Txt_RecipeFacts->SetText(Recipe.Process.Duration > 0.f
-        ? DescribeSeconds(Recipe.Process.Duration) : LOCTEXT("Instant", "Instant"));
+    DescribeOutcome(Recipe);
 
     const auto &Style = FMythicUIStyle::Get();
     const FMythicCraftingOrder Order(Recipe, FMythicCraftingOrder::FindStacks(*GetPatron()), 1);

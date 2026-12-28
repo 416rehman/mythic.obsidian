@@ -54,6 +54,12 @@ struct MYTHIC_API FCompiledAffixTier {
     int64 TierWeight = 0;
     int64 BudgetCost = 0;
     FCompiledAffixMagnitudeBand Magnitude;
+
+    /** An exact grade overrides availability by level, never the remaining budget. */
+    bool AllowsGrant(EMythicAffixGrantTierMode Mode, int32 ExactRank, int32 Level, int64 RemainingBudget) const {
+        const bool bGrade = Mode == EMythicAffixGrantTierMode::ExactTier ? TierRank == ExactRank : MinItemLevel <= Level;
+        return bGrade && BudgetCost <= RemainingBudget;
+    }
 };
 
 /** One context-selected tier progression copied from an Affix Definition. */

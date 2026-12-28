@@ -9,23 +9,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCollectionFilterTest, "Mythic.UI.Collect
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicCollectionFilterTest::RunTest(const FString &) {
-    FMythicCollectionChoice Choice(nullptr, NSLOCTEXT("MythicTests", "Item", "Iron axe"), true);
+    FMythicCollectionChoice Choice(nullptr, NSLOCTEXT("MythicTests", "Item", "Iron axe"));
     Choice.Include(NSLOCTEXT("MythicTests", "Material", "Wood"));
     FMythicCollectionFilter Filter;
     Filter.SetQuery(TEXT("  WooD    IRon  "));
     TestTrue(TEXT("a name and a required material can be found in either order"), Filter.Accepts(Choice, {}));
-    TestFalse(TEXT("no filter on an empty shelf"), Filter.OffersAvailability({}));
-    TArray<FMythicCollectionChoice> Shelf{Choice, Choice};
-    TestFalse(TEXT("all choices are ready"), Filter.OffersAvailability(Shelf));
-    Shelf.Last().bAvailable = false;
-    TestTrue(TEXT("availability narrows a mixed collection"), Filter.OffersAvailability(Shelf));
-    Shelf[0].bAvailable = false;
-    TestFalse(TEXT("an empty subset is not a useful shortcut"), Filter.OffersAvailability(Shelf));
-    Filter.bAvailableOnly = true;
-    TestTrue(TEXT("the active filter survives the last sale"), Filter.OffersAvailability(Shelf));
-    Choice.bAvailable = false;
-    TestFalse(TEXT("the last sale or craft removes an unavailable choice"), Filter.Accepts(Choice, {}));
-    Filter.bAvailableOnly = false;
+    Filter.Group = 0;
+    FMythicCollectionGroup Group;
+    TestFalse(TEXT("a name match outside the chosen group stays out"), Filter.Accepts(Choice, MakeArrayView(&Group, 1)));
+    Filter.Group = INDEX_NONE;
+    TestTrue(TEXT("returning to all groups keeps the same words"), Filter.Accepts(Choice, {}));
     Filter.SetQuery(TEXT("iron axe silver"));
     TestFalse(TEXT("all search words are required"), Filter.Accepts(Choice, {}));
     Filter.SetQuery(TEXT("   "));
@@ -123,16 +116,17 @@ struct FMythicCollectionStudy {
         const auto &Station = Menu.GetStation();
         const auto &List = Menu.Recipes;
         if (List.IsEmpty() || Count > Station.GetMaxOrders()) return;
-        int32 Previous = Station.GetJobs().Num();
-        for (int32 Index = 0; Previous < Count && Index < List.Num(); ++Index) {
-            auto *Line = List[Index].Get();
-            if (!Line->Affordable || Line->Recipe->Process.Duration <= 0) continue;
-            if (Previous && Station.GetJobs().Last().Recipe == Line->Recipe->RecipeId) continue;
-            Player.ServerStartCrafting(Line->Recipe->RecipeId, 1);
-            const int32 Current = Station.GetJobs().Num();
-            if (Previous == Current) break;
-            Previous = Current;
-            if (Index == List.Num() - 1) Index = -1;
+        // Ready recipes of one kind can occupy a whole run in the sorted catalogue.
+        while (Station.GetJobs().Num() < Count) {
+            const auto Jobs = Station.GetJobs();
+            const auto *Choice = List.FindByPredicate([Jobs](const auto &Line) {
+                return Line->Affordable && Line->Recipe->Process.Duration > 0
+                    && (Jobs.IsEmpty() || Jobs.Last().Recipe != Line->Recipe->RecipeId);
+            });
+            if (!Choice) break;
+            const int32 Before = Jobs.Num();
+            Player.ServerStartCrafting((*Choice)->Recipe->RecipeId, 1);
+            if (Station.GetJobs().Num() == Before) break;
         }
         Menu.Refresh();
     }

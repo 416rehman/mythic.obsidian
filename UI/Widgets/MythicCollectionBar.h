@@ -38,21 +38,18 @@ struct MYTHIC_API FMythicCollectionChoice {
     TWeakObjectPtr<UObject> Item;
     FString Search;
     FGameplayTagContainer Tags;
-    bool bAvailable = false;
 
-    FMythicCollectionChoice(UObject *Source, const FText &Name, bool bReady);
+    FMythicCollectionChoice(UObject *Source, const FText &Name);
     void Include(const FText &Text);
 };
 
 struct MYTHIC_API FMythicCollectionFilter {
     TArray<FString> Words;
     int32 Group = INDEX_NONE;
-    bool bAvailableOnly = false;
 
     void SetQuery(const FString &Query);
     bool Accepts(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const;
     bool IsActive() const;
-    bool OffersAvailability(TConstArrayView<FMythicCollectionChoice> Choices) const;
     static int32 PageTarget(int32 Selected, int32 Count, int32 PageSize, int32 Direction);
 };
 
@@ -100,15 +97,10 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> BeforeGroup;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> AfterGroup;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> SearchGlyph;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> AvailableMount;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> AvailableButton;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ClearButton;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> GroupName;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ResetLabel;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ReadyMark;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> AvailableLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ClearLight;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> AvailableLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ResultCount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousGlyph;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextGlyph;
@@ -116,10 +108,6 @@ protected:
     /** Ordered groups for this collection. A player always starts with all choices. */
     UPROPERTY(EditAnywhere, Category = "Collection", meta = (TitleProperty = "Name"))
     TArray<FMythicCollectionGroup> Groups;
-
-    /** The subset players can use now, such as learned abilities or affordable goods. */
-    UPROPERTY(EditAnywhere, Category = "Collection")
-    FText AvailableText;
 
     /** Mark for the tab that shows all groups together. */
     UPROPERTY(EditDefaultsOnly, Category = "Collection")
@@ -154,7 +142,6 @@ private:
     bool IsBrowsing() const;
     void UpdateTabs();
     void FitResults();
-    void ToggleAvailable();
     void ClearFilters();
     void ReturnToChoices();
     void SubmitSearch();
@@ -170,7 +157,7 @@ private:
     TWeakObjectPtr<UListView> Grid;
     TWeakObjectPtr<UObject> LastMatch;
     TWeakObjectPtr<UObject> PendingReveal;
-    TWeakObjectPtr<UCommonButtonBase> Pointed;
+    bool bPointingAtClear = false;
     bool bSubmitting = false;
     TArray<FMythicCollectionChoice> Source;
     TArray<int32> Rotation;
@@ -178,5 +165,4 @@ private:
     FMythicCollectionFilter Filter;
     bool bUpdating = false;
     bool bShowingPages = false;
-    bool bShowingAvailability = false;
 };

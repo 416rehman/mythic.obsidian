@@ -2,6 +2,7 @@
 
 #include "UI/ViewModels/MythicAffixViewData.h"
 
+#include "Itemization/Affixes/MythicAffixCompiler.h"
 #include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Stats/MythicStatCategoryDefinition.h"
@@ -219,6 +220,35 @@ void FMythicAffixValueViewData::SetRollBand(float Minimum, float Maximum) {
     FormattedRange = MythicStatDisplay::FormatRollRange(
         ToTargetSpaceValue(Minimum, ModifierOp) - Neutral, ToTargetSpaceValue(Maximum, ModifierOp) - Neutral,
         ModifierOp != EMassAbilityOperation::Override, NumberPresentation);
+}
+
+FText UMythicAffixViewDataLibrary::Forecast(const FCompiledAffix &Affix, const FMythicAffixGrantSpec &Grant,
+    const UMythicItemizationDataRegistrySubsystem &Registry, const FGameplayTagContainer &Type, int32 Level,
+    bool bShowRange) {
+    const auto &Definition = Affix.Definition;
+    const auto *Stat = Registry.FindStat(Definition.TargetStatId);
+    const auto *Progression = Affix.ResolveProgression(Type);
+    if (!Stat || !Progression || Definition.Application.Scope != EMythicAffixApplicationScope::Permanent) return {};
+    if (Level <= 0) return Stat->DisplayName;
+
+    float Low = MAX_flt;
+    float High = -MAX_flt;
+    for (const auto &Tier : Progression->Tiers) {
+        if (!Tier.AllowsGrant(Grant.TierMode, Grant.ExactTierRank, Level, MAX_int64)) continue;
+        float From, To;
+        if (!Tier.Magnitude.Resolve(Level, From, To)) return Stat->DisplayName;
+        Low = FMath::Min(Low, Definition.Quantization.Apply(From));
+        High = FMath::Max(High, Definition.Quantization.Apply(To));
+    }
+    if (High < Low || (!bShowRange && Low != High)) return Stat->DisplayName;
+    FMythicAffixValueViewData Preview;
+    Preview.ModifierOp = Definition.ModifierOp;
+    Preview.NumberPresentation = MythicStatDisplay::ResolveModifierPresentation(*Stat, Definition.ModifierOp);
+    Preview.SetRollBand(Low, High);
+    const auto Value = Low == High ? FormatModifierValue(Low, Definition.ModifierOp, Preview.NumberPresentation)
+        : Preview.FormattedRange;
+    if (Value.IsEmpty()) return Stat->DisplayName;
+    return FText::Format(NSLOCTEXT("MythicAffixes", "GrantBand", "{0} {1}"), Stat->DisplayName, Value);
 }
 
 bool UMythicAffixViewDataLibrary::BuildViewData(

@@ -32,7 +32,9 @@ int32 VisibleChoices(const UListView &List) {
     const auto Size = List.GetCachedGeometry().GetLocalSize();
     if (const auto *Tiles = Cast<UTileView>(&List)) {
         const int32 Across = FMath::FloorToInt(Size.X / FMath::Max(1.f, Tiles->GetEntryWidth() + Tiles->GetHorizontalEntrySpacing()));
-        const int32 Down = FMath::FloorToInt(Size.Y / FMath::Max(1.f, Tiles->GetEntryHeight() + Tiles->GetVerticalEntrySpacing()));
+        // The stamp extends past the last row. A small inset prevents Slate from drawing a spare row.
+        const float Gap = Tiles->GetVerticalEntrySpacing();
+        const int32 Down = FMath::RoundToInt((Size.Y + Gap) / FMath::Max(1.f, Tiles->GetEntryHeight() + Gap));
         return FMath::Max(1, Across) * FMath::Max(1, Down);
     }
     int32 Count = 0;
@@ -46,8 +48,8 @@ int32 VisibleChoices(const UListView &List) {
 }
 }
 
-FMythicCollectionChoice::FMythicCollectionChoice(UObject *Source, const FText &Name, bool bReady)
-    : Item(Source), Search(Name.ToString()), bAvailable(bReady) {}
+FMythicCollectionChoice::FMythicCollectionChoice(UObject *Source, const FText &Name)
+    : Item(Source), Search(Name.ToString()) {}
 
 void FMythicCollectionChoice::Include(const FText &Text) {
     if (Text.IsEmpty()) return;
@@ -60,21 +62,11 @@ void FMythicCollectionFilter::SetQuery(const FString &Query) {
     Query.ParseIntoArrayWS(Words);
 }
 
-bool FMythicCollectionFilter::OffersAvailability(TConstArrayView<FMythicCollectionChoice> Choices) const {
-    // Keep an active filter reachable even after a purchase empties its result.
-    if (bAvailableOnly) return true;
-    for (const auto &Choice : Choices) {
-        if (Choice.bAvailable != Choices[0].bAvailable) return true;
-    }
-    return false;
-}
-
 bool FMythicCollectionFilter::IsActive() const {
-    return !Words.IsEmpty() || bAvailableOnly || Group != INDEX_NONE;
+    return !Words.IsEmpty() || Group != INDEX_NONE;
 }
 
 bool FMythicCollectionFilter::Accepts(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const {
-    if (bAvailableOnly && !Choice.bAvailable) return false;
     if (Groups.IsValidIndex(Group) && !Choice.Tags.HasAny(Groups[Group].Includes)) return false;
     for (const FString &Word : Words) {
         if (!Choice.Search.Contains(Word, ESearchCase::IgnoreCase)) return false;
@@ -101,34 +93,29 @@ void UMythicCollectionBar::NativeOnInitialized() {
     AddTab(LOCTEXT("All", "All"), AllIcon);
     for (const auto &Group : Groups) AddTab(Group.Name, Group.Icon);
     GroupTabs->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectGroup);
-    AvailableButton->OnClicked().AddUObject(this, &ThisClass::ToggleAvailable);
     ClearButton->OnClicked().AddUObject(this, &ThisClass::ClearFilters);
     // Submitting a query can move focus from Search to Clear without leaving this bar.
-    ClearButton->OnFocusReceived().AddUObject(this, &ThisClass::ControlsChanged);
+    ClearButton->OnFocusReceived().AddWeakLambda(this, [this] {
+        bPointingAtClear = false;
+        ControlsChanged();
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    });
     ClearButton->OnFocusLost().AddUObject(this, &ThisClass::ControlsChanged);
-    for (auto *Button : {AvailableButton.Get(), ClearButton.Get()}) {
-        Button->OnFocusReceived().AddWeakLambda(this, [this] {
-            Pointed.Reset();
-            LightControls();
-            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
-        });
-        Button->OnFocusLost().AddUObject(this, &ThisClass::LightControls);
-        Button->OnHovered().AddWeakLambda(this, [this, Button] {
-            if (!UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) return;
-            Pointed = Button;
-            LightControls();
-            if (!HasCollectionFocus(*Button)) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
-        });
-        Button->OnUnhovered().AddWeakLambda(this, [this, Button] {
-            if (Pointed == Button) Pointed.Reset();
-            LightControls();
-        });
-        Button->OnPressed().AddWeakLambda(this, [this] {
-            LightControls();
-            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
-        });
-        Button->OnReleased().AddUObject(this, &ThisClass::LightControls);
-    }
+    ClearButton->OnHovered().AddWeakLambda(this, [this] {
+        if (!UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) return;
+        bPointingAtClear = true;
+        LightControls();
+        if (!HasCollectionFocus(*ClearButton)) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    });
+    ClearButton->OnUnhovered().AddWeakLambda(this, [this] {
+        bPointingAtClear = false;
+        LightControls();
+    });
+    ClearButton->OnPressed().AddWeakLambda(this, [this] {
+        LightControls();
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
+    });
+    ClearButton->OnReleased().AddUObject(this, &ThisClass::LightControls);
     for (auto *Glyph : {PreviousGlyph.Get(), NextGlyph.Get(), BeforeGroup.Get(), AfterGroup.Get(), SearchGlyph.Get()}) {
         FMythicActionRim::Attach(*Glyph);
     }
@@ -187,14 +174,13 @@ void UMythicCollectionBar::Connect(UListView &List) {
 
 void UMythicCollectionBar::SetUpNavigation() {
     if (!Grid.IsValid()) return;
-    UWidget *Top = bShowingAvailability ? static_cast<UWidget *>(AvailableButton.Get()) : Search.Get();
-    UWidget *Target = Rotation.Num() > 1 ? GroupTabs.Get() : Top;
-    Grid->SetNavigationRuleExplicit(EUINavigation::Up, Target);
-    GroupTabs->SetNavigationRuleExplicit(EUINavigation::Up, Top);
+    UWidget *GroupsOrSearch = Rotation.Num() > 1 ? static_cast<UWidget *>(GroupTabs.Get()) : Search.Get();
+    Grid->SetNavigationRuleExplicit(EUINavigation::Up, GroupsOrSearch);
+    GroupTabs->SetNavigationRuleExplicit(EUINavigation::Up, Search);
     GroupTabs->SetNavigationRuleExplicit(EUINavigation::Down, Grid.Get());
-    for (UWidget *Control : TArray<UWidget *, TInlineAllocator<3>>{AvailableButton, Search, ClearButton}) {
-        Control->SetNavigationRuleExplicit(EUINavigation::Down, Rotation.Num() > 1 ? Target : Grid.Get());
-    }
+    UWidget *Below = Rotation.Num() > 1 ? static_cast<UWidget *>(GroupTabs.Get()) : Grid.Get();
+    Search->SetNavigationRuleExplicit(EUINavigation::Down, Below);
+    ClearButton->SetNavigationRuleExplicit(EUINavigation::Down, Below);
 }
 
 void UMythicCollectionBar::Reset() {
@@ -202,7 +188,7 @@ void UMythicCollectionBar::Reset() {
     Search->SetText(FText());
     Filter = {};
     LastMatch.Reset();
-    Pointed.Reset();
+    bPointingAtClear = false;
     PendingReveal.Reset();
     bSubmitting = false;
     Results.Reset();
@@ -227,7 +213,6 @@ void UMythicCollectionBar::Present(TArray<FMythicCollectionChoice> Choices) {
     // A row of filters longer than the library costs more moves than it saves.
     if (Filter.Group == INDEX_NONE && Rotation.Num() >= Source.Num()) Rotation.SetNum(1);
     UpdateTabs();
-    AvailableLabel->SetText(AvailableText);
     Update(false);
 }
 
@@ -246,12 +231,8 @@ void UMythicCollectionBar::Update(bool bNotify, bool bContinuingQuery) {
         GroupTabs->SetSelectedItem(Tab);
         GroupTabs->RequestScrollItemIntoView(Tab);
     }
-    bShowingAvailability = Filter.OffersAvailability(Source);
-    UMythicUIManagerSubsystem::Transition(AvailableMount, bShowingAvailability
-        ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     SetUpNavigation();
     LightControls();
-    UMythicUIManagerSubsystem::Transition(ReadyMark, Filter.bAvailableOnly ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     ClearButton->SetVisibility(Filter.IsActive() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     ResultCount->SetText(Filter.IsActive()
         ? FText::Format(LOCTEXT("Count", "{0} / {1}"), Results.Num(), Source.Num())
@@ -305,14 +286,6 @@ void UMythicCollectionBar::StepGroup(int32 Direction) {
     ReturnToChoices();
 }
 
-void UMythicCollectionBar::ToggleAvailable() {
-    if (!bShowingAvailability) return;
-    Filter.bAvailableOnly = !Filter.bAvailableOnly;
-    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
-    Update(true);
-    ReturnToChoices();
-}
-
 void UMythicCollectionBar::ClearFilters() {
     if (!Filter.IsActive()) return;
     TGuardValue<bool> Guard(bUpdating, true);
@@ -354,7 +327,6 @@ bool UMythicCollectionBar::IsSearching() const {
 UWidget *UMythicCollectionBar::FocusedControl() const {
     // CommonUI asks for focus again before the first key from a new device reaches the query.
     if (IsSearching()) return Search;
-    if (HasCollectionFocus(*AvailableButton)) return AvailableButton;
     if (HasCollectionFocus(*ClearButton)) return ClearButton;
     if (HasCollectionFocus(*GroupTabs)) return GroupTabs;
     return nullptr;
@@ -407,7 +379,6 @@ bool UMythicCollectionBar::HandleAccept() {
     if (!HasControlsFocus()) return false;
     if (bSubmitting) return true;
     if (IsSearching()) SubmitSearch();
-    else if (HasCollectionFocus(*AvailableButton)) ToggleAvailable();
     else if (HasCollectionFocus(*GroupTabs)) ReturnToChoices();
     else if (HasCollectionFocus(*ClearButton)) ClearFilters();
     return true;
@@ -418,18 +389,14 @@ void UMythicCollectionBar::LightControls() {
     SearchHint->SetVisibility(Search->GetText().IsEmpty() && !IsSearching()
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     SearchHint->SetColorAndOpacity(Style.InkLabel);
-    const auto Paint = [&](UCommonButtonBase &Button, UTextBlock &Text, UWidget &Wash, bool bActive, bool bVisible) {
-        const bool bFocused = HasCollectionFocus(Button);
-        const bool bHot = bVisible && (bFocused || Pointed == &Button);
-        const bool bPressed = Button.IsPressed();
-        Text.SetColorAndOpacity(bFocused || bPressed || bActive ? Style.AccentBright : bHot ? Style.Ink : Style.InkLabel);
-        UMythicUIManagerSubsystem::Transition(&Text, bVisible ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed,
-            {}, bPressed ? .72f : 1.f);
-        UMythicUIManagerSubsystem::Transition(&Wash, bHot ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed,
-            {}, bPressed ? 1.f : bFocused ? .86f : .63f);
-    };
-    Paint(*AvailableButton, *AvailableLabel, *AvailableLight, Filter.bAvailableOnly, bShowingAvailability);
-    Paint(*ClearButton, *ResetLabel, *ClearLight, false, Filter.IsActive());
+    const bool bFocused = HasCollectionFocus(*ClearButton);
+    const bool bHot = Filter.IsActive() && (bFocused || bPointingAtClear);
+    const bool bPressed = ClearButton->IsPressed();
+    ResetLabel->SetColorAndOpacity(bFocused || bPressed ? Style.AccentBright : bHot ? Style.Ink : Style.InkLabel);
+    UMythicUIManagerSubsystem::Transition(ResetLabel, Filter.IsActive()
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed, {}, bPressed ? .72f : 1.f);
+    UMythicUIManagerSubsystem::Transition(ClearLight, bHot
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed, {}, bPressed ? 1.f : bFocused ? .86f : .63f);
 }
 
 UObject *UMythicCollectionBar::PreviousChoice() const {

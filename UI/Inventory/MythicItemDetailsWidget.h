@@ -98,6 +98,8 @@ protected:
     virtual void NativeDestruct() override;
 
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+    virtual int32 NativePaint(const FPaintArgs &Args, const FGeometry &Geometry, const FSlateRect &CullingRect,
+        FSlateWindowElementList &Elements, int32 Layer, const FWidgetStyle &Style, bool bParentEnabled) const override;
 
     UPROPERTY(Transient)
     FUserWidgetPool ReadingPool{*this};
@@ -180,7 +182,14 @@ private:
     UMythicItemValue *AcquireAffixRow(int32 PoolIndex);
     void ClearAffixPanels();
     void AlignSharedValues(TConstArrayView<FMythicItemFact> Facts);
-    void AlignAfterWrap(int32 Index, float Shift, float HeaderDifference);
+    struct FSharedValue {
+        int32 Index = INDEX_NONE;
+        float Shift = 0.f;
+        float HeaderDifference = 0.f;
+        bool bPending = false;
+    };
+    mutable FSharedValue FirstPair;
+    void AlignAfterWrap(uint32 Serial) const;
     void CancelPendingAffixRefresh();
 
     UPROPERTY(Transient)

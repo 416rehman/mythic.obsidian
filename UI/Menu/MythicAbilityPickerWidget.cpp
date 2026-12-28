@@ -257,13 +257,12 @@ void UMythicAbilityPickerWidget::SelectSocket(int32 Index) {
     Refresh();
 }
 void UMythicAbilityPickerWidget::BrowseAbilities() {
-    const auto* Skills = FindSkills();
     TArray<FMythicCollectionChoice> Choices;
     Choices.Reserve(Library.Num());
     for (const auto& Item : Library) {
         const auto* Definition = Item->Definition.Get();
         if (!Definition) continue;
-        auto& Choice = Choices.Emplace_GetRef(Item.Get(), Definition->Name, Skills && Skills->IsSkillUnlocked(Definition));
+        auto& Choice = Choices.Emplace_GetRef(Item.Get(), Definition->Name);
         Choice.Tags = Definition->ClassificationTags;
         Choice.Tags.AppendTags(Definition->BehaviorFlags);
         Choice.Include(Definition->Description);

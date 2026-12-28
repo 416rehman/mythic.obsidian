@@ -141,6 +141,11 @@ class MYTHIC_API UMythicAffixViewDataLibrary : public UBlueprintFunctionLibrary 
     GENERATED_BODY()
 
 public:
+    /** Reads the eligible band of a guaranteed grant without seeding a roll or allocating an item. */
+    static FText Forecast(const struct FCompiledAffix &Affix, const struct FMythicAffixGrantSpec &Grant,
+        const UMythicItemizationDataRegistrySubsystem &Registry, const FGameplayTagContainer &Type,
+        int32 Level, bool bShowRange);
+
     /**
      * Builds presentation from an already-loaded semantic closure. Returns false and no partial result when the
      * referenced Affix Definition or target Stat Definition is unavailable or inconsistent with the snapshot.

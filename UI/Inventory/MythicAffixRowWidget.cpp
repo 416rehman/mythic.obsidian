@@ -36,11 +36,10 @@ FText RarityName(EItemRarity Tier) {
     }
 }
 
-FText ItemKind(const UMythicItemInstance &Item) {
-    const auto *Socketable = Item.GetFragment<UMythicGemFragment>();
-    const auto *Definition = Item.GetItemDefinition();
+FText ItemKind(const UItemDefinition &Definition) {
+    const auto *Socketable = UItemDefinition::GetFragment<UMythicGemFragment>(&Definition);
     if (const auto *Kit = UMythicUIKit::Get()) {
-        FGameplayTag Kind = Socketable ? Socketable->GetGemType() : Definition->ItemType;
+        FGameplayTag Kind = Socketable ? Socketable->GetGemType() : Definition.ItemType;
         while (Kind.IsValid()) {
             if (const FText *Name = Kit->ItemKinds.Find(Kind)) return *Name;
             Kind = Kind.RequestDirectParent();
@@ -49,11 +48,28 @@ FText ItemKind(const UMythicItemInstance &Item) {
     return Socketable ? LOCTEXT("Gem", "Gem") : FText();
 }
 
+FLinearColor PigmentFor(const UItemDefinition &Definition) {
+    const auto Color = UItemDefinition::GetRarityColor(Definition.Rarity);
+    return (Color / FMath::Max(FMath::Max3(Color.R, Color.G, Color.B), UE_SMALL_NUMBER)).CopyWithNewOpacity(1.f);
+}
+
 void OptionalValue(UCommonTextBlock *Widget, const FText &Text) {
     Widget->SetText(Text);
     Widget->SetVisibility(Text.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 } // namespace
+
+FText UMythicItemIdentity::Category(const UItemDefinition &Definition) {
+    const FText Rank = RarityName(Definition.Rarity);
+    const FText Kind = ItemKind(Definition);
+    return Kind.IsEmpty() ? Rank : FText::Format(LOCTEXT("TierTypeOnly", "{0} {1}"), Rank, Kind.ToLower());
+}
+
+FLinearColor UMythicItemIdentity::TitleInk(const UItemDefinition &Definition) {
+    const auto &Style = FMythicUIStyle::Get();
+    return Definition.Rarity == EItemRarity::Common ? Style.Ink
+        : FMath::Lerp(PigmentFor(Definition), Style.Ink, Style.RarityInkMix).CopyWithNewOpacity(1.f);
+}
 
 void UMythicItemIdentity::SetJunkMark(bool bMarked) {
     if (JunkMark) UMythicUIManagerSubsystem::Transition(JunkMark,
@@ -89,24 +105,20 @@ void UMythicItemIdentity::Present(const UMythicItemInstance *Item, const FText &
     LocationLabel->SetVisibility(bAlignPair || !Location.IsEmpty()
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     ItemTitle->SetText(Def->Name);
-    const FText Rarity = RarityName(Def->Rarity);
-    const FText Type = ItemKind(*Item);
-    Tier->SetText(Type.IsEmpty() ? Rarity : FText::Format(LOCTEXT("TierTypeOnly", "{0} {1}"), Rarity, Type.ToLower()));
+    Tier->SetText(Category(*Def));
     ItemLevel->SetText(FText::Format(LOCTEXT("Level", "Level {0}"), FText::AsNumber(Item->GetItemLevel())));
 
     const auto &Style = FMythicUIStyle::Get();
-    const auto Source = UItemDefinition::GetRarityColor(Def->Rarity);
     const bool bOrdinary = Def->Rarity == EItemRarity::Common;
-    const auto Pigment = Source / FMath::Max(FMath::Max3(Source.R, Source.G, Source.B), UE_SMALL_NUMBER);
-    const auto Title = bOrdinary ? Style.Ink : FMath::Lerp(Pigment, Style.Ink, Style.RarityInkMix);
-    ItemTitle->SetColorAndOpacity(FSlateColor(Title.CopyWithNewOpacity(1.f)));
+    const auto Title = TitleInk(*Def);
+    ItemTitle->SetColorAndOpacity(FSlateColor(Title));
     Tier->SetColorAndOpacity(FSlateColor(FMath::Lerp(Title, Style.Ink, Style.RarityInkMix).CopyWithNewOpacity(1.f)));
 
     RarityWash->SetVisibility(bOrdinary ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     if (!bOrdinary) {
         if (auto *Wash = RarityWash->GetDynamicMaterial()) {
             const auto *Settings = UMythicUserSettings::Get();
-            Wash->SetVectorParameterValue(TEXT("Pigment"), Pigment.CopyWithNewOpacity(1.f));
+            Wash->SetVectorParameterValue(TEXT("Pigment"), PigmentFor(*Def));
             Wash->SetScalarParameterValue(TEXT("Richness"), float(Def->Rarity.GetValue()) / float(EItemRarity::Mythic));
             Wash->SetScalarParameterValue(TEXT("Motion"), Settings && Settings->GetReducedInterfaceMotion() ? 0.f : 1.f);
             if (Painted.Get() != Item) {

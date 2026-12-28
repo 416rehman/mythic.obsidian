@@ -249,6 +249,11 @@ private:
     bool bKitFocus = false;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicLoadoutPage> FieldKit;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> InventoryActionBar;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> ActionSpace;
+
+    /** The local layout slot beside Back. Both sets of controls share its available width. */
+    UPROPERTY(EditDefaultsOnly, Category = "Inventory|Input")
+    FName PageActionSlot;
     void FocusInitialSlot();
 
     void BindInventoryInputs();
