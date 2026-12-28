@@ -391,7 +391,7 @@ void UMythicNpcPathProcessor::ApplyPaths(FMassEntityManager& Manager, const FMyt
         Route.PathSource = EMassNavigationPathSource::NavMesh;
         Route.NavPathNextStartIndex = 0;
         NextSegment(Route, Segment, Manager.GetFragmentDataChecked<FMassNavigationEdgesFragment>(Entity), Target.SlackRadius);
-        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || Agent->bUrgent || (Agent->bTravel && (Agent->bInParty || Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)));
+        Agent->bRunning = Agent->bEngaged || Agent->bEscaping || Agent->bUrgent || Agent->bHurries || (Agent->bTravel && (Agent->bInParty || Manager.DoesEntityHaveElement<FMythicSaddleFragment>(Entity)));
         Agent->BlockedTime = 0.f;
         Agent->ProgressAt = 0.f;
         Agent->RetryAt = Now;

@@ -187,7 +187,6 @@ bool CheckPlayerIncident(FAutomationTestBase &Test, const TSharedRef<FPlayerDeat
     if (!Test.TestTrue(TEXT("the published deed names this player"),
         !Writer.IsError() && Record.IsSet() && Record->PerpEntityId == S.Player->GetPersistentEntityId())) return false;
     const auto PlayerId = S.Player->GetPersistentEntityId();
-    World->GetSubsystemChecked<UMythicJusticeSubsystem>()->Accuse(PlayerId, S.Faction);
     for (const auto Guard : {S.Guards[0].Entity, S.Guards[1].Entity, S.OtherFight}) {
         Manager.GetFragmentDataChecked<FMythicNpcFightFragment>(Guard).Order(PlayerId, UMythicClockSubsystem::Now(*World));
     }

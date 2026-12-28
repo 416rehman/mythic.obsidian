@@ -37,4 +37,6 @@ public:
         const MythicNpcSpawner::FRole* Role);
     /** Follows from where somebody comes from, so changing sides or work later does not change who they are. */
     static FMythicPersonalityFragment FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity);
+    /** The same for somebody who may have no body right now. */
+    static FMythicPersonalityFragment FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id);
 };

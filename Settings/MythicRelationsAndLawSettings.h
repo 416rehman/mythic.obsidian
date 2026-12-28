@@ -7,8 +7,8 @@
 #include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/Crime/MythicFactionLawTypes.h"
 #include "World/LivingWorld/Relations/MythicReputationTypes.h"
+#include "World/LivingWorld/Social/MythicPeopleTypes.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "MythicRelationsAndLawSettings.generated.h"
 
 USTRUCT(BlueprintType)
@@ -257,17 +257,17 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Ownership")
     FMythicLockRules Locks;
 
-    /** Lines and reactions offered in order when addressing a person. Remove an approach to stop offering it. */
-    UPROPERTY(Config, EditAnywhere, Category = "Conversation")
-    TArray<FMythicSocialApproach> SocialApproaches;
+    /** Everything that people can say to each other, from a greeting to a threat. Players find the rows in the talk panel in this order, and NPCs use them on anybody. */
+    UPROPERTY(Config, EditAnywhere, Category = "People", meta = (TitleProperty = "Act"))
+    TArray<FMythicApproach> Approaches;
 
-    /** Flee or submit weight from zero to one. Raising it makes fewer people yield to intimidation. */
-    UPROPERTY(Config, EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
-    float CowerThreshold;
+    /** How people call for help, give up, show mercy and buy silence, and what they say while they do it. */
+    UPROPERTY(Config, EditAnywhere, Category = "People")
+    FMythicPeopleTuning People;
 
-    /** Enforcement weight from zero to one. Raising it makes fewer people call out to local guards. */
-    UPROPERTY(Config, EditAnywhere, Category = "Conversation", meta = (ClampMin = "0", ClampMax = "1"))
-    float GuardCallThreshold;
+    /** What makes somebody tell the law what they saw, or keep it to themselves. */
+    UPROPERTY(Config, EditAnywhere, Category = "People")
+    FMythicTestimonyTuning Testimony;
 
     /** Inter-faction diplomacy weights, alliance and hostility score thresholds, boundary hysteresis, and event scan budgets evaluated by World Simulation. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Diplomacy")
@@ -284,6 +284,8 @@ public:
     /** The crime that an act is by default. Null for an act that nobody forbids. */
     const FMythicCrimeDefinition *FindCrimeFor(FGameplayTag Act) const;
     const FMythicCrimeDefinition *FindCrime(FGameplayTag Crime) const;
+    /** The words behind an act. Null for an act without any. */
+    const FMythicApproach *FindApproach(FGameplayTag Act) const;
 
     /** The word for a standing. The lowest word also covers everything below it. */
     const FMythicStandingWord &GetWord(float Standing) const;
@@ -291,7 +293,7 @@ public:
     /** How a standing weighs in an encounter: -1 for every hostile word, 1 for every friendly one, and in between for the rest. */
     float FindRegard(float Standing) const;
 
-    /** Every mistake in the crimes, words and sanctions, each naming the row to fix. */
+    /** Every mistake in the crimes, words, sanctions and approaches, each naming the row to fix. */
     TArray<FText> FindMistakes() const;
 
 #if WITH_EDITOR

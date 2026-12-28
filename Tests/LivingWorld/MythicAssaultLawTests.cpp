@@ -211,7 +211,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             Theft.VictimFactionOverride = MythicCurrency::ResolveNpcFaction(*Server.World, Server.Issuer);
             Theft.IncidentId = FGuid::NewGuid();
             Theft.IncidentLocation = Pawn->GetActorLocation();
-            const FMythicEyewitness Seen{Server.Issuer, Theft.VictimFactionOverride, Pawn->GetActorLocation(), true};
+            const FMythicEyewitness Seen{Server.Issuer, Theft.VictimFactionOverride, true};
             MythicTestIdentity::Witnessed(*Server.World, Theft, MakeArrayView(&Seen, 1));
         }
         const FMythicEntityPresentationView Presentation(Server.World, Subject);
@@ -261,19 +261,17 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             if (!Parties || !Standing) return false;
             const auto &Panel = Dialogue->GetCurrentNode();
             if (!TestTrue(TEXT("the patrol has social and party replies"),
-                Panel.bActive && Panel.ChoiceTexts.Num() > Policy.SocialApproaches.Num())) return false;
+                Panel.bActive && Panel.ChoiceTexts.Num() >= 3)) return false;
             Dialogue->ServerPickChoice(0, Panel.Revision);
             TestFalse(TEXT("an unknown traveller cannot recruit the guard"), Parties->ReferencesEntityIdentity(Server.Issuer));
-            const auto *Praise = Policy.SocialApproaches.FindByPredicate([](const auto &Act) {
-                return Act.Verb == EMythicSocialVerb::Compliment;
-            });
+            const auto *Praise = Policy.Approaches.FindByPredicate([](const auto &Row) { return Row.Standing > 0.f; });
             if (!TestNotNull(TEXT("a compliment is available"), Praise)) return false;
-            const int32 Option = Panel.ChoiceTexts.IndexOfByPredicate([&](const auto &Text) { return Text.EqualTo(Praise->Label); });
+            const int32 Option = Panel.ChoiceTexts.IndexOfByPredicate([&](const auto &Text) { return Text.EqualTo(Praise->Action->DisplayName); });
             if (!TestTrue(TEXT("the reply uses the authored line"), Option != INDEX_NONE)) return false;
             const float Before = Standing->GetStanding(Server.Command);
             Dialogue->ServerPickChoice(Option, Panel.Revision);
             const float After = Standing->GetStanding(Server.Command);
-            TestEqual(TEXT("praise reached the standing ledger"), After, Before + Praise->StandingChange);
+            TestEqual(TEXT("praise reached the standing ledger"), After, Before + Praise->Standing);
             Dialogue->ServerPickChoice(Option, Panel.Revision);
             TestEqual(TEXT("the same person remembers the compliment"), Standing->GetStanding(Server.Command), After);
             MythicTestIdentity::SetStanding(*Server.Living, Player->GetPersistentEntityId(), Server.Command, Policy.FindRecruitWord()->From);

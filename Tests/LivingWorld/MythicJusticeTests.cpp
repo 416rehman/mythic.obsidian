@@ -6,8 +6,10 @@
 #include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "GAS/Life/MythicLifeComponent.h"
 #include "Itemization/MythicLootSettings.h"
+#include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassCommonFragments.h"
+#include "MassEntitySubsystem.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -43,8 +45,20 @@ struct FCourtFixture : FMythicDeathFixture {
         return Test.TestTrue(TEXT("The world has a law"), Justice && Record);
     }
 
-    FMythicEyewitness Eyes(bool bOfficer = false) const {
-        return {Spawn(bOfficer ? MythicTestIdentity::GuardRole() : MythicTestIdentity::CivilianRole()), Faction, FVector::ZeroVector, bOfficer};
+    /** Somebody who tells what they saw. */
+    FMythicEyewitness Eyes() const {
+        FMythicEntityId Who;
+        for (int32 Try = 0; Try < 100 && !(Who.IsValid() && MythicTestIdentity::SpeaksUp(*Living, Who)); ++Try) {
+            Who = Spawn(MythicTestIdentity::CivilianRole());
+        }
+        return {Who, Faction, false};
+    }
+
+    /** Somebody who acts on what they saw in the name of Side. */
+    FMythicEyewitness Officer(FMythicFactionId Side) const {
+        const auto& Manager = World->GetSubsystemChecked<UMassEntitySubsystem>()->GetEntityManager();
+        const auto Entity = MythicTestIdentity::SpawnOfficer(*Living, Side);
+        return {Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId(), Side, true};
     }
 
     FGuid Commit(FGameplayTag Deed, TConstArrayView<FMythicEyewitness> Seen, const FGuid& Incident = FGuid::NewGuid(),
@@ -114,7 +128,7 @@ bool FMythicJusticeWordTest::RunTest(const FString&) {
     for (const auto& Event : Court.Fabric->GetRecentEvents(64)) News += Event.EventTag == Theft->News && Event.IncidentId == Incident;
     TestEqual(TEXT("The world hears of it once"), News, 1);
 
-    const auto Officer = Court.Eyes(true);
+    const auto Officer = Court.Officer(Court.Faction);
     Court.Commit(TAG_LIVINGWORLD_ACTION_THEFT_STEAL, MakeArrayView(&Officer, 1));
     TestTrue(TEXT("An officer who sees it needs no report"), Court.Outcome() == EMythicReportOutcome::Convicted && Court.Read().Bounty == 2 * Theft->Price);
 
@@ -134,7 +148,7 @@ bool FMythicJusticeChargeTest::RunTest(const FString&) {
     const auto* Assault = LawBook().FindCrimeFor(TAG_LIVINGWORLD_ACTION_VIOLENCE_ATTACK);
     const auto* Murder = LawBook().FindCrimeFor(TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL);
     if (!TestTrue(TEXT("Murder is worse than assault"), Assault && Murder && Murder->Price > Assault->Price)) return false;
-    const auto Officer = Court.Eyes(true);
+    const auto Officer = Court.Officer(Court.Faction);
     const auto Seen = MakeArrayView(&Officer, 1);
 
     Court.Commit(TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL, Seen, FGuid::NewGuid(), EMythicViolenceDisposition::SelfDefense);
@@ -169,7 +183,7 @@ bool FMythicJusticeChargeTest::RunTest(const FString&) {
     Grid.SetCellInfluence(Foreign, Land, 1.f);
     Grid.CommitWrites();
     if (!TestTrue(TEXT("and it holds land"), Grid.GetDominantFaction(Foreign) == Land)) return false;
-    const FMythicEyewitness Both[] = {Abroad.Eyes(true), {Abroad.Eyes(true).Id, Land, FVector::ZeroVector, true}};
+    const FMythicEyewitness Both[] = {Abroad.Officer(Abroad.Faction), Abroad.Officer(Land)};
     Abroad.Commit(TAG_LIVINGWORLD_ACTION_VIOLENCE_KILL, Both, FGuid::NewGuid(), EMythicViolenceDisposition::Unlawful, Foreign);
     const auto& Reports = Abroad.Justice->GetReviews().Last().Reports;
     TestTrue(TEXT("The land and the victim's side each judge once"), Reports.Num() == 2 && Reports[0].Verdict.Faction != Reports[1].Verdict.Faction);
@@ -203,7 +217,7 @@ bool FMythicReputationSaveTest::RunTest(const FString&) {
     {
         FCourtFixture Server;
         if (!Server.OpenCourt(*this)) return false;
-        const auto Officer = Server.Eyes(true);
+        const auto Officer = Server.Officer(Server.Faction);
         const auto Neighbor = Server.Eyes();
         Server.Commit(TAG_LIVINGWORLD_ACTION_THEFT_STEAL, MakeArrayView(&Officer, 1));
         Server.Commit(TAG_LIVINGWORLD_ACTION_THEFT_STEAL, MakeArrayView(&Neighbor, 1));
@@ -271,23 +285,24 @@ bool ExerciseLadder(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
     const auto Faction = MythicTestIdentity::CivicFaction(Living);
     const auto PlayerId = Fixture.Player->GetPersistentEntityId();
     const FVector Place = Fixture.Pawn ? Fixture.Pawn->GetActorLocation() : FVector::ZeroVector;
-    const auto Guard = MythicTestIdentity::SpawnNpc(Living, MythicTestIdentity::GuardRole(), Faction, Place + FVector(150., 0., 0.));
+    const auto Guard = MythicTestIdentity::SpawnOfficer(Living, Faction, Place + FVector(150., 0., 0.));
     if (!Test.TestTrue(TEXT("a guard and a player"), Guard.IsSet() && PlayerId.IsValid() && Fixture.Pawn)) return false;
     Fixture.Entities.Add(Guard);
     auto& Manager = *Fixture.Manager;
     Manager.GetFragmentDataChecked<FTransformFragment>(Guard).GetMutableTransform().SetRotation(FQuat(FVector::UpVector, UE_PI));
     const auto OfficerId = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId();
-    const FMythicEyewitness Seen{OfficerId, Faction, Place, true};
+    const FMythicEyewitness Seen{OfficerId, Faction, true};
     const auto* Theft = LawBook().FindCrimeFor(TAG_LIVINGWORLD_ACTION_THEFT_STEAL);
-    const auto Steal = [&](const FMythicEntityId& Thief) {
+    const auto Commit = [&](const FMythicEntityId& Culprit, const FGameplayTag& What) {
         FMythicActionEvent Act;
-        Act.ActionTag = TAG_LIVINGWORLD_ACTION_THEFT_STEAL;
-        Act.PerpetratorId = Thief;
+        Act.ActionTag = What;
+        Act.PerpetratorId = Culprit;
         Act.VictimFactionOverride = Faction;
         Act.IncidentLocation = Place;
         Act.IncidentId = FGuid::NewGuid();
         MythicTestIdentity::Witnessed(World, Act, MakeArrayView(&Seen, 1));
     };
+    const auto Steal = [&](const FMythicEntityId& Thief) { Commit(Thief, TAG_LIVINGWORLD_ACTION_THEFT_STEAL); };
     const auto FindRung = [](EMythicSanction Answer) {
         const auto* Rung = LawBook().Sanctions.FindByPredicate([Answer](const auto& Row) { return Row.Answer == Answer; });
         return Rung ? Rung->Action.LoadSynchronous() : nullptr;
@@ -407,9 +422,11 @@ bool ExerciseLadder(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
         && Known().Bounty == 0 && Fixture.Controller->GetCarriedCurrency() == Purse - Fine);
     Name(OldName);
 
+    // Whoever likes a trespasser looks away.
+    MythicTestIdentity::SetStanding(Living, PlayerId, Faction, 0.f);
     const auto* Watch = FindRung(EMythicSanction::Watch);
-    Justice.Accuse(PlayerId, Faction);
-    Test.TestTrue(TEXT("an insult is worth a word"), Watch && Officer.Do(PlayerId, Watch->ActionTag) && Known().Suspicion.Rung != INDEX_NONE);
+    Commit(PlayerId, TAG_LIVINGWORLD_ACTION_PROPERTY_TRESPASS);
+    Test.TestTrue(TEXT("a crime without a price is worth a word"), Watch && Officer.Do(PlayerId, Watch->ActionTag) && Known().Suspicion.Rung != INDEX_NONE);
     Wait(LawBook().Sanctions[Known().Suspicion.Rung].Seconds);
     Test.TestTrue(TEXT("and forgotten when nothing is owed"), Known().Suspicion.Rung == INDEX_NONE && !Known().bWanted);
 

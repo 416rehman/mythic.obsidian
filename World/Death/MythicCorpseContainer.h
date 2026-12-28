@@ -31,4 +31,7 @@ public:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicContextActionDefinition> SkinAction;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicContextActionDefinition> FeedAction;
 };

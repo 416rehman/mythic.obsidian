@@ -33,6 +33,10 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
 
     FMythicEntityId Opponent;
     FMythicEntityId Focus;
+    /** Whom they run from or keep an eye on. */
+    FMythicEntityId Threat;
+    /** Whom they stand by in a fight between others. */
+    FMythicEntityId Ward;
     double RetreatUntil = 0.;
     double RememberUntil = 0.;
     double LastStrikeTurn = 0.;
@@ -45,6 +49,10 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     float Reach = 0.f;
     float Temperament = 1.f;
     float StartingPressure = 0.f;
+    /** How much readier a person is to fight than to run, from -1 to 1. Zero for a kind that has no such character. */
+    float Nerve = 0.f;
+    /** How much readier a person is to fight than to care, from -1 to 1. A kind that knows nothing of mercy keeps the most. */
+    float Ruthlessness = 1.f;
     EMythicEncounterMode Reaction = EMythicEncounterMode::Idle;
     bool bAssessed = false;
     bool bYoung = false;
@@ -57,6 +65,8 @@ struct MYTHIC_API FMythicNpcFightFragment : public FMassFragment {
     void RememberWound(const FMythicEntityId& Victim, const FMythicEntityId& Attacker,
         const FMythicDamageOriginRules& Origin, float HealthLost, double Now);
     void RememberHit(const FMythicEntityId& Target, double Now, float Strength, float Duration);
+    /** From zero for a coward to one. */
+    float FindCourage() const { return FMath::Clamp(.5f * (1.f + Nerve), 0.f, 1.f); }
     float ThreatAt(double Now) const {
         return Focus.IsValid() && RememberUntil > Now ? static_cast<float>(RememberUntil - Now) * ThreatDecay : 0.f;
     }
@@ -111,6 +121,8 @@ struct MYTHIC_API FMythicNpcAgentFragment : public FMassFragment {
     bool bErrand = false;
     /** Set while the NPC dashes for something under threat. The fight waits until it is there. */
     bool bUrgent = false;
+    /** Set while the NPC runs to an errand that matters to it. */
+    bool bHurries = false;
     /** No route led to the last destination. */
     bool bNoRoute = false;
     /** A closed door lies on the route. */

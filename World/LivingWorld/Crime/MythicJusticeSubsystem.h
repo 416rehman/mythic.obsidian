@@ -22,10 +22,7 @@ class UMythicReputation;
 struct FMythicEyewitness {
     FMythicEntityId Id;
     FMythicFactionId Faction;
-    FVector Place;
     bool bOfficer = false;
-    /** True when their own side finds the act wrong enough to report it to somebody else's law. */
-    bool bCondemns = false;
 };
 
 /** What became of one verdict. */
@@ -34,7 +31,7 @@ enum class EMythicReportOutcome : uint8 {
     AwaitingWitness,
     Unseen,
     OnItsWay,
-    /** Nobody who saw it lived to tell it. */
+    /** Nobody who saw it lived to tell it, or wanted to. */
     Silenced,
     Convicted,
     /** The same incident was already charged at least as high. */
@@ -56,9 +53,9 @@ struct FMythicLawReview {
 };
 
 /**
- * Brings acts to the law, and carries out what the law makes of them. A verdict waits here until somebody who saw the act has
- * told an officer, and only then costs the culprit anything. What officers and culprits do about it afterwards are world
- * actions, so players and NPCs can be on either side.
+ * Brings acts to the law, and carries out what the law makes of them. A verdict waits here until an officer who saw the act, or
+ * was told of it, decides to do something about it, and only then costs the culprit anything. What officers and culprits do
+ * about it afterwards are world actions, so players and NPCs can be on either side.
  */
 UCLASS()
 class MYTHIC_API UMythicJusticeSubsystem : public UMythicAuthorityWorldSubsystem, public IMythicWorldActionProvider {
@@ -75,20 +72,31 @@ public:
     void Review(const FMythicActionEvent& Act);
     /** Takes in who saw an act. A verdict that nobody saw is dropped. */
     void Report(const FMythicPendingActionEvent& Act, TConstArrayView<FMythicEyewitness> Witnesses);
-    /** News that somebody was told. An officer who hears of a crime saves the witness the walk. */
+    /** News that somebody was told. A crime comes to the law when an officer hears of it and wants to act on it. */
     void Hear(const FMythicEntityId& Listener, const FMythicBelief& Fact);
 
     /** For something that somebody did in front of the faction itself, such as a quest for it or an insult to one of its people. */
     void Credit(const FMythicEntityId& Who, FMythicFactionId Faction, FGameplayTag Act, float Standing);
 
-    /** Officers of the faction come to have a word with somebody, although no law was broken. */
-    void Accuse(const FMythicEntityId& Who, FMythicFactionId Faction);
     /** Whoever an officer brings down has been arrested. Does nothing when no law of that officer wants them. */
     void TakeIn(const FMythicEntityId& Suspect, const FMythicEntityId& Officer);
     /** What an officer wants from somebody who owes their faction. Empty for everybody else. */
     FText FindDemand(const FMythicEntityId& Suspect, const FMythicEntityId& Officer) const;
-    /** True once somebody has told, or is on the way to tell, about an incident. */
+    /** True once somebody has seen an incident or told of it. */
     bool HasCase(const FGuid& Incident, const FMythicEntityId& Culprit) const;
+    /** True while the law does not know yet of a crime that somebody saw. */
+    bool HasOpenCases() const;
+    /** Every crime that Who saw or heard of, and that the law does not know yet. */
+    void VisitCases(const FMythicEntityId& Who, TFunctionRef<void(const FMythicVerdict&)> Visit) const;
+    /** Somebody is leaving for good. Whether they tell what they saw is settled on the way out. */
+    void Depart(const FMythicEntityId& Who);
+    /** Everybody who saw such a crime by Culprit. */
+    void VisitWitnesses(const FMythicEntityId& Culprit, TFunctionRef<void(const FMythicEntityId&)> Visit) const;
+    /** The faction that somebody is an officer of. Unset for everybody else. */
+    FMythicFactionId FindOffice(const FMythicEntityId& Id) const;
+    /** Officers of a faction around a place who are able to act, nearest first, until Visit returns false. */
+    void VisitOfficers(FMythicFactionId Faction, const FVector& Place, float Range,
+        TFunctionRef<bool(const FMassEntityView&, const FMythicEntityId&)> Visit) const;
 
     TConstArrayView<FMythicLawReview> GetReviews() const { return Reviews; }
     /** What the law made of the latest acts by Who, in plain words, for a debugging view. */
@@ -130,15 +138,8 @@ private:
     /** The rung that the law should climb to next. INDEX_NONE while it waits or has nothing to ask. */
     int32 FindDue(const FMythicReputationRow& Row, double Time) const;
     static FText Word(const FMythicSanctionRung& Rung, const FMythicReputationRow& Row);
-    /** The faction that somebody is an officer of. Unset for everybody else. */
-    FMythicFactionId FindOffice(const FMythicEntityId& Id) const;
     /** Whose bounty with Office the user can settle: their own, or else that of somebody they travel with. */
     FMythicEntityId FindDebtor(const FMythicEntityId& User, FMythicFactionId Office) const;
-    /** Officers of a faction around a place who are able to act, nearest first, until Visit returns false. */
-    void VisitOfficers(FMythicFactionId Faction, const FVector& Place, float Range,
-        TFunctionRef<bool(const FMassEntityView&, const FMythicEntityId&)> Visit) const;
-    /** An act of the law or of somebody who answers it. */
-    void Submit(const FMythicParticipant& Doer, const FMythicEntityId& Subject, FGameplayTag Act) const;
     FText NameFaction(FMythicFactionId Faction) const;
     double Now() const;
 

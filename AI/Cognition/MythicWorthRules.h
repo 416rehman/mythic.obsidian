@@ -65,6 +65,8 @@ public:
     /** Share of the combined strength that somebody else has, from zero to one. One means that a fight is hopeless. With
      * bWithWeapon, somebody unarmed counts as if they had found a weapon first. */
     float FindRisk(const FMythicEntityId& Other, bool bWithWeapon) const;
+    /** The same between any two, players included. */
+    static float FindRisk(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, const FMythicEntityId& Other, bool bWithWeapon = false);
 
     /** True while the NPC fights or runs away. Then only cures, gear and helping others are worth anything. */
     bool IsThreatened() const { return bThreatened; }
@@ -89,6 +91,10 @@ private:
     /** What something that fills a need of the body is worth. Missing and Gives are in the same units. */
     float WeighFill(float Need, float Missing, float Gives) const;
     float WeighHelp(const FMythicEntityId& Other) const;
+    /** What the NPC gets out of words and gestures: company, somebody dear who feels better, or an old score settled. */
+    float WeighManners(const FMythicActionEffect& Effect, EMythicSchedulePhase Phase) const;
+    /** What the NPC makes of Other, from -1 to 1. */
+    float ReadRegard(const FMythicEntityId& Other) const;
     /** What reading something is worth: news to the curious, and comfort to somebody at the grave of a person they miss. */
     float WeighLesson(const FMythicBelief& Lesson) const;
 
@@ -105,6 +111,10 @@ private:
     float Greed = 0.f;
     float Kindness = 0.f;
     float Courage = 0.f;
+    float Temper = 0.f;
+    float Humility = 0.f;
+    /** The wish to gather others when something is wrong. */
+    float Company = 0.f;
     /** The risk of the fight that the NPC is in or runs from. Zero in peace, and one when it cannot tell what it runs from. */
     float Danger = 0.f;
     bool bThreatened = false;
@@ -118,4 +128,6 @@ private:
     bool bStarves = false;
     /** The same goods lie in many places, so each kind is judged once. */
     mutable TMap<const UItemDefinition*, FGoodsWorth> Judged;
+    /** Everything that can be done with one person comes in a row, so the last answer is kept. */
+    mutable TPair<FMythicEntityId, float> Regarded;
 };

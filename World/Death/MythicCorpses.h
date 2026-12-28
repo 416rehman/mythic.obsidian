@@ -12,6 +12,7 @@ class UMythicContainerInventory;
 class UMythicCorpseSettings;
 class UMythicLivingWorldSubsystem;
 struct FMythicCorpseIdentity;
+struct FMythicNpcHarvestYield;
 struct FMythicNpcFrame;
 
 /** The bodies of dead NPCs. Each one is a saved record with a site and no actor. */
@@ -20,7 +21,7 @@ class MYTHIC_API UMythicCorpses final : public UObject, public IMythicWorldActio
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 4;
+    static constexpr int32 SaveVersion = 5;
 
     struct FRecord {
         /** Tells this death from any other. Its goods carry the same one. */
@@ -37,6 +38,8 @@ public:
         /** The first hunter's skill decides the grade of every later hide. */
         FMythicSkinningProgress Harvest;
         bool bSkinned = false;
+        /** Nourishment that predators took from it. */
+        float Eaten = 0.f;
         /** True once somebody knows of this death who can tell others. */
         bool bKnown = false;
         /** What viewers see, at rest. */
@@ -61,6 +64,8 @@ public:
     void MarkKnown(const FMythicEntityId& Id);
     /** True while a dead person lies there whom nobody has found. */
     bool IsUnfound(const FMythicEntityId& Id) const;
+    /** A predator takes a bite. The answer is what it got, which is less when little is left. */
+    float Eat(const FMythicEntityId& Id, float Nourishment);
     /** Takes the body away with everything that is still on it. */
     void Remove(const FMythicEntityId& Id);
 
@@ -96,9 +101,21 @@ private:
     /** Whoever comes across a dead person learns of the death. The first one reports it and calls out. */
     virtual void NoteSeen(const FMythicParticipant& By, const FMythicEntityId& Subject) override;
 
+    /** Nourishment in a whole body of this size. */
+    float MeasureFlesh(const FRecord& Record) const;
+    /** What is left of it to eat. Bones feed nobody. */
+    float FindFlesh(const FRecord& Record) const;
+    /** True for a kind without hands that preys on the dead one. */
+    bool Feeds(const FMythicParticipant& User, const FRecord& Record) const;
+    /** Hungry predators that smell a body come to it. */
+    void DrawPredators();
+    /** What is left for a hunter to take off a body. */
+    const FMythicNpcHarvestYield* FindYield(const FRecord& Record) const;
     bool AddSite(const FMythicEntityId& Id);
     void HandlePutAway(const FMythicEntityId& Id);
     bool Skin(const FMythicEntityId& Id, FMythicParticipant& User);
+    /** Lets a hungry predator eat its fill. */
+    bool Feast(const FMythicEntityId& Id, const FMythicParticipant& User);
     /** What somebody can expect to find on a body they have not searched. */
     TArray<FMythicOfferedGoods> FindGoods(const FMythicEntityId& Id) const;
     /** The hides that came off, or nothing when they cannot be made. */
@@ -122,5 +139,6 @@ private:
     /** What each body spreads at its stage. */
     TMap<FMythicEntityId, FSpread> Spreads;
     uint64 DecayHandle = 0;
+    uint64 ScentHandle = 0;
     double DecayAt = 0.;
 };

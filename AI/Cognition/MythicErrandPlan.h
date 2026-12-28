@@ -29,6 +29,8 @@ struct FMythicOpportunity {
     float Cost = 0.f;
     /** Centimeters per second, for a mount. It has no worth of its own, but it shortens the way to something that has. */
     float Carries = 0.f;
+    /** True when nobody has to wait until somebody else is done with it. */
+    bool bForMany = false;
     /** True for prey that has to be killed first. */
     bool bPrey = false;
     /** True for something out of sight, as the NPC remembers it or was told. It can have changed since. */

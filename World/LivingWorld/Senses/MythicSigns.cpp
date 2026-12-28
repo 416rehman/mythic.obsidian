@@ -2,6 +2,7 @@
 
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "GameFramework/Actor.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Interaction/WorldActions/MythicWorldActions.h"
 #include "Mass/MythicNpcAgent.h"
@@ -13,6 +14,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Senses/MythicSenses.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicSigns)
 
@@ -80,6 +82,7 @@ FMythicSign& UMythicSigns::Renew(const FMythicEntityId& Maker, FGameplayTag What
     Row.Spot = Spot;
     Row.Urgency = Rule.Urgency;
     Row.bFromFriends = Rule.bFromFriends;
+    Row.bForMany = Rule.bForMany;
     Row.EndsAt = Now + FMythicSensesConfig::Get().SignSeconds;
     return Row;
 }
@@ -122,12 +125,20 @@ void UMythicSigns::VisitFor(const FMythicEntityId& Id, TFunctionRef<void(const F
 void UMythicSigns::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject, TArray<FMythicWorldActionOffer>& Offers) const {
     const auto* Row = LookAction ? Signs.Find(Subject) : nullptr;
     if (Row && Row->Listeners.Contains(User.GetId())) {
-        Offers.Emplace(*LookAction, FMythicActionEffect::Answers(Row->Urgency, FMythicSensesConfig::Get().WatchSeconds));
+        auto Effect = FMythicActionEffect::Answers(Row->Urgency, FMythicSensesConfig::Get().WatchSeconds);
+        Effect.bForMany = Row->bForMany;
+        Offers.Emplace(*LookAction, MoveTemp(Effect));
     }
 }
 
 bool UMythicSigns::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer&, FGameplayTag&) {
     const auto& Id = User.GetId();
+    const auto* Sign = Signs.Find(Subject);
+    const auto Maker = Sign ? FMythicParticipant::Find(*GetWorld(), Sign->Maker) : nullptr;
+    // Whoever called says why, when they are still there.
+    if (Maker && FVector::DistSquared(Maker->GetLocation(), Sign->Spot) <= FMath::Square(LookAction->MaximumRangeCentimeters)) {
+        GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>()->GetMinds()->Tell(Maker->GetId(), Id, UMythicClockSubsystem::Now(*GetWorld()));
+    }
     Settle(Id, Subject, UMythicDecisionSettings::Get().Errands.AvoidSeconds);
     const auto Row = MythicCurrency::ResolveNpc(*GetWorld(), Id);
     auto* Agent = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicNpcAgentFragment>() : nullptr;

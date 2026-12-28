@@ -73,8 +73,10 @@
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/Survival/SurvivalCore.h"
 #include "Stats/MythicTags_Stats.h"
+#include "World/Death/MythicCorpses.h"
 #include "World/LivingWorld/Senses/MythicSigns.h"
 #include "World/LivingWorld/Senses/MythicTags_Senses.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 
 namespace MythicMassCombat {
 using namespace MythicEffectTranslation;
@@ -979,13 +981,22 @@ void FCombat::PrepareEquipment(FMassEntityManager &Manager) {
         if (!Manager.IsEntityActive(Entity) || !Manager.DoesEntityHaveElement<FMythicNpcAgentFragment>(Entity)) continue;
         const auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
         // A strike before this turn prepares the same rolls on demand.
-        CanUse(Manager, {Entity, Identity.GetEntityId()}, false);
+        const FMythicStrikeTarget Self{Entity, Identity.GetEntityId()};
+        const bool bCanTakePart = CanUse(Manager, Self, false);
         const auto *Kind = Living.FindKind(Identity.GetKindTag());
         auto *Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Entity);
         if (!Kind || !Kind->Body.bUseEquippedWeapon || !Fight) continue;
-        const bool bArmed = FMythicResidentPack::IsArmed(Living, Identity.GetEntityId());
+        const bool bArmed = FMythicResidentPack::IsArmed(Living, Self.Id);
         Fight->Reach = bArmed ? UMythicDecisionSettings::Get().MeleeAttackRange : 0.f;
-        if (bArmed && Fight->StartingPressure <= 0.f) Fight->StartingPressure = MythicNpcSpawner::EstimatePressure(Living, Identity);
+        if (!bCanTakePart || (!bArmed && Fight->StartingPressure <= 0.f)) continue;
+        // The estimate from their template leaves out what they wear and carry.
+        WithDefender(Defending, [&](FCombatant &Row) {
+            if (!Read(Manager, Self, Row)) return false;
+            Fight->StartingPressure = Row.State.EffectivePressure;
+            auto &Body = Manager.GetFragmentDataChecked<FMythicConditionFragment>(Entity).Values;
+            if (Body.IsSet()) Body.EffectivePressure = Row.State.EffectivePressure;
+            return true;
+        });
     }
 }
 
@@ -1089,6 +1100,18 @@ void React(FCombatant &Owner, const FMythicTriggerEvent &Event, FGuid Activation
     }
 }
 
+/** A wound makes people think again, and whoever cannot bear the pain cries out. */
+void NoteWound(UWorld &World, const UMythicLivingWorldSubsystem &Living, const FMythicStrikeTarget &Victim, const FMythicNpcFightFragment &Fight,
+        const FVector &Place, float Before, float After, double Now) {
+    const auto &Rules = UMythicDecisionSettings::Get().Behavior;
+    const auto CountSteps = [&Rules](float Health) { return FMath::CeilToInt32(Health / Rules.WoundShare); };
+    auto *Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (Brain && CountSteps(Before) != CountSteps(After)) Brain->LookInto(Victim.Entity, Victim.Id, Now);
+    if (Before - After >= FMath::Lerp(Rules.CryShare, 1.f, Fight.FindCourage())) {
+        Living.GetSigns()->MakeNoise(Victim.Id, TAG_Sign_Noise_Shout, Place);
+    }
+}
+
 struct FApplication {
     UWorld &World;
     FCombatant &Target;
@@ -1096,6 +1119,13 @@ struct FApplication {
     const MythicCombat::FHitRollKey &Key;
     const UMythicStatusRegistry &Registry;
     const UMythicCombatSettings &Settings;
+
+    /** True when somebody is brave enough to ignore a blow with this share of the force that would stagger them. */
+    bool ShrugsOff(float Force) const {
+        const auto &Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+        const auto *Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Target.Key.Entity);
+        return Fight && Force < UMythicDecisionSettings::Get().Behavior.SteadyShare * FMath::Max(0.f, Fight->Nerve);
+    }
 
     void Respond(const UMythicStatusEffectDefinition &Definition, const FMythicStatusReaction *Reaction, uint32 Branch) const {
         if (Reaction && Reaction->bConsumeExistingStatus) Consume(Reaction->RequiredTargetTag);
@@ -1215,7 +1245,9 @@ struct FApplication {
                 Scale.IsValid() ? Target.Read(Scale, 1.f) : 1.f, Threshold, bPoise);
             if (Result == FMythicStatusMeters::EResult::Ignored) return false;
             if (Result == FMythicStatusMeters::EResult::Building) {
-                if (bPoise) MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Flinch);
+                if (bPoise && !ShrugsOff(Gain.GetValue() / Threshold)) {
+                    MythicMassRowEvents::RecordForEntity(World, Target.Key.Entity, EMythicMassRowEventKind::Flinch);
+                }
                 return false;
             }
             if (bPoise) {
@@ -1718,6 +1750,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         FHitRecovery(*Body).Apply(Body->State, bLethal);
     }
     Defender.Life.InCombatUntil = CombatEnd;
+    float Meal = 0.f;
     if (bLethal) {
         if (Receipt) {
             Receipt->Faction = Victim.Faction;
@@ -1729,7 +1762,8 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         const auto &Relations = Living.GetKindRelations();
         if (Body && Relations.Get(Relations.Find(Body->Kind->Profile.KindTag), Relations.Find(Target.Kind->Profile.KindTag)).Predation > 0.f) {
             auto &Needs = Body->State.Needs;
-            if (!Needs.Nourishment.Adjust(FMythicMetabolism::PredationMeal(Needs.MaxNourishment), Needs.MaxNourishment)) return false;
+            Meal = FMythicMetabolism::PredationMeal(Needs.MaxNourishment);
+            if (!Needs.Nourishment.Adjust(Meal, Needs.MaxNourishment)) return false;
             const uint8 Before = Needs.StatusMask;
             RefreshNeeds(Needs);
             if (Before != Needs.StatusMask && !Body->Profile->Evaluate(*Body, false)) return false;
@@ -1751,12 +1785,18 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
         TRACE_CPUPROFILER_EVENT_SCOPE(MythicMassCombatWound);
         if (auto *Fight = Manager.GetFragmentDataPtr<FMythicNpcFightFragment>(Target.Key.Entity)) {
             Fight->RememberWound(Target.Key.Id, SourceId, Rules, Lost, Defender.WrittenAt);
+            if (!bLethal && Target.Kind->HasHands()) {
+                const float Whole = FMath::Max(1.f, Defender.MaxHealth);
+                NoteWound(World, Living, Target.Key, *Fight, Victim.Location, (Defender.Health.Value + Lost) / Whole,
+                    Defender.Health.Value / Whole, Defender.WrittenAt);
+            }
         }
         if (auto *Member = Manager.GetFragmentDataPtr<FMythicHabitatFragment>(Target.Key.Entity)) {
             Member->RememberWound(Wound.HerdThreat);
         }
         const auto Category = UMythicCombatSettings::ResolveActionCategory(Origin, Status, Facets, &Tags);
         Incidents.Accept(Key, Victim, Lost * Rules.ViolenceWeight, bLethal, Category, Credit);
+        if (Attack) Living.GetPeople()->NoteBlow(SourceId, Target.Key.Id);
     }
     const int32 HitsTaken = Defender.StrikesTaken;
     const float Maximum = FMath::Max(1.f, Defender.MaxHealth);
@@ -1798,6 +1838,7 @@ bool FCombat::Resolve(FMassEntityManager &Manager, const FAttack *Attack, FComba
             Target.Kind->Body.Reward * Target.Scale.XpMult, Target.bTrained};
         if (Death.ResolveMass(World, Kill, Credit)) {
             if (Receipt) Receipt->bKilled = true;
+            if (Meal > 0.f) Living.GetCorpses()->Eat(Target.Key.Id, Meal);
         } else {
             UE_LOG(Myth, Error, TEXT("Could not record death of %s"), *Target.Key.Id.ToDebugString());
         }

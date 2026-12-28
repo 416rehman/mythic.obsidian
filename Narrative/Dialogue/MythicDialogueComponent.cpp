@@ -7,8 +7,8 @@
 #include "MythicDialogueGraphTypes.h"
 #include "Mythic.h"
 #include "AI/Cognition/CognitiveBrainSubsystem.h"
-#include "AI/NPCs/MythicSocialVerbs.h"
 #include "AI/Party/PartySubsystem.h"
+#include "Algo/StableSort.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicReputationComponent.h"
@@ -37,6 +37,7 @@
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 
 #define LOCTEXT_NAMESPACE "MythicDialogue"
 
@@ -95,8 +96,7 @@ bool UMythicDialogueComponent::TryStartDialogue(const FMythicEntityId &Speaker, 
     } else if (Entry) {
         WriteClientNode(*Entry, Owned);
     } else {
-        ShowChat(*Player, Line.IsEmpty() ? UMythicSocialVerbLibrary::DefaultBarkFor(
-            EMythicSocialVerb::Greet, EMythicSocialReaction::Neutral) : Line);
+        ShowChat(*Player, Line.IsEmpty() ? UMythicRelationsAndLawSettings::Get().People.Hello : Line);
     }
     return true;
 }
@@ -273,24 +273,41 @@ void UMythicDialogueComponent::SendReplies() {
     NotifyClientNodeChanged();
 }
 
-void UMythicDialogueComponent::AddActs(const AMythicPlayerState &Player) {
-    Acts.Reset();
+TArray<UMythicDialogueComponent::FAct> UMythicDialogueComponent::FindActs(const AMythicPlayerState &Player) const {
+    TArray<FAct> Found;
     const auto &World = *GetWorld();
     const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
-    if (!Living) return;
+    if (!Living) return Found;
     TArray<FMythicWorldActionOffer> Offers;
     Living->GetWorldActions()->Gather(Player.GetPersistentEntityId(), ActiveNpcId, Offers);
+    Algo::StableSort(Offers, [](const auto &A, const auto &B) { return A.Definition->PresentationPriority > B.Definition->PresentationPriority; });
     for (const auto &Offer : Offers) {
         const auto &Definition = *Offer.Definition;
         if (Definition.WorldPresentationPolicy != EMythicContextActionWorldPresentationPolicy::Conversation) continue;
         if (!Offer.IsAvailable() && !Definition.bExplainWhenUnavailable) continue;
-        AddReply(EReply::Act, LabelReply(World, Offer), Acts.Add({&Definition, Offer.Revision}));
+        const bool bBusiness = Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Service
+            || Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Assist;
+        Found.Add({&Definition, Offer.Revision, LabelReply(World, Offer), bBusiness});
     }
+    return Found;
+}
+
+void UMythicDialogueComponent::AddActs(bool bBusiness) {
+    for (int32 Index = 0; Index < Acts.Num(); ++Index) {
+        if (Acts[Index].bBusiness == bBusiness) AddReply(EReply::Act, Acts[Index].Label, Index);
+    }
+}
+
+void UMythicDialogueComponent::Refresh() {
+    auto *Player = Cast<AMythicPlayerState>(GetOwner());
+    const bool bChats = Player && ClientNode.bActive && ClientNode.NodeId.IsEmpty();
+    if (bChats && FindActs(*Player) != Acts) ShowChat(*Player, ClientNode.Line, ClientNode.Feedback);
 }
 
 void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback) {
     BeginReplies(MoveTemp(Line), nullptr, Feedback);
-    AddActs(Player);
+    Acts = FindActs(Player);
+    AddActs(true);
     if (const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
         const auto Offer = Parties->GetOffer(Player, ActiveNpcId);
         if (Offer == EMythicPartyOffer::Dismiss) {
@@ -299,9 +316,7 @@ void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line, 
             AddReply(EReply::Invite, LOCTEXT("Invite", "Travel with me"));
         }
     }
-    for (const auto &Approach : UMythicRelationsAndLawSettings::Get().SocialApproaches) {
-        AddReply(EReply::Social, Approach.Label, static_cast<int32>(Approach.Verb));
-    }
+    AddActs(false);
     if (ActiveGraph) AddReply(EReply::Return, LOCTEXT("Return", "Back to our discussion"));
     SendReplies();
 }
@@ -321,34 +336,25 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
     if (Reply.Kind == EReply::Act) {
         const auto Act = Acts[Reply.Index];
         auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+        const auto Speaker = ActiveNpcId;
+        const auto &Listener = Player.GetPersistentEntityId();
         FGameplayTag Failure;
-        if (Act.Definition.IsValid() && Living->GetWorldActions()->Perform(Player.GetPersistentEntityId(), ActiveNpcId,
-            Act.Definition->ActionTag, Act.Revision, Failure)) {
-            EndDialogueInternal();
-        } else {
+        if (!Act.Definition.IsValid() || !Living->GetWorldActions()->Perform(Listener, Speaker, Act.Definition->ActionTag, Act.Revision, Failure)) {
             ShowChat(Player, ClientNode.Line, UMythicContextActionDefinition::DescribeRefusal(Act.Definition.Get(), Failure));
-        }
-        return;
-    }
-    if (Reply.Kind == EReply::Social) {
-        const auto Verb = static_cast<EMythicSocialVerb>(Reply.Index);
-        FMythicSocialReactionResult Result;
-        if (!UMythicSocialVerbLibrary::Respond(Player, ActiveNpcId, Verb, Result)) {
-            EndDialogueInternal();
             return;
         }
-        const auto Bark = UMythicSocialVerbLibrary::DefaultBarkFor(Verb, Result.Reaction);
-        if (!Result.bSetHostile && !Result.bAlertGuards) {
-            ShowChat(Player, Bark);
+        const auto Said = Living->GetPeople()->TakeAnswer(Speaker, Listener);
+        if (Said && !Said->bLeaves) {
+            ShowChat(Player, Said->Line);
             return;
         }
         EndDialogueInternal();
-        if (auto *PC = Cast<AMythicPlayerController>(Player.GetPlayerController())) {
-            FMythicHudNotice Notice;
-            Notice.Kind = EMythicNoticeKind::Dialogue;
-            Notice.Text = Bark;
-            PC->ClientRaiseHudNotice(Notice);
-        }
+        auto *PC = Said ? Cast<AMythicPlayerController>(Player.GetPlayerController()) : nullptr;
+        if (!PC) return;
+        FMythicHudNotice Notice;
+        Notice.Kind = EMythicNoticeKind::Dialogue;
+        Notice.Text = Said->Line;
+        PC->ClientRaiseHudNotice(Notice);
         return;
     }
     auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>();

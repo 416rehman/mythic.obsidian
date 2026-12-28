@@ -21,6 +21,7 @@
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 #include "World/LivingWorld/Spawn/MythicDomesticPopulation.h"
 #include "World/Ownership/MythicOwnership.h"
 #include "World/Sites/MythicSiteComponent.h"
@@ -102,6 +103,15 @@ FMythicActionEffect FMythicActionEffect::Answers(float Urgency, float Seconds) {
     FMythicActionEffect Effect;
     Effect.Urgency = Urgency;
     Effect.Seconds = Seconds;
+    return Effect;
+}
+
+FMythicActionEffect FMythicActionEffect::Affects(const FMythicEntityId& Other, float Pleases, float Frightens, float Comforts) {
+    FMythicActionEffect Effect;
+    Effect.Toward = Other;
+    Effect.Pleases = Pleases;
+    Effect.Frightens = Frightens;
+    Effect.Comforts = Comforts;
     return Effect;
 }
 
@@ -211,9 +221,13 @@ void UMythicWorldActions::VisitProviders(const FMythicEntityId& Subject, TFuncti
         Ask(Living->GetDomesticPopulation());
         Ask(GetWorld()->GetSubsystem<UMythicCognitiveBrainSubsystem>());
         Ask(GetWorld()->GetSubsystem<UMythicJusticeSubsystem>());
+        Ask(Living->GetPeople());
         return;
     }
-    if (Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) Ask(GetWorld()->GetSubsystem<UMythicJusticeSubsystem>());
+    if (Subject.GetDomain() == EMythicEntityDomain::PlayerCharacter) {
+        Ask(GetWorld()->GetSubsystem<UMythicJusticeSubsystem>());
+        Ask(Living->GetPeople());
+    }
     if (Subject.GetDomain() == EMythicEntityDomain::AuthoredWorld) {
         Ask(GetWorld()->GetSubsystem<UMythicHarvestWorldSubsystem>());
     }
@@ -310,17 +324,18 @@ bool UMythicWorldActions::Perform(const FMythicEntityId& User, const FMythicEnti
         });
     }
     const auto Place = FindLocation(Subject);
+    const auto Standing = Participant ? Participant->GetLocation() : FVector::ZeroVector;
     bool bDone = false;
     if (Chosen && Place) {
         const auto& Definition = *Chosen->Definition;
         const bool bTooFar = Definition.RangePolicy == EMythicContextActionRangePolicy::DefinitionRange
-            && FVector::DistSquared(Participant->GetLocation(), *Place) > FMath::Square(Definition.MaximumRangeCentimeters);
+            && FVector::DistSquared(Standing, *Place) > FMath::Square(Definition.MaximumRangeCentimeters);
         Failure = Chosen->Revision != Revision ? CONTEXT_ACTION_REASON_STALE.GetTag()
             : bTooFar ? CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag()
             : Chosen->Effect.bTakesPlace && IsFull(Subject, User, true) ? CONTEXT_ACTION_REASON_IN_USE.GetTag()
             : Chosen->Refusal;
         bDone = !Failure.IsValid() && Owner->Perform(*Participant, Subject, *Chosen, Failure);
-        if (bDone && Definition.Noise.IsValid()) Living->GetSigns()->MakeNoise(User, Definition.Noise, *Place);
+        if (bDone && Definition.Noise.IsValid()) Living->GetSigns()->MakeNoise(User, Definition.Noise, Standing);
     }
     const bool bStays = bDone && (Chosen->Effect.bTakesPlace || Chosen->Effect.Rounds > 1 || Chosen->Effect.Waits > 0.f);
     if (bStays) Occupy(User, Subject, Chosen->Definition->MaximumRangeCentimeters);
@@ -340,7 +355,7 @@ bool UMythicWorldActions::IsFull(const FMythicEntityId& Subject, const FMythicEn
     if (!Held) return false;
     int32 Taken = 0;
     for (const auto& Claim : *Held) {
-        if (Claim.User != User && (Claim.Reach > 0.f || !bOnlyInUse) && !HasLeft(Subject, Claim)) ++Taken;
+        if (Claim.User != User && !Claim.bForMany && (Claim.Reach > 0.f || !bOnlyInUse) && !HasLeft(Subject, Claim)) ++Taken;
     }
     // With no authored places, one user at a time sets out for it, and any number can use it once there.
     const int32 Places = FindPlaces(Subject).Num();
@@ -361,11 +376,11 @@ UMythicWorldActions::FClaim& UMythicWorldActions::AddClaim(const FMythicEntityId
     return Held.Add_GetRef({User, Place});
 }
 
-bool UMythicWorldActions::Claim(const FMythicEntityId& User, const FMythicEntityId& Subject) {
+bool UMythicWorldActions::Claim(const FMythicEntityId& User, const FMythicEntityId& Subject, bool bForMany) {
     if (const auto* Mine = SubjectByUser.Find(User); Mine && *Mine == Subject) return true;
-    if (IsFull(Subject, User, false)) return false;
+    if (!bForMany && IsFull(Subject, User, false)) return false;
     Release(User);
-    AddClaim(User, Subject);
+    AddClaim(User, Subject).bForMany = bForMany;
     return true;
 }
 

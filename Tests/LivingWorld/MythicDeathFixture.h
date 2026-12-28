@@ -61,13 +61,14 @@ struct FMythicDeathFixture {
         return Test.TestTrue(TEXT("a populated economy can take losses"), Registry && Faction.IsValid());
     }
 
-    FMythicEntityId Spawn(FGameplayTag Role) const {
+    FMythicEntityId Spawn(FGameplayTag Role, FMythicFactionId Side = {}) const {
         auto &Manager = World->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
         const UScriptStruct *Composition[] = {FMythicIdentityFragment::StaticStruct()};
         const auto Entity = Manager.CreateEntity(Manager.CreateArchetype(MakeArrayView(Composition)));
         auto &Identity = Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity);
-        MythicTestIdentity::SetRole(Identity, Role, Faction);
+        MythicTestIdentity::SetRole(Identity, Role, Side.IsValid() ? Side : Faction);
         MythicNpcSpawner::CreateGeneratedIdentity(*Registry, EMythicEntityIdentityProvenance::SettlementPopulation, Identity, true);
+        MythicNpcSpawner::ResolveOrigin(*Living, Identity);
         return Identity.GetEntityId();
     }
 

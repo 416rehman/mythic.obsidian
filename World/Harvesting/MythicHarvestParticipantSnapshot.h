@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "UObject/WeakObjectPtr.h"
+#include "World/Entity/MythicEntityId.h"
 #include "World/Harvesting/MythicHarvestReceiptTypes.h"
 
 class AMythicPlayerController;

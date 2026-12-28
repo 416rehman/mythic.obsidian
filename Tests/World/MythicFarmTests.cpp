@@ -10,6 +10,7 @@
 #include "Itemization/Loot/MythicLootManagerSubsystem.h"
 #include "MassEntityManager.h"
 #include "Misc/ScopeExit.h"
+#include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Rewards/ItemReward.h"

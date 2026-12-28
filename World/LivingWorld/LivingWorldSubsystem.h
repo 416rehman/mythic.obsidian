@@ -52,6 +52,7 @@ class UMythicAreas;
 class UMythicCorpses;
 class UMythicGraves;
 class UMythicSigns;
+class UMythicPeople;
 class UMythicSpoor;
 class UMythicFarms;
 class UMythicNpcMinds;
@@ -128,6 +129,7 @@ public:
     UMythicGraves *GetGraves() const { return Graves; }
     UMythicSpoor *GetSpoor() const { return Spoor; }
     UMythicSigns *GetSigns() const { return Signs; }
+    UMythicPeople *GetPeople() const { return People; }
     UMythicAreas *GetAreas() const { return Areas; }
     UMythicSwitches *GetSwitches() const { return Switches; }
     UMythicWorldActions *GetWorldActions() const { return WorldActions; }
@@ -453,6 +455,9 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicSigns> Signs;
+
+    UPROPERTY()
+    TObjectPtr<UMythicPeople> People;
 
     UE::Tasks::FTask Ranking;
 

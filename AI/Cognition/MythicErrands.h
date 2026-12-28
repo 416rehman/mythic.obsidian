@@ -31,8 +31,11 @@ public:
     void Consider(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, double Now);
     /** Lets those whose turn it is look around and set out, in the time that the fights of this frame leave. */
     void LookAround(FMassEntityManager& Manager, double Now, double FightSeconds = 0.);
-    /** From world time At on, lets an NPC decide whether to go to a sign or a body that it noticed, even from a post. */
+    /** From world time At on, lets an NPC decide what to do about something that happened to it or in front of it, even on a post. */
     void LookInto(FMassEntityHandle Entity, const FMythicEntityId& Id, double At);
+    /** Sends somebody without a mind to a body that it can eat from. False when it has something else to do. */
+    bool FollowScent(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, const FMythicEntityId& Body,
+        const FVector& Place, double Now);
     void Reset(FMassEntityManager& Manager);
 
     int32 Num() const { return Errands.Num(); }
@@ -103,7 +106,7 @@ private:
     struct FSearch {
         FMassEntityHandle Entity;
         FMythicEntityId Id;
-        /** True for a look at nothing but signs and bodies. */
+        /** True for a look at nothing but signs, bodies and the people whom something is about. */
         bool bGlance = false;
         TArray<FSubject> Subjects;
         FMythicSightLines Lines;
@@ -113,7 +116,6 @@ private:
     /** An NPC that noticed something and watches before it decides. */
     struct FGlance {
         FMassEntityHandle Entity;
-        FMythicEntityId Id;
         double At = 0.;
     };
     /** What an NPC knows about itself while it looks around. */
@@ -126,12 +128,18 @@ private:
     /** Does the next round at the subject. */
     EStep Work(FMassEntityManager& Manager, const FMythicEntityId& Id, FErrand& Errand, double Now);
     void End(FMassEntityManager& Manager, const FMythicEntityId& Id, const FErrand& Errand);
+    /** Gives up what the NPC is doing for something better. */
+    void Drop(FMassEntityManager& Manager, const FMythicEntityId& Id);
+    /** What something else has to be worth before the NPC leaves Errand for it. */
+    static float FindResolve(const FErrand& Errand);
     /** People eat where they sleep as long as their faction has food. The World Simulation already counts what they eat. */
     bool EatAtHome(FMassEntityManager& Manager, const FMassEntityView& View, const FMythicEntityId& Id, double Now);
     /** Residents leave what their settlement is short of where they live or work. */
     void HandIn(const FMassEntityView& View, const FMythicEntityId& Id, const FMythicWorthRules& Rules, const TArray<FMythicWant>& Kept);
     bool UseCarried(FMassEntityManager& Manager, FMassEntityHandle Entity, const FMythicEntityId& Id, const FMythicWorthRules& Rules);
     TArray<FSubject> FindSubjects(const FMassEntityManager& Manager, const FSeeker& Self, bool bGlance) const;
+    /** The people whom something is about: an opponent, somebody at its mercy, and everybody in a crime that it knows of. */
+    TArray<FSubject> FindConcerned(const FSeeker& Self) const;
     /** Where a subject is now. Unset for somebody who left. */
     static TOptional<FVector> FindAnchor(const FMassEntityManager& Manager, const FSubject& Subject);
     /** The point that must be in view to see a subject. Unset for one that is too far away. */
@@ -153,7 +161,7 @@ private:
     /** Sends the NPC to Row. False when somebody else is quicker. */
     bool Begin(const FMassEntityView& View, const FMythicParticipant& User, const FMythicOpportunity& Row, FErrand Errand, double Now);
     /** Sends the NPC to the best of what it found. Kept receives what it should hold on to for later. */
-    bool SetOut(const FSeeker& Self, TConstArrayView<FMythicOpportunity> Found, float Bar, TArray<FMythicWant>& Kept);
+    bool SetOut(FMassEntityManager& Manager, const FSeeker& Self, TConstArrayView<FMythicOpportunity> Found, float Bar, TArray<FMythicWant>& Kept);
     bool IsAvoided(const FMythicParticipant& User, const FMythicEntityId& Subject, double Now) const;
     void Avoid(const FMythicEntityId& Id, const FErrand& Errand, double Now);
 
@@ -164,7 +172,7 @@ private:
     TRingBuffer<FSearch> Searches;
     /** Those that wait for their sight lines or for time to look at the rest. */
     TRingBuffer<FSearch> Begun;
-    TArray<FGlance> Glances;
+    TMap<FMythicEntityId, FGlance> Glances;
     /** True when fights took all the time of the last update. */
     bool bWaited = false;
 };

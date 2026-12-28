@@ -37,6 +37,7 @@
 #include "GAS/Combat/MythicMassCombat.h"
 #include "GAS/Effects/MythicEnemyScaling.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcSpawner.h"
+#include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
 #include "World/LivingWorld/Spawn/MythicPlacement.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
@@ -397,6 +398,14 @@ void ActivateAgents(FMassEntityManager& Manager, UMythicLivingWorldSubsystem& Li
         Target.CreateNewAction(EMassMovementAction::Stand, *World);
         Agent.Anchor = Site.Position;
         Site.SetFloor(Agent.Floor);
+        if (Identity.GetRoleTag().IsValid()) {
+            const auto Person = FMythicNPCGenerator::FindPersonality(Living, Identity);
+            const auto Lean = [&Person](EMythicVentChannel From) {
+                return Person.VentWeights[static_cast<int32>(EMythicVentChannel::Fight)] - Person.VentWeights[static_cast<int32>(From)];
+            };
+            Fight.Nerve = Lean(EMythicVentChannel::Flee);
+            Fight.Ruthlessness = Lean(EMythicVentChannel::Tend);
+        }
         Fight.Awareness = Job ? Job->SightRadius : Body.Sight;
         Fight.Pursuit = Job ? Job->LoseSightRadius : Body.LoseSight;
         if (Habitat && Habitat->IsDomestic()) {

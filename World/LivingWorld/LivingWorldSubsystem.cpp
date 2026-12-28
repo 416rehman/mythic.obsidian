@@ -99,7 +99,9 @@
 #include "GameFramework/GameStateBase.h"
 #include "World/Influence/MythicInfluenceSubsystem.h"
 #include "World/Influence/MythicTags_Influence.h"
+#include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Senses/MythicSigns.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 
 UMythicLivingWorldSubsystem::~UMythicLivingWorldSubsystem() {
     StopSimulation();
@@ -211,6 +213,7 @@ void UMythicLivingWorldSubsystem::ReleaseWorld() {
     if (WorldItems) WorldItems->Stop();
     if (Corpses) Corpses->Stop();
     if (Signs) Signs->Reset();
+    if (People) People->Reset();
     if (SettlementRegistry) {
         SettlementRegistry->DetachForTravel();
     }
@@ -1009,6 +1012,7 @@ UMythicLivingWorldSubsystem::TryRetireEntityIdentity(
     if (PersistentNPCRegistry->FindIdentityRecord(EntityId)->Habitat.IsValidId()) {
         return EMythicEntityRetirementResult::Dormant;
     }
+    if (auto* Justice = UWorld::GetSubsystem<UMythicJusticeSubsystem>(GetWorld())) Justice->Depart(EntityId);
     if (!PersistentNPCRegistry->ReleaseUnreferencedEntityIdentity(EntityId)) return EMythicEntityRetirementResult::RejectedInvalid;
     SocialGraph->RemoveAllEdges(EntityId);
     Minds->Remove(EntityId);
@@ -1248,6 +1252,8 @@ void UMythicLivingWorldSubsystem::InitializeSharedData() {
     Spoor->Initialize(*this);
     Signs = NewObject<UMythicSigns>(this);
     Signs->Initialize(*this);
+    People = NewObject<UMythicPeople>(this);
+    People->Initialize(*this);
     Vendors = NewObject<UMythicWorldVendors>(this);
     Vendors->Initialize(*this);
     DomesticPopulation = NewObject<UMythicDomesticPopulation>(this);

@@ -61,6 +61,8 @@ bool FMythicBelief::IsDeath() const {
 
 bool FMythicBelief::IsSame(const FMythicBelief &Other) const {
     if (SourceEventId && SourceEventId == Other.SourceEventId) return true;
+    // Two people can each threaten the same person. Two accounts of one death are about the same death.
+    if (Culprit.IsValid() && Other.Culprit.IsValid() && Culprit != Other.Culprit && !IsDeath()) return false;
     if (Subject.IsValid() || Other.Subject.IsValid()) {
         return Subject == Other.Subject && (EventTag == Other.EventTag || (IsDeath() && Other.IsDeath()));
     }
@@ -86,14 +88,16 @@ bool FMythicBelief::Merge(const FMythicBelief &Other) {
     const auto Known = Culprit.IsValid() ? Culprit : Other.Culprit;
     const auto Whom = Subject.IsValid() ? Subject : Other.Subject;
     const bool bConcerns = bPersonal || Other.bPersonal;
+    const int32 Taken = FMath::Max(Paid, Other.Paid);
     const bool bFound = EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND || Other.EventTag == TAG_LIVINGWORLD_EVENT_BODY_FOUND;
     // Hearing the same account again makes nobody surer.
-    const bool bNewAccount = SourceEventId != Other.SourceEventId || Other.PropagationHops < PropagationHops;
+    const bool bNewAccount = SourceEventId != Other.SourceEventId || Other.PropagationHops < PropagationHops || Other.HappenedAt > HappenedAt;
     if (bNewAccount && Other.Confidence > Recall(Other.FormationTime)) *this = Other;
     Culprit = Known;
     // A body is a riddle until somebody knows who did it.
     if (bFound) EventTag = Known.IsValid() ? TAG_WORLD_EVENT_DEATH_PERMANENT.GetTag() : TAG_LIVINGWORLD_EVENT_BODY_FOUND.GetTag();
     Subject = Whom;
     bPersonal = bConcerns;
+    Paid = Taken;
     return bNames;
 }

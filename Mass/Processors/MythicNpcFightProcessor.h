@@ -48,6 +48,8 @@ private:
         /** An opponent that nobody can see any more, and where they were headed. */
         FMythicEntityId Lost;
         FVector LostAt = FVector::ZeroVector;
+        /** True for somebody who has just begun to fight, flee or keep away. */
+        bool bAlarmed = false;
     };
 
     virtual void ConfigureQueries(const TSharedRef<FMassEntityManager>& Manager) override;

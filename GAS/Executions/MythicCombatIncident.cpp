@@ -23,6 +23,7 @@
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 #include "World/LivingWorld/Territory/TerritoryGrid.h"
 #include "World/LivingWorld/Threats/MythicPublicThreatSubsystem.h"
 
@@ -180,6 +181,7 @@ void FIncidents::Accept(AActor *Source, AActor &Victim, const FHitRollKey &Roll,
     const auto *Living = LivingWorld.Get();
     const auto Faction = MythicCurrency::ResolveActorFaction(&Victim, Living ? Living->GetFactionDatabase() : nullptr);
     RecordImpact(Id, Participant(&Victim).Id, Faction, Source, HealthLost, ActionCategory, Strike);
+    if (Living && Roll.IncidentId.IsValid()) Living->GetPeople()->NoteBlow(Active.FindChecked(Id).Key.Source.Id, Participant(&Victim).Id);
     if (!CombatPlayer(&Victim)) return;
     const auto Contact = Active.FindChecked(Id);
     const auto Attacker = MythicCurrency::ResolveNpc(World, Contact.Key.Source.Id);
@@ -227,6 +229,17 @@ bool FIncidents::HasStruck(const FMythicEntityId &Who, const FMythicEntityId &Ta
     for (auto It = ByParticipant.CreateConstKeyIterator(Participant); It; ++It) {
         const auto &Row = Active.FindChecked(It.Value());
         if (Row.Hits && Row.Key.Source.Id == Who && Row.Subject == Target) return true;
+    }
+    return false;
+}
+
+bool FIncidents::HasAttacked(const FMythicEntityId &Who, const FMythicEntityId &Target) const {
+    const FParticipant Participant{Who};
+    for (auto It = ByParticipant.CreateConstKeyIterator(Participant); It; ++It) {
+        const auto &Row = Active.FindChecked(It.Value());
+        if (!Row.Hits || Row.Key.Source.Id != Who || Row.Subject != Target) continue;
+        const auto *Review = Reviews.Find(It.Value());
+        if (!Review || Review->Disposition != EMythicViolenceDisposition::SelfDefense) return true;
     }
     return false;
 }

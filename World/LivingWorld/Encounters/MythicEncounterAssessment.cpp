@@ -97,7 +97,7 @@ void FMythicEncounterUtilityInput::ReadStance(const FMythicStance& Stance, const
     Predation = Stance.Weights.Predation * Bias.Appetite;
     Competition = Stance.Weights.Competition;
     Threat = FMath::Max3(Stance.Weights.Threat * Bias.Caution, Grievance * Rules.ThreatenedThreat,
-        bHitUs ? Rules.StruckThreat : bThreatening ? Rules.ThreatenedThreat : 0.f);
+        bHitUs ? Rules.StruckThreat : bThreatening ? Rules.ThreatenedThreat : bHitAlly ? Rules.AllyStruckThreat : Brawl * Rules.BrawlThreat);
     Care = bYoungNearby && Threat > 0.f && Proximity >= Rules.UnderAttackProximity ? Bias.Care : 0.f;
     if (bTargetShowsFire) Threat = FMath::Min(1.f, Threat + Bias.FireRisk);
 }
@@ -135,7 +135,7 @@ FMythicEncounterUtilityChoice ChooseMythicEncounterUtility(const FMythicEncounte
         if (Input.bSeen || Input.bOrdered) {
             Consider(Mode::Watch, Rules.WatchInterestWeight * (Input.Threat + Input.Competition)
                 * FMath::Lerp(Rules.WatchProximityFloor, 1.0f, Input.Proximity) + Rules.WatchApproachWeight * Approach
-                + Rules.WatchStakeWeight * Stake + Rules.WatchRiskWeight * Input.Risk + (Input.bOrdered ? Rules.MinimumInterest : 0.0f));
+                + Rules.WatchStakeWeight * Stake + Rules.WatchRiskWeight * Input.Risk + Rules.WatchBrawlWeight * Input.Brawl + (Input.bOrdered ? Rules.MinimumInterest : 0.0f));
         }
     }
     if (!Input.bCanEngage || !Input.bSeen) {

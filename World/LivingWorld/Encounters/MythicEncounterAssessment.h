@@ -361,6 +361,32 @@ struct MYTHIC_API FMythicEncounterUtilityTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
     float WatchRiskWeight = 0.0f;
 
+    /**
+     * Watching: how much a fight between strangers right next to an NPC draws its eyes, zero or more. Raising it makes more
+     * people stop and stare instead of walking on; lowering it below Minimum Interest makes them ignore it. It falls to
+     * nothing at the edge of their sight.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0"))
+    float WatchBrawlWeight = 0.0f;
+
+    /** Threat read from a fight between strangers right next to an NPC, zero to one. Raising it makes more bystanders keep away. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float BrawlThreat = 0.0f;
+
+    /**
+     * How much more a person must care about one fighter than about the other before they join in, above zero. Belonging to
+     * the same side counts as one, and a close friend as much. Raising it leaves more fights to those who started them.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.01"))
+    float TakeSidesFrom = 1.0f;
+
+    /**
+     * How far the character of a person changes whether they fight or run, zero to one. A born fighter feels that much less
+     * danger, and a coward that much more. Raising it makes the same fight look different to different people.
+     */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float NerveWeight = 0.0f;
+
     /** Minimum drive to hunt eligible prey, zero to one. Raise to delay a hunt. Decision combines hunger with the observer's drive when fed. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Encounter", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float MinimumHuntDrive = 0.0f;
@@ -562,6 +588,8 @@ struct FMythicEncounterUtilityInput {
     float Aggression = 0.0f;
     float Risk = 0.0f;
     float Advantage = 0.0f;
+    /** How close a fight between strangers is, from zero to one. */
+    float Brawl = 0.f;
     EMythicEncounterMode PreviousMode = EMythicEncounterMode::Idle;
     bool bHomeIntrusion = false;
     bool bThreatening = false;

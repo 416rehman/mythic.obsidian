@@ -84,11 +84,21 @@ uint8 FMythicNPCGenerator::GenerateVisualArchetype(uint32 NameHash) {
 FMythicPersonalityFragment FMythicNPCGenerator::FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicIdentityFragment& Identity) {
     const auto* Registry = Living.GetPersistentNPCRegistry();
     const auto* Record = Registry ? Registry->FindIdentityRecord(Identity.GetEntityId()) : nullptr;
-    const bool bRecorded = Record && Record->Origin.IsSet();
+    if (Record && Record->Origin.IsSet()) return FindPersonality(Living, Identity.GetEntityId());
     const UMythicFactionDatabase::FReadScope Factions(*Living.GetFactionDatabase());
-    const auto* Faction = Factions.Find(bRecorded ? Record->Origin.Faction : Identity.GetFaction());
+    const auto* Faction = Factions.Find(Identity.GetFaction());
     return GeneratePersonality(Identity.GetNameSeed(), Faction ? Faction->Ideology : FMythicIdeologyProfile(),
-        Living.GetRoleCatalog().Find(bRecorded ? Record->Origin.Role : Identity.GetRoleTag()));
+        Living.GetRoleCatalog().Find(Identity.GetRoleTag()));
+}
+
+FMythicPersonalityFragment FMythicNPCGenerator::FindPersonality(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Id) {
+    const auto* Registry = Living.GetPersistentNPCRegistry();
+    const auto* Record = Registry ? Registry->FindIdentityRecord(Id) : nullptr;
+    if (!Record) return {};
+    const UMythicFactionDatabase::FReadScope Factions(*Living.GetFactionDatabase());
+    const auto* Faction = Factions.Find(Record->Origin.Faction);
+    return GeneratePersonality(Record->NameSeed, Faction ? Faction->Ideology : FMythicIdeologyProfile(),
+        Living.GetRoleCatalog().Find(Record->Origin.Role));
 }
 
 FMythicPersonalityFragment FMythicNPCGenerator::GeneratePersonality(

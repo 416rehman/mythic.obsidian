@@ -6,11 +6,13 @@
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "CrimeTypes.generated.h"
 
+struct FMythicBelief;
+
 UENUM()
 enum class EMythicViolenceDisposition : uint8 { None, Unlawful, SelfDefense, ExemptTarget, Unattributed, DefenseOfOthers };
 
 /** What one faction makes of one act. A crime counts only once somebody has brought it to that faction's law. */
-struct FMythicVerdict {
+struct MYTHIC_API FMythicVerdict {
     FGuid Incident;
     FMythicEntityId Culprit;
     /** Whom or what it happened to. Unset for an act against a whole faction. */
@@ -27,4 +29,7 @@ struct FMythicVerdict {
     int32 Price = 0;
     FMythicCellCoord Cell;
     double Time = 0.;
+
+    /** True when Fact is what somebody who saw it would remember. */
+    bool IsAbout(const FMythicBelief& Fact) const;
 };

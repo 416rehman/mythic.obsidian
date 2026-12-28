@@ -4,6 +4,7 @@
 #include "Engine/World.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
+#include "Mass/Fragments/MythicMassFragments.h"
 #include "Mass/MythicNpcAgent.h"
 #include "MassEntityView.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
@@ -89,7 +90,17 @@ float MythicRegard::FindMemory(const UWorld& World, const FMythicEntityId& Npc, 
     return Known ? Known->GetCurrentWarmth(Npc) / FMythicAcquaintanceRules::WarmthMax : 0.f;
 }
 
-FMythicOpinion MythicRegard::Between(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other) {
+FMythicFactionId MythicRegard::FindAllegiance(const UWorld& World, const FMythicEntityId& Id) {
+    const auto Row = MythicCurrency::ResolveNpc(World, Id);
+    const auto* Identity = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicIdentityFragment>() : nullptr;
+    return Identity ? Identity->GetAllegiance() : MythicCurrency::ResolveNpcFaction(World, Id);
+}
+
+namespace {
+/** Side is whom the NPC of the two speaks for. */
+FMythicOpinion FormOpinion(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other,
+    TFunctionRef<FMythicFactionId(const UWorld&, const FMythicEntityId&)> FindSide) {
+    using namespace MythicRegard;
     FMythicOpinion Result;
     if (!Observer.IsValid() || !Other.IsValid()) return Result;
     const auto Weigh = [&Result](EMythicRegardReason Why, float Weight) {
@@ -128,7 +139,7 @@ FMythicOpinion MythicRegard::Between(const UWorld& World, const FMythicEntityId&
     const auto* Factions = Living ? Living->GetFactionDatabase() : nullptr;
     if (!Factions || !Living->GetReputation() || !Living->GetSocialGraph()) return Result;
     const auto& Policy = UMythicRelationsAndLawSettings::Get();
-    const auto Side = MythicCurrency::ResolveNpcFaction(World, Npc);
+    const auto Side = FindSide(World, Npc);
     const auto* Row = Living->GetReputation()->Find(Subject, Side);
     bool bOfficer = false;
     float BySide = 0.f;
@@ -153,4 +164,13 @@ FMythicOpinion MythicRegard::Between(const UWorld& World, const FMythicEntityId&
         if (Result.Score > Least) Weigh(EMythicRegardReason::Wanted, Least - Result.Score);
     }
     return Conclude();
+}
+}
+
+FMythicOpinion MythicRegard::Between(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other) {
+    return FormOpinion(World, Observer, Other, MythicCurrency::ResolveNpcFaction);
+}
+
+FMythicOpinion MythicRegard::InTruth(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other) {
+    return FormOpinion(World, Observer, Other, FindAllegiance);
 }

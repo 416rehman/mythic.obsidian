@@ -920,13 +920,13 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
 #endif
 
     const FName RulesKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, FactionLawRules);
-    const FName SocialKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, SocialApproaches);
-    const FName CowerKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, CowerThreshold);
-    const FName GuardKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, GuardCallThreshold);
+    const FName SocialKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, Approaches);
+    const FName PeopleKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, People);
+    const FName TestimonyKey = GET_MEMBER_NAME_CHECKED(UMythicRelationsAndLawSettings, Testimony);
     TArray<UClass *> Classes;
     GetDerivedClasses(UDeveloperSettings::StaticClass(), Classes, true);
     const FName Package = MythicArchTests::MythicScriptPackage();
-    for (const FName Key : {RulesKey, SocialKey, CowerKey, GuardKey}) {
+    for (const FName Key : {RulesKey, SocialKey, PeopleKey, TestimonyKey}) {
         const auto *Property = Owner->FindPropertyByName(Key);
         TestTrue(*FString::Printf(TEXT("%s is editable Game config"), *Key.ToString()),
             Property && Property->HasAllPropertyFlags(CPF_Config | CPF_Edit));
@@ -941,7 +941,8 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
     }
 #if WITH_EDITOR
     for (const UStruct *Type : {static_cast<const UStruct *>(Owner), static_cast<const UStruct *>(FMythicFactionLawRule::StaticStruct()),
-                                static_cast<const UStruct *>(FMythicSocialApproach::StaticStruct())}) {
+                                static_cast<const UStruct *>(FMythicApproach::StaticStruct()),
+                                static_cast<const UStruct *>(FMythicPeopleTuning::StaticStruct()), static_cast<const UStruct *>(FMythicTestimonyTuning::StaticStruct())}) {
         for (TFieldIterator<FProperty> It(Type); It; ++It) {
             if (It->GetOwnerStruct() == Type && It->HasAnyPropertyFlags(CPF_Edit)) {
                 TestTrue(*FString::Printf(TEXT("%s explains its effect to designers"), *It->GetName()),
@@ -955,19 +956,17 @@ bool FMythicSettingsLawOwnerTest::RunTest(const FString &) {
     GConfig->GetArray(*Section, *RulesKey.ToString(), Rows, GGameIni);
     TestTrue(TEXT("all authored law rows loaded"), !Rows.IsEmpty() && Rows.Num() == Policy.FactionLawRules.Num());
     GConfig->GetArray(*Section, *SocialKey.ToString(), Rows, GGameIni);
-    TestTrue(TEXT("all conversation choices are authored"), !Rows.IsEmpty() && Rows.Num() == Policy.SocialApproaches.Num());
-    TSet<EMythicSocialVerb> Offered;
-    for (const auto &Approach : Policy.SocialApproaches) {
-        TestTrue(TEXT("each social action offers one readable choice"), Approach.Verb < EMythicSocialVerb::COUNT
-            && !Approach.Label.IsEmptyOrWhitespace() && !Offered.Contains(Approach.Verb));
-        Offered.Add(Approach.Verb);
-        TestTrue(TEXT("each reaction has a finite standing cost and a valid fight threshold"),
-            FMath::IsFinite(Approach.StandingChange) && FMath::IsWithinInclusive(Approach.RetaliationThreshold, 0.f, 1.f));
+    TestTrue(TEXT("all conversation choices are authored"), !Rows.IsEmpty() && Rows.Num() == Policy.Approaches.Num());
+    TSet<FSoftObjectPath> Offered;
+    for (const auto &Approach : Policy.Approaches) {
+        bool bKnown = false;
+        Offered.Add(Approach.Action.ToSoftObjectPath(), &bKnown);
+        TestTrue(TEXT("every way to address somebody has an action of its own"), !bKnown && Approach.Action.LoadSynchronous());
+        TestTrue(TEXT("and does something to them"), Approach.Act.IsValid() && (Approach.Pleases > 0.f || Approach.Comforts > 0.f || Approach.FindHarm() > 0.f));
     }
-    for (const auto Key : {CowerKey, GuardKey}) {
-        float Threshold;
-        TestTrue(TEXT("fear and enforcement use authored weights"),
-            GConfig->GetFloat(*Section, *Key.ToString(), Threshold, GGameIni) && FMath::IsWithinInclusive(Threshold, 0.f, 1.f));
+    for (const auto Key : {PeopleKey, TestimonyKey}) {
+        FString Value;
+        TestTrue(TEXT("answers and testimony are authored"), GConfig->GetString(*Section, *Key.ToString(), Value, GGameIni) && !Value.IsEmpty());
     }
     return true;
 }

@@ -144,7 +144,7 @@ void UMythicReputation::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) 
         Ar << Verdict.Faction.Index;
         MythicArchive::VisitTag(Ar, Verdict.Act);
         MythicArchive::VisitTag(Ar, Verdict.Crime);
-        Ar << Verdict.Standing << Verdict.Price << Verdict.Cell.X << Verdict.Cell.Y << Verdict.Time << Report.LandsAt;
+        Ar << Verdict.Standing << Verdict.Price << Verdict.Cell.X << Verdict.Cell.Y << Verdict.Time << Report.LandsAt << Report.bWordSent;
         uint8 bWronged = Verdict.bWronged;
         Ar << bWronged << Report.SavedAct;
         Verdict.bWronged = bWronged != 0;

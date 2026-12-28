@@ -47,9 +47,8 @@ bool FMythicMassTuningAuthoredSettingsTest::RunTest(const FString&) {
     TestTrue(TEXT("Pressure venting and rally fields authored"),
         Pressure.CombatWrathScale > 0.0f && Pressure.DeathGriefScale > 0.0f
         && Pressure.MagicThreatScale > 0.0f && Pressure.EnvironmentThreatScale > 0.0f
-        && Pressure.DefaultThreatScale > 0.0f && Pressure.GuardAssistShare > 0.0f
-        && Pressure.FleeContagionShare > 0.0f && Pressure.PostVentRetainFraction > 0.0f
-        && Pressure.MaxDeferredBoostsPerFrame > 0);
+        && Pressure.DefaultThreatScale > 0.0f
+        && Pressure.PostVentRetainFraction > 0.0f);
     TestTrue(TEXT("Despair lasts until somebody has recovered a little"),
         Pressure.IsDespair(80.0f, 100.0f, true) && !Pressure.IsDespair(80.0f, 100.0f, false));
 

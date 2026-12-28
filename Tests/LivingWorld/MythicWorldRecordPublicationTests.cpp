@@ -10,6 +10,7 @@
 
 #include "Async/Async.h"
 #include "HAL/Event.h"
+#include "MassEntitySubsystem.h"
 #include "Misc/ScopeExit.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -434,8 +435,10 @@ bool FMythicWorldRecordWitnessParentTest::RunTest(const FString &Parameters) {
         if (!TestTrue(TEXT("restore replaces the queue with the saved review"),
                       !Reader.IsError() && Pending.Num() == 1 && Pending[0].WorldEvent.IncidentId == Incident && Pending[0].Claim.IsBound())) return false;
     }
-    const FMythicEyewitness Officer{FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid::NewGuid()),
-        Theft.VictimFactionOverride, FVector::ZeroVector, true};
+    const auto Guard = MythicTestIdentity::SpawnOfficer(*Living, Theft.VictimFactionOverride);
+    if (!TestTrue(TEXT("an officer"), Guard.IsSet())) return false;
+    const FMythicEyewitness Officer{World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager()
+        .GetFragmentDataChecked<FMythicIdentityFragment>(Guard).GetEntityId(), Theft.VictimFactionOverride, true};
     World->GetSubsystemChecked<UMythicJusticeSubsystem>()->Report(Pending[0], MakeArrayView(&Officer, 1));
     Pending[0].bFullyProcessed = true;
     Actions->FlushProcessedEvents();

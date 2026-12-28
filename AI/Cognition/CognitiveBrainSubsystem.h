@@ -52,6 +52,8 @@ public:
 
     /** Lets an NPC that noticed something decide at world time At whether to go and see, even from a post. */
     void LookInto(FMassEntityHandle Entity, const FMythicEntityId &Id, double At);
+    /** Sends a predator to a body at Place that it can eat from. False when it has something else to do. */
+    bool FollowScent(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicEntityId &Body, const FVector &Place);
 
     /**
      * Fights and searches share the time of an update, so fights say what they expect to need in the next one. Seconds is for

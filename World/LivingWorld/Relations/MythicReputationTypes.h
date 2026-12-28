@@ -152,21 +152,13 @@ struct MYTHIC_API FMythicLawTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Property", meta = (ClampMin = "0", Units = "cm"))
     float ShopReach = 0.f;
 
-    /** World seconds before a witness with no officer near has told the law. Raise it to give a culprit longer to get away or to silence them. */
+    /** World seconds after which somebody who wants to tell has found an officer, when none was close enough to walk or call to. Raise it to give a culprit longer to get away or to silence them. */
     UPROPERTY(EditAnywhere, Category = "Reports", meta = (ClampMin = "0", Units = "Seconds"))
     float ReportSeconds = 0.f;
-
-    /** World seconds before an officer who was called has heard what happened. Lower it to make guards answer faster. */
-    UPROPERTY(EditAnywhere, Category = "Reports", meta = (ClampMin = "0", Units = "Seconds"))
-    float CallSeconds = 0.f;
 
     /** World seconds between two looks for witnesses while an attack goes on that nobody has seen yet. Raise it to save time in large fights. */
     UPROPERTY(EditAnywhere, Category = "Reports", meta = (ClampMin = "0", Units = "Seconds"))
     float LookAgainSeconds = 0.f;
-
-    /** How far a witness can call an officer, in centimeters. Raise it to make crimes inside a town harder to hide. */
-    UPROPERTY(EditAnywhere, Category = "Reports", meta = (ClampMin = "0", Units = "Centimeters"))
-    float CallRange = 0.f;
 
     /** World seconds in which officers look around once for everybody who is wanted or owes something. Raise it to save time when a world is
      * full of thieves, lower it to make officers notice sooner. */

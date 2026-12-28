@@ -20,6 +20,8 @@ struct FMythicCrimeReport {
     TArray<FMythicEntityId, TInlineAllocator<4>> Witnesses;
     /** World time at which one of them has told an officer. */
     double LandsAt = 0.;
+    /** True when a witness who has left for good was willing to tell. Their word arrives like any other. */
+    bool bWordSent = false;
 };
 
 /**

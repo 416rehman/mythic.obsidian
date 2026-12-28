@@ -72,6 +72,11 @@ FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag
         return {};
     }
 
+/** True for somebody whose temper lets them tell of a crime that means nothing else to them. */
+bool SpeaksUp(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who);
+/** A guard who acts on every crime they see. */
+FMassEntityHandle SpawnOfficer(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction, TOptional<FVector> Position = {});
+
 /** Submits the act and lets these people see it. */
 void Witnessed(UWorld& World, const FMythicActionEvent& Act, TConstArrayView<FMythicEyewitness> Seen);
 }

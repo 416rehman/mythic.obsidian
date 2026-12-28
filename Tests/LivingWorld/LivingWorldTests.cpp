@@ -570,34 +570,6 @@ bool FLivingWorldBeliefHopCapTest::RunTest(const FString &Parameters) {
 
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
-    FLivingWorldRoutineDesireCapTest,
-    "Mythic.LivingWorld.Cognition.RoutineDesireCap",
-    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
-
-bool FLivingWorldRoutineDesireCapTest::RunTest(const FString &Parameters) {
-    const auto &Utility = GetDefault<UMythicDecisionSettings>()->Utility;
-    const float Ceiling = Utility.RoutineCeiling;
-
-    TestEqual(TEXT("high-injustice Rally caps at ceiling"),
-              Utility.ScoreRoutineDesire(0.8f, 5.0f, Utility.RallyScale), Ceiling);
-    TestEqual(TEXT("high-injustice Report caps at ceiling"),
-              Utility.ScoreRoutineDesire(0.8f, 5.0f, Utility.ReportScale), Ceiling);
-
-    const float Low = Utility.ScoreRoutineDesire(0.2f, 0.5f, Utility.ReportScale);
-    TestTrue(TEXT("low routine value passes through below the ceiling"),
-             Low < Ceiling && FMath::IsNearlyEqual(Low, 0.2f * 0.5f * Utility.ReportScale));
-
-    TestEqual(TEXT("value at ceiling preserved"),
-              Utility.ScoreRoutineDesire(Ceiling, 1.0f, 1.0f), Ceiling);
-
-    TestEqual(TEXT("negative product floored at 0"),
-              Utility.ScoreRoutineDesire(-1.0f, 1.0f, 1.0f), 0.0f);
-
-    return true;
-}
-
-
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FLivingWorldBeliefDecayTest,
     "Mythic.LivingWorld.Cognition.BeliefDecayTelescoping",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

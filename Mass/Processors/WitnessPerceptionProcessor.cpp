@@ -1,5 +1,6 @@
 
 #include "Mass/Processors/WitnessPerceptionProcessor.h"
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "Mass/Processors/MythicNpcEcologyProcessor.h"
 #include "Mass/Processors/PopulationSpawnerProcessor.h"
 #include "Mass/MythicCombatContactProxySubsystem.h"
@@ -22,6 +23,7 @@
 #include "Engine/World.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "World/Death/MythicCorpses.h"
 
 namespace {
@@ -68,7 +70,9 @@ int32 UMythicWitnessPerceptionProcessor::Ask(const FMassEntityManager& Manager, 
     const bool bDefense = Pending.DefenseFaction.IsValid();
     // Whoever sees a killing remembers the killer, whether it was a crime or not.
     const bool bKilling = (Act.CategoryFlags & EMythicEventCategory::Death) && Act.PerpEntityId.IsValid();
-    const auto Face = !Pending.Verdicts.IsEmpty() || bDefense || bKilling ? FMythicEyes::FindFace(World, Act.PerpEntityId) : TOptional<FVector>();
+    // So does whoever sees something that people will talk about, such as mercy or cruelty.
+    const bool bNotable = Act.PerpEntityId.IsValid() && Act.Significance > GetDefault<UMythicWorldRecordSettings>()->ChronicleMinSignificance;
+    const auto Face = !Pending.Verdicts.IsEmpty() || bDefense || bKilling || bNotable ? FMythicEyes::FindFace(World, Act.PerpEntityId) : TOptional<FVector>();
     const bool bShocks = !bDefense && !Pending.bRepeat;
     if (!Face && !bShocks) return 0;
 
@@ -125,8 +129,7 @@ int32 UMythicWitnessPerceptionProcessor::Ask(const FMassEntityManager& Manager, 
         if (!One.bStruck && !One.bSees && !One.bHears) continue;
 
         const auto* Role = Roles.Find(Identity->GetRoleTag());
-        One.Who = {Hit.EntityId, Identity->GetFaction(), View->Eye, Role && Role->IsMilitary(),
-            Pending.IsViolent() || One.Severity >= EMythicMoralSeverity::Condemn};
+        One.Who = {Hit.EntityId, Identity->GetFaction(), Role && Role->IsMilitary()};
         const bool bAlreadyKnows = One.bStruck || (One.bHearsThroughWalls && !bKnowsFace);
         if (!bAlreadyKnows) {
             const FVector Aim = FMythicEyes::FindSurface(Living, Act.VictimEntityId, View->Eye, Pending.IncidentLocation);
@@ -145,8 +148,11 @@ void UMythicWitnessPerceptionProcessor::Conclude(const FMassEntityManager& Manag
     const bool bDefense = Pending.DefenseFaction.IsValid();
     const auto IsClear = [&Review](int32 Line) { return Line != INDEX_NONE && Review.Lines.IsClear(Line); };
     TArray<FMythicEyewitness, TInlineAllocator<8>> Witnesses;
+    TArray<FMassEntityHandle, TInlineAllocator<8>> Bodies;
     for (const auto& One : Review.Onlookers) {
-        if ((One.bStruck || IsClear(One.Deed)) && IsClear(One.Face)) Witnesses.Add(One.Who);
+        if ((!One.bStruck && !IsClear(One.Deed)) || !IsClear(One.Face)) continue;
+        Witnesses.Add(One.Who);
+        Bodies.Add(One.Entity);
     }
     if (bDefense) {
         TArray<FMythicEntityId, TInlineAllocator<8>> Defended;
@@ -164,6 +170,9 @@ void UMythicWitnessPerceptionProcessor::Conclude(const FMassEntityManager& Manag
         if (!Witnesses.IsEmpty() || (Person && Person->GetRoleTag().IsValid())) Living.GetCorpses()->MarkKnown(Act.VictimEntityId);
     }
     if (auto* Justice = World.GetSubsystem<UMythicJusticeSubsystem>()) Justice->Report(Pending, Witnesses);
+    auto* Brain = Pending.Verdicts.IsEmpty() ? nullptr : World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    // Whether anybody does something about it is up to them.
+    for (int32 I = 0; Brain && I < Witnesses.Num(); ++I) Brain->LookInto(Bodies[I], Witnesses[I].Id, Act.WorldTime);
     if (Pending.bRepeat) return;
 
     for (const auto& One : Review.Onlookers) {

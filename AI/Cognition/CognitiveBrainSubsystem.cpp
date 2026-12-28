@@ -172,7 +172,6 @@ struct FMythicBrainBatch {
             const float Threat = Feelings[EMythicPressureChannel::Threat];
             const float Grief = Feelings[EMythicPressureChannel::Grief];
             const float Wrath = Feelings[EMythicPressureChannel::Wrath];
-            const float Injustice = Feelings[EMythicPressureChannel::Injustice];
             const float Desire = Feelings[EMythicPressureChannel::Desire];
 
             DefenseTarget = GrievanceTarget = Home;
@@ -221,8 +220,6 @@ struct FMythicBrainBatch {
             const float PressureToExploit = FMath::Max(Desire, Hunger * Famine * Exploit);
             Score(EMythicDesireType::Exploit) = FMath::Min(
                 (Exploit * Rules.ExploitWeight + PressureToExploit * Rules.DesireWeight) * (1.f + Opportunity), Rules.RoutineCeiling);
-            Score(EMythicDesireType::Rally) = Rules.ScoreRoutineDesire(Rally, Injustice, Rules.RallyScale);
-            Score(EMythicDesireType::Report) = Rules.ScoreRoutineDesire(Vent(EMythicVentChannel::Report), Injustice, Rules.ReportScale);
             Score(EMythicDesireType::FollowSchedule) = MythicBrain::ScheduleUtility(Phase, Rules);
             TotalPressure = Feelings.Total();
             bDespair = Settings.Pressure.IsDespair(TotalPressure, Settings.Behavior.DespairThreshold, bDespair);
@@ -419,6 +416,13 @@ void UMythicCognitiveBrainSubsystem::ClosePlayerEngagements(const FMythicEntityI
             Living->CancelNpcAttack(Chunk.GetEntity(Index));
         }
     });
+}
+
+bool UMythicCognitiveBrainSubsystem::FollowScent(FMassEntityHandle Entity, const FMythicEntityId &Id, const FMythicEntityId &Body, const FVector &Place) {
+    check(IsInGameThread());
+    auto &Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    if (!Errands) Errands = MakePimpl<FMythicErrands>(*GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>());
+    return Errands->FollowScent(Manager, Entity, Id, Body, Place, UMythicClockSubsystem::Now(*GetWorld()));
 }
 
 void UMythicCognitiveBrainSubsystem::LookInto(FMassEntityHandle Entity, const FMythicEntityId &Id, double At) {
@@ -788,6 +792,7 @@ void UMythicCognitiveBrainSubsystem::UpdateConversations(UWorld &World) {
                 float Interval;
                 if (CanConverse(Player, Talk.Speaker, &Interval)) {
                     Listener.NextCheck = Now + Interval;
+                    Dialogue->Refresh();
                     return false;
                 }
             }

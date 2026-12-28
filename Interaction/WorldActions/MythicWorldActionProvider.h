@@ -57,6 +57,8 @@ struct MYTHIC_API FMythicActionEffect {
     bool bTellsNews = false;
     /** True for an action that takes a place for a while, such as a workbench or a guard post. */
     bool bTakesPlace = false;
+    /** True for something that any number can do at once, such as telling somebody what happened. */
+    bool bForMany = false;
     /** Whose property it takes. Unowned when nobody is wronged. */
     FMythicOwner Wrongs;
     /** The side of somebody dead who is laid to rest by it. */
@@ -83,6 +85,24 @@ struct MYTHIC_API FMythicActionEffect {
     bool bLater = false;
     /** True for goods that somebody already put away, so moving them adds nothing to what a settlement has. */
     bool bStored = false;
+    /** How much the user wants the subject to know what they saw, from zero to one. */
+    float Tells = 0.f;
+    /** True when everybody in earshot learns that the user needs help. */
+    bool bCalls = false;
+    /** Somebody whom it moves in one of the three ways below. */
+    FMythicEntityId Toward;
+    /** How much it scares them, from zero to one. */
+    float Frightens = 0.f;
+    /** How welcome it is to them, from -1 for an insult to 1. */
+    float Pleases = 0.f;
+    /** How much of what weighs on them it takes off, from zero to one. */
+    float Comforts = 0.f;
+    /** The mercy that somebody who stops fighting can expect, from zero to one. Unset for an act that ends no fight. */
+    TOptional<float> Mercy;
+    /** True when it lets somebody go who is at the mercy of the user. */
+    bool bSpares = false;
+    /** Nourishment that the user takes in at once. */
+    float Feeds = 0.f;
 
     /** For an action that leaves its user as they were, such as looking into a pack. */
     static FMythicActionEffect ChangesNothing() { return {}; }
@@ -102,6 +122,8 @@ struct MYTHIC_API FMythicActionEffect {
     static FMythicActionEffect CarriesUser(float Speed);
     /** For a look at whatever somebody noticed. */
     static FMythicActionEffect Answers(float Urgency, float Seconds);
+    /** For something that somebody says or does to another. */
+    static FMythicActionEffect Affects(const FMythicEntityId& Other, float Pleases, float Frightens = 0.f, float Comforts = 0.f);
     FMythicActionEffect& And(const FRewardsToGive& Rewards);
     FMythicActionEffect& Against(const FMythicOwner& Owner);
     FMythicActionEffect& Lasting(float InSeconds, int32 InRounds = 1);

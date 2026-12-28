@@ -92,6 +92,25 @@ FMassEntityHandle SpawnThinker(UMythicLivingWorldSubsystem& Living, FGameplayTag
     return Entity;
 }
 
+bool SpeaksUp(const UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who) {
+    const auto Temper = FMythicNPCGenerator::FindPersonality(Living, Who);
+    const auto Vent = [&Temper](EMythicVentChannel Channel) { return Temper.VentWeights[static_cast<int32>(Channel)]; };
+    const auto* Record = Living.GetPersistentNPCRegistry()->FindIdentityRecord(Who);
+    const bool bOfficer = Record && Record->Origin.Role == GuardRole();
+    return Vent(EMythicVentChannel::Flee) < .5f && (bOfficer ? Vent(EMythicVentChannel::Enforce) > .7f : Vent(EMythicVentChannel::Report) > .5f);
+}
+
+FMassEntityHandle SpawnOfficer(UMythicLivingWorldSubsystem& Living, FMythicFactionId Faction, TOptional<FVector> Position) {
+    auto& Manager = Living.GetWorld()->GetSubsystemChecked<UMassEntitySubsystem>()->GetMutableEntityManager();
+    for (int32 Try = 0; Try < 100; ++Try) {
+        const auto Entity = SpawnNpc(Living, GuardRole(), Faction, Position);
+        if (!Entity.IsSet() || SpeaksUp(Living, Manager.GetFragmentDataChecked<FMythicIdentityFragment>(Entity).GetEntityId())) return Entity;
+        MythicNpcSpawner::ReleaseAgents(Manager, MakeArrayView(&Entity, 1));
+        Manager.DestroyEntity(Entity);
+    }
+    return {};
+}
+
 void Witnessed(UWorld& World, const FMythicActionEvent& Act, TConstArrayView<FMythicEyewitness> Seen) {
     auto& Actions = *World.GetSubsystem<UMythicActionEventSubsystem>();
     Actions.SubmitAction(Act);

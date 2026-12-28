@@ -21,6 +21,7 @@
 #include "World/Entity/MythicCurrencyResolver.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Crime/MythicFactionLawSubsystem.h"
+#include "World/LivingWorld/Crime/MythicTestimony.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
@@ -32,6 +33,8 @@
 #include "World/LivingWorld/Senses/MythicEyes.h"
 #include "World/LivingWorld/Senses/MythicSigns.h"
 #include "World/LivingWorld/Senses/MythicTags_Senses.h"
+#include "World/LivingWorld/Social/MythicNpcMinds.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 
 #define LOCTEXT_NAMESPACE "MythicJustice"
 
@@ -153,21 +156,11 @@ void UMythicJusticeSubsystem::Report(const FMythicPendingActionEvent& Act, TCons
         FMythicCrimeReport Report{Verdict, Act.Claim};
         Report.LandsAt = Time + Law.ReportSeconds;
         for (const auto& Witness : Witnesses) {
-            const bool bOurs = Witness.Faction == Verdict.Faction;
-            if (!bOurs && (Verdict.Faction != Act.Land || !Witness.bCondemns)) continue;
             // Nobody turns in the people they travel with.
             if (Parties->AreTogether(Witness.Id, Verdict.Culprit)) continue;
             Report.Witnesses.Add(Witness.Id);
-            if (bOurs && Witness.bOfficer) {
-                Report.LandsAt = Time;
-            } else if (Report.LandsAt > Time + Law.CallSeconds) {
-                VisitOfficers(Verdict.Faction, Witness.Place, Law.CallRange, [&](const FMassEntityView&, const FMythicEntityId& Officer) {
-                    if (Officer == Verdict.Culprit) return true;
-                    Report.LandsAt = Time + Law.CallSeconds;
-                    Living->GetSigns()->MakeNoise(Witness.Id, TAG_Sign_Noise_Shout, Witness.Place);
-                    return false;
-                });
-            }
+            const bool bInCharge = Witness.bOfficer && Witness.Faction == Verdict.Faction && Report.LandsAt > Time;
+            if (bInCharge && FMythicTestimony::Weigh(*Living, Witness.Id, Verdict).IsWilling()) Report.LandsAt = Time;
         }
         if (Report.Witnesses.IsEmpty()) {
             Resolve(Verdict, EMythicReportOutcome::Unseen);
@@ -185,9 +178,36 @@ void UMythicJusticeSubsystem::Hear(const FMythicEntityId& Listener, const FMythi
     if (!Office.IsValid()) return;
     for (auto& Report : Record->State.Reports) {
         const auto& Verdict = Report.Verdict;
-        if (Verdict.Faction == Office && Verdict.Culprit == Fact.Culprit && Verdict.Subject == Fact.Subject && Verdict.Act == Fact.EventTag) {
-            Report.LandsAt = 0.;
-        }
+        const bool bOurs = Verdict.Faction == Office && Report.LandsAt > 0. && Verdict.IsAbout(Fact);
+        if (bOurs && FMythicTestimony::Weigh(*Living, Listener, Verdict).IsWilling()) Report.LandsAt = 0.;
+    }
+}
+
+bool UMythicJusticeSubsystem::HasOpenCases() const {
+    return Record && !Record->GetReports().IsEmpty();
+}
+
+void UMythicJusticeSubsystem::VisitCases(const FMythicEntityId& Who, TFunctionRef<void(const FMythicVerdict&)> Visit) const {
+    if (!HasOpenCases()) return;
+    const auto& Minds = *Living->GetMinds();
+    for (const auto& Report : Record->GetReports()) {
+        if (Report.Witnesses.Contains(Who) || Minds.FindFact(Who, Report.Verdict)) Visit(Report.Verdict);
+    }
+}
+
+void UMythicJusticeSubsystem::VisitWitnesses(const FMythicEntityId& Culprit, TFunctionRef<void(const FMythicEntityId&)> Visit) const {
+    if (!HasOpenCases()) return;
+    for (const auto& Report : Record->GetReports()) {
+        if (Report.Verdict.Culprit != Culprit) continue;
+        for (const auto& Witness : Report.Witnesses) Visit(Witness);
+    }
+}
+
+void UMythicJusticeSubsystem::Depart(const FMythicEntityId& Who) {
+    if (!HasOpenCases()) return;
+    for (auto& Report : Record->State.Reports) {
+        if (Report.Witnesses.RemoveSingleSwap(Who) == 0) continue;
+        Report.bWordSent |= FMythicTestimony::Weigh(*Living, Who, Report.Verdict).IsWilling();
     }
 }
 
@@ -241,9 +261,14 @@ void UMythicJusticeSubsystem::LandReports(double Time) {
             const auto* Life = Lives.FindEntry(Witness);
             return (Life && !Life->State.IsAlive()) || People->IsPermaDead(Witness);
         });
-        if (!Report.Witnesses.IsEmpty() && Report.LandsAt > Time) continue;
-        if (Report.Witnesses.IsEmpty()) Resolve(Report.Verdict, EMythicReportOutcome::Silenced);
-        else Landed.Add(MoveTemp(Report));
+        const bool bHeard = Report.LandsAt <= 0.;
+        const bool bAwaited = Report.bWordSent || !Report.Witnesses.IsEmpty();
+        if (!bHeard && bAwaited && Report.LandsAt > Time) continue;
+        const bool bTold = bHeard || Report.bWordSent || Report.Witnesses.ContainsByPredicate([&](const FMythicEntityId& Witness) {
+            return FMythicTestimony::Weigh(*Living, Witness, Report.Verdict).IsWilling();
+        });
+        if (bTold) Landed.Add(MoveTemp(Report));
+        else Resolve(Report.Verdict, EMythicReportOutcome::Silenced);
         Reports.RemoveAtSwap(I);
     }
     for (const auto& Report : Landed) Convict(Report);
@@ -313,13 +338,6 @@ void UMythicJusticeSubsystem::NoteOffence(FMythicReputationRow& Row) const {
     ++Suspicion.Offences;
     Suspicion.LastOffence = Time;
     Suspicion.ParoleUntil = 0.;
-}
-
-void UMythicJusticeSubsystem::Accuse(const FMythicEntityId& Who, FMythicFactionId Faction) {
-    if (!Who.IsValid() || !Faction.IsValid()) return;
-    auto& Row = Record->Edit(Who, Faction);
-    NoteOffence(Row);
-    Row.Suspicion.bOpen = true;
 }
 
 void UMythicJusticeSubsystem::Spill(const FMythicVerdict& Verdict, float Standing) {
@@ -595,7 +613,7 @@ bool UMythicJusticeSubsystem::Sanction(FMythicParticipant& Officer, const FMythi
     Row.Suspicion.Rung = Due;
     Row.Suspicion.bOpen = false;
     Row.Suspicion.AnswerBy = Time + Rung.Seconds;
-    Submit(Officer, Suspect, Rung.Act);
+    UMythicPeople::Submit(Officer, Suspect, Rung.Act);
     if (const auto Body = FMythicParticipant::Find(*GetWorld(), Suspect)) {
         Body->Tell(Word(Rung, Row), EMythicNews::Speech, NameFaction(Office));
     }
@@ -657,7 +675,7 @@ void UMythicJusticeSubsystem::TakeIn(const FMythicEntityId& Suspect, const FMyth
     const auto Rest = Surrender(*Body, Record->Edit(Suspect, Office));
     const auto* Arrest = FindRung(EMythicSanction::Arrest);
     const auto Captor = Arrest ? FMythicParticipant::Find(*GetWorld(), Officer) : nullptr;
-    if (Captor) Submit(*Captor, Suspect, Arrest->Act);
+    if (Captor) UMythicPeople::Submit(*Captor, Suspect, Arrest->Act);
     Body->Tell(LOCTEXT("Arrested", "You were arrested"), EMythicNews::Report, Rest);
     Record->Publish(Suspect);
 }
@@ -676,7 +694,7 @@ bool UMythicJusticeSubsystem::Settle(FMythicParticipant& User, const FMythicEnti
             MythicStores::MoveCoins(*Living, Office, Row.Bounty, {User.GetId(), TAG_LIVINGWORLD_ACTION_LAW_PAY, Office, User.GetLocation()});
         }
         Clear(Debtor, Row, Row.Bounty);
-        Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_PAY);
+        UMythicPeople::Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_PAY);
         User.Tell(LOCTEXT("Paid", "Bounty paid"), EMythicNews::Progress, FText::Format(LOCTEXT("PaidTo", "{0} has nothing more to ask."), Name));
     } else if (&Deed == Bribe) {
         const auto Npc = MythicCurrency::ResolveNpc(*GetWorld(), Officer);
@@ -684,7 +702,7 @@ bool UMythicJusticeSubsystem::Settle(FMythicParticipant& User, const FMythicEnti
         const auto* Own = Npc.GetFragmentDataPtr<FMythicPersonalityFragment>();
         const auto Mind = Own ? *Own : FMythicNPCGenerator::FindPersonality(*Living, Npc.GetFragmentData<FMythicIdentityFragment>());
         if (Mind.VentWeights[static_cast<int32>(EMythicVentChannel::Exploit)] < Law.BribeGreed) {
-            Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_BRIBE);
+            UMythicPeople::Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_BRIBE);
             User.Tell(LOCTEXT("Refused", "The bribe was refused"), EMythicNews::Trouble);
             return true;
         }
@@ -695,11 +713,11 @@ bool UMythicJusticeSubsystem::Settle(FMythicParticipant& User, const FMythicEnti
         User.Tell(LOCTEXT("Bribed", "The officer looks the other way"), EMythicNews::Progress);
     } else if (&Deed == GiveUp) {
         const auto Rest = Surrender(User, Row);
-        Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_GIVE_UP);
+        UMythicPeople::Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_GIVE_UP);
         User.Tell(LOCTEXT("GaveUp", "You gave yourself up"), EMythicNews::Report, Rest);
     } else if (&Deed == AskPardon) {
         Clear(Debtor, Row, Row.Bounty);
-        Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_ASK_PARDON);
+        UMythicPeople::Submit(User, Officer, TAG_LIVINGWORLD_ACTION_LAW_ASK_PARDON);
         Credit(Debtor, Office, TAG_LIVINGWORLD_ACTION_LAW_ASK_PARDON, -Law.PardonCost);
         User.Tell(LOCTEXT("Pardoned", "Pardoned"), EMythicNews::Progress, FText::Format(LOCTEXT("PaidTo", "{0} has nothing more to ask."), Name));
     } else {
@@ -709,17 +727,6 @@ bool UMythicJusticeSubsystem::Settle(FMythicParticipant& User, const FMythicEnti
     // They have their answer.
     Living->GetWorldActions()->Release(Officer);
     return true;
-}
-
-void UMythicJusticeSubsystem::Submit(const FMythicParticipant& Doer, const FMythicEntityId& Subject, FGameplayTag Act) const {
-    FMythicActionEvent Event;
-    Event.Perpetrator = MythicCurrency::ResolveActorForEntity(GetWorld(), Doer.GetId());
-    Event.PerpetratorId = Doer.GetId();
-    Event.SubjectEntityId = Subject;
-    Event.IncidentLocation = Doer.GetLocation();
-    Event.ActionTag = Act;
-    Event.CategoryFlags = EMythicEventCategory::Social;
-    GetWorld()->GetSubsystem<UMythicActionEventSubsystem>()->SubmitAction(Event);
 }
 
 FText UMythicJusticeSubsystem::NameFaction(FMythicFactionId Faction) const {

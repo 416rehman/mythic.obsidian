@@ -53,6 +53,10 @@ struct MYTHIC_API FMythicSignRule {
     /** Whether friends of whoever makes it look too, as for a call for help. Leave it off for steps and work, or a town never comes to rest. */
     UPROPERTY(EditAnywhere, Category = "Signs")
     bool bFromFriends = false;
+
+    /** Whether everybody who notices it can go there, as for a call for help. Off, one person goes to look and the others leave it to them. */
+    UPROPERTY(EditAnywhere, Category = "Signs")
+    bool bForMany = false;
 };
 
 /** What everybody can see and hear, and what they do about it. */

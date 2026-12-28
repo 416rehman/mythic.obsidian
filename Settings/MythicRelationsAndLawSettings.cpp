@@ -26,6 +26,10 @@ const FMythicCrimeDefinition *UMythicRelationsAndLawSettings::FindCrime(FGamepla
     return Crimes.FindByPredicate([Crime](const auto &Row) { return Row.Crime == Crime; });
 }
 
+const FMythicApproach *UMythicRelationsAndLawSettings::FindApproach(FGameplayTag Act) const {
+    return Approaches.FindByPredicate([Act](const auto &Row) { return Row.Act == Act; });
+}
+
 const FMythicStandingWord &UMythicRelationsAndLawSettings::GetWord(float Standing) const {
     static const FMythicStandingWord None;
     const auto *Best = StandingWords.IsEmpty() ? &None : &StandingWords[0];
@@ -99,6 +103,18 @@ TArray<FText> UMythicRelationsAndLawSettings::FindMistakes() const {
         if (Row.Action.IsNull()) Report(LOCTEXT("SanctionAction", "Sanctions row {0} ({1}) has no action, so no officer can carry it out."), I, Row.Act);
         if (!Row.Act.IsValid()) Report(LOCTEXT("SanctionAct", "Sanctions row {0} names no act, so nobody can remember it."), I, Row.Act);
         if (Row.Line.IsEmpty()) Report(LOCTEXT("SanctionLine", "Sanctions row {0} ({1}) has nothing for the officer to say."), I, Row.Act);
+    }
+    for (int32 I = 0; I < Approaches.Num(); ++I) {
+        const auto &Row = Approaches[I];
+        if (Row.Action.IsNull()) Report(LOCTEXT("ApproachAction", "Approaches row {0} ({1}) has no action, so nobody can use it."), I, Row.Act);
+        if (!Row.Act.IsValid()) Report(LOCTEXT("ApproachAct", "Approaches row {0} names no act, so nobody can remember it."), I, Row.Act);
+        else if (FindApproach(Row.Act) != &Row) Report(LOCTEXT("ApproachTwice", "Approaches row {0} repeats {1}. Give each row an act of its own."), I, Row.Act);
+        if (Row.Says.IsEmpty()) Report(LOCTEXT("ApproachSays", "Approaches row {0} ({1}) has nothing for an NPC to say."), I, Row.Act);
+    }
+    const TPair<const TSoftObjectPtr<UMythicContextActionDefinition> *, const TCHAR *> Actions[] = {{&People.Call, TEXT("Call")}, {&People.Tell, TEXT("Tell")},
+        {&People.Yield, TEXT("Yield")}, {&People.Spare, TEXT("Spare")}, {&People.Rob, TEXT("Rob")}, {&People.Hush, TEXT("Hush")}};
+    for (const auto &[Action, Name] : Actions) {
+        if (Action->IsNull()) Mistakes.Add(FText::Format(LOCTEXT("PeopleAction", "People: {0} has no action, so nobody can do it."), FText::FromString(Name)));
     }
     return Mistakes;
 }

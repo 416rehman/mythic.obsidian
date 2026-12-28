@@ -50,6 +50,12 @@ namespace MythicRegard {
  */
 MYTHIC_API FMythicOpinion Between(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other);
 
+/** The same for what Observer keeps to themself. Somebody who serves another side in secret judges as one of that side. */
+MYTHIC_API FMythicOpinion InTruth(const UWorld& World, const FMythicEntityId& Observer, const FMythicEntityId& Other);
+
+/** The side that somebody really serves, whatever they pretend. */
+MYTHIC_API FMythicFactionId FindAllegiance(const UWorld& World, const FMythicEntityId& Id);
+
 /** The player who answers for somebody: themself, the leader of a companion, or the keeper of a tamed NPC. Invalid for anybody else. */
 MYTHIC_API FMythicEntityId FindOwner(const UWorld& World, const FMythicEntityId& Id);
 

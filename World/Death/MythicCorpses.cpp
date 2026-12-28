@@ -1,7 +1,10 @@
 #include "World/Death/MythicCorpses.h"
 
+#include "AI/Cognition/CognitiveBrainSubsystem.h"
 #include "AI/Cognition/CognitiveTypes.h"
+#include "Algo/AnyOf.h"
 #include "Engine/World.h"
+#include "GAS/Combat/MythicMassCombat.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/WorldSettings.h"
 #include "GAS/Life/MythicLifeComponent.h"
@@ -14,13 +17,18 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/MythicLootSettings.h"
 #include "Itemization/Storage/MythicWorldStorage.h"
+#include "Mass/Fragments/MythicMassFragments.h"
+#include "Mass/MythicNpcAgent.h"
 #include "MassCommandBuffer.h"
 #include "MassCommands.h"
 #include "MassEntitySubsystem.h"
+#include "MassEntityView.h"
 #include "Mythic.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Replication/MythicNpcReplication.h"
+#include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
+#include "Settings/MythicValuesSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -28,9 +36,12 @@
 #include "World/Death/MythicCorpseContainer.h"
 #include "World/Death/MythicCorpseIdentity.h"
 #include "World/Death/MythicGraves.h"
+#include "World/Entity/MythicCurrencyResolver.h"
 #include "World/Hunting/MythicTags_Hunting.h"
 #include "World/Influence/MythicInfluenceSubsystem.h"
+#include "World/Influence/MythicTags_Influence.h"
 #include "World/LivingWorld/CausalFabric/CausalFabric.h"
+#include "World/LivingWorld/Factions/MythicKindRelations.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
@@ -46,12 +57,6 @@
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicCorpses)
 
 namespace {
-const FMythicNpcHarvestYield* FindYield(const UMythicLivingWorldSubsystem& Living, const UMythicCorpses::FRecord& Record) {
-    const auto* Kind = Living.FindKind(Record.Kind);
-    const bool bLeft = Kind && Kind->Profile.HarvestYields.IsValidIndex(Record.Harvest.Row);
-    return bLeft ? &Kind->Profile.HarvestYields[Record.Harvest.Row] : nullptr;
-}
-
 void VisitKill(FArchive& Ar, FMythicKillContext& Kill) {
     uint8 bCritical = Kill.bCriticalKill;
     Ar << bCritical << Kill.OverkillFraction << Kill.HitsTaken;
@@ -127,6 +132,7 @@ void UMythicCorpses::Initialize(UMythicLivingWorldSubsystem& InLiving) {
     Settings = NewObject<UMythicCorpseSettings>(this);
     Settings->OpenAction = FMythicCorpseConfig::Get().SearchAction.LoadSynchronous();
     Settings->SkinAction = FMythicCorpseConfig::Get().SkinAction.LoadSynchronous();
+    Settings->FeedAction = FMythicCorpseConfig::Get().FeedAction.LoadSynchronous();
     Settings->Slots = FMythicCorpseConfig::Get().Slots.LoadSynchronous();
     Settings->Reach = FMythicCorpseConfig::Get().Reach;
     Living->GetStorage()->OnPutAway.AddUObject(this, &ThisClass::HandlePutAway);
@@ -134,6 +140,7 @@ void UMythicCorpses::Initialize(UMythicLivingWorldSubsystem& InLiving) {
 
 void UMythicCorpses::Stop() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
+    UMythicClockSubsystem::CancelHandle(GetWorld(), ScentHandle);
     Records.Reset();
     if (auto* World = UMythicInfluenceSubsystem::Find(GetWorld())) {
         for (auto& [Id, Current] : Spreads) World->Remove(Current.Areas);
@@ -272,19 +279,95 @@ bool UMythicCorpses::HasGoods(const FMythicEntityId& Id) const {
     if (!Record) return false;
     const auto* Registry = Living->GetPersistentNPCRegistry();
     return (Registry && Registry->HasPendingPossessions(Id, Record->Incident)) || !Living->GetStorage()->IsEmpty(Id)
-        || (Record->bSkinned && FindYield(*Living, *Record));
+        || (Record->bSkinned && FindYield(*Record));
 }
 
 bool UMythicCorpses::CanSkin(const FMythicEntityId& Id) const {
     const auto* Record = Records.Find(Id);
-    return Record && !Record->bSkinned && FindYield(*Living, *Record) && !HasGoods(Id);
+    return Record && !Record->bSkinned && FindYield(*Record) && !HasGoods(Id);
 }
 
 void UMythicCorpses::Fill(const FMythicEntityId& Id, UMythicContainerInventory& Goods) {
     auto* Record = Records.Find(Id);
     if (!Record) return;
     Living->DeliverNpcPossessions(Id, Record->Incident, Goods);
-    if (Goods.IsEmpty() && Record->bSkinned && FindYield(*Living, *Record)) FillHides(*Record, Goods);
+    if (Goods.IsEmpty() && Record->bSkinned && FindYield(*Record)) FillHides(*Record, Goods);
+}
+
+const FMythicNpcHarvestYield* UMythicCorpses::FindYield(const FRecord& Record) const {
+    const auto* Kind = Living->FindKind(Record.Kind);
+    const bool bLeft = Kind && Kind->Profile.HarvestYields.IsValidIndex(Record.Harvest.Row) && (Record.Eaten <= 0.f || Record.Eaten < MeasureFlesh(Record));
+    return bLeft ? &Kind->Profile.HarvestYields[Record.Harvest.Row] : nullptr;
+}
+
+float UMythicCorpses::MeasureFlesh(const FRecord& Record) const {
+    const auto* Kind = Living->FindKind(Record.Kind);
+    if (!Kind || !Record.Look) return 0.f;
+    const FVector Size = FVector(Record.Look->Scale) * FVector(Kind->Body.Radius, Kind->Body.Radius, 2.f * Kind->Body.HalfHeight);
+    const double Liters = UE_DOUBLE_PI * Size.X * Size.Y * Size.Z / 1000.;
+    return static_cast<float>(Liters) * FMythicCorpseConfig::Get().NourishmentPerLiter;
+}
+
+float UMythicCorpses::FindFlesh(const FRecord& Record) const {
+    return GetStage(Record) == EMythicDecompStage::Skeletal ? 0.f : FMath::Max(0.f, MeasureFlesh(Record) - Record.Eaten);
+}
+
+float UMythicCorpses::Eat(const FMythicEntityId& Id, float Nourishment) {
+    auto* Record = Records.Find(Id);
+    if (!Record) return 0.f;
+    const float Bite = FMath::Min(Nourishment, FindFlesh(*Record));
+    Record->Eaten += Bite;
+    if (IsEmpty(Id)) Living->GetSites()->MarkEmpty(Id);
+    return Bite;
+}
+
+bool UMythicCorpses::Feeds(const FMythicParticipant& User, const FRecord& Record) const {
+    const auto& Relations = Living->GetKindRelations();
+    const auto Kind = Relations.Find(MythicCurrency::ResolveKind(*GetWorld(), User.GetId()));
+    return !User.HasHands() && Relations.Get(Kind, Relations.Find(Record.Kind)).Predation > 0.f;
+}
+
+void UMythicCorpses::DrawPredators() {
+    TRACE_CPUPROFILER_EVENT_SCOPE(MythicCorpses_DrawPredators);
+    struct FScent {
+        FMythicEntityId Id;
+        FVector Place;
+        FMythicKindId Kind;
+        double Reach = 0.;
+    };
+    TArray<FScent, TInlineAllocator<16>> Scents;
+    const auto& Relations = Living->GetKindRelations();
+    for (const auto& [Id, Record] : Records) {
+        if (FindFlesh(Record) <= 0.f) continue;
+        double Reach = 0.;
+        for (const auto& Influence : FMythicCorpseConfig::Get().Influences) {
+            if (Influence.Tag == TAG_Influence_Carrion) Reach = Influence.Radius * FMath::Min(1.f, Influence.ReadStrength(GetStage(Record)));
+        }
+        if (Reach > 0.) Scents.Add({Id, Record.GetLocation(), Relations.Find(Record.Kind), Reach});
+    }
+    auto& World = *GetWorld();
+    const auto* Views = World.GetSubsystem<UMythicNpcReplicationSubsystem>();
+    auto* Brain = World.GetSubsystem<UMythicCognitiveBrainSubsystem>();
+    if (Scents.IsEmpty() || !Views || !Brain) return;
+    const auto& Manager = World.GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+    const double Now = UMythicClockSubsystem::Now(World);
+    for (const auto& Row : Views->GetBriefs()) {
+        const auto Smells = [&Row](const FScent& Scent) { return FVector::DistSquaredXY(Row.Location, Scent.Place) <= FMath::Square(Scent.Reach); };
+        if (!Row.bCharacter || !Algo::AnyOf(Scents, Smells)) continue;
+        const auto View = FMassEntityView::TryMakeView(Manager, Row.Entity);
+        if (!View.IsSet()) continue;
+        const auto& Identity = View.GetFragmentData<FMythicIdentityFragment>();
+        const auto Kind = Relations.Find(Identity.GetKindTag());
+        float Hunger = 0.f, Thirst = 0.f;
+        if (!Relations.Hunts(Kind) || !Living->ReadNpcNeeds(View, Identity.GetEntityId(), Now, Hunger, Thirst)
+            || Hunger < UMythicDecisionSettings::Get().Errands.MealHunger) continue;
+        const FScent* Best = nullptr;
+        for (const auto& Scent : Scents) {
+            if (!Smells(Scent) || Relations.Get(Kind, Scent.Kind).Predation <= 0.f) continue;
+            if (!Best || FVector::DistSquaredXY(Row.Location, Scent.Place) < FVector::DistSquaredXY(Row.Location, Best->Place)) Best = &Scent;
+        }
+        if (Best) Brain->FollowScent(Row.Entity, Identity.GetEntityId(), Best->Id, Best->Place);
+    }
 }
 
 TArray<MythicStores::FTaken> UMythicCorpses::FillHides(FRecord& Record, UMythicContainerInventory& Goods) {
@@ -297,10 +380,12 @@ TArray<MythicStores::FTaken> UMythicCorpses::FillHides(FRecord& Record, UMythicC
     Hides.Reserve(Free);
     bool bMade = Free > 0;
     while (bMade && Hides.Num() < Free) {
-        const auto* Yield = FindYield(*Living, Left);
+        const auto* Yield = FindYield(Left);
         if (!Yield) break;
-        const int64 Units = FMythicSkinningRules::ComputeYieldCount(Yield->Quantity, Left.Harvest.HuntingLevel, Left.Tier,
+        const int64 Whole = FMythicSkinningRules::ComputeYieldCount(Yield->Quantity, Left.Harvest.HuntingLevel, Left.Tier,
             Yield->LevelsPerUnit, Yield->UnitsPerTier);
+        const double Share = Left.Eaten > 0.f ? 1. - Left.Eaten / MeasureFlesh(Left) : 1.;
+        const int64 Units = FMath::Max<int64>(1, FMath::RoundToInt64(Whole * Share));
         FMythicCreateItemRequest Request;
         Request.ItemDefinition = Yield->Item;
         Request.Quantity = Left.Harvest.TakeStack(Units, Yield->Item->StackSizeMax);
@@ -343,7 +428,7 @@ bool UMythicCorpses::Skin(const FMythicEntityId& Id, FMythicParticipant& User) {
 TArray<FMythicOfferedGoods> UMythicCorpses::FindGoods(const FMythicEntityId& Id) const {
     TArray<FMythicOfferedGoods> Goods;
     const auto& Record = Records.FindChecked(Id);
-    const auto* Yield = Record.bSkinned ? FindYield(*Living, Record) : nullptr;
+    const auto* Yield = Record.bSkinned ? FindYield(Record) : nullptr;
     if (Yield) Goods.Add({Yield->Item});
     // The clothes show what somebody did for a living.
     const auto* Role = Living->GetRoleCatalog().Find(Record.Role);
@@ -356,23 +441,43 @@ TArray<FMythicOfferedGoods> UMythicCorpses::FindGoods(const FMythicEntityId& Id)
 
 void UMythicCorpses::GatherActions(const FMythicParticipant& User, const FMythicEntityId& Subject,
     TArray<FMythicWorldActionOffer>& Offers) const {
+    const auto& Body = Records.FindChecked(Subject);
+    if (const float Flesh = Settings->FeedAction && Feeds(User, Body) ? FindFlesh(Body) : 0.f; Flesh > 0.f) {
+        auto Meal = FMythicActionEffect::ChangesNothing();
+        Meal.Feeds = Flesh;
+        Meal.bForMany = true;
+        Offers.Emplace(*Settings->FeedAction, Meal);
+    }
     if (!User.HasHands()) return;
     if (HasGoods(Subject)) {
         if (Settings->OpenAction) Offers.Emplace(*Settings->OpenAction, Settings->DescribeUse(FindGoods(Subject)));
     } else if (Settings->SkinAction && CanSkin(Subject)) {
         TArray<FMythicOfferedGoods> Hides;
-        const auto& Record = Records.FindChecked(Subject);
-        if (const auto* Yield = FindYield(*Living, Record)) Hides.Add({Yield->Item});
+        if (const auto* Yield = FindYield(Body)) Hides.Add({Yield->Item});
         Offers.Emplace(*Settings->SkinAction, Settings->DescribeUse(Hides));
     }
 }
 
 bool UMythicCorpses::Perform(FMythicParticipant& User, const FMythicEntityId& Subject, const FMythicWorldActionOffer& Offer,
     FGameplayTag& Failure) {
-    if (Offer.Definition == Settings->SkinAction ? Skin(Subject, User)
-        : Living->GetStorage()->Show(User, Subject)) return true;
+    const bool bDone = Offer.Definition == Settings->FeedAction ? Feast(Subject, User)
+        : Offer.Definition == Settings->SkinAction ? Skin(Subject, User) : Living->GetStorage()->Show(User, Subject);
+    if (bDone) return true;
     Failure = CONTEXT_ACTION_REASON_UNAVAILABLE;
     return false;
+}
+
+bool UMythicCorpses::Feast(const FMythicEntityId& Id, const FMythicParticipant& User) {
+    auto& Manager = GetWorld()->GetSubsystem<UMassEntitySubsystem>()->GetMutableEntityManager();
+    const auto Row = MythicCurrency::ResolveNpc(*GetWorld(), User.GetId());
+    auto* Agent = Row.IsSet() ? Row.GetFragmentDataPtr<FMythicNpcAgentFragment>() : nullptr;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    float Hunger = 0.f, Thirst = 0.f;
+    if (!Agent || !Living->ReadNpcNeeds(Row, User.GetId(), Now, Hunger, Thirst)) return false;
+    const float Meal = Eat(Id, Hunger * UMythicValuesSettings::Get().NourishmentCapacity);
+    Agent->WatchUntil = Now + FMythicCorpseConfig::Get().FeedSeconds;
+    Agent->bReplan = true;
+    return Meal > 0.f && Living->MassCombat().Feed(Manager, {Row.GetEntity(), User.GetId()}, 0.f, Meal, 0.f);
 }
 
 void UMythicCorpses::MarkKnown(const FMythicEntityId& Id) {
@@ -450,7 +555,14 @@ void UMythicCorpses::ScheduleDecay(double Earliest) {
     if (DecayHandle && Next == DecayAt) return;
     UMythicClockSubsystem::CancelHandle(GetWorld(), DecayHandle);
     auto* Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
-    if (!Clock || Records.IsEmpty()) return;
+    if (!Clock || Records.IsEmpty()) {
+        UMythicClockSubsystem::CancelHandle(GetWorld(), ScentHandle);
+        return;
+    }
+    if (!ScentHandle) {
+        ScentHandle = UMythicClockSubsystem::RegisterWorldCadence(GetWorld(), GetDefault<UMythicClockSettings>()->AreaCadenceId, {},
+            FSimpleDelegate::CreateUObject(this, &ThisClass::DrawPredators));
+    }
     DecayAt = Next;
     DecayHandle = Clock->ScheduleAt(Next, FSimpleDelegate::CreateUObject(this, &ThisClass::Decay));
 }
@@ -484,16 +596,17 @@ void UMythicCorpses::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
     int32 Version = SaveVersion;
     int32 Count = Pending.Records.Num();
     Ar << Version << Count;
-    // An identity, an incident, the time and rank of the death, and where it lies.
-    constexpr int64 MinimumBytes = sizeof(uint8) + 2 * sizeof(FGuid) + sizeof(double) + sizeof(int32) + 3 * sizeof(double);
+    // An identity, an incident, the time and rank of the death, what was eaten, and where it lies.
+    constexpr int64 MinimumBytes = sizeof(uint8) + 2 * sizeof(FGuid) + sizeof(double) + sizeof(int32) + sizeof(float) + 3 * sizeof(double);
     if (Version != SaveVersion || Count < 0 || (Ar.IsLoading() && Count > (Ar.TotalSize() - Ar.Tell()) / MinimumBytes)) {
         Ar.SetError();
         return;
     }
     const auto Visit = [&Ar](FMythicEntityId& Id, FRecord& Record) {
         Id.SerializeAuthority(Ar);
-        Ar << Record.Incident << Record.Tier << Record.DiedAt;
-        if (Ar.IsError() || !Id.IsValid() || !Record.Incident.IsValid() || Record.Tier < 0 || !FMath::IsFinite(Record.DiedAt)) {
+        Ar << Record.Incident << Record.Tier << Record.DiedAt << Record.Eaten;
+        if (Ar.IsError() || !Id.IsValid() || !Record.Incident.IsValid() || Record.Tier < 0 || !FMath::IsFinite(Record.DiedAt)
+            || !FMath::IsFinite(Record.Eaten) || Record.Eaten < 0.f) {
             Ar.SetError();
             return false;
         }

@@ -6,6 +6,7 @@
 #include "MythicNpcMinds.generated.h"
 
 class UMythicLivingWorldSubsystem;
+struct FMythicVerdict;
 
 /**
  * What each person remembers and feels. It belongs to the permanent person, so it holds while they are far away, travel with
@@ -17,7 +18,7 @@ class MYTHIC_API UMythicNpcMinds : public UObject {
     GENERATED_BODY()
 
 public:
-    static constexpr int32 SaveVersion = 2;
+    static constexpr int32 SaveVersion = 3;
     using FCheckpoint = TArray<TPair<FMythicEntityId, FMythicMind>>;
 
     void Initialize(UMythicLivingWorldSubsystem& InLiving) { Living = &InLiving; }
@@ -40,11 +41,16 @@ public:
     /** False when Fact would tell Id something new. A fact without a subject and a record tells nobody anything. */
     bool Knows(const FMythicEntityId& Id, const FMythicBelief& Fact) const;
 
+    /** What Id remembers of the act that Case is about. Null when they do not know who did it. */
+    const FMythicBelief* FindFact(const FMythicEntityId& Id, const FMythicVerdict& Case) const;
+    /** Id took Coins to keep to themself what Case is about. */
+    void Promise(const FMythicEntityId& Id, const FMythicVerdict& Case, int32 Coins);
+
     /** Replaces what Id remembered of the same subject, unless that is more recent. */
     void RememberPlace(const FMythicEntityId& Id, const FMythicKnownPlace& Place);
     void ForgetPlace(const FMythicEntityId& Id, const FMythicEntityId& Subject);
 
-    /** Teller passes on what Listener does not know yet. Returns how many things were new. */
+    /** Teller passes on what Listener does not know yet, except what they would rather nobody heard. Returns how many things were new. */
     int32 Tell(const FMythicEntityId& Teller, const FMythicEntityId& Listener, double Now);
     /** Lets up to Speakers people tell those they know in the same place, near a player or not, and clears away what has faded. */
     void SpreadNews(int32 Speakers, double Now);

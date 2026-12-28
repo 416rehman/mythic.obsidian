@@ -32,7 +32,7 @@ public:
         FGameplayTag& Failure, const FMythicActionChoice& Choice = {});
 
     /** Keeps others from setting out for the same place. False when every place is taken. A user holds one claim at a time. */
-    bool Claim(const FMythicEntityId& User, const FMythicEntityId& Subject);
+    bool Claim(const FMythicEntityId& User, const FMythicEntityId& Subject, bool bForMany = false);
     /** Where the user's claim leads to, or nothing without a claim. */
     TOptional<FVector> FindClaimedPlace(const FMythicEntityId& User) const;
     const FMythicEntityId* FindClaim(const FMythicEntityId& User) const { return SubjectByUser.Find(User); }
@@ -55,6 +55,8 @@ private:
         int32 Place = 0;
         /** How far a user who is there can move before the place is free again, in centimeters. Zero while still on the way. */
         float Reach = 0.f;
+        /** True when it leaves room for everybody else. */
+        bool bForMany = false;
     };
     using FClaims = TArray<FClaim, TInlineAllocator<1>>;
 

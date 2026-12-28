@@ -137,6 +137,18 @@ struct FMythicCorpseConfig {
     UPROPERTY(EditAnywhere, Category = "Bodies")
     TSoftObjectPtr<UMythicContextActionDefinition> SkinAction;
 
+    /** What a predator does with a body that its kind preys on. Its range counts like that of Search Action. Without an action, nothing eats from bodies. */
+    UPROPERTY(EditAnywhere, Category = "Bodies")
+    TSoftObjectPtr<UMythicContextActionDefinition> FeedAction;
+
+    /** Nourishment in each liter of a body, from 0 up. The Radius, Half Height and size of its kind say how large it is. A person is about 600 liters, and a full meal is the Nourishment Capacity of Mythic Values. Raise it to feed more predators from one body. What they eat is missing from the hides and the meat. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0"))
+    float NourishmentPerLiter = 0.f;
+
+    /** World seconds that a predator stands over a body after it ate, from 0 up. Raise it to give people longer to come across it. */
+    UPROPERTY(EditAnywhere, Category = "Bodies", meta = (ClampMin = "0.0", Units = "s"))
+    float FeedSeconds = 0.f;
+
     /** The skill that skinning uses. A higher level gives more and better hides. Without it everybody skins like a beginner. */
     UPROPERTY(EditAnywhere, Category = "Bodies")
     TSoftObjectPtr<UProficiencyDefinition> HuntingSkill;

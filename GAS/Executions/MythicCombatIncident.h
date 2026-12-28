@@ -51,6 +51,8 @@ public:
     static AActor *ResolveSource(const UWorld &World, const FMythicEntityId &Id);
     FIncidentOutcome CloseDeath(AActor *Killer, AActor &Victim, const FMythicEntityId &SourceId);
     bool IsActive(const FGuid& Incident) const { return Active.Contains(Incident); }
+    /** True while a fight goes on in which Who struck Target without having been struck first. */
+    bool HasAttacked(const FMythicEntityId &Who, const FMythicEntityId &Target) const;
     void Flush();
     static FMythicEntityId Identify(AActor &Actor) { return Participant(&Actor).Id; }
 

@@ -148,14 +148,6 @@ struct FMythicDecisionUtility {
     UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
     float DesireWeight = 0;
 
-    /** Rally utility per weighted injustice, zero or higher. Raise to gather allies sooner or lower to favour other responses. */
-    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
-    float RallyScale = 0;
-
-    /** Report utility per weighted injustice, zero or higher. Raise to report offences sooner or lower to favour other responses. */
-    UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
-    float ReportScale = 0;
-
     /** Schedule utility during work, zero or higher. Raise for more reliable shifts or lower to accept interruptions. */
     UPROPERTY(EditAnywhere, Category = "Routine", meta = (ClampMin = "0"))
     float WorkScheduled = 0;
@@ -169,9 +161,6 @@ struct FMythicDecisionUtility {
         return (bNPC && bExhausted) || Force >= Threshold * HeavyBand;
     }
 
-    float ScoreRoutineDesire(float Weight, float Pressure, float Multiplier) const {
-        return FMath::Clamp(Weight * Pressure * Multiplier, 0.f, RoutineCeiling);
-    }
 };
 
 USTRUCT()
@@ -232,14 +221,6 @@ struct MYTHIC_API FMythicPressureTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
     float DefaultThreatScale = 0.f;
 
-    /** Fraction of peak pressure broadcast as Injustice boost to same-faction neighbors when Enforce venting triggers, zero or more. Raise to rally guards farther and harder. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
-    float GuardAssistShare = 0.f;
-
-    /** Fraction of peak pressure broadcast as Threat contagion to nearby NPCs when Flee venting triggers, zero or more. Raise to spread panic through crowds. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0"))
-    float FleeContagionShare = 0.f;
-
     /** Fraction of the peak pressure channel retained after venting triggers, from zero to one. Lower drains vented emotion faster. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float PostVentRetainFraction = 0.f;
@@ -260,15 +241,11 @@ struct MYTHIC_API FMythicPressureTuning {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "0.001"))
     float LeastFeeling = 0.001f;
 
-    /** Maximum deferred neighbor pressure boost writes applied per frame across hydrated entities, at least one. Raise to propagate large riots faster or lower to bound tick work. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pressure", meta = (ClampMin = "1"))
-    int32 MaxDeferredBoostsPerFrame = 0;
-
     /** Whether all feelings together break somebody. Whoever is broken recovers only well below the threshold. */
     bool IsDespair(float Total, float Threshold, bool bWas) const { return Total >= Threshold * (bWas ? DespairRecoveryFraction : 1.f); }
 };
 
-/** How NPCs act on strong feelings: when they give in to one, when they despair and how far it spreads to others. */
+/** How NPCs act on strong feelings and on pain: when they give in to a feeling, when they despair and when a wound shows. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicNpcBehaviorConfig {
     GENERATED_BODY()
@@ -281,13 +258,17 @@ struct MYTHIC_API FMythicNpcBehaviorConfig {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "50.0"))
     float DespairThreshold = 8.0f;
 
-    /** Territory cell radius for guard assist pressure propagation when enforcing, 1 to 5 cells. Raise so distant guards rally to alarms or lower to keep alerts local. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "5.0"))
-    float GuardAssistRadius = 2.0f;
+    /** Share of what it takes to stagger somebody that the bravest shrug off in one blow, from 0 to 1. Others shrug off less, and the timid nothing. Raise it so that brave fighters flinch less often. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float SteadyShare = 0.f;
 
-    /** Territory cell radius for Threat spread when nearby NPCs flee, 1 to 5 cells. Raise for wider crowd panic or lower to contain flight contagion. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "1.0", ClampMax = "5.0"))
-    float EmotionalContagionRadius = 2.0f;
+    /** Share of full health that one blow must take before the most timid person cries out, from 0 to 1. Braver people take more, and the bravest never cry out. Whoever hears the cry may come. Lower it for louder fights. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    float CryShare = 1.f;
+
+    /** Share of full health that somebody loses before they think again about fighting on, above 0 to 1. Lower it so that they call for help or give up sooner after a wound, at the price of more decisions in large fights. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Behavior", meta = (ClampMin = "0.05", ClampMax = "1.0"))
+    float WoundShare = 1.f;
 };
 
 /** Decision timing and the utility margin for changing course on scheduled NPCs. */
@@ -421,7 +402,19 @@ struct FMythicErrandTuning {
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0"))
     float DangerWeight = 0.f;
 
-    /** Worth of a duty of the law, such as arresting somebody, from 0 to 1. Lower it for guards who first finish what they are at. */
+    /** Full worth of insulting or threatening somebody they hate, from 0 to 1. Temper scales it, and the timid only pick on the weak. Raise it for more quarrels in the streets. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float GrudgeWeight = 0.f;
+
+    /** Full worth of giving up a lost fight, 0 or more. It falls with the odds, the wounds, the pride of the loser and the mercy they expect. Raise it so that more fights end before somebody dies. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0"))
+    float YieldWeight = 0.f;
+
+    /** Share of the Yield Weight that counts for somebody without a scratch, from 0 to 1. Lower it so that nobody gives up before they are hurt. */
+    UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
+    float UnhurtShare = 0.f;
+
+    /** Worth of a duty of the law, such as arresting somebody, and of telling an officer about a crime, from 0 to 1. Lower it for people who first finish what they are at. */
     UPROPERTY(EditAnywhere, Category = "Worth", meta = (ClampMin = "0", ClampMax = "1"))
     float DutyWeight = 0.f;
 
@@ -471,6 +464,10 @@ struct FMythicErrandTuning {
     /** World seconds that an NPC keeps a place before others can have it. Raise it for longer shifts at a workbench. */
     UPROPERTY(EditAnywhere, Category = "Work", meta = (ClampMin = "0", Units = "s"))
     float PlaceSeconds = 0.f;
+
+    /** Worth of an errand from which an NPC runs to it instead of walking, 0 or more. A cry for help and an arrest are worth about 1. Raise it so that people hurry less often. */
+    UPROPERTY(EditAnywhere, Category = "Travel", meta = (ClampMin = "0"))
+    float HurryFrom = 0.f;
 
     /** Share of an action's range at which an NPC stops and acts, from 0 to 1. Lower it to make NPCs step closer. */
     UPROPERTY(EditAnywhere, Category = "Travel", meta = (ClampMin = "0.1", ClampMax = "1"))

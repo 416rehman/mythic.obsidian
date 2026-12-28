@@ -1,5 +1,6 @@
 #include "World/Hunting/MythicSpoor.h"
 
+#include "GAS/Cues/MythicCue.h"
 #include "GAS/MythicEffectContext.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "Mass/Fragments/MythicMassFragments.h"

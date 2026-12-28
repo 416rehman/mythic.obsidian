@@ -6,11 +6,14 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicKnowledgeSettings.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
+#include "Settings/MythicWorldRecordSettings.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
+#include "World/LivingWorld/Crime/MythicTestimony.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/MythicTags_LivingWorld.h"
 #include "World/LivingWorld/NPCGeneration/NPCGenerator.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 #include "World/LivingWorld/Social/MythicSavedPeople.h"
 #include "World/LivingWorld/Social/SocialGraph.h"
 
@@ -22,6 +25,19 @@ bool IsTellable(const FMythicKnownPlace& Place) {
 bool HasNews(const FMythicMind& Mind, double Now) {
     return Algo::AnyOf(Mind.Beliefs, [Now](const auto& Fact) { return Fact.IsNews(Now); })
         || Algo::AnyOf(Mind.Places, [](const auto& Place) { return IsTellable(Place); });
+}
+
+/** Greetings and kind words are over once they are said. */
+bool IsSmallTalk(const FMythicBelief& Fact) {
+    const auto* Row = UMythicRelationsAndLawSettings::Get().FindApproach(Fact.EventTag);
+    return Row && Row->FindHarm() <= 0.f;
+}
+
+/** From -1 for a grudge to 1 for a friendship, what such an act leaves with whoever it was done to and with those who care about them. */
+float FindBond(FGameplayTag Act) {
+    if (const auto* Row = UMythicRelationsAndLawSettings::Get().FindApproach(Act)) return Row->FindHarm() > 0.f ? -Row->Bonds : Row->Bonds;
+    const float Mercy = UMythicWorldRecordSettings::Get().MoralVector(Act).AxisValues[static_cast<int32>(EMythicMoralAxis::Mercy)];
+    return Mercy > 0.f ? Mercy : -1.f;
 }
 
 FString InWords(const FGameplayTag& Tag) {
@@ -90,11 +106,14 @@ void UMythicNpcMinds::Learn(const FMythicEntityId& Id, FMythicBelief Fact, doubl
 
     auto& Mind = Minds.FindOrAdd(Id);
     auto* Known = Mind.Beliefs.FindByPredicate([&Fact](const auto& Old) { return Old.IsSame(Fact); });
+    // The same words or deeds count again once the last ones are old news.
+    const bool bAgain = Known && Fact.HappenedAt > Known->HappenedAt && !Known->IsNews(Now);
     const bool bNames = Known ? Known->Merge(Fact) : Fact.Culprit.IsValid();
     if (!Known) Mind.Beliefs.Add(Fact);
     AddTeller(Id, Mind);
-    if (bNames && Care > 0.f) {
-        Graph.AddOrStrengthenEdge(Id, Fact.Culprit, EMythicSocialRelation::Rival, Care * Fact.Confidence, Now);
+    const float Bond = Fact.Culprit.IsValid() && (bNames || bAgain) ? Care * Fact.Confidence * FindBond(Fact.EventTag) : 0.f;
+    if (Care > 0.f && Bond != 0.f) {
+        Graph.AddOrStrengthenEdge(Id, Fact.Culprit, Bond > 0.f ? EMythicSocialRelation::Friend : EMythicSocialRelation::Rival, FMath::Abs(Bond), Now);
     }
     auto* Justice = Living->GetWorld()->GetSubsystem<UMythicJusticeSubsystem>();
     if (Justice) Justice->Hear(Id, Fact);
@@ -105,6 +124,18 @@ bool UMythicNpcMinds::Knows(const FMythicEntityId& Id, const FMythicBelief& Fact
     const auto* Mind = Minds.Find(Id);
     const auto* Known = Mind ? Mind->Beliefs.FindByPredicate([&Fact](const auto& Old) { return Old.IsSame(Fact); }) : nullptr;
     return Known && (Known->Culprit.IsValid() || !Fact.Culprit.IsValid());
+}
+
+const FMythicBelief* UMythicNpcMinds::FindFact(const FMythicEntityId& Id, const FMythicVerdict& Case) const {
+    const auto* Mind = Minds.Find(Id);
+    return Mind ? Mind->Beliefs.FindByPredicate([&Case](const auto& Fact) { return Case.IsAbout(Fact); }) : nullptr;
+}
+
+void UMythicNpcMinds::Promise(const FMythicEntityId& Id, const FMythicVerdict& Case, int32 Coins) {
+    check(IsInGameThread());
+    auto* Mind = Minds.Find(Id);
+    auto* Known = Mind ? Mind->Beliefs.FindByPredicate([&Case](const auto& Fact) { return Case.IsAbout(Fact); }) : nullptr;
+    if (Known) Known->Paid += Coins;
 }
 
 void UMythicNpcMinds::RememberPlace(const FMythicEntityId& Id, const FMythicKnownPlace& Place) {
@@ -130,8 +161,11 @@ int32 UMythicNpcMinds::Tell(const FMythicEntityId& Teller, const FMythicEntityId
     TArray<FMythicBelief> News;
     TArray<FMythicKnownPlace> Places;
     for (const auto& Fact : Mind->Beliefs) {
-        if (!Fact.IsNews(Now) || Knows(Listener, Fact)) continue;
+        if (!Fact.IsNews(Now) || IsSmallTalk(Fact) || Knows(Listener, Fact)) continue;
+        const auto Wish = FMythicTestimony::Weigh(*Living, Teller, Fact);
+        if (Wish && !Wish->IsWilling()) continue;
         auto& Told = News.Add_GetRef(Fact);
+        Told.Paid = 0;
         Told.Confidence = Fact.Recall(Now) * (1.f - UMythicKnowledgeSettings::Get().BeliefPropagationDecay);
         ++Told.PropagationHops;
     }
@@ -236,6 +270,7 @@ TArray<FString> UMythicNpcMinds::Describe(const FMythicEntityId& Id, double Now)
         Lines.Add(FString::Printf(TEXT("%s: %s, strength %.2f"), *UEnum::GetDisplayValueAsText(Tie.Relation).ToString(),
             *NamePerson(Tie.Target), Graph.StrengthAt(Tie, Now)));
     }
+    Lines.Append(Living->GetPeople()->Describe(Id, Now));
     const auto* Mind = Minds.Find(Id);
     if (!Mind) return Lines;
     const auto Feelings = ReadFeelings(Id, Now);
@@ -253,8 +288,9 @@ TArray<FString> UMythicNpcMinds::Describe(const FMythicEntityId& Id, double Now)
         const auto Whom = Fact.Subject.IsValid() ? TEXT(" of ") + NamePerson(Fact.Subject) : FString();
         const auto Who = Fact.Culprit.IsValid() ? TEXT(", blames ") + NamePerson(Fact.Culprit)
             : FString(Fact.Subject.IsValid() ? TEXT(", does not know who did it") : TEXT(""));
-        Lines.Add(FString::Printf(TEXT("Remembers %s%s in cell %d,%d, %.0f s ago, %.0f%% sure%s, %s"), *Event, *Whom, Fact.Cell.X, Fact.Cell.Y,
-            Now - Fact.HappenedAt, 100.f * Fact.Recall(Now), *Who, *Source(Fact.PropagationHops)));
+        const auto Silence = Fact.Paid > 0 ? FString::Printf(TEXT(", took %d coins to keep quiet"), Fact.Paid) : FString();
+        Lines.Add(FString::Printf(TEXT("Remembers %s%s in cell %d,%d, %.0f s ago, %.0f%% sure%s, %s%s"), *Event, *Whom, Fact.Cell.X, Fact.Cell.Y,
+            Now - Fact.HappenedAt, 100.f * Fact.Recall(Now), *Who, *Source(Fact.PropagationHops), *Silence));
     }
     for (const auto& Place : Mind->Places) {
         TArray<FString> Goods;
@@ -304,7 +340,7 @@ void UMythicNpcMinds::SerializeCheckpoint(FArchive& Ar, FCheckpoint& Pending) {
             People.Visit(Ar, Fact.Culprit);
             uint8 Personal = Fact.bPersonal;
             Ar << Fact.Cell.X << Fact.Cell.Y << Fact.InvolvedFaction.Index << Fact.Confidence << Fact.FormationTime << Fact.HappenedAt
-                << Fact.PropagationHops << Fact.SourceEventId << Personal;
+                << Fact.PropagationHops << Fact.SourceEventId << Personal << Fact.Paid;
             Fact.bPersonal = Personal != 0;
             if (!FMath::IsFinite(Fact.Confidence) || !FMath::IsFinite(Fact.FormationTime) || !FMath::IsFinite(Fact.HappenedAt)) Ar.SetError();
         });

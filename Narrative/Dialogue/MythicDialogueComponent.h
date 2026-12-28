@@ -71,6 +71,9 @@ public:
 
     bool IsSpeakingTo(const FMythicEntityId &Id) const { return ClientNode.bActive && ActiveNpcId == Id; }
 
+    /** Shows the replies again when the speaker can be asked for something else by now. A story keeps its own. */
+    void Refresh();
+
     UPROPERTY(BlueprintAssignable, Category = "Dialogue")
     FMythicOnDialogueNodeChanged OnDialogueNodeChanged;
 
@@ -97,7 +100,7 @@ protected:
     TSet<FString> ConsumedRewardChoiceKeys;
 
 private:
-    enum class EReply : uint8 { Story, Chat, Act, Social, Invite, Dismiss, Return };
+    enum class EReply : uint8 { Story, Chat, Act, Invite, Dismiss, Return };
     struct FReply {
         EReply Kind;
         int32 Index;
@@ -107,6 +110,11 @@ private:
     struct FAct {
         TWeakObjectPtr<const UMythicContextActionDefinition> Definition;
         uint32 Revision;
+        FText Label;
+        /** A service or help, such as paying a fine. The rest is how the player treats the speaker. */
+        bool bBusiness;
+
+        bool operator==(const FAct &Other) const { return Definition == Other.Definition && Revision == Other.Revision; }
     };
 
     TArray<FReply> Replies;
@@ -116,7 +124,8 @@ private:
     void AddReply(EReply Kind, const FText &Label, int32 Index = INDEX_NONE);
     void SendReplies();
     void ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback = FText::GetEmpty());
-    void AddActs(const AMythicPlayerState &Player);
+    void AddActs(bool bBusiness);
+    TArray<FAct> FindActs(const AMythicPlayerState &Player) const;
     void Answer(AMythicPlayerState &Player, FReply Reply);
 
     FGameplayTagContainer GatherOwnedTags(const FMythicEntityId &Speaker) const;

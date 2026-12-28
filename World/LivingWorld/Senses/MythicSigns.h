@@ -28,6 +28,7 @@ struct FMythicSign {
     FVector Spot = FVector::ZeroVector;
     float Urgency = 0.f;
     bool bFromFriends = false;
+    bool bForMany = false;
     /** World time in seconds. */
     double EndsAt = 0.;
     /** Everybody who wonders about it. */

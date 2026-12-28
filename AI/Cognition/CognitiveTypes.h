@@ -32,10 +32,6 @@ enum class EMythicDesireType : uint8 {
 
     Exploit UMETA(DisplayName = "Exploit"),
 
-    Rally UMETA(DisplayName = "Rally"),
-
-    Report UMETA(DisplayName = "Report"),
-
     FollowSchedule UMETA(DisplayName = "FollowSchedule"),
 
     COUNT UMETA(Hidden)
@@ -79,6 +75,8 @@ struct MYTHIC_API FMythicBelief {
     uint8 PropagationHops = 0;
     /** True when it concerns somebody they know, or themselves. They remember that for longer. */
     bool bPersonal = false;
+    /** Coins that they took to keep it to themselves. */
+    int32 Paid = 0;
 
     /** What Event says to somebody who did not see who did it. */
     static FMythicBelief About(const FMythicWorldEvent &Event, float Confidence);

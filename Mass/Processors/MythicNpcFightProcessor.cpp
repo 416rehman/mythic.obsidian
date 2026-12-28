@@ -9,6 +9,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "GAS/Combat/MythicMassCombat.h"
+#include "GAS/Executions/MythicCombatIncident.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
@@ -37,6 +38,7 @@
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/EnvironmentController/MythicEnvironmentSubsystem.h"
 #include "World/LivingWorld/Acquaintance/MythicAcquaintanceComponent.h"
+#include "World/LivingWorld/Events/ActionEventSubsystem.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
 #include "World/LivingWorld/NPCGeneration/MythicNpcKindDefinition.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
@@ -48,6 +50,7 @@
 #include "World/LivingWorld/Senses/MythicSenses.h"
 #include "World/LivingWorld/Senses/MythicSigns.h"
 #include "World/LivingWorld/Senses/MythicTags_Senses.h"
+#include "World/LivingWorld/Social/MythicPeople.h"
 
 #include <atomic>
 
@@ -59,6 +62,8 @@ struct FDecision {
     EReaction Mood = EReaction::Idle;
     float Score = 0.f;
     double Distance = TNumericLimits<double>::Max();
+    /** True when it is about somebody else who is attacked. */
+    bool bStandsBy = false;
 
     bool operator<(const FDecision& Other) const {
         if (Score != Other.Score) return Score > Other.Score;
@@ -67,6 +72,7 @@ struct FDecision {
     }
 
     bool Retreats() const { return Mood == EReaction::Avoid || Mood == EReaction::Flee; }
+    bool Fights() const { return Mood != EReaction::Idle && Mood != EReaction::Watch && !Retreats(); }
 };
 
 /** Something that an NPC noticed without seeing who it was. */
@@ -87,8 +93,10 @@ struct FObserver {
     float Pressure = 0.f;
     float Aggression = 0.f;
     float HuntDrive = 0.f;
+    float Nerve = 0.f;
     EReaction PreviousMode = EReaction::Idle;
     bool bOrdered = false;
+    bool bMerciless = false;
     bool bCanAttack = false;
     FMythicEncounterBias Bias;
     bool bInPursuitRange = false;
@@ -116,7 +124,10 @@ struct FOpponent {
     bool bYoung = false;
     bool bProtecting = false;
     bool bShowsFire = false;
+    /** Strength of the friends nearby who fight for them against anybody. */
     float Support = 0.f;
+    /** Strength of the others of their side nearby, who stay out of a quarrel among their own. */
+    float SideSupport = 0.f;
     double SupportArea = 0.;
     int32 FactionSlot = INDEX_NONE;
     /** Unset until somebody acts on this row. False for one that died or went away since the ranking. */
@@ -128,6 +139,15 @@ struct FOpponent {
     /** The actor of a player, whose own body never hides them. Zero for everybody else. */
     uint32 Body = 0;
     FMythicPresence Presence;
+    /** Whom they gave up to, with the side and the party of the winner. */
+    FMythicEntityId Victor;
+    FMythicFactionId VictorSide;
+    int32 VictorParty = INDEX_NONE;
+
+    bool GaveUpTo(const FOpponent& Other) const {
+        return Victor.IsValid() && (Victor == Other.Handle.Id || (VictorSide.IsValid() && VictorSide == Other.Faction)
+            || (VictorParty != INDEX_NONE && VictorParty == Other.Party));
+    }
 
     bool SharesPack(const FOpponent& Other) const {
         return Pack && Pack == Other.Pack && Kind == Other.Kind;
@@ -420,10 +440,13 @@ struct FMythicNpcNeighbourhood {
         }
     }
 
-    /** What the NPC of Row chose, once FollowTargets has run. */
-    FDecision ChoiceOf(int32 Row) const {
+    /** What the NPC of Row chose, once FollowTargets has run. Whoever talks with a player hears them out, unless the player strikes. */
+    FDecision ChoiceOf(int32 Row, bool bTalks = false) const {
         const auto& Choice = Observers[Row].Choice;
-        return Choice.Target != INDEX_NONE && Rows[Choice.Target].bStands.Get(false) ? Choice : FDecision();
+        if (Choice.Target == INDEX_NONE || !Rows[Choice.Target].bStands.Get(false)) return {};
+        const auto& Other = Rows[Choice.Target];
+        const bool bHearsOut = bTalks && Choice.Retreats() && Other.Body && Other.Pursuing != Rows[Row].Handle.Id;
+        return bHearsOut ? FDecision() : Choice;
     }
 
     int32 Find(const FMythicEntityId& Id) const {
@@ -483,6 +506,30 @@ void GatherPlayers(UWorld& World, const UMythicLivingWorldSubsystem& Living, FMy
     }
 }
 
+/** Notes whom each player attacks. Only those who were struck know that. */
+void FindVictims(const MythicCombat::FIncidents& Incidents, FMythicNpcNeighbourhood& Out) {
+    for (int32 Index = 0; Index < Out.Observers.Num(); ++Index) {
+        const auto& Scan = Out.Observers[Index];
+        if (Scan.bOrdered || !Out.Places[Index].bFilled || Scan.Focus.GetDomain() != EMythicEntityDomain::PlayerCharacter) continue;
+        const int32 Attacker = Out.Find(Scan.Focus);
+        const auto& Victim = Out.Rows[Index].Handle.Id;
+        if (Attacker != INDEX_NONE && Incidents.HasAttacked(Scan.Focus, Victim)) Out.Rows[Attacker].Pursuing = Victim;
+    }
+}
+
+/** Notes who gave up. Those who broke their word are left out, because nobody has to spare them. */
+void CopyTruces(const TMap<FMythicEntityId, FMythicTruce>& Truces, FMythicNpcNeighbourhood& Out) {
+    for (const auto& [Id, Truce] : Truces) {
+        const int32 Row = Truce.bBroken ? INDEX_NONE : Out.Find(Id);
+        if (Row == INDEX_NONE) continue;
+        auto& Loser = Out.Rows[Row];
+        Loser.Victor = Truce.Winner;
+        Loser.VictorSide = Truce.Side;
+        const int32 Winner = Out.Find(Truce.Winner);
+        if (Winner != INDEX_NONE) Loser.VictorParty = Out.Rows[Winner].Party;
+    }
+}
+
 FMythicEncounterCondition ReadReadiness(const UMythicLivingWorldSubsystem& Living, FMassEntityHandle Entity,
     const FMythicConditionFragment& Row, const FMythicEntityId& Id, const FMythicNpcFightFragment& Fight,
     double Now, const FMythicEncounterTuning& Tuning, UMythicNpcReplicationSubsystem* Publish) {
@@ -514,6 +561,8 @@ void ReadIntent(FObserver& Scan, const FOpponent& Self, const FMythicNpcFightFra
     Scan.Temperament = Fight.Temperament;
     Scan.Anchor = Route.Anchor;
     Scan.PreviousMode = Fight.Reaction;
+    Scan.Nerve = Fight.Nerve;
+    Scan.bMerciless = Fight.Ruthlessness >= UMythicRelationsAndLawSettings::Get().People.MercilessFrom;
     if (Kind) {
         Scan.Aggression = FMath::Clamp(Kind->CurrentAggression, 0.f, 1.f);
         Scan.Pressure = Kind->EncounterPressure();
@@ -556,13 +605,43 @@ void GatherSupport(FOpponent& Self, const FMythicNpcNeighbourhood& Targets, cons
         if (Self.Handle.Id != Other.Handle.Id && SameGroup(Self, Other)) {
             Self.bProtecting |= !Self.bYoung && Other.bYoung;
             if (Other.bYoung || Other.Readiness < Rules.ReadyAllyReadiness) return;
-            Self.Support += Other.Strength * (Other.Pursuing.IsValid() ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
+            (Self.SharesPack(Other) || Self.SharesGroup(Other) ? Self.Support : Self.SideSupport)
+                += Other.Strength * (Other.Pursuing.IsValid() ? Rules.EngagedSupportWeight : Rules.NearbySupportWeight);
         }
     });
 }
 
+/** What the fight that Other has with somebody else means to an NPC. */
+struct FBrawl {
+    /** True when they stand by whom Other attacks. */
+    bool bOurs = false;
+    /** How close it is, from zero to one, when it is none of their business. */
+    float Closeness = 0.f;
+
+    bool IsAny() const { return bOurs || Closeness > 0.f; }
+};
+
+FBrawl ReadBrawl(const FMythicNpcNeighbourhood& Targets, int32 Index, const FOpponent& Other, const FMythicRegard& Regard,
+    double DistanceSquared, const FMythicEncounterUtilityTuning& Rules) {
+    const auto& Self = Targets.Rows[Index];
+    // Only people take sides, and whoever is in a fight of their own has enough to do.
+    if (!Other.Pursuing.IsValid() || Self.Kind != Targets.People || Other.Pursuing == Self.Handle.Id
+        || (Self.Pursuing.IsValid() && Self.Pursuing != Other.Handle.Id)) return {};
+    const int32 Row = Targets.Find(Other.Pursuing);
+    if (Row == INDEX_NONE) return {};
+    const auto& Victim = Targets.Rows[Row];
+    const auto& Scan = Targets.Observers[Index];
+    // Officers leave a quarrel to the law, unless it is with somebody of their own company.
+    if (Scan.bOfficer && !Self.SharesGroup(Victim)) return {};
+    const auto Ours = Targets.Regard(Index, Row, Victim);
+    const float Side = Ours.Faction + Ours.Memory - Regard.Faction - Regard.Memory;
+    if (Side >= Rules.TakeSidesFrom) return {true};
+    if (Side <= -Rules.TakeSidesFrom) return {};
+    return {false, 1.f - FMath::Clamp(static_cast<float>(FMath::Sqrt(DistanceSquared)) / FMath::Max(1.f, Scan.View.Sight), 0.f, 1.f)};
+}
+
 FMythicEncounterUtilityInput ReadFactors(const FOpponent& Self, const FObserver& Scan, const FOpponent& Other,
-    double DistanceSquared, const FMythicStance& Disposition, const FMythicEncounterTuning& Tuning) {
+    double DistanceSquared, const FMythicStance& Disposition, const FBrawl& Brawl, const FMythicEncounterTuning& Tuning) {
     const auto& Rules = Tuning.Utility;
     const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
     const bool bThreatening = Other.Pursuing == Self.Handle.Id;
@@ -573,6 +652,8 @@ FMythicEncounterUtilityInput ReadFactors(const FOpponent& Self, const FObserver&
     Input.bOrdered = bFocus && Scan.bOrdered;
     Input.bHitUs = bFocus && !Scan.bOrdered;
     Input.bThreatening = bThreatening;
+    Input.bHitAlly = Brawl.bOurs;
+    Input.Brawl = Brawl.Closeness;
     Input.bYoungNearby = Self.bProtecting;
     Input.bTargetShowsFire = Other.bShowsFire;
     Input.Aggression = Scan.Aggression;
@@ -586,8 +667,11 @@ FMythicEncounterUtilityInput ReadFactors(const FOpponent& Self, const FObserver&
     Input.bHomeIntrusion = Scan.HomeRadius > 0.f && Disposition.Weights.Competition > 0.f
         && FVector::DistSquaredXY(Scan.Anchor, Other.Bounds.Center) <= FMath::Square(Scan.HomeRadius);
     Input.ReadStance(Disposition, Scan.Bias, Rules);
+    Input.FightBias = FMath::Clamp(Input.FightBias + Scan.Nerve * Rules.NerveWeight, -1.f, 1.f);
+    const bool bAmongTheirOwn = Self.Faction.IsValid() && Self.Faction == Other.Faction;
     const auto Assessment = MythicEncounter::Assess(Input.Threat, Scan.Pressure,
-        Self.Strength + Self.Support, Other.Strength + Other.Support, Tuning);
+        Self.Strength + Self.Support + (bAmongTheirOwn ? 0.f : Self.SideSupport),
+        Other.Strength + Other.Support + (bAmongTheirOwn ? 0.f : Other.SideSupport), Tuning);
     Input.Advantage = Assessment.Advantage;
     Input.Risk = Assessment.Risk;
     return Input;
@@ -608,16 +692,20 @@ FDecision EvaluateEncounter(const FMythicNpcNeighbourhood& Targets, int32 Index,
     double DistanceSquared, const FMythicKindRelations& Relations, const FMythicEncounterTuning& Tuning) {
     const auto& Self = Targets.Rows[Index];
     const auto& Scan = Targets.Observers[Index];
+    if (Self.GaveUpTo(Other) || (!Scan.bMerciless && Other.GaveUpTo(Self))) return {};
     const bool bFocus = Scan.Focus.IsValid() && Scan.Focus == Other.Handle.Id;
-    const auto Disposition = Relations.Resolve(Self.Kind, Other.Kind, Targets.Regard(Index, Target, Other));
+    const auto Regard = Targets.Regard(Index, Target, Other);
+    const auto Disposition = Relations.Resolve(Self.Kind, Other.Kind, Regard);
     const auto& Stance = Disposition.Weights;
     const bool bThreatening = Other.Pursuing == Self.Handle.Id;
-    if (!bFocus && !bThreatening && !(Other.bShowsFire && Scan.Bias.FireRisk > 0.f) && Disposition.Grievance == 0.f && Stance.Threat <= 0.f
-        && Stance.Predation <= 0.f && Stance.Competition <= 0.f) return {};
-    const auto Input = ReadFactors(Self, Scan, Other, DistanceSquared, Disposition, Tuning);
+    const auto Brawl = ReadBrawl(Targets, Index, Other, Regard, DistanceSquared, Tuning.Utility);
+    if (!bFocus && !bThreatening && !Brawl.IsAny() && !(Other.bShowsFire && Scan.Bias.FireRisk > 0.f) && Disposition.Grievance == 0.f
+        && Stance.Threat <= 0.f && Stance.Predation <= 0.f && Stance.Competition <= 0.f) return {};
+    const auto Input = ReadFactors(Self, Scan, Other, DistanceSquared, Disposition, Brawl, Tuning);
     const auto Choice = ChooseMythicEncounterUtility(Input, Tuning);
-    if (Choice.Mode == EReaction::Idle || Choice.Mode == EReaction::Watch) return {};
-    return {Target, Choice.Mode, Choice.Utility, DistanceSquared};
+    // Nothing but a fight is worth stopping for only to look.
+    if (Choice.Mode == EReaction::Idle || (Choice.Mode == EReaction::Watch && !Brawl.IsAny())) return {};
+    return {Target, Choice.Mode, Choice.Utility, DistanceSquared, Brawl.bOurs};
 }
 
 #if WITH_GAMEPLAY_DEBUGGER
@@ -643,8 +731,10 @@ void DescribeEncounter(FMythicLivingWorldDecisionHistory& Watch, int32 Index, co
     for (int32 i = 0; i < FMath::Min(Limit, Nearby.Num()); ++i) {
         const auto& Entry = Nearby[i];
         const auto& Other = Targets.Rows[Entry.Target];
-        const auto Stance = Relations.Resolve(Self.Kind, Other.Kind, Targets.Regard(Index, Entry.Target, Other));
-        const auto Input = ReadFactors(Self, Scan, Other, Entry.Distance, Stance, Tuning);
+        const auto Regard = Targets.Regard(Index, Entry.Target, Other);
+        const auto Stance = Relations.Resolve(Self.Kind, Other.Kind, Regard);
+        const auto Brawl = ReadBrawl(Targets, Index, Other, Regard, Entry.Distance, Tuning.Utility);
+        const auto Input = ReadFactors(Self, Scan, Other, Entry.Distance, Stance, Brawl, Tuning);
         const bool bSelected = Entry.Target == Decision.Target;
         const TCHAR* Layer = Stance.Layer == EMythicStanceLayer::Memory ? TEXT("Memory")
             : Stance.Layer == EMythicStanceLayer::Faction ? TEXT("Faction") : TEXT("Kind");
@@ -654,7 +744,7 @@ void DescribeEncounter(FMythicLivingWorldDecisionHistory& Watch, int32 Index, co
             const auto Action = StaticEnum<EReaction>()->GetNameStringByValue(static_cast<int64>(Decision.Mood));
             Watch.RecordResponse(FString::Printf(TEXT("%s %s | %s %.2f | readiness %.2f risk %.2f advantage %+.2f%s%s%s"),
                 *Action, *Name, Layer, Decision.Score, Input.Readiness, Input.Risk, Input.Advantage,
-                Scan.bOrdered ? TEXT(" | ordered") : Input.bHitUs ? TEXT(" | struck") : TEXT(""),
+                Scan.bOrdered ? TEXT(" | ordered") : Input.bHitUs ? TEXT(" | struck") : Input.bHitAlly ? TEXT(" | takes sides") : TEXT(""),
                 Input.bHomeIntrusion ? TEXT(" | home") : TEXT(""), Input.Care > 0.f ? TEXT(" | guarding young") : TEXT("")));
         }
         Watch.RecordStance({Other.Bounds.Center, FString::Printf(TEXT("%s | %s"), *Name, Layer),
@@ -966,7 +1056,7 @@ bool FMythicNpcArrivalQuery::IsConcealed(const FVector& Center, double& Proximit
         if (!Range.bEngaged) {
             if (LookAt(Self, Scan, Other, Targets.Air) != EMythicSight::Seen) return;
             const auto Response = EvaluateEncounter(Targets, Index, Other, INDEX_NONE, DistanceSq, Survey->Relations, Tuning);
-            if (Response.Mood == EReaction::Idle || Response.Retreats()) return;
+            if (!Response.Fights()) return;
         }
         bConcealed = !Survey->Sight.Allows(Scan.View.Eye, Center);
         Proximity = FMath::Max(Proximity, 1. - DistanceSq / Range.DistanceSq);
@@ -1119,6 +1209,8 @@ void UMythicNpcFightProcessor::Rank(UMythicLivingWorldSubsystem& Living, double 
     Targets.People = Relations.Find(UMythicIdentitySettings::Get().RoleKind);
     Targets.CaptureRelations(Living);
     GatherPlayers(World, Living, Targets, Now);
+    FindVictims(World.GetSubsystem<UMythicActionEventSubsystem>()->GetCombatIncidents(), Targets);
+    CopyTruces(Living.GetPeople()->ReadTruces(Now), Targets);
     Targets.Bonds.SetNum(Targets.Rows.Num(), EAllowShrinking::No);
     // The ties of people change while the game goes on, so they are copied before it does.
     ParallelFor(TEXT("MythicNpcBonds"), Targets.Rows.Num(), FMath::Max(1, UMythicDecisionSettings::Get().Utility.MinParallelDecisions), [&](int32 Index) {
@@ -1136,7 +1228,8 @@ void UMythicNpcFightProcessor::Notice(const FMassEntityManager& Manager, const U
     const auto& Targets = *Neighbours;
     for (int32 Row = 0; Row < Targets.Rows.Num(); ++Row) {
         const auto& Scan = Targets.Observers[Row];
-        if (!Targets.Places[Row].bFilled || !Scan.Hunch.What.IsValid() || Scan.Choice.Target != INDEX_NONE) continue;
+        const bool bBusy = Scan.Choice.Fights() || Scan.Choice.Retreats();
+        if (!Targets.Places[Row].bFilled || !Scan.Hunch.What.IsValid() || bBusy) continue;
         const auto& Self = Targets.Rows[Row].Handle;
         Living.GetSigns()->Notice(Manager, Self.Entity, Self.Id, Scan.Hunch.Maker, Scan.Hunch.What, Scan.Hunch.Spot);
     }
@@ -1193,6 +1286,7 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
             const auto Shapes = Chunk.GetFragmentView<FMythicCombatCapsuleFragment>();
             auto Fights = Chunk.GetMutableFragmentView<FMythicNpcFightFragment>();
             auto Routes = Chunk.GetMutableFragmentView<FMythicNpcAgentFragment>();
+            auto Moves = Chunk.GetMutableFragmentView<FMassMoveTargetFragment>();
             for (int32 i = 0; i < Chunk.GetNumEntities(); ++i) {
                 auto& Fight = Fights[i];
                 auto& Agent = Routes[i];
@@ -1206,13 +1300,20 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
                 const auto& Shape = Shapes[i];
                 const FVector Center = Shape.CenterAt(Frame.GetLocation());
                 const auto* Kind = Kinds.IsEmpty() ? nullptr : &Kinds[i];
-                const auto Response = Fight.SightIndex == INDEX_NONE ? FDecision() : Targets.ChoiceOf(Fight.SightIndex);
+                const auto Response = Fight.SightIndex == INDEX_NONE ? FDecision() : Targets.ChoiceOf(Fight.SightIndex, Agent.bConversing);
                 const int32 Selected = Response.Target;
+                const bool bAlarmed = Response.Mood != Fight.Reaction && Response.Mood != EReaction::Idle;
                 Fight.Reaction = Response.Mood;
-                if (Selected == INDEX_NONE || Response.Retreats()) {
+                Fight.Ward = Response.bStandsBy ? Targets.Rows[Selected].Pursuing : FMythicEntityId();
+                if (Selected != INDEX_NONE) Fight.Threat = Targets.Rows[Selected].Handle.Id;
+                else if (!Agent.bEscaping) Fight.Threat.Reset();
+                if (!Response.Fights()) {
+                    if (Agent.bEngaged || bAlarmed) {
+                        const bool bLost = Agent.bEngaged && Selected == INDEX_NONE;
+                        Contenders[NumContenders++] = {.Entity = Entity, .Attacker = Attacker, .bGivesUpTurn = Agent.bEngaged,
+                            .Lost = bLost ? Fight.Opponent : FMythicEntityId(), .LostAt = Agent.CombatGoal, .bAlarmed = bAlarmed};
+                    }
                     if (Agent.bEngaged) {
-                        Contenders[NumContenders++] = {.Entity = Entity, .Attacker = Attacker, .bGivesUpTurn = true,
-                            .Lost = Selected == INDEX_NONE ? Fight.Opponent : FMythicEntityId(), .LostAt = Agent.CombatGoal};
                         Fight.Opponent.Reset();
                         Agent.bEngaged = Agent.bHold = false;
                         Agent.bReplan = true;
@@ -1223,6 +1324,11 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
                         || FVector::DistSquaredXY(Center, Agent.CombatGoal) <= FMath::Square(Shape.Radius))) {
                         Agent.bEscaping = false;
                         Agent.bReplan = true;
+                    }
+                    if (Response.Mood == EReaction::Watch && !Agent.bErrand && Agent.CanPauseForTalk()) {
+                        Agent.bReplan |= !Agent.IsWatching(Now);
+                        Agent.WatchUntil = FMath::Max(Agent.WatchUntil, Now + FMythicSensesConfig::Get().WatchSeconds);
+                        Moves[i].Forward = (Targets.Rows[Selected].Bounds.Center - Center).GetSafeNormal2D(UE_SMALL_NUMBER, Moves[i].Forward);
                     }
                     continue;
                 }
@@ -1239,8 +1345,9 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
                 Fight.Opponent = Target.Handle.Id;
                 const bool bRecent = Fight.LastStrikeTurn > 0. && Now - Fight.LastStrikeTurn < Decisions.StrikeRotationSeconds;
                 const auto Role = FMythicEngagementSlots::RoleFor(Fight.bRanged, Offset, Target.Forward);
-                Contenders[NumContenders++] = {Entity, Attacker, DistanceSquared, Selected, bStriking, bGivesUpTurn, bReserved,
-                    !bReserved && bRecent, Role, bCanAct};
+                Contenders[NumContenders++] = {.Entity = Entity, .Attacker = Attacker, .DistanceSquared = DistanceSquared, .Target = Selected,
+                    .bStriking = bStriking, .bGivesUpTurn = bGivesUpTurn, .bReserved = bReserved, .bRecent = !bReserved && bRecent,
+                    .Role = Role, .bCanAct = bCanAct, .bAlarmed = bAlarmed};
             }
         });
         Contenders.SetNum(NumContenders, EAllowShrinking::No);
@@ -1250,6 +1357,8 @@ void UMythicNpcFightProcessor::Act(FMassEntityManager& Manager, FMassExecutionCo
             if (!Candidate.bCanAct) Combat.Cancel(Candidate.Entity);
             else if (!Candidate.bStriking) Combat.CancelStrike(Candidate.Entity);
             if (Candidate.bGivesUpTurn) Brain->ReleaseStrike(Candidate.Attacker);
+            // They may have something better to do than fight or run, such as to call for help.
+            if (Candidate.bAlarmed) Brain->LookInto(Candidate.Entity, Candidate.Attacker, Now);
             // Somebody who is gone for good leaves nothing to search for.
             if (Candidate.Lost.IsValid() && Targets.Find(Candidate.Lost) != INDEX_NONE) {
                 Living->GetSigns()->Notice(Manager, Candidate.Entity, Candidate.Attacker, Candidate.Lost, TAG_Sign_Lost, Candidate.LostAt);

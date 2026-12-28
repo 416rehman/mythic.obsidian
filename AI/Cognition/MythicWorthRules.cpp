@@ -25,6 +25,7 @@
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/LivingWorld/NPCGeneration/MythicSpawnCatalog.h"
 #include "World/LivingWorld/Persistence/PersistentNPCRegistry.h"
+#include "World/LivingWorld/Relations/MythicRegard.h"
 #include "World/LivingWorld/Social/MythicNpcMinds.h"
 
 namespace {
@@ -60,6 +61,9 @@ TOptional<FMythicWorthRules> FMythicWorthRules::Read(UMythicLivingWorldSubsystem
     Rules.Greed = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Exploit)];
     Rules.Kindness = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Tend)];
     Rules.Courage = 1.f - Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Flee)];
+    Rules.Temper = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Fight)];
+    Rules.Humility = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Submit)];
+    Rules.Company = Mind->VentWeights[static_cast<int32>(EMythicVentChannel::Rally)];
     Rules.MissingNourishment = Rules.Hunger * UMythicValuesSettings::Get().NourishmentCapacity;
     const auto& Body = View.GetFragmentData<FMythicConditionFragment>().Values;
     if (Body.IsSet() && Body.MaxHealth > 0.f) {
@@ -71,7 +75,7 @@ TOptional<FMythicWorthRules> FMythicWorthRules::Read(UMythicLivingWorldSubsystem
     const auto* Fight = View.GetFragmentDataPtr<FMythicNpcFightFragment>();
     Rules.bThreatened = Agent && Fight && (Agent->bEngaged || Agent->bEscaping || Agent->bUrgent);
     if (Rules.bThreatened) {
-        const auto& Threat = Fight->Opponent.IsValid() ? Fight->Opponent : Fight->Focus;
+        const auto& Threat = Fight->Opponent.IsValid() ? Fight->Opponent : Fight->Threat.IsValid() ? Fight->Threat : Fight->Focus;
         Rules.Danger = Threat.IsValid() ? Rules.FindRisk(Threat, false) : 1.f;
     }
     const auto* Role = Living.GetRoleCatalog().Find(View.GetFragmentData<FMythicIdentityFragment>().GetRoleTag());
@@ -89,8 +93,8 @@ float FMythicWorthRules::FindNeed(const UMythicLivingWorldSubsystem& Living, con
 }
 
 FString FMythicWorthRules::Describe() const {
-    auto Text = FString::Printf(TEXT("hunger %.2f, injury %.2f, danger %.2f, greed %.2f, kindness %.2f, courage %.2f, supplies the settlement: %s"),
-        Hunger, Injury, Danger, Greed, Kindness, Courage, bSupplies ? TEXT("yes") : bStarves ? TEXT("with food") : TEXT("no"));
+    auto Text = FString::Printf(TEXT("hunger %.2f, injury %.2f, danger %.2f, greed %.2f, kindness %.2f, courage %.2f, temper %.2f, humility %.2f, supplies the settlement: %s"),
+        Hunger, Injury, Danger, Greed, Kindness, Courage, Temper, Humility, bSupplies ? TEXT("yes") : bStarves ? TEXT("with food") : TEXT("no"));
     for (int32 I = 0; I < ResourceTypeCount; ++I) {
         if (Shortage[I] > 0.f) Text.Appendf(TEXT(", short of %s %.2f"), *StaticEnum<EMythicResourceType>()->GetNameStringByIndex(I), Shortage[I]);
     }
@@ -114,7 +118,11 @@ bool FMythicWorthRules::Shares(const FMythicOwner& Owner) const {
 }
 
 float FMythicWorthRules::FindRisk(const FMythicEntityId& Other, bool bWithWeapon) const {
-    const float Ours = ReadStrength(Living, Id, bWithWeapon);
+    return FindRisk(Living, Id, Other, bWithWeapon);
+}
+
+float FMythicWorthRules::FindRisk(UMythicLivingWorldSubsystem& Living, const FMythicEntityId& Who, const FMythicEntityId& Other, bool bWithWeapon) {
+    const float Ours = ReadStrength(Living, Who, bWithWeapon);
     const float Theirs = ReadStrength(Living, Other, false);
     return Theirs > 0.f ? Theirs / (Ours + Theirs) : 0.f;
 }
@@ -244,7 +252,29 @@ float FMythicWorthRules::WeighHelp(const FMythicEntityId& Other) const {
     const auto* Party = World.GetSubsystem<UMythicPartySubsystem>();
     if (Party && Other == Party->FindLeader(Id)) return Tuning.HelpWeight;
     const auto Side = Body ? MythicCurrency::ResolveActorFaction(Body, Living.GetFactionDatabase()) : MythicCurrency::ResolveNpcFaction(World, Other);
-    return Side.IsValid() && Side == Faction ? Kindness * Tuning.HelpWeight : 0.f;
+    // A tie counts, and so does belonging to the same side.
+    const float Care = Side.IsValid() && Side == Faction ? 1.f : FMath::Clamp(ReadRegard(Other), 0.f, 1.f);
+    return Care * Kindness * Tuning.HelpWeight;
+}
+
+float FMythicWorthRules::ReadRegard(const FMythicEntityId& Other) const {
+    if (Regarded.Key != Other) Regarded = {Other, MythicRegard::InTruth(*Living.GetWorld(), Id, Other).Score};
+    return Regarded.Value;
+}
+
+float FMythicWorthRules::WeighManners(const FMythicActionEffect& Effect, EMythicSchedulePhase Phase) const {
+    const float Hurts = FMath::Max(Effect.Frightens, -Effect.Pleases);
+    if (Hurts > 0.f) {
+        const float Dislike = FMath::Max(0.f, -ReadRegard(Effect.Toward));
+        // Cowards only pick on people who are weaker than they are.
+        return Dislike > 0.f ? Tuning.GrudgeWeight * Temper * Hurts * Dislike * (1.f - FindRisk(Effect.Toward, false) * (1.f - Courage)) : 0.f;
+    }
+    float Worth = 0.f;
+    if (Effect.Comforts > 0.f) Worth = Effect.Comforts * WeighHelp(Effect.Toward);
+    if (Effect.Pleases > 0.f && Phase == EMythicSchedulePhase::Social) {
+        Worth = FMath::Max(Worth, Tuning.ChatWeight * Kindness * Effect.Pleases * FMath::Max(0.f, ReadRegard(Effect.Toward)));
+    }
+    return Worth;
 }
 
 float FMythicWorthRules::WeighLesson(const FMythicBelief& Lesson) const {
@@ -261,7 +291,18 @@ float FMythicWorthRules::Weigh(const FMythicActionEffect& Effect, EMythicSchedul
     const FSource Source{Shares(Effect.Wrongs), Effect.bStored, Effect.bLater};
     float Worth = Effect.Helps.IsValid() ? WeighHelp(Effect.Helps) : 0.f;
     for (const auto& Goods : Effect.Goods) Worth = FMath::Max(Worth, Goods.Odds * Weigh(*Goods.Definition, Goods.Count, Source));
+    // People want others around them the more, the worse it gets and the less they dare.
+    if (Effect.bCalls) Worth = FMath::Max(Worth, Danger * FMath::Max(Company, 1.f - Courage));
+    if (Effect.Mercy) {
+        // Somebody unhurt gives up only when it is hopeless.
+        const float Despair = Danger * FMath::Lerp(Tuning.UnhurtShare, 1.f, Injury);
+        Worth = FMath::Max(Worth, Tuning.YieldWeight * Despair * Humility * *Effect.Mercy);
+    }
     if (bThreatened) return Worth;
+    Worth = FMath::Max(Worth, Tuning.DutyWeight * Effect.Tells);
+    if (Effect.bSpares) Worth = FMath::Max(Worth, Kindness * Tuning.HelpWeight);
+    if (Effect.Toward.IsValid()) Worth = FMath::Max(Worth, WeighManners(Effect, Phase));
+    Worth = FMath::Max(Worth, WeighFill(Hunger, MissingNourishment, Effect.Feeds));
     if (Effect.Buries.IsValid() && Effect.Buries == Faction) Worth = FMath::Max(Worth, Kindness * Tuning.HelpWeight);
     if (Effect.bUpholds) Worth = FMath::Max(Worth, Tuning.DutyWeight);
     // Guards have to know what goes on. Others go only as far as they dare.
