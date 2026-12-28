@@ -4,6 +4,7 @@
 
 #include "Misc/AutomationTest.h"
 #include "Player/MythicPortraitPath.h"
+#include "UI/MythicUIStyle.h"
 
 #if WITH_EDITOR
 #include "Engine/StaticMesh.h"
@@ -12,7 +13,6 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionPostVolumeUserFlagTest.h"
 #include "Materials/MaterialParameterCollection.h"
-#include "UI/MythicUIStyle.h"
 #endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPortraitPathTest, "Mythic.UI.Gear.PortraitPath",
@@ -25,6 +25,16 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     constexpr double Reach = 700.;
     Path.HalfHeight = 93.;
     const double Pitch = 9.;
+
+    const FBox Stand(FVector(-53., -105., -32.), FVector(66., 105., 234.));
+    const FMatrix Across = FTransform(FRotator(0., -161., 0.), FVector(115., 55., -162.)).ToMatrixWithScale();
+    const FMythicPortraitSight FromField{{-431., 70., 124.}, FVector::ZeroVector, {Path.Shoulder, Path.Shoulder, Path.HalfHeight}};
+    TestTrue(TEXT("the stall's world bounds reach the shoulders"), FromField.Intersects(Stand.TransformBy(Across)));
+    TestFalse(TEXT("the actual awning stays behind the shoulders"), FromField.IntersectsLocal(Stand, Across));
+    const FMythicPortraitSight FromRoad{{530., 162., 74.}, FromField.Centre, FromField.Extent};
+    TestTrue(TEXT("the same awning in front must clear the view"), FromRoad.IntersectsLocal(Stand, Across));
+    TestTrue(TEXT("the camera inside a post sees the player"), FromRoad.IntersectsLocal(Stand,
+        FTransform(FromRoad.Origin).ToMatrixWithScale()));
 
     for (const auto Offset : {FVector(150., 110., -38.), FVector(-140., -90., 64.)}) {
         constexpr double Slope = .18;
@@ -41,6 +51,30 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     TestEqual(TEXT("moving the window back follows the same arc"),
         FMythicPortraitPath::NearestAngle(-181., {55., 176.}), -184.);
     const auto &VisitStyle = FMythicUIStyle::Get();
+    const double Clear = Path.BodyClearance(Path.HalfHeight, Path.Shoulder);
+    TestEqual(TEXT("the hidden shoulder cannot pull focus"), Path.FocusWeight(Clear), 0.);
+    TestEqual(TEXT("focus eases in as the shoulder comes into view"), Path.FocusWeight(Clear + Path.HalfHeight * .5), .5);
+    TestEqual(TEXT("the settled portrait reaches full focus"), Path.FocusWeight(Reach), 1.);
+    const auto ReadLens = [&](double Distance, double Travel = 1.) {
+        return Path.Focus(Reach, Distance, VisitStyle.SubjectFStop, VisitStyle.PortraitRestFStop, Travel);
+    };
+    for (const double Depth : {0., -Reach, Reach}) {
+        TestEqual(TEXT("a solo view or two people side by side keep the player in focus"), ReadLens(Depth).Depth, Reach);
+        TestEqual(TEXT("the background keeps its solo softness"), ReadLens(Depth).FStop, double(VisitStyle.SubjectFStop));
+    }
+    for (const double Depth : {Reach - 200., Reach + 200.}) {
+        const auto Pair = ReadLens(Depth);
+        const double Player = FMath::Abs(1. / Pair.Depth - 1. / Reach);
+        const double Speaker = FMath::Abs(1. / Pair.Depth - 1. / Depth);
+        TestTrue(TEXT("the keeper and player are equally sharp"), FMath::IsNearlyEqual(Player, Speaker));
+        TestTrue(TEXT("the pair keeps the shoulder detail of a solo view"),
+            Player / Pair.FStop <= (1. / (Reach - Path.Shoulder) - 1. / Reach) / VisitStyle.SubjectFStop + UE_SMALL_NUMBER);
+        TestTrue(TEXT("the background still softens"), Pair.FStop > VisitStyle.SubjectFStop && Pair.FStop < VisitStyle.PortraitRestFStop);
+        TestEqual(TEXT("the orbit starts on the player"), ReadLens(Depth, 0.).Depth, Reach);
+        TestTrue(TEXT("focus eases on the way in and out"), FMath::IsNearlyEqual(ReadLens(Depth, .5).Depth, (Pair.Depth + Reach) * .5));
+    }
+    TestTrue(TEXT("a speaker crossing the lens cannot close the aperture past its rest stop"),
+        ReadLens(Path.Shoulder + 1.).FStop <= VisitStyle.PortraitRestFStop);
     const double VisitHalf = FMath::Tan(FMath::DegreesToRadians(VisitStyle.VisitViewFOV * .5));
     const double Span = (VisitStyle.VisitSubjectX - VisitStyle.PackSubjectX) * 2. * VisitHalf;
     const FVector Seller(110., 236., -57.);
@@ -92,7 +126,7 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     const auto Hill = [](double Run) -> TOptional<double> { return Run * .3; };
     const double Uphill = Path.OverGround(0., 360., 92., Hill);
     const auto Lens = FRotator(Uphill, 0., 0.).Vector() * 360.;
-    TestTrue(TEXT("an orbit formerly 16 cm below the hill clears the near plane"), Lens.Z + 92. - *Hill(Lens.X) >= Path.Clearance - .1);
+    TestTrue(TEXT("an orbit formerly 16 cm below the hill clears the meadow"), Lens.Z + 92. - *Hill(Lens.X) >= Path.HalfHeight - .1);
     const auto Ridge = [](double Run) -> TOptional<double> { return Run == 180. ? 96. : 0.; };
     const double Rise = Path.OverGround(0., 360., 92., Ridge);
     const auto High = FRotator(Rise, 0., 0.).Vector() * 360.;

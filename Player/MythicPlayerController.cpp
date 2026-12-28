@@ -28,6 +28,7 @@
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Player/MythicPlayerRegistrySubsystem.h"
 #include "Player/MythicLocalPlayer.h"
+#include "Player/MythicPortraitPath.h"
 #include "TimerManager.h"
 #include "GameModes/MythicCheatManager.h"
 #include "GameModes/MythicGameMode.h"
@@ -509,14 +510,14 @@ void AMythicPlayerController::UpdateHiddenComponents(const FVector& ViewLocation
     const auto* Shape = Rider->GetCapsuleComponent();
     const bool bFraming = Local && Local->IsFramingPlayer(*Driven);
     const bool bFirstPerson = AbilityIntentComponent && AbilityIntentComponent->GetSelectedCameraMode().bHideOwnerHead;
-    if (bFraming && FVector::DistSquared(ViewLocation, Rider->GetPawnViewLocation()) >= FMath::Square(Shape->GetScaledCapsuleRadius())) return;
-    const float Clearance = Shape->GetScaledCapsuleHalfHeight() + Shape->GetScaledCapsuleRadius();
-    if (!bFirstPerson && FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
+    const double Clearance = FMythicPortraitPath::BodyClearance(Shape->GetScaledCapsuleHalfHeight(), Shape->GetScaledCapsuleRadius());
+    const bool bHeadOnly = bFirstPerson && !bFraming;
+    if (!bHeadOnly && FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
 
-    // Filter this viewport only. Newly streamed hair and headwear follow the same rule immediately.
+    // Pulling through the shoulders exposes the inside of the coat, even with the head hidden.
     const FName HeadTag = GetDefault<UMythicAppearanceSettings>()->OwnerHeadTag;
-    Rider->ForEachComponent<UMeshComponent>(true, [&Hidden, bFirstPerson, HeadTag](const UMeshComponent* Part) {
-        if (!bFirstPerson || Part->ComponentHasTag(HeadTag)) Hidden.Add(Part->GetPrimitiveSceneId());
+    Rider->ForEachComponent<UMeshComponent>(true, [&Hidden, bHeadOnly, HeadTag](const UMeshComponent* Part) {
+        if (!bHeadOnly || Part->ComponentHasTag(HeadTag)) Hidden.Add(Part->GetPrimitiveSceneId());
     });
 }
 

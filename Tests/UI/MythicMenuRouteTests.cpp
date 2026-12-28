@@ -390,6 +390,16 @@ bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
                               TEXT("Tools"), TEXT("BagGrid"), TEXT("Compartments")}) {
         TestNotNull(Part, Pack->FindWidget(Part));
     }
+    const auto *Fold = Cast<UMythicClothImage>(Pack->FindWidget(TEXT("UpperFold")));
+    const auto *Ground = Cast<UMythicClothImage>(Pack->FindWidget(TEXT("PackGround")));
+    const auto *Corner = Fold ? Cast<USizeBox>(Fold->GetParent()) : nullptr;
+    auto *Book = Ground ? Ground->GetParent() : nullptr;
+    TestTrue(TEXT("the wide fold shares the scarf and stays behind the pack without taking input"),
+        Corner && Book && Corner->GetParent() == Book
+        && Corner->IsWidthOverride() && Corner->IsHeightOverride()
+        && Corner->GetVisibility() == ESlateVisibility::HitTestInvisible
+        && Fold->GetBrush().GetResourceObject() == Ground->GetBrush().GetResourceObject()
+        && Book->GetChildIndex(Corner) < Book->GetChildIndex(Ground));
     const auto *Cells = Cast<UTileView>(Pack->FindWidget(TEXT("BagGrid")));
     const auto *Face = Cast<USizeBox>(Tile->FindWidget(TEXT("Square")));
     const auto *Fit = Cast<UScaleBox>(Tile->FindWidget(TEXT("Proportions")));

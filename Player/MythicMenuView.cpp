@@ -17,6 +17,7 @@
 #include "Camera/CameraTypes.h"
 #include "CollisionShape.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/PanelWidget.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
@@ -55,13 +56,12 @@ namespace {
 class FMythicFigureVisibility final : public ISceneViewExtension {
 public:
     FMythicFigureVisibility(const FSceneView &View, const ACharacter &Character, const FVector &Eye, const ALandscapeProxy *Terrain)
-        : ViewState(View.State), Player(View.PlayerIndex), Origin(Eye) {
+        : ViewState(View.State), Player(View.PlayerIndex) {
         const auto *Body = Character.GetCapsuleComponent();
         const double Radius = Body->GetScaledCapsuleRadius();
-        Extent = FVector(Radius, Radius, Body->GetScaledCapsuleHalfHeight());
-        Centre = Body->GetComponentLocation();
-        Region = FBox(Centre - Extent, Centre + Extent);
-        Region += Origin;
+        Sight = {Eye, Body->GetComponentLocation(), FVector(Radius, Radius, Body->GetScaledCapsuleHalfHeight())};
+        Region = FBox(Sight.Centre - Sight.Extent, Sight.Centre + Sight.Extent);
+        Region += Eye;
 
         auto Keep = [this](const AActor &Actor) {
             Actor.ForEachComponent<UPrimitiveComponent>(true, [this](const UPrimitiveComponent *Part) {
@@ -114,27 +114,9 @@ private:
         }
     }
 
-    // The tapered sight line crosses the box only if all three axes overlap at the same distance.
-    bool Intersects(const FBox &Bounds) const {
-        double First = 0., Last = 1.;
-        for (int Axis = 0; Axis < 3; ++Axis) {
-            const double Low = Bounds.Min[Axis] - Origin[Axis];
-            const double High = Bounds.Max[Axis] - Origin[Axis];
-            const double Near = Centre[Axis] - Origin[Axis] - Extent[Axis];
-            const double Far = Centre[Axis] - Origin[Axis] + Extent[Axis];
-            if (Low > FMath::Max(0., Far) || High < FMath::Min(0., Near)) return false;
-            if (Low > 0.) First = FMath::Max(First, Low / Far);
-            if (High < 0.) First = FMath::Max(First, High / Near);
-            if (Near > 0.) Last = FMath::Min(Last, High / Near);
-            if (Far < 0.) Last = FMath::Min(Last, Low / Far);
-            if (First > Last) return false;
-        }
-        return true;
-    }
-
     bool BlocksFigure(const FPrimitiveSceneProxy &Part) const {
         const FBox Box = Part.GetBounds().GetBox();
-        if (!Intersects(Box)) return false;
+        if (!Sight.Intersects(Box)) return false;
         // A cluster can span a settlement. Test each instance against this player's sight line.
         if (Part.HasInstanceDataBuffers()) {
             // One skinned proxy can dress dozens of people. The camera avoids those people individually.
@@ -143,7 +125,9 @@ private:
             if (!Instances || Instances->IsInstanceDataGPUOnly()) return false;
             for (int32 Index = 0; Index < Instances->GetNumInstances(); ++Index) {
                 const FBox Instance = Instances->GetInstanceWorldBounds(Index).GetBox();
-                if (!Instance.IsInside(Region) && Intersects(Instance)) return true;
+                if (Instance.IsInside(Region) || !Sight.Intersects(Instance)) continue;
+                const FBox Local = Instances->GetInstanceLocalBounds(Index).ToBoxSphereBounds().GetBox();
+                if (Sight.IntersectsLocal(Local, Instances->GetInstanceToWorld(Index))) return true;
             }
             return false;
         }
@@ -152,9 +136,7 @@ private:
 
     const FSceneViewStateInterface *ViewState;
     int32 Player;
-    FVector Origin;
-    FVector Centre;
-    FVector Extent;
+    FMythicPortraitSight Sight;
     FBox Region;
     TSet<FPrimitiveComponentId> Protected;
 };
@@ -168,7 +150,7 @@ struct FMythicMenuView {
     FMythicEntityPresentationInstance Speaker;
     TOptional<FVector> Companion;
     TWeakObjectPtr<UMaterialInstanceDynamic> SubjectGrade;
-    TWeakObjectPtr<UCommonBoundActionBar> Commands;
+    TWeakObjectPtr<UWidget> Commands;
     TArray<TWeakObjectPtr<USkeletalMeshComponent>> AddedDepth;
     TArray<USkeletalMeshComponent *> Clothes;
     uint64 LastViewFrame = MAX_uint64;
@@ -257,7 +239,9 @@ struct FMythicMenuView {
         const FVector Offset = Subject - View.Location;
         const FVector Forward = View.Rotation.Vector();
         const double Depth = FVector::DotProduct(Offset, Forward);
-        if (Depth <= 0. || Blend <= 0.f) return;
+        // Focusing on a hidden shoulder would blur the entire world on the way back to the eyes.
+        Blend *= float(Path.FocusWeight(Depth));
+        if (Blend <= 0.f) return;
 
         // The camera can supply overrides with zero weight. Keep them disabled when adding ours.
         auto &Post = View.PostProcessSettings;
@@ -265,12 +249,15 @@ struct FMythicMenuView {
             Post = FPostProcessSettings();
             View.PostProcessBlendWeight = 1.f;
         }
+        const FVector Other = Companion ? Companion.GetValue() - View.Location : FVector::ZeroVector;
         if (Style.SubjectFStop > 0.f) {
+            const auto Lens = Path.Focus(Depth, FVector::DotProduct(Other, Forward),
+                Style.SubjectFStop, Style.PortraitRestFStop, Blend);
             Post.bOverride_DepthOfFieldFocalDistance = true;
-            Post.DepthOfFieldFocalDistance = float(Depth);
+            Post.DepthOfFieldFocalDistance = float(Lens.Depth);
             Post.bOverride_DepthOfFieldFstop = true;
             // A linear opening in aperture diameter avoids a sudden snap into shallow focus.
-            Post.DepthOfFieldFstop = 1.f / FMath::Lerp(1.f / Style.PortraitRestFStop, 1.f / Style.SubjectFStop, Blend);
+            Post.DepthOfFieldFstop = 1.f / FMath::Lerp(1.f / Style.PortraitRestFStop, 1.f / float(Lens.FStop), Blend);
         }
         auto *Grade = SubjectGrade.Get();
         if (!Grade) return;
@@ -278,11 +265,7 @@ struct FMythicMenuView {
         const FVector Key = (-Forward - Right + FVector::UpVector).GetSafeNormal();
         const FVector Edge = (Forward + Right + FVector::UpVector).GetSafeNormal();
         Grade->SetVectorParameterValue(Style.PortraitAnchorParameter, FLinearColor(Offset.X, Offset.Y, Offset.Z, 1. / Height));
-        FLinearColor Reflected = FLinearColor::Transparent;
-        if (Companion) {
-            const FVector Relative = Companion.GetValue() - View.Location;
-            Reflected = FLinearColor(Relative.X, Relative.Y, Relative.Z, 1. / Height);
-        }
+        const FLinearColor Reflected(Other.X, Other.Y, Other.Z, Companion ? 1. / Height : 0.);
         Grade->SetVectorParameterValue(Style.PortraitCompanionParameter, Reflected);
         Grade->SetVectorParameterValue(Style.PortraitLightParameter, FLinearColor(Key.X, Key.Y, Key.Z));
         Grade->SetVectorParameterValue(Style.PortraitRimParameter, FLinearColor(Edge.X, Edge.Y, Edge.Z));
@@ -505,7 +488,8 @@ void UMythicLocalPlayer::FrameCharacter(const UObject &Owner) {
     MenuView->SubjectGrade = SubjectGrade;
     if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(this); Layout && Layout->WidgetTree) {
         Layout->WidgetTree->ForEachWidget([this](UWidget *Widget) {
-            if (auto *Bar = Cast<UCommonBoundActionBar>(Widget)) MenuView->Commands = Bar;
+            // The page verbs and CommonUI Back share the row but have separate input owners.
+            if (auto *Bar = Cast<UCommonBoundActionBar>(Widget)) MenuView->Commands = Bar->GetParent();
         });
     }
     MenuView->Character = Body;

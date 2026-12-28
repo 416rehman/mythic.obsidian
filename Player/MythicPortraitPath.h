@@ -4,6 +4,38 @@
 
 #include "CoreMinimal.h"
 
+struct FMythicPortraitSight {
+    FVector Origin;
+    FVector Centre;
+    FVector Extent;
+
+    // The tapered sight line crosses the box only if all three axes overlap at the same distance.
+    bool Intersects(const FBox &Bounds) const {
+        double First = 0., Last = 1.;
+        for (int Axis = 0; Axis < 3; ++Axis) {
+            const double Low = Bounds.Min[Axis] - Origin[Axis];
+            const double High = Bounds.Max[Axis] - Origin[Axis];
+            const double Near = Centre[Axis] - Origin[Axis] - Extent[Axis];
+            const double Far = Centre[Axis] - Origin[Axis] + Extent[Axis];
+            if (Low > FMath::Max(0., Far) || High < FMath::Min(0., Near)) return false;
+            if (Low > 0.) First = FMath::Max(First, Low / Far);
+            if (High < 0.) First = FMath::Max(First, High / Near);
+            if (Near > 0.) Last = FMath::Min(Last, High / Near);
+            if (Far < 0.) Last = FMath::Min(Last, Low / Far);
+            if (First > Last) return false;
+        }
+        return true;
+    }
+
+    // A world-aligned corner of a rotated stall can reach behind the player's shoulders.
+    bool IntersectsLocal(const FBox &Local, const FMatrix &ToWorld) const {
+        const FMatrix Inverse = ToWorld.Inverse();
+        const FBox Body = FBox(Centre - Extent, Centre + Extent).TransformBy(Inverse);
+        const FMythicPortraitSight LocalSight{FVector(Inverse.TransformPosition(Origin)), Body.GetCenter(), Body.GetExtent()};
+        return LocalSight.Intersects(Local);
+    }
+};
+
 /** Clearance along the orbit from the player's feet to the lens. */
 struct FMythicPortraitPath {
     struct FPerson {
@@ -12,10 +44,41 @@ struct FMythicPortraitPath {
         double HalfHeight;
     };
 
+    struct FLens {
+        double Depth;
+        double FStop;
+    };
+
     TArray<FPerson, TInlineAllocator<8>> People;
     double Shoulder = 0.;
     double Clearance = 0.;
     double HalfHeight = 0.;
+
+    static double BodyClearance(double Height, double Radius) {
+        return Height + Radius;
+    }
+
+    double FocusWeight(double Depth) const {
+        const double Clear = BodyClearance(HalfHeight, Shoulder);
+        return FMath::SmoothStep(Clear, Clear + HalfHeight, Depth);
+    }
+
+    FLens Focus(double PlayerDepth, double SpeakerDepth, double Open, double Rest, double Blend) const {
+        FLens Lens{PlayerDepth, Open};
+        if (Shoulder <= 0. || PlayerDepth <= Shoulder || SpeakerDepth <= Shoulder) return Lens;
+
+        // Defocus follows reciprocal distance. The midpoint there gives both faces equal blur.
+        const double Middle = 2. * PlayerDepth * SpeakerDepth / (PlayerDepth + SpeakerDepth);
+        const double Weight = Blend * FMath::SmoothStep(Shoulder, HalfHeight, FMath::Min(PlayerDepth, SpeakerDepth));
+        Lens.Depth = FMath::Lerp(PlayerDepth, Middle, Weight);
+
+        // Keep either face as sharp as the near shoulder in a solo view.
+        const double Spread = FMath::Abs(PlayerDepth - SpeakerDepth) / (2. * SpeakerDepth);
+        const double Allowance = Shoulder / (PlayerDepth - Shoulder);
+        const double PairStop = FMath::Min(Rest, Open * FMath::Max(1., Spread / Allowance));
+        Lens.FStop = FMath::Lerp(Open, PairStop, Weight);
+        return Lens;
+    }
 
     // Solve sideways / forward = slope in the tilted lens. Both ends of the
     // chord put the speaker on the same side of the player, at different depths.
@@ -57,7 +120,7 @@ struct FMythicPortraitPath {
     // Solve from the feet so the sight line clears the obstruction without shortening the camera arm.
     static double Above(double Run, double Top, double PivotHeight, double Length) {
         const double Angle = FMath::Atan2(Top, Run);
-        const double Foot = FMath::Asin(FMath::Clamp(PivotHeight / Length * FMath::Cos(Angle), 0., 1.));
+        const double Foot = FMath::Asin(FMath::Clamp(PivotHeight / Length * FMath::Cos(Angle), -1., 1.));
         return FMath::RadiansToDegrees(Angle - Foot);
     }
 
@@ -65,13 +128,13 @@ struct FMythicPortraitPath {
         if (Length <= Shoulder || Shoulder <= 0. || Pitch >= 90.) return Pitch;
         const double Reach = Length * FMath::Cos(FMath::DegreesToRadians(FMath::Max(0., Pitch)));
         const int32 Steps = FMath::Max(1, FMath::CeilToInt(Reach / Shoulder));
+        // Leave room above tall grass at the lens. Taper the gap to zero at the boots.
+        const double Eye = PivotHeight - FMath::Max(Clearance, HalfHeight);
         double Required = Pitch;
         for (int32 Index = 1; Index <= Steps; ++Index) {
-            const double Fraction = double(Index) / Steps;
-            const double Run = Reach * Fraction;
+            const double Run = Reach * Index / Steps;
             if (const auto Ground = HeightAt(Run)) {
-                // A constant margin tilts even a flat view. Taper it to zero at the boots.
-                Required = FMath::Max(Required, Above(Run, *Ground + Clearance * Fraction, PivotHeight, Length));
+                Required = FMath::Max(Required, Above(Run, *Ground, Eye, Length));
             }
         }
         return Required;
