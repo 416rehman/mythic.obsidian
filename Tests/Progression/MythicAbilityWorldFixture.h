@@ -3,6 +3,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Misc/AutomationTest.h"
 #include "UObject/Package.h"
 
 /** Only for the standalone world created by this fixture; never operates on PIE or the editor world. */
@@ -27,4 +28,24 @@ inline void DestroyOwnedAbilityTestWorld(UGameInstance* Game) {
     // temporary map package can otherwise keep the editor's save prompt blocked.
     if (bOwnsTemporaryPackage) FixturePackage->SetDirtyFlag(false);
 }
+
+struct FMythicAbilityTestWorld {
+    UGameInstance *GameInstance = nullptr;
+    UWorld *World = nullptr;
+
+    FMythicAbilityTestWorld() = default;
+    UE_NONCOPYABLE(FMythicAbilityTestWorld);
+
+    ~FMythicAbilityTestWorld() {
+        DestroyOwnedAbilityTestWorld(GameInstance);
+    }
+
+    bool Start(FAutomationTestBase &Test) {
+        if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) return false;
+        GameInstance = NewObject<UGameInstance>(GEngine);
+        GameInstance->InitializeStandalone();
+        World = GameInstance->GetWorld();
+        return Test.TestNotNull(TEXT("standalone world exists"), World);
+    }
+};
 #endif

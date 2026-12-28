@@ -6,6 +6,7 @@
 #include "MythicActivatableWidget.generated.h"
 
 struct FUIInputConfig;
+class UListView;
 
 DECLARE_DYNAMIC_DELEGATE(FInputActionExecutedDelegate);
 
@@ -33,6 +34,8 @@ class MYTHIC_API UMythicActivatableWidget : public UCommonActivatableWidget
     GENERATED_BODY()
 
 protected:
+    static UWidget *EntryOrList(UListView *List);
+
     virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 

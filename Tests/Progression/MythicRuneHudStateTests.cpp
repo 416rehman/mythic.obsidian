@@ -2,12 +2,10 @@
 #include "Misc/AutomationTest.h"
 
 #include "CoreGlobals.h"
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
-#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicRuneFixture.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
@@ -15,57 +13,11 @@
 #include "Tests/Progression/MythicRuneTestTypes.h"
 #include "TimerManager.h"
 #include "UI/ViewModels/MythicPlayerStatusViewModel.h"
-#include "World/Entity/MythicEntityId.h"
 
 namespace {
 
 // The HUD state setter is authority-gated and addressed by socket, so the fixture is the same live player state the
 // rune verbs already need: it carries the ability system, the sockets and authority.
-struct FMythicRuneHudFixture {
-    UGameInstance *GameInstance = nullptr;
-    AMythicPlayerState *PlayerState = nullptr;
-    UMythicRuneComponent *Runes = nullptr;
-    UMythicCombatComponent *ASC = nullptr;
-    UWorld *World = nullptr;
-};
-
-bool BuildRuneHudFixture(FAutomationTestBase &Test, FMythicRuneHudFixture &Out) {
-    if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-    Out.GameInstance = NewObject<UGameInstance>(GEngine);
-    Out.GameInstance->InitializeStandalone();
-    Out.World = Out.GameInstance->GetWorld();
-    if (!Test.TestNotNull(TEXT("standalone world exists"), Out.World)) {
-        return false;
-    }
-    Out.PlayerState = Out.World->SpawnActor<AMythicPlayerState>();
-    if (!Test.TestNotNull(TEXT("the player state spawned"), Out.PlayerState)) {
-        return false;
-    }
-    if (!Test.TestTrue(TEXT("the owner holds authority"), Out.PlayerState->HasAuthority())) {
-        return false;
-    }
-    Out.PlayerState->AuthoritySetPersistentEntityId(
-        FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
-    Out.Runes = Out.PlayerState->GetRuneComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)) {
-        return false;
-    }
-    Out.ASC = Out.PlayerState->GetCombatComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
-        return false;
-    }
-    if (!Out.Runes->IsRegistered()) {
-        Out.Runes->RegisterComponent();
-    }
-    if (!Out.ASC->IsRegistered()) {
-        Out.ASC->RegisterComponent();
-    }
-    Out.ASC->SetAvatar(Out.PlayerState);
-    return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
-}
-
 UMythicRuneDefinition *MakeHudTestRune(const TCHAR *IconPath) {
     UMythicRuneDefinition *Rune = NewObject<UMythicRuneDefinition>();
     Rune->Ability = UMythicRuneTestAbility::StaticClass();
@@ -99,16 +51,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHudStateSetAndReadTest::RunTest(const FString &Parameters) {
-    FMythicRuneHudFixture Fixture;
-    const bool bReady = BuildRuneHudFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     UMythicRuneDefinition *Rune = MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneA.T_RuneA"));
     Runes->ServerEquipRune(0, Rune);
@@ -156,16 +100,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHudStateTimedWindowTest::RunTest(const FString &Parameters) {
-    FMythicRuneHudFixture Fixture;
-    const bool bReady = BuildRuneHudFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     Runes->ServerEquipRune(0, MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneA.T_RuneA")));
 
@@ -192,16 +128,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHudStateUnequipClearsTest::RunTest(const FString &Parameters) {
-    FMythicRuneHudFixture Fixture;
-    const bool bReady = BuildRuneHudFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     UMythicRuneDefinition *Rune = MakeHudTestRune(TEXT("/Game/Mythic/UI/Test/T_RuneA.T_RuneA"));
     Runes->ServerEquipRune(0, Rune);
@@ -230,16 +158,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHudStateMoveCarriesTest::RunTest(const FString &Parameters) {
-    FMythicRuneHudFixture Fixture;
-    const bool bReady = BuildRuneHudFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves room to move"), Runes->MaxSlots >= 2)) {
         return false;
@@ -289,16 +209,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneHudStateViewModelBadgesTest::RunTest(const FString &Parameters) {
-    FMythicRuneHudFixture Fixture;
-    const bool bReady = BuildRuneHudFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves room for two runes"), Runes->MaxSlots >= 2)) {
         return false;

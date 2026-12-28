@@ -1,69 +1,21 @@
 
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
-#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicRuneFixture.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/MythicAchievementComponent.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
-#include "World/Entity/MythicEntityId.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
 #include "Tests/Progression/MythicRuneTestTypes.h"
 #include "UObject/UnrealType.h"
 
 namespace {
-
-struct FMythicRuneFixture {
-    UGameInstance *GameInstance = nullptr;
-    AMythicPlayerState *PlayerState = nullptr;
-    UMythicRuneComponent *Runes = nullptr;
-    UMythicCombatComponent *ASC = nullptr;
-};
-
-bool BuildRuneFixture(FAutomationTestBase &Test, FMythicRuneFixture &Out) {
-    if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-    Out.GameInstance = NewObject<UGameInstance>(GEngine);
-    Out.GameInstance->InitializeStandalone();
-    UWorld *World = Out.GameInstance->GetWorld();
-    if (!Test.TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-    Out.PlayerState = World->SpawnActor<AMythicPlayerState>();
-    if (!Test.TestNotNull(TEXT("the player state spawned"), Out.PlayerState)) {
-        return false;
-    }
-    if (!Test.TestTrue(TEXT("the owner holds authority"), Out.PlayerState->HasAuthority())) {
-        return false;
-    }
-    // The character save refuses a player with no canonical identity, which the game assigns on login.
-    Out.PlayerState->AuthoritySetPersistentEntityId(
-        FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
-    Out.Runes = Out.PlayerState->GetRuneComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)) {
-        return false;
-    }
-    Out.ASC = Out.PlayerState->GetCombatComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
-        return false;
-    }
-    if (!Out.Runes->IsRegistered()) {
-        Out.Runes->RegisterComponent();
-    }
-    if (!Out.ASC->IsRegistered()) {
-        Out.ASC->RegisterComponent();
-    }
-    Out.ASC->SetAvatar(Out.PlayerState);
-    return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
-}
 
 UMythicRuneDefinition *MakeRune(const FGameplayTag RequiredTag) {
     UMythicRuneDefinition *Rune = NewObject<UMythicRuneDefinition>();
@@ -100,15 +52,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneSlotGatingTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves room to grow"), Runes->MaxSlots >= 2)) {
         return false;
@@ -151,15 +95,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneLockedSlotRefusedTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves a shut socket in range"), Runes->MaxSlots >= 2)) {
         return false;
@@ -206,15 +142,7 @@ bool FMythicRuneUnlockGatingTest::RunTest(const FString &Parameters) {
     }
 
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
 
     // #45 says the deed may be recorded anywhere, so the ASC's own tags count as proof.
@@ -253,15 +181,7 @@ bool FMythicRuneAchievementDeedTest::RunTest(const FString &Parameters) {
     }
 
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
 
     UMythicAchievementComponent *Achievements = Fixture.PlayerState->GetAchievementComponent();
@@ -299,15 +219,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRunePayloadRequiredTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
 
     UMythicRuneDefinition *Inert = NewObject<UMythicRuneDefinition>();
@@ -343,15 +255,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneOneSocketEachTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the character can open at least two sockets"), OpenEverySocket(Runes) >= 2)) {
         return false;
@@ -386,15 +290,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneSlotRangeTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     OpenEverySocket(Runes);
 
@@ -428,15 +324,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneUnequipTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     const int32 Sockets = OpenEverySocket(Runes);
     if (!TestTrue(TEXT("the character can open at least two sockets"), Sockets >= 2)) {
@@ -474,15 +362,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneAbilityLifetimeTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the character can open at least one socket"), OpenEverySocket(Runes) >= 1)) {
         return false;
@@ -521,15 +401,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneSaveFieldsTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the character can open at least two sockets"), OpenEverySocket(Runes) >= 2)) {
         return false;
@@ -574,15 +446,7 @@ bool FMythicRuneRestoreTest::RunTest(const FString &Parameters) {
     }
 
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     const int32 Ceiling = Runes->MaxSlots;
     if (!TestTrue(TEXT("the authored MaxSlots leaves room for an empty socket and a dropped one"), Ceiling >= 3)) {
@@ -644,15 +508,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneMoveTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves a shut socket beyond two open ones"), Runes->MaxSlots >= 3)) {
         return false;
@@ -729,15 +585,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicRuneChangeBroadcastTest::RunTest(const FString &Parameters) {
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the character can open at least two sockets"), OpenEverySocket(Runes) >= 2)) {
         return false;
@@ -818,15 +666,7 @@ bool FMythicRuneRefusalReasonsTest::RunTest(const FString &Parameters) {
     }
 
     FMythicRuneFixture Fixture;
-    const bool bReady = BuildRuneFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the authored MaxSlots leaves a shut socket"), Runes->MaxSlots >= 2)) {
         return false;

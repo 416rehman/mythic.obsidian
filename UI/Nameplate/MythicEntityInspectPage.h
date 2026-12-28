@@ -3,19 +3,18 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineBaseTypes.h"
 #include "InputCoreTypes.h"
-#include "UI/MythicActivatableWidget.h"
+#include "UI/Dialogue/MythicSpeakerPage.h"
 #include "UI/Nameplate/MythicEntityInspectTypes.h"
 
 #include "MythicEntityInspectPage.generated.h"
 
 class UMythicEntityInspectViewModel;
 class UTextBlock;
-class UMythicBoundActionButton;
 class FMythicModalInputProcessor;
 
 /** Blueprint-skinnable CommonUI page for a viewer-earned entity dossier. */
 UCLASS(Abstract, BlueprintType, Blueprintable)
-class MYTHIC_API UMythicEntityInspectPage : public UMythicActivatableWidget {
+class MYTHIC_API UMythicEntityInspectPage : public UMythicSpeakerPage {
     GENERATED_BODY()
 
 public:
@@ -45,71 +44,29 @@ protected:
     virtual void NativeDestruct() override;
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
-    virtual UWidget* NativeGetDesiredFocusTarget() const override;
+    virtual UWidget* NativeGetDesiredFocusTarget() const override { return const_cast<UMythicEntityInspectPage *>(this); }
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
 
-    /** Optional localized identity label populated directly from the sanitized Inspect DTO. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> NameText;
-
-    /** Optional learned/public role or species label; collapsed while unknown. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> RoleText;
-
-    /** Optional learned/presented faction label; collapsed while unknown. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> FactionText;
-
-    /** Optional coarse relationship label; exact LivingWorld relation values never reach this widget. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> RelationshipText;
-
-    /** Optional coarse faction-standing label; collapsed until learned by this local viewer. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> StandingText;
-
-    /** Optional combat-owned, viewer-relative danger label. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> ThreatText;
-
-    /** Optional permissioned exact combat level; collapsed when authority withholds it. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> LevelText;
-
-    /** Optional bounded learned-traits section; no raw trait or simulation tags are rendered. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> TraitsText;
-
-    /** Optional bounded witnessed/learned-history section. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> HistoryText;
-
-    /** Optional bounded learned positive-preferences section. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> LikesText;
-
-    /** Optional bounded learned negative-preferences section. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> DislikesText;
-
-    /** Optional bounded learned-connections section; it never queries the raw social graph. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> ConnectionsText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> NameText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> RoleText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> FactionText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> RelationshipText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> StandingText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ThreatText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> LevelText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> TraitsText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> HistoryText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> LikesText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> DislikesText;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> ConnectionsText;
 
 private:
-    void BuildCloseFooter();
     void StopInspectInput();
     void RequestInspectClose();
     bool RouteInspectKey(FKey Key,EInputEvent Event,bool bRepeat);
-    TSharedPtr<FMythicModalInputProcessor> InspectInput;
-    UPROPERTY(Transient) TObjectPtr<UMythicBoundActionButton> CloseButton;
-    /** Applies the current sanitized DTO to optional native text bindings before Blueprint presentation hooks run. */
     void RefreshNativeBindings();
 
-    /** Clears and collapses all optional native bindings when the CommonUI page is released. */
-    void ResetNativeBindings();
-
-    /** Page-owned DTO storage; never retains a gameplay actor or subsystem. */
+    TSharedPtr<FMythicModalInputProcessor> InspectInput;
     UPROPERTY(Transient, BlueprintReadOnly, Category = "Mythic|Entity Inspect",
               meta = (AllowPrivateAccess = "true"))
     TObjectPtr<UMythicEntityInspectViewModel> ViewModel;

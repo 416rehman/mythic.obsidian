@@ -28,13 +28,16 @@ public:
     // Layout changes generate synthetic mouse moves. Only physical input runs the preprocessor.
     virtual bool HandleMouseMoveEvent(FSlateApplication& Slate, const FPointerEvent& Event) override {
         if (int32(Event.GetUserIndex()) == GetOwnerUserIndex() && !Event.IsTouchEvent() && !Event.GetCursorDelta().IsNearlyZero()) {
-            MouseFrame = ActionRouter.GetInputSubsystem().GetCurrentInputType() == ECommonInputType::MouseAndKeyboard
-                ? GFrameCounter : MAX_uint64;
+            MouseFrame = GFrameCounter;
         }
         return FCommonAnalogCursor::HandleMouseMoveEvent(Slate, Event);
     }
 
-    bool HasPointerMove() const { return MouseFrame == GFrameCounter; }
+    bool HasPointerMove() const {
+        // The first move off a gamepad can reach us before Common Input has changed devices.
+        return MouseFrame == GFrameCounter
+            && ActionRouter.GetInputSubsystem().GetCurrentInputType() == ECommonInputType::MouseAndKeyboard;
+    }
 
     virtual bool HandleKeyDownEvent(FSlateApplication& Slate, const FKeyEvent& Event) override {
         if (int32(Event.GetUserIndex()) == GetOwnerUserIndex()) MouseFrame = MAX_uint64;

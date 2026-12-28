@@ -124,13 +124,6 @@ void UMythicCharacterPageWidget::NativeOnActivated() {
 }
 
 UWidget *UMythicCharacterPageWidget::NativeGetDesiredFocusTarget() const {
-    // Common UI asks again before delivering the first key from a different device.
-    const auto EntryOrList = [](UListView *List) -> UWidget * {
-        if (List && List->GetSelectedItem()) {
-            if (auto *Entry = List->GetEntryWidgetFromItem(List->GetSelectedItem())) return Entry;
-        }
-        return List;
-    };
     if (DetailsCard && (InventoryPageState == EInventoryPageState::ChoosingWell
         || (InventoryPageState == EInventoryPageState::Browsing && DetailsCard->HasUserFocusedDescendants(GetOwningPlayer())))) {
         if (const auto *Row = DetailsCard->GetSocketRow()) {

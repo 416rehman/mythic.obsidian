@@ -74,6 +74,9 @@
 #include "Materials/MaterialInterface.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "UI/Menu/MythicRunePickerWidget.h"
+#include "UI/Dialogue/MythicDialoguePanel.h"
+#include "PrimaryGameLayout.h"
+#include "UI/Nameplate/MythicEntityInspectPage.h"
 
 namespace {
 /**
@@ -236,6 +239,63 @@ bool FMythicCombatHudTest::RunTest(const FString &) {
             Row->GetChildAt(1) == Tree->FindWidget(TEXT("AbilityHUD")) && Keys->GetSize().SizeRule == ESlateSizeRule::Automatic
             && Keys->GetPadding().Left > 0.f && Keys->GetPadding().Left == Keys->GetPadding().Right);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSpeakerReadingsTest,
+    "Mythic.Arch.UI.SpeakerReadings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicSpeakerReadingsTest::RunTest(const FString &) {
+    auto TreeFor = [this]<typename T>() -> const UWidgetTree * {
+        TArray<const T *> Defaults;
+        GatherAuthoredDefaults(Defaults);
+        if (!TestEqual(T::StaticClass()->GetName(), Defaults.Num(), 1)) return nullptr;
+        if constexpr (std::is_same_v<T, UMythicReplyRow>) {
+            TestTrue(TEXT("The whole answer accepts the pointer"), Defaults[0]->GetVisibility() == ESlateVisibility::Visible);
+        }
+        if constexpr (std::is_base_of_v<UMythicSpeakerPage, T>) {
+            const auto *Page = Defaults[0];
+            const auto *Bar = FindFProperty<FBoolProperty>(Page->GetClass(), TEXT("bIsBackActionDisplayedInActionBar"));
+            TestTrue(TEXT("Back belongs to the shared action bar"), IsAuthoredBackHandler(Page)
+                && Bar && Bar->GetPropertyValue_InContainer(Page));
+        }
+        return CastChecked<UWidgetBlueprintGeneratedClass>(Defaults[0]->GetClass())->GetWidgetTreeArchetype();
+    };
+    const auto *Layout = TreeFor.operator()<UPrimaryGameLayout>();
+    const auto *Bar = Layout ? Cast<UScaleBox>(Layout->FindWidget(TEXT("ActionFit"))) : nullptr;
+    // The empty bar reports zero height immediately before the first action arrives.
+    TestTrue(TEXT("Action hints shrink only for the available width"),
+        Bar && Bar->GetStretch() == EStretch::ScaleToFitX && Bar->GetStretchDirection() == EStretchDirection::DownOnly);
+    const auto *Talk = TreeFor.operator()<UMythicDialoguePanel>();
+    const auto *Look = TreeFor.operator()<UMythicEntityInspectPage>();
+    const auto *Reply = TreeFor.operator()<UMythicReplyRow>();
+    if (!Talk || !Look || !Reply) return false;
+    const auto Frame = [this](const UWidgetTree *Tree) {
+        const auto *Wash = Cast<UMythicMenuFrame>(Tree->FindWidget(TEXT("PlayerBackdrop")));
+        TestTrue(TEXT("A full-width shade behind a side reading"), Wash && Wash->bExtendBackdrop);
+        TestNotNull(TEXT("Long readings can be scrolled"), Cast<UScrollBox>(Tree->FindWidget(TEXT("Transcript"))));
+        const auto *Box = Cast<USizeBox>(Tree->FindWidget(TEXT("Conversation")));
+        const auto *Side = Box ? Cast<UHorizontalBoxSlot>(Box->Slot) : nullptr;
+        TestTrue(TEXT("Keep a stable name beside the speaker"), Side && Side->GetHorizontalAlignment() == HAlign_Right
+            && Side->GetVerticalAlignment() == VAlign_Fill);
+    };
+    Frame(Talk);
+    Frame(Look);
+    const auto *Reading = Cast<USizeBox>(Talk->FindWidget(TEXT("ReadLimit")));
+    TestTrue(TEXT("Reserve space for an answer and its reason before the choices"), Reading
+        && Reading->IsMinDesiredHeightOverride() && Reading->GetMinDesiredHeight() > 0.f
+        && Reading->IsMaxDesiredHeightOverride() && Reading->GetMinDesiredHeight() < Reading->GetMaxDesiredHeight());
+    TestNull(TEXT("No technical instruction in an empty dossier"), Look->FindWidget(TEXT("PrivacyHint")));
+    for (const TCHAR *Kind : {TEXT("Traits"), TEXT("History"), TEXT("Connections"), TEXT("Likes"), TEXT("Dislikes")}) {
+        const auto *Facts = Cast<UCommonTextBlock>(Look->FindWidget(FName(FString(Kind) + TEXT("Text"))));
+        const auto *Heading = Cast<UCommonTextBlock>(Look->FindWidget(FName(FString(Kind) + TEXT("Heading"))));
+        TestTrue(FString(Kind) + TEXT(" leaves with its heading"), Facts && Heading && Facts->GetParent() == Heading->GetParent());
+    }
+    const auto *Response = Reply->FindWidget(TEXT("Response"));
+    const auto *Area = Response ? Cast<UOverlaySlot>(Response->Slot) : nullptr;
+    TestTrue(TEXT("The answer uses its full line before wrapping"), Area && Area->GetHorizontalAlignment() == HAlign_Fill);
+    TestNotNull(TEXT("A paid answer uses the same coin as Trade"), Cast<UMythicGoldAmount>(Reply->FindWidget(TEXT("Cost"))));
+    TestNotNull(TEXT("A group can have breathing room without a rule"), Reply->FindWidget(TEXT("Breath")));
     return true;
 }
 
@@ -862,6 +922,10 @@ bool FMythicMenuRouteTest::RunTest(const FString &Parameters) {
     for (const UMythicMenuShell *Shell : Shells) {
         TestTrue(*FString::Printf(TEXT("%s owns the pushed screen Back action"), *Shell->GetName()),
                  IsAuthoredBackHandler(Shell));
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Shell->GetClass())->GetWidgetTreeArchetype();
+        const auto *Chapters = Tree ? Cast<UScaleBox>(Tree->FindWidget(TEXT("PageChaptersFit"))) : nullptr;
+        TestTrue(TEXT("Global tabs fit by width and keep their space between pages"), Chapters
+            && Chapters->GetStretch() == EStretch::ScaleToFitX && Chapters->GetStretchDirection() == EStretchDirection::DownOnly);
         TSet<FName> SeenHere;
         for (const FMythicMenuPage &Page : Shell->GetPages()) {
             ++TotalPages;
@@ -871,6 +935,7 @@ bool FMythicMenuRouteTest::RunTest(const FString &Parameters) {
 
             const UCommonActivatableWidget *PageDefaults =
                 Page.PageClass ? Page.PageClass->GetDefaultObject<UCommonActivatableWidget>() : nullptr;
+            TestTrue(Where + TEXT(" keeps focus even without a selectable entry"), PageDefaults && PageDefaults->IsFocusable());
             TestNotNull(*FString::Printf(TEXT("%s has loadable defaults"), *Where), PageDefaults);
             TestFalse(
                 *FString::Printf(TEXT("%s leaves Back ownership with its pushed menu shell"), *Where),

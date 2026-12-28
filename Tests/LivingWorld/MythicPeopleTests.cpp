@@ -293,20 +293,43 @@ bool ExerciseSilence(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixture) {
 
     Test.TestFalse(TEXT("Nobody is paid for having seen nothing"), Thief.Find(Greedy->Id, Hush->ActionTag).IsSet());
     auto& Talk = *Fixture.Player->GetDialogueComponent();
-    if (!Test.TestTrue(TEXT("The thief talks with the witness"), Talk.TryStartDialogue(Greedy->Id, {}, {}, {}, {}, [] { return INVTEXT("Hello."); }))) return false;
-    const auto Hears = [&Talk](const FText& Price) {
-        return Talk.GetCurrentNode().ChoiceTexts.ContainsByPredicate([&Price](const FText& Reply) { return Reply.ToString().Contains(Price.ToString()); });
+    const auto Greet = [&] { return Talk.TryStartDialogue(Greedy->Id, {}, {}, {}, {}, [] { return INVTEXT("Hello."); }); };
+    if (!Test.TestTrue(TEXT("The thief talks with the witness"), Greet())) return false;
+    const auto Quoted = [&]() {
+        return Talk.GetCurrentNode().Choices.FindByPredicate([&](const auto& Reply) { return Reply.Text.EqualTo(Hush->DisplayName); });
     };
-    const int32 Unchanged = Talk.GetCurrentNode().Revision;
+    const auto Original = Talk.GetCurrentNode();
+    const int32 Unchanged = Original.Revision;
     Talk.Refresh();
     Test.TestEqual(TEXT("The replies stay while nothing changes"), Talk.GetCurrentNode().Revision, Unchanged);
-    Test.TestFalse(TEXT("The witness has nothing to sell yet"), Hears(Hush->DisplayName));
+    Test.TestFalse(TEXT("The witness has nothing to sell yet"), Quoted() != nullptr);
     Steal(*Greedy);
     Talk.Refresh();
-    Test.TestTrue(TEXT("The offer comes up while they talk"), Hears(Hush->DisplayName));
-    Talk.ServerEndDialogue(Talk.GetCurrentNode().Revision);
+    const auto& Changed = Talk.GetCurrentNode();
+    Test.TestTrue(TEXT("The price comes up while they talk"), Changed.LineRevision == Original.LineRevision && Quoted() && Quoted()->Price == Price);
+    Test.TestTrue(TEXT("The price is visible before the thief can afford it"), Quoted() && !Quoted()->bAvailable);
+    TSet<uint32> Keys;
+    for (const auto& Choice : Changed.Choices) {
+        Test.TestTrue(TEXT("Every reply has its own key"), Choice.FocusKey && !Keys.Contains(Choice.FocusKey));
+        Keys.Add(Choice.FocusKey);
+        const auto* Old = Original.Choices.FindByPredicate([&](const auto& Other) { return Other.FocusKey == Choice.FocusKey; });
+        if (Old) Test.TestTrue(TEXT("A new offer cannot take another reply's place"), Choice.Text.EqualTo(Old->Text) && Choice.Price == Old->Price);
+    }
+    const auto Kept = Original.Choices.ContainsByPredicate([&](const auto& Choice) { return Keys.Contains(Choice.FocusKey); });
+    Test.TestTrue(TEXT("Ordinary replies keep their place when a price appears"), Kept);
+    const int32 Fresh = Changed.Revision;
+    Talk.ServerPickChoice(0, Unchanged);
+    Test.TestTrue(TEXT("An old reply cannot accept the new price"), Fresh != Unchanged && Fresh == Talk.GetCurrentNode().Revision);
+    Talk.ServerEndDialogue(Original.Conversation);
+    Test.TestFalse(TEXT("Back still closes this conversation after an offer changes"), Talk.IsDialogueActive());
     Test.TestTrue(TEXT("Silence has a price"), Thief.Find(Greedy->Id, Hush->ActionTag).IsSet() && !Thief.Offers(Greedy->Id, Hush));
+    if (!Test.TestTrue(TEXT("The witness listens a second time"), Greet())) return false;
+    Talk.ServerEndDialogue(Original.Conversation);
+    Test.TestTrue(TEXT("A late Back cannot end a new conversation"), Talk.IsDialogueActive());
     Fixture.Controller->GrantCurrencyOfDefinition(Coin, 2 * Price);
+    Talk.Refresh();
+    Test.TestTrue(TEXT("The same price is now affordable"), Quoted() && Quoted()->bAvailable && Quoted()->Price == Price);
+    Talk.ServerEndDialogue(Talk.GetCurrentNode().Conversation);
     if (!Test.TestTrue(TEXT("The witness takes the money"), Thief.Do(Greedy->Id, Hush->ActionTag))) return false;
     Test.TestEqual(TEXT("It costs what it said"), Fixture.Controller->GetCarriedCurrency(), Price);
     Test.TestFalse(TEXT("Nobody is paid twice for the same"), Thief.Find(Greedy->Id, Hush->ActionTag).IsSet());

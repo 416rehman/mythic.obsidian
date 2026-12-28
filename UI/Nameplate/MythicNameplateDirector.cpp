@@ -465,7 +465,8 @@ bool UMythicNameplateDirector::OpenFocusedEntityInspect() {
 
     const FMythicEntityPresentationInstance FocusedInstance =
         AttentionSubsystem->GetFocusedInstance();
-    if (!FocusedInstance.IsValid()) {
+    FMythicEntityAttentionObservation Subject;
+    if (!FocusedInstance.IsValid() || !AttentionSubsystem->FindObservation(FocusedInstance, Subject) || !CanInspect(Subject, false)) {
         return false;
     }
 
@@ -485,7 +486,7 @@ bool UMythicNameplateDirector::OpenFocusedEntityInspect() {
 
     UCommonActivatableWidget *Pushed =
         UCommonUIExtensions::PushContentToLayer_ForPlayer(
-            GetLocalPlayer(), UI_LAYER_GAME,
+            GetLocalPlayer(), UI_LAYER_MODAL,
             CurrentPolicy->Inspect.InspectPageClass);
     UMythicEntityInspectPage *InspectPage =
         Cast<UMythicEntityInspectPage>(Pushed);
@@ -497,6 +498,8 @@ bool UMythicNameplateDirector::OpenFocusedEntityInspect() {
     }
 
     ActiveInspectPage = InspectPage;
+    // The camera may briefly cross the body while turning to the speaker.
+    InspectLastSeen = FPlatformTime::Seconds() + FMythicUIStyle::Get().VisitOpenSeconds;
     InspectPageDeactivatedHandle = InspectPage->OnDeactivated().AddUObject(
         this, &ThisClass::HandleInspectPageDeactivated);
     InspectPage->ApplyInspectProjection(CurrentInspectProjection);
@@ -728,10 +731,24 @@ void UMythicNameplateDirector::UnbindPlayerState() {
     BoundPlayerState.Reset();
 }
 
-void UMythicNameplateDirector::HandleAttentionUpdated(
-    const uint64 AttentionRevision) {
-    (void)AttentionRevision;
+bool UMythicNameplateDirector::CanInspect(const FMythicEntityAttentionObservation &Subject, bool bReading) const {
+    if (!Policy || !Subject.bOnScreen || !Subject.bHasLineOfSight) return false;
+    const auto &Range = Policy->PassiveIdentity;
+    return bReading ? Subject.DistanceCentimeters < Range.FocusReleaseDistanceCentimeters
+                    : Subject.DistanceCentimeters <= Range.FocusAcquireDistanceCentimeters;
+}
+
+void UMythicNameplateDirector::HandleAttentionUpdated(const uint64 AttentionRevision) {
     RequestProjectionRefresh();
+    const auto *Owner = Attention.Get();
+    if (!Owner || !InspectedInstance.IsValid()) return;
+    FMythicEntityAttentionObservation Subject;
+    const double Now = FPlatformTime::Seconds();
+    if (Owner->FindObservation(InspectedInstance, Subject) && CanInspect(Subject, true)) {
+        InspectLastSeen = FMath::Max(InspectLastSeen, Now);
+    } else if (Now - InspectLastSeen > Owner->GetAttentionConfiguration().FocusReleaseGraceSeconds) {
+        CloseEntityInspectInternal(true);
+    }
 }
 
 void UMythicNameplateDirector::HandleKnowledgeUpdated(
@@ -1096,7 +1113,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
             OutEntry.ActionRailProjection;
         Rail.Instance = Observation.Instance;
         Rail.bInspectAvailable = !OutEntry.bActionContextOnly
-            && bSupportsInspection
+            && bSupportsInspection && CanInspect(Observation, false)
             && KnowledgePtr != nullptr;
         if (Rail.bInspectAvailable) {
             Rail.InspectInputActionTag = UI_ACTION_INSPECT_ENTITY;

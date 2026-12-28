@@ -5,6 +5,7 @@
 #include "Player/MythicPlayerController.h"
 
 #include "CommonUITypes.h"
+#include "Components/ListView.h"
 #include "Mythic.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "UI/MythicUIStyle.h"
@@ -17,6 +18,14 @@
 #include "Framework/Application/SlateApplication.h"
 
 #define LOCTEXT_NAMESPACE "Mythic"
+
+// Common UI asks again before delivering the first key from a different device.
+UWidget *UMythicActivatableWidget::EntryOrList(UListView *List) {
+    if (List && List->GetSelectedItem()) {
+        if (auto *Entry = List->GetEntryWidgetFromItem(List->GetSelectedItem())) return Entry;
+    }
+    return List;
+}
 
 void UMythicActivatableWidget::NativeConstruct() {
     Super::NativeConstruct();

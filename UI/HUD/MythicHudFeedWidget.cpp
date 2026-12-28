@@ -3,6 +3,11 @@
 #include "MythicHudFeedWidget.h"
 
 #include "Components/PanelWidget.h"
+#include "Components/OverlaySlot.h"
+#include "PrimaryGameLayout.h"
+#include "UI/Dialogue/MythicSpeakerPage.h"
+#include "UI/MythicTags_UI.h"
+#include "Widgets/CommonActivatableWidgetContainer.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "CommonTextBlock.h"
 #include "UI/MythicUIStyle.h"
@@ -29,12 +34,39 @@ void UMythicHudFeedWidget::NativeConstruct() {
     if (!bBound) {
         if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
             PC->OnHudNotice.AddDynamic(this, &UMythicHudFeedWidget::HandleNotice);
+            if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
+                Modal = Layout->GetLayerWidget(UI_LAYER_MODAL);
+                if (auto *Layer = Modal.Get()) {
+                    Layer->OnDisplayedWidgetChanged().AddUObject(this, &ThisClass::ClearReadingArea);
+                    ClearReadingArea(Layer->GetActiveWidget());
+                }
+            }
             bBound = true;
         }
     }
 }
 
+void UMythicHudFeedWidget::ClearReadingArea(UCommonActivatableWidget *Page) {
+    const auto *Area = Cast<UOverlaySlot>(Slot);
+    if (!Area) return;
+    const auto Side = Cast<UMythicSpeakerPage>(Page) ? HAlign_Left : HAlign_Right;
+    if (Area->GetHorizontalAlignment() == Side) {
+        UMythicUIManagerSubsystem::Transition(FeedList, ESlateVisibility::HitTestInvisible);
+        return;
+    }
+    UMythicUIManagerSubsystem::Transition(FeedList, ESlateVisibility::Collapsed,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::MoveReports, Side));
+}
+
+void UMythicHudFeedWidget::MoveReports(EHorizontalAlignment Side) {
+    if (auto *Area = Cast<UOverlaySlot>(Slot)) Area->SetHorizontalAlignment(Side);
+    UMythicUIManagerSubsystem::Transition(FeedList, ESlateVisibility::HitTestInvisible);
+}
+
 void UMythicHudFeedWidget::NativeDestruct() {
+    if (auto *Layer = Modal.Get()) Layer->OnDisplayedWidgetChanged().RemoveAll(this);
+    Modal.Reset();
+    UMythicUIManagerSubsystem::CancelTransition(FeedList);
     if (bBound) {
         if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
             PC->OnHudNotice.RemoveDynamic(this, &UMythicHudFeedWidget::HandleNotice);

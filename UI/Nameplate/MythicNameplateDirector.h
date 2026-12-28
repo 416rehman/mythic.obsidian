@@ -311,6 +311,7 @@ private:
     void PublishProjectionRevision();
     void RebuildInspectProjection();
     bool BuildInspectProjection(FMythicEntityInspectProjection &OutProjection);
+    bool CanInspect(const FMythicEntityAttentionObservation &Subject, bool bReading) const;
     void CloseEntityInspectInternal(bool bDeactivatePage);
     void PublishInspectRevision();
 
@@ -418,6 +419,7 @@ private:
     TMap<FPrimaryAssetId, TSharedPtr<FStreamableHandle>>
         PendingKnowledgeFactLoads;
 
+    double InspectLastSeen = 0.;
     FMythicEntityPresentationInstance InspectedInstance;
     FMythicEntityPresentationInstance PendingAmbientWhisperChallenger;
     FMythicEntityInspectProjection CurrentInspectProjection;

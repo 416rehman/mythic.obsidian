@@ -1,8 +1,6 @@
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
 #include "Engine/EngineTypes.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -59,21 +57,6 @@
 #endif
 
 namespace {
-
-struct FMythicRuneAbilityTestFixture {
-    UGameInstance *GameInstance = nullptr;
-    UWorld *World = nullptr;
-};
-
-bool BuildRuneAbilityTestWorld(FAutomationTestBase &Test, FMythicRuneAbilityTestFixture &Out) {
-    if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-    Out.GameInstance = NewObject<UGameInstance>(GEngine);
-    Out.GameInstance->InitializeStandalone();
-    Out.World = Out.GameInstance->GetWorld();
-    return Test.TestNotNull(TEXT("standalone world exists"), Out.World);
-}
 
 float RuneAbilityTestHealthOf(const UMythicCombatComponent *ASC) {
     return ASC->GetHealth();
@@ -139,16 +122,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRunePreventDeathTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Saved = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     AMythicDamageTestPlayer *Control = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
@@ -197,16 +172,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneFallDamageImmunityTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Immune = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     AMythicDamageTestPlayer *Control = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
@@ -262,16 +229,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneListensWhileWornTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AActor *Actor = Fixture.World->SpawnActor<AActor>();
     UMythicCombatComponent *ASC = FMythicTestBody::Give(*Actor);
@@ -380,16 +339,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneSelfDamageAndHealTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     if (!TestNotNull(TEXT("startup retained the shipped self effect"), Settings->RuneSelfDamageEffect.Get())
@@ -451,9 +402,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHealthPaymentTest, "Mythic.Combat.Origin
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicHealthPaymentTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
     const auto *Settings = GetDefault<UMythicCombatSettings>();
     auto *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.f);
     if (!Pawn) return false;
@@ -522,16 +472,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneKillRoutingTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -618,9 +560,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneAvatarTest, "Mythic.GAS.Rune.ChangeP
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneAvatarTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
     auto *Definition = NewObject<UMythicRuneDefinition>();
     Definition->Ability = UMythicRuneTestSeamAbility::StaticClass();
     auto *Player = RuneWearer(*Fixture.World, {Definition});
@@ -648,9 +589,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCooldownTest, "Mythic.GAS.Rune.Coold
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneCooldownTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
     auto *World = Fixture.World;
     auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
     auto *Other = FindRuneAbilityTestDefinition(TEXT("Rune_Threadneedle"));
@@ -710,9 +650,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCooldownReductionTest, "Mythic.GAS.R
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneCooldownReductionTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
     auto *Definition = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
     auto *Player = RuneWearer(*Fixture.World, {Definition});
     if (!Player) return false;
@@ -792,9 +731,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRuneCommitmentTest, "Mythic.GAS.Rune.Com
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneCommitmentTest::RunTest(const FString &) {
-    FMythicRuneAbilityTestFixture Fixture;
-    ON_SCOPE_EXIT { if (Fixture.GameInstance) DestroyOwnedAbilityTestWorld(Fixture.GameInstance); };
-    if (!BuildRuneAbilityTestWorld(*this, Fixture)) return false;
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
     auto *Ember = FindRuneAbilityTestDefinition(TEXT("Rune_LastEmber"));
     auto *Wager = FindRuneAbilityTestDefinition(TEXT("Rune_BloodWager"));
     auto *Flight = FindRuneAbilityTestDefinition(TEXT("Rune_Featherfall"));
@@ -1382,16 +1320,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneReadRolledTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -1429,16 +1359,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneDeferToNextTickTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -1477,16 +1399,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneDashSeamsTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -1527,16 +1441,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneAvatarSeamsTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     AMythicDamageTestPlayer *Pawn = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the pawn spawned"), Pawn)) {
@@ -1633,18 +1539,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRunePreLootRollTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
-    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *LootManager = Fixture.World->GetSubsystem<UMythicLootManagerSubsystem>();
     if (!TestNotNull(TEXT("the loot manager exists on the authority game instance"), LootManager)) {
         return false;
     }
@@ -1703,18 +1601,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRunePreLootRollUnbindTest::RunTest(const FString &Parameters) {
-    FMythicRuneAbilityTestFixture Fixture;
-    const bool bReady = BuildRuneAbilityTestWorld(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
-    UMythicLootManagerSubsystem *LootManager = Fixture.GameInstance->GetWorld()->GetSubsystem<UMythicLootManagerSubsystem>();
+    UMythicLootManagerSubsystem *LootManager = Fixture.World->GetSubsystem<UMythicLootManagerSubsystem>();
     AMythicDamageTestPlayer *Wearer = AMythicDamageTestPlayer::Spawn(Fixture.World, 100.0f);
     if (!TestNotNull(TEXT("the loot manager exists"), LootManager) || !TestNotNull(TEXT("the pawn spawned"), Wearer)) {
         return false;

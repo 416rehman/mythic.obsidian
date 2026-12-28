@@ -3,6 +3,7 @@
 #include "UI/Widgets/MythicListEntry.h"
 
 #include "UI/Controls/MythicUIActionRouter.h"
+#include "CommonInputSubsystem.h"
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/TileView.h"
@@ -157,13 +158,26 @@ void UMythicListEntry::NativeOnItemSelectionChanged(bool bSelected) {
     }
 }
 
+void UMythicListEntry::ShowHover() {
+    if (HoverLight->IsVisible() || IsListItemSelected()) return;
+    UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::HitTestInvisible);
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+}
+
+void UMythicListEntry::NativeOnMouseEnter(const FGeometry &Geometry, const FPointerEvent &Pointer) {
+    Super::NativeOnMouseEnter(Geometry, Pointer);
+    if (UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) ShowHover();
+}
+
+FReply UMythicListEntry::NativeOnMouseWheel(const FGeometry &Geometry, const FPointerEvent &Pointer) {
+    // The wheel can restore the system cursor without a move over this row.
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    if (Input && Input->GetCurrentInputType() == ECommonInputType::MouseAndKeyboard) ShowHover();
+    return Super::NativeOnMouseWheel(Geometry, Pointer);
+}
+
 FReply UMythicListEntry::NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Pointer) {
-    if (!Pointer.GetCursorDelta().IsNearlyZero() && !HoverLight->IsVisible() && !IsListItemSelected()) {
-        if (UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) {
-            UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::HitTestInvisible);
-            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
-        }
-    }
+    if (!Pointer.GetCursorDelta().IsNearlyZero() && UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) ShowHover();
     return Super::NativeOnMouseMove(Geometry, Pointer);
 }
 

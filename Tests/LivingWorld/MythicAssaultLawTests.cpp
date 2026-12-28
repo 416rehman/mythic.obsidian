@@ -229,7 +229,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
         TestFalse(TEXT("sighting an unfamiliar guard does not reveal a name"), Knowledge->IsSubjectRecognized(Subject));
         PC->ServerExecuteContextAction(Subject, Grant.ActionTag, Grant.OfferRevision);
         const auto Node = Dialogue->GetCurrentNode();
-        if (!TestTrue(TEXT("Talk opens the patrol briefing with replies"), Node.bActive && !Node.ChoiceTexts.IsEmpty())) return false;
+        if (!TestTrue(TEXT("Talk opens the patrol briefing with replies"), Node.bActive && !Node.Choices.IsEmpty())) return false;
         const auto Demand = Justice->FindDemand(Debtor, Server.Issuer);
         TestTrue(TEXT("an officer brings up a debt before the patrol"), Path == EPath::Debt
             ? !Demand.IsEmpty() && Node.Line.EqualTo(Demand) : Demand.IsEmpty() && !Node.Line.IsEmpty());
@@ -255,19 +255,19 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
         Dialogue->ServerPickChoice(0, Node.Revision + 1);
         TestFalse(TEXT("a stale reply grants no authority"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
         if (Path == EPath::Talk) {
-            Dialogue->ServerPickChoice(Node.ChoiceTexts.Num() - 1, Node.Revision);
+            Dialogue->ServerPickChoice(Node.Choices.Num() - 1, Node.Revision);
             const auto &Policy = UMythicRelationsAndLawSettings::Get();
             auto *Parties = Server.World->GetSubsystem<UMythicPartySubsystem>();
             const auto *Standing = Player->GetReputation();
             if (!Parties || !Standing) return false;
             const auto &Panel = Dialogue->GetCurrentNode();
             if (!TestTrue(TEXT("the patrol has social and party replies"),
-                Panel.bActive && Panel.ChoiceTexts.Num() >= 3)) return false;
+                Panel.bActive && Panel.Choices.Num() >= 3)) return false;
             Dialogue->ServerPickChoice(0, Panel.Revision);
             TestFalse(TEXT("an unknown traveller cannot recruit the guard"), Parties->ReferencesEntityIdentity(Server.Issuer));
             const auto *Praise = Policy.Approaches.FindByPredicate([](const auto &Row) { return Row.Standing > 0.f; });
             if (!TestNotNull(TEXT("a compliment is available"), Praise)) return false;
-            const int32 Option = Panel.ChoiceTexts.IndexOfByPredicate([&](const auto &Text) { return Text.EqualTo(Praise->Action->DisplayName); });
+            const int32 Option = Panel.Choices.IndexOfByPredicate([&](const auto &Choice) { return Choice.Text.EqualTo(Praise->Action->DisplayName); });
             if (!TestTrue(TEXT("the reply uses the authored line"), Option != INDEX_NONE)) return false;
             const float Before = Standing->GetStanding(Server.Command);
             Dialogue->ServerPickChoice(Option, Panel.Revision);
@@ -280,7 +280,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             TestTrue(TEXT("the guard joins through Talk"), Parties->ReferencesEntityIdentity(Server.Issuer));
             Dialogue->ServerPickChoice(0, Panel.Revision);
             TestFalse(TEXT("the guard can leave through Talk"), Parties->ReferencesEntityIdentity(Server.Issuer));
-            Dialogue->ServerPickChoice(Panel.ChoiceTexts.Num() - 1, Panel.Revision);
+            Dialogue->ServerPickChoice(Panel.Choices.Num() - 1, Panel.Revision);
             TestEqual(TEXT("the patrol discussion is still available"), Panel.NodeId, Node.NodeId);
             TestFalse(TEXT("social replies cannot grant an order"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
         } else if (Path == EPath::Accept) {
@@ -293,7 +293,7 @@ bool FMythicMassConversationTest::RunTest(const FString &) {
             TestFalse(TEXT("a distant speaker closes the session"), Dialogue->IsDialogueActive());
             TestFalse(TEXT("walking away invalidates the order"), Server.Law->HasQuestAuthorization(Player, *Server.Patrol));
         }
-        if (Dialogue->IsDialogueActive()) Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
+        if (Dialogue->IsDialogueActive()) Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Conversation);
         Minds->UpdateConversations(*Server.World);
         TestFalse(TEXT("leaving releases the guard"), Agent.bConversing);
         if (Path != EPath::Talk) {

@@ -36,6 +36,8 @@ class MYTHIC_API UMythicListEntry : public UCommonUserWidget, public IUserObject
 protected:
     virtual void NativeOnListItemObjectSet(UObject *Object) override;
     virtual void NativeOnItemSelectionChanged(bool bSelected) override;
+    virtual void NativeOnMouseEnter(const FGeometry &Geometry, const FPointerEvent &Pointer) override;
+    virtual FReply NativeOnMouseWheel(const FGeometry &Geometry, const FPointerEvent &Pointer) override;
     virtual FReply NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Pointer) override;
     virtual void NativeOnMouseLeave(const FPointerEvent &Pointer) override;
     virtual FReply NativeOnMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) override;
@@ -51,5 +53,6 @@ protected:
 
 private:
     void ShowSelection(bool bSelected);
+    void ShowHover();
     FName BoundSource;
 };

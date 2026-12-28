@@ -1,17 +1,14 @@
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
-#include "Misc/ScopeExit.h"
+#include "Tests/Progression/MythicRuneFixture.h"
 #include "NativeGameplayTags.h"
 #include "Player/MythicPlayerState.h"
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
 #include "Tests/GAS/MythicGA_RuneTestTypes.h"
-#include "World/Entity/MythicEntityId.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneRollTestDistance, "Rune.Param.Automation.Roll.Distance");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneRollTestWindow, "Rune.Param.Automation.Roll.Window");
@@ -19,51 +16,6 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneRollTestCooldown, "Rune.Param.Automation.R
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneRollTestUnrolled, "Rune.Param.Automation.Roll.Unrolled");
 
 namespace {
-
-struct FMythicRuneRollFixture {
-    UGameInstance *GameInstance = nullptr;
-    AMythicPlayerState *PlayerState = nullptr;
-    UMythicRuneComponent *Runes = nullptr;
-    UMythicCombatComponent *ASC = nullptr;
-};
-
-bool BuildRuneRollFixture(FAutomationTestBase &Test, FMythicRuneRollFixture &Out) {
-    if (!Test.TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-    Out.GameInstance = NewObject<UGameInstance>(GEngine);
-    Out.GameInstance->InitializeStandalone();
-    UWorld *World = Out.GameInstance->GetWorld();
-    if (!Test.TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-    Out.PlayerState = World->SpawnActor<AMythicPlayerState>();
-    if (!Test.TestNotNull(TEXT("the player state spawned"), Out.PlayerState)) {
-        return false;
-    }
-    if (!Test.TestTrue(TEXT("the owner holds authority"), Out.PlayerState->HasAuthority())) {
-        return false;
-    }
-    // The character save refuses a player with no canonical identity, which the game assigns on login.
-    Out.PlayerState->AuthoritySetPersistentEntityId(
-        FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid::NewGuid()));
-    Out.Runes = Out.PlayerState->GetRuneComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns a rune component"), Out.Runes)) {
-        return false;
-    }
-    Out.ASC = Out.PlayerState->GetCombatComponent();
-    if (!Test.TestNotNull(TEXT("the player state owns an ability system"), Out.ASC)) {
-        return false;
-    }
-    if (!Out.Runes->IsRegistered()) {
-        Out.Runes->RegisterComponent();
-    }
-    if (!Out.ASC->IsRegistered()) {
-        Out.ASC->RegisterComponent();
-    }
-    Out.ASC->SetAvatar(Out.PlayerState);
-    return Test.TestTrue(TEXT("the ability system answers as authority"), Out.ASC->IsOwnerActorAuthoritative());
-}
 
 FRollDefinition RuneRollRange(float Min, float Max, bool bWholeNumber) {
     FRollDefinition Roll;
@@ -129,16 +81,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneRollFirstSocketTest::RunTest(const FString &Parameters) {
-    FMythicRuneRollFixture Fixture;
-    const bool bReady = BuildRuneRollFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     UMythicRuneDefinition *Rune = MakeRollTestRune();
 
@@ -213,16 +157,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneRollKeptAcrossSocketsTest::RunTest(const FString &Parameters) {
-    FMythicRuneRollFixture Fixture;
-    const bool bReady = BuildRuneRollFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
     if (!TestTrue(TEXT("the character can open at least two sockets"), OpenEveryRollTestSocket(Runes) >= 2)) {
         return false;
@@ -273,16 +209,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicRuneRollSaveRoundTripTest::RunTest(const FString &Parameters) {
-    FMythicRuneRollFixture Fixture;
-    const bool bReady = BuildRuneRollFixture(*this, Fixture);
-    ON_SCOPE_EXIT {
-        if (Fixture.GameInstance) {
-            Fixture.GameInstance->Shutdown();
-        }
-    };
-    if (!bReady) {
-        return false;
-    }
+    FMythicRuneFixture Fixture;
+    if (!Fixture.Start(*this)) return false;
     UMythicRuneComponent *Runes = Fixture.Runes;
 
     UMythicRuneDefinition *Rune = MakeRollTestRune();

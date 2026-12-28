@@ -41,31 +41,6 @@ UMythicMenuShell::UMythicMenuShell(const FObjectInitializer &ObjectInitializer)
     NextTabInputAction = NextAction.Object;
 }
 
-static void MenuShell_FocusPage(UMythicMenuShell *Shell, UCommonActivatableWidget *Page) {
-    if (!Shell || !Page || !Shell->IsActivated() || Shell->GetPageWidget(Shell->GetActivePageId()) != Page) {
-        return;
-    }
-    if (Page->HasUserFocusedDescendants(Shell->GetOwningPlayer())) return;
-    UWidget *Preferred = Page->GetDesiredFocusTarget();
-    if (!Preferred) Preferred = FMythicUIStyle::FindFirstFocusable(Page);
-    if (Preferred) {
-        Preferred->SetUserFocus(Shell->GetOwningPlayer());
-    }
-    else {
-        Shell->RequestRefreshFocus();
-    }
-}
-
-static void MenuShell_FocusPageNextTick(UMythicMenuShell *Shell, UCommonActivatableWidget *Page) {
-    if (!Shell || !Page) {
-        return;
-    }
-    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(Shell,
-        [Shell, Target = TWeakObjectPtr<UCommonActivatableWidget>(Page)]() {
-            MenuShell_FocusPage(Shell, Target.Get());
-        }));
-}
-
 void UMythicMenuShell::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
@@ -124,11 +99,7 @@ void UMythicMenuShell::BuildPages() {
         PageWidgets.Add(Page.PageId, PageWidget);
         OrderedPageIds.Add(Page.PageId);
 
-        TWeakObjectPtr<UMythicMenuShell> WeakThis(this);
-        TWeakObjectPtr<UCommonActivatableWidget> WeakPage(PageWidget);
-        PageWidget->OnActivated().AddWeakLambda(this, [WeakThis, WeakPage]() {
-            MenuShell_FocusPageNextTick(WeakThis.Get(), WeakPage.Get());
-        });
+        PageWidget->OnActivated().AddUObject(this, &ThisClass::FocusPageNextFrame, Page.PageId);
     }
 }
 
@@ -200,14 +171,22 @@ bool UMythicMenuShell::IsPageUnlocked(const FMythicMenuPage &Page) const {
     return UMythicTagComponent::Has(ASC, Page.RequiredUnlockTag);
 }
 
-void UMythicMenuShell::NativeOnAddedToFocusPath(const FFocusEvent &Event) {
-    Super::NativeOnAddedToFocusPath(Event);
-    UMythicUIManagerSubsystem::Transition(TabStripRow, ESlateVisibility::SelfHitTestInvisible);
+UWidget *UMythicMenuShell::NativeGetDesiredFocusTarget() const {
+    auto *Page = GetPageWidget(ActivePageId);
+    if (!Page) return Super::NativeGetDesiredFocusTarget();
+    if (auto *Target = Page->GetDesiredFocusTarget()) return Target;
+    if (auto *Button = FMythicUIStyle::FindFirstFocusable(Page)) return Button;
+    // An empty journal still owns navigation.
+    return Page;
 }
 
-void UMythicMenuShell::NativeOnRemovedFromFocusPath(const FFocusEvent &Event) {
-    Super::NativeOnRemovedFromFocusPath(Event);
-    if (IsActivated()) UMythicUIManagerSubsystem::Transition(TabStripRow, ESlateVisibility::Collapsed);
+void UMythicMenuShell::FocusPageNextFrame(FName PageId) {
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this, PageId] {
+        if (!IsActivated() || PageId != ActivePageId) return;
+        auto *Page = GetPageWidget(PageId);
+        if (!Page || !Page->IsActivated() || Page->HasUserFocusedDescendants(GetOwningPlayer())) return;
+        if (auto *Control = GetDesiredFocusTarget()) Control->SetUserFocus(GetOwningPlayer());
+    }));
 }
 
 void UMythicMenuShell::NativeOnActivated() {
@@ -276,7 +255,7 @@ void UMythicMenuShell::OpenPage(FName PageId) {
     ContentSwitcher->SetActiveWidget(Target);
 
     if (IsActivated() && Target->IsActivated()) {
-        MenuShell_FocusPageNextTick(this, Target);
+        FocusPageNextFrame(PageId);
     }
 
     if (TabList) {

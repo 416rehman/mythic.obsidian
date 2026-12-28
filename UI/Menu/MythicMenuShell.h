@@ -91,8 +91,7 @@ public:
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
-    virtual void NativeOnAddedToFocusPath(const FFocusEvent &Event) override;
-    virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
+    virtual UWidget *NativeGetDesiredFocusTarget() const override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
@@ -123,10 +122,6 @@ protected:
      *  makes you hunt for which one is lit. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Txt_ScreenTitle;
-
-    /** Leave the header's space in place while a modal borrows the shoulder buttons. */
-    UPROPERTY(meta = (BindWidgetOptional))
-    TObjectPtr<UWidget> TabStripRow;
 
     /** Shows the current device binding for the previous tab action. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
@@ -170,6 +165,7 @@ protected:
 
 private:
     void BuildPages();
+    void FocusPageNextFrame(FName PageId);
 
     void RegisterTabs();
 

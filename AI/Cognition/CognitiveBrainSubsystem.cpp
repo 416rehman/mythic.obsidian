@@ -796,7 +796,7 @@ void UMythicCognitiveBrainSubsystem::UpdateConversations(UWorld &World) {
                     return false;
                 }
             }
-            Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Revision);
+            Dialogue->ServerEndDialogue(Dialogue->GetCurrentNode().Conversation);
             return true;
         }, EAllowShrinking::No);
         if (Talk.Listeners.IsEmpty()) {

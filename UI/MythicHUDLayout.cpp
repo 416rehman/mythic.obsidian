@@ -25,6 +25,7 @@
 #include "NativeGameplayTags.h"
 #include "UI/MythicTags_UI.h"
 #include "UI/Menu/MythicMenuShell.h"
+#include "UI/Dialogue/MythicSpeakerPage.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "UObject/UObjectIterator.h"
@@ -210,6 +211,8 @@ void UMythicHUDLayout::HandleCombatTagChanged(const FGameplayTag Tag, int32 NewC
 
 void UMythicHUDLayout::InterruptReading() {
     auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer());
+    auto *Modal = Layout ? Layout->GetLayerWidget(UI_LAYER_MODAL) : nullptr;
+    if (auto *Speaker = Modal ? Cast<UMythicSpeakerPage>(Modal->GetActiveWidget()) : nullptr) Speaker->DeactivateWidget();
     auto *Menu = Layout ? Layout->GetLayerWidget(UI_LAYER_MENU) : nullptr;
     auto *Active = Menu ? Menu->GetActiveWidget() : nullptr;
     if (Active && (Active->IsA<UMythicMenuShell>() || Active->IsA<UMythicContainerMenuWidget>())) {

@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
+#include "Interaction/WorldActions/MythicWorldActionProvider.h"
 #include "World/Entity/MythicEntityId.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicDialogueComponent.generated.h"
@@ -14,6 +15,31 @@ struct FMythicDialogueNode;
 class UMythicNarrativeImportSubsystem;
 class AMythicPlayerState;
 class UMythicDialoguePanel;
+enum class EMythicPartyOffer : uint8;
+
+UENUM(BlueprintType)
+enum class EMythicReplyTone : uint8 { Ordinary, Service, Company, Provocation };
+
+USTRUCT(BlueprintType)
+struct FMythicDialogueOption {
+    GENERATED_BODY()
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    FText Text;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    EMythicReplyTone Tone = EMythicReplyTone::Ordinary;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    int32 Price = 0;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
+    bool bAvailable = true;
+
+    /** Local to the conversation. An offer keeps its key only while the terms stay the same. */
+    UPROPERTY()
+    uint32 FocusKey = 0;
+};
 
 USTRUCT(BlueprintType)
 struct FMythicDialogueClientNode {
@@ -42,7 +68,15 @@ struct FMythicDialogueClientNode {
     int32 Revision = 0;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
-    TArray<FText> ChoiceTexts;
+    TArray<FMythicDialogueOption> Choices;
+
+    /** Back closes this conversation even when its offers changed in flight. */
+    UPROPERTY()
+    int32 Conversation = 0;
+
+    /** Several offer revisions can share one spoken line. */
+    UPROPERTY()
+    int32 LineRevision = 0;
 
     UPROPERTY(BlueprintReadOnly, Category = "Dialogue")
     bool bActive = false;
@@ -65,7 +99,7 @@ public:
     void ServerPickChoice(int32 ReplyIndex, int32 Revision);
 
     UFUNCTION(Server, Reliable, BlueprintCallable, Category = "Dialogue")
-    void ServerEndDialogue(int32 Revision);
+    void ServerEndDialogue(int32 Conversation);
 
 
     UFUNCTION(BlueprintPure, Category = "Dialogue")
@@ -116,20 +150,27 @@ private:
         FMythicEntityId Subject;
         TWeakObjectPtr<const UMythicContextActionDefinition> Definition;
         uint32 Revision;
-        FText Label;
-        /** A service or help, such as paying a fine. The rest is how the player treats the speaker. */
-        bool bBusiness;
+        FMythicActionChoice Choice;
+        FGameplayTag Refusal;
+        FMythicEntityId Helps;
+        FMythicDialogueOption Option;
 
-        bool operator==(const FAct &Other) const { return Subject == Other.Subject && Definition == Other.Definition && Revision == Other.Revision; }
+        bool operator==(const FAct &Other) const {
+            return Subject == Other.Subject && Definition == Other.Definition && Revision == Other.Revision
+                && Choice == Other.Choice && Refusal == Other.Refusal && Helps == Other.Helps
+                && Option.Price == Other.Option.Price && Option.Tone == Other.Option.Tone;
+        }
     };
 
     TArray<FReply> Replies;
     TArray<FAct> Acts;
+    EMythicPartyOffer PartyOffer{};
+    uint32 NextFocusKey = 0;
     void BeginReplies(FText Line, const FMythicDialogueNode *Node = nullptr, const FText &Feedback = FText::GetEmpty());
 
-    void AddReply(EReply Kind, const FText &Label, int32 Index = INDEX_NONE);
-    void SendReplies();
-    void ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback = FText::GetEmpty());
+    void AddReply(EReply Kind, FMythicDialogueOption Option, int32 Index = INDEX_NONE);
+    void SendReplies(bool bRefresh = false);
+    void ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback = FText::GetEmpty(), bool bRefresh = false);
     void AddActs(bool bBusiness);
     TArray<FAct> FindActs(const AMythicPlayerState &Player) const;
     void Answer(AMythicPlayerState &Player, FReply Reply);

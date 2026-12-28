@@ -54,11 +54,14 @@ FText FindPersonName(const UWorld &World, const FMythicEntityId &Id) {
     return Record ? FText::FromString(FMythicNPCGenerator::ResolveName(People, Id, Record->NameSeed, Record->Origin.Faction)) : FText();
 }
 
-FText LabelReply(const UWorld &World, const FMythicWorldActionOffer &Offer) {
+FMythicDialogueOption DescribeOffer(const UWorld &World, const FMythicWorldActionOffer &Offer, bool bBusiness) {
+    const auto &Effect = Offer.Effect;
     FText Label = Offer.Definition->DisplayName;
-    if (Offer.Effect.Helps.IsValid()) Label = FText::Format(LOCTEXT("ActFor", "{0} for {1}"), Label, FindPersonName(World, Offer.Effect.Helps));
-    if (Offer.Effect.Pays <= 0) return Label;
-    return FText::Format(LOCTEXT("ActCosts", "{0} ({1} {1}|plural(one=coin,other=coins))"), Label, Offer.Effect.Pays);
+    if (Effect.Helps.IsValid()) Label = FText::Format(LOCTEXT("ActFor", "{0} for {1}"), Label, FindPersonName(World, Effect.Helps));
+    const bool bProvokes = Effect.Pleases < 0.f || Effect.Frightens > 0.f;
+    auto Tone = bProvokes ? EMythicReplyTone::Provocation : EMythicReplyTone::Ordinary;
+    if (bBusiness) Tone = EMythicReplyTone::Service;
+    return {Label, Tone, Effect.Pays, Offer.IsAvailable()};
 }
 }
 
@@ -213,8 +216,8 @@ void UMythicDialogueComponent::ServerPickChoice_Implementation(int32 ReplyIndex,
     EndDialogueInternal();
 }
 
-void UMythicDialogueComponent::ServerEndDialogue_Implementation(int32 Revision) {
-    if (GetOwner() && GetOwner()->HasAuthority() && ClientNode.bActive && Revision == ClientNode.Revision) EndDialogueInternal();
+void UMythicDialogueComponent::ServerEndDialogue_Implementation(int32 Conversation) {
+    if (GetOwner() && GetOwner()->HasAuthority() && ClientNode.bActive && Conversation == ClientNode.Conversation) EndDialogueInternal();
 }
 
 
@@ -252,7 +255,7 @@ FGameplayTagContainer UMythicDialogueComponent::GatherOwnedTags(const FMythicEnt
 
 void UMythicDialogueComponent::BeginReplies(FText Line, const FMythicDialogueNode *Node, const FText &Feedback) {
     Replies.Reset();
-    ClientNode.ChoiceTexts.Reset();
+    ClientNode.Choices.Reset();
     ClientNode.NodeId = Node ? Node->Id : FString();
     ClientNode.Speaker = Node ? Node->Speaker : FGameplayTag();
     ClientNode.Line = MoveTemp(Line);
@@ -262,19 +265,27 @@ void UMythicDialogueComponent::BeginReplies(FText Line, const FMythicDialogueNod
 void UMythicDialogueComponent::WriteClientNode(const FMythicDialogueNode &Node, const FGameplayTagContainer &Owned, const FText &Feedback) {
     BeginReplies(Node.Line, &Node, Feedback);
     for (const int32 Index : FMythicDialogueCore::FilterValidChoices(Node, Owned)) {
-        AddReply(EReply::Story, Node.Choices[Index].Text, Index);
+        AddReply(EReply::Story, {Node.Choices[Index].Text}, Index);
     }
-    AddReply(EReply::Chat, LOCTEXT("Chat", "Talk about something else"));
+    AddReply(EReply::Chat, {LOCTEXT("Chat", "Talk about something else")});
     SendReplies();
 }
 
-void UMythicDialogueComponent::AddReply(EReply Kind, const FText &Label, int32 Index) {
+void UMythicDialogueComponent::AddReply(EReply Kind, FMythicDialogueOption Option, int32 Index) {
     Replies.Add({Kind, Index});
-    ClientNode.ChoiceTexts.Add(Label);
+    ClientNode.Choices.Add(MoveTemp(Option));
 }
 
-void UMythicDialogueComponent::SendReplies() {
+void UMythicDialogueComponent::SendReplies(bool bRefresh) {
+    for (auto &Choice : ClientNode.Choices) {
+        if (!Choice.FocusKey) {
+            NextFocusKey = NextFocusKey == MAX_uint32 ? 1 : NextFocusKey + 1;
+            Choice.FocusKey = NextFocusKey;
+        }
+    }
     NodeRevision = NodeRevision == MAX_int32 ? 1 : NodeRevision + 1;
+    if (!ClientNode.bActive) ClientNode.Conversation = NodeRevision;
+    if (!bRefresh) ClientNode.LineRevision = NodeRevision;
     ClientNode.Revision = NodeRevision;
     ClientNode.bActive = true;
     NotifyClientNodeChanged();
@@ -287,9 +298,13 @@ TArray<UMythicDialogueComponent::FAct> UMythicDialogueComponent::FindActs(const 
     if (!Living) return Found;
     const auto Listener = FMythicParticipant::Find(*GetWorld(), Player.GetPersistentEntityId());
     if (!Listener) return Found;
+    const auto Add = [&](const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer, bool bBusiness) {
+        Found.Add({Subject, Offer.Definition, Offer.Revision, Offer.Choice, Offer.Refusal, Offer.Effect.Helps,
+                   DescribeOffer(World, Offer, bBusiness)});
+    };
     FMythicEntityId Stall;
     if (const auto Trade = Living->GetVendors()->FindTrade(ActiveNpcId, *Listener, Stall)) {
-        Found.Add({Stall, Trade->Definition, Trade->Revision, LabelReply(World, *Trade), true});
+        Add(Stall, *Trade, true);
     }
     TArray<FMythicWorldActionOffer> Offers;
     Living->GetWorldActions()->Gather(*Listener, ActiveNpcId, Offers);
@@ -300,38 +315,57 @@ TArray<UMythicDialogueComponent::FAct> UMythicDialogueComponent::FindActs(const 
         if (!Offer.IsAvailable() && !Definition.bExplainWhenUnavailable) continue;
         const bool bBusiness = Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Service
             || Definition.PresentationSemantic == EMythicContextActionPresentationSemantic::Assist;
-        Found.Add({ActiveNpcId, &Definition, Offer.Revision, LabelReply(World, Offer), bBusiness});
+        Add(ActiveNpcId, Offer, bBusiness);
     }
     return Found;
 }
 
 void UMythicDialogueComponent::AddActs(bool bBusiness) {
     for (int32 Index = 0; Index < Acts.Num(); ++Index) {
-        if (Acts[Index].bBusiness == bBusiness) AddReply(EReply::Act, Acts[Index].Label, Index);
+        const auto &Option = Acts[Index].Option;
+        if ((Option.Tone == EMythicReplyTone::Service) == bBusiness) AddReply(EReply::Act, Option, Index);
     }
 }
 
 void UMythicDialogueComponent::Refresh() {
     auto *Player = Cast<AMythicPlayerState>(GetOwner());
-    const bool bChats = Player && ClientNode.bActive && ClientNode.NodeId.IsEmpty();
-    if (bChats && FindActs(*Player) != Acts) ShowChat(*Player, ClientNode.Line, ClientNode.Feedback);
+    if (Player && ClientNode.bActive && ClientNode.NodeId.IsEmpty()) ShowChat(*Player, ClientNode.Line, ClientNode.Feedback, true);
 }
 
-void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback) {
+void UMythicDialogueComponent::ShowChat(AMythicPlayerState &Player, FText Line, const FText &Feedback, bool bRefresh) {
+    auto Next = FindActs(Player);
+    const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>();
+    const auto Offer = Parties ? Parties->GetOffer(Player, ActiveNpcId) : EMythicPartyOffer::None;
+    if (bRefresh && Next == Acts && Offer == PartyOffer) return;
+
+    const bool bContinuing = ClientNode.bActive && ClientNode.NodeId.IsEmpty();
+    const auto Previous = MoveTemp(Replies);
+    const auto Options = MoveTemp(ClientNode.Choices);
     BeginReplies(MoveTemp(Line), nullptr, Feedback);
-    Acts = FindActs(Player);
+    auto Before = MoveTemp(Acts);
+    Acts = MoveTemp(Next);
     AddActs(true);
-    if (const auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
-        const auto Offer = Parties->GetOffer(Player, ActiveNpcId);
-        if (Offer == EMythicPartyOffer::Dismiss) {
-            AddReply(EReply::Dismiss, LOCTEXT("Dismiss", "Part ways"));
-        } else if (Offer != EMythicPartyOffer::None) {
-            AddReply(EReply::Invite, LOCTEXT("Invite", "Travel with me"));
-        }
+    if (Offer == EMythicPartyOffer::Dismiss) {
+        AddReply(EReply::Dismiss, {LOCTEXT("Dismiss", "Part ways"), EMythicReplyTone::Company});
+    } else if (Offer != EMythicPartyOffer::None) {
+        AddReply(EReply::Invite, {LOCTEXT("Invite", "Travel with me"), EMythicReplyTone::Company});
     }
     AddActs(false);
-    if (ActiveGraph) AddReply(EReply::Return, LOCTEXT("Return", "Back to our discussion"));
-    SendReplies();
+    if (ActiveGraph) AddReply(EReply::Return, {LOCTEXT("Return", "Back to our discussion")});
+
+    if (bContinuing) {
+        for (int32 I = 0; I < Replies.Num(); ++I) {
+            const auto &Reply = Replies[I];
+            const int32 Former = Previous.IndexOfByPredicate([&](const FReply &Old) {
+                if (Old.Kind != Reply.Kind) return false;
+                if (Old.Kind == EReply::Act) return Before[Old.Index] == Acts[Reply.Index];
+                return Old.Kind == EReply::Return || PartyOffer == Offer;
+            });
+            if (Former != INDEX_NONE) ClientNode.Choices[I].FocusKey = Options[Former].FocusKey;
+        }
+    }
+    PartyOffer = Offer;
+    SendReplies(bRefresh);
 }
 
 void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) {
@@ -354,7 +388,7 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
         FGameplayTag Failure;
         const bool bPresent = Act.Subject == Speaker || Living->GetVendors()->GetKeeper(Act.Subject) == Speaker;
         if (!bPresent || !Act.Definition.IsValid()
-            || !Living->GetWorldActions()->Perform(Listener, Act.Subject, Act.Definition->ActionTag, Act.Revision, Failure)) {
+            || !Living->GetWorldActions()->Perform(Listener, Act.Subject, Act.Definition->ActionTag, Act.Revision, Failure, Act.Choice)) {
             ShowChat(Player, ClientNode.Line, UMythicContextActionDefinition::DescribeRefusal(Act.Definition.Get(), Failure));
             return;
         }
@@ -383,8 +417,8 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
         ShowChat(Player, bLeaving ? LOCTEXT("Parted", "Safe travels.") : LOCTEXT("Joined", "I'll come with you."));
     } else if (Parties && Parties->GetOffer(Player, ActiveNpcId) == EMythicPartyOffer::Standing) {
         const auto *Word = UMythicRelationsAndLawSettings::Get().FindRecruitWord();
-        ShowChat(Player, Word ? FText::Format(LOCTEXT("MoreTrust", "My people have to know you as {0} first."), Word->Name)
-            : LOCTEXT("NoTravel", "My people do not travel with strangers."));
+        const FText Required = Word ? FText::Format(LOCTEXT("TravelStanding", "Standing needed · {0}"), Word->Name) : FText();
+        ShowChat(Player, LOCTEXT("TravelTrust", "Out there, I need to know I can count on you."), Required);
     } else {
         ShowChat(Player, LOCTEXT("NotReady", "I can't leave my duties right now."));
     }
@@ -392,6 +426,7 @@ void UMythicDialogueComponent::Answer(AMythicPlayerState &Player, FReply Reply) 
 
 void UMythicDialogueComponent::EndDialogueInternal() {
     Replies.Reset();
+    Acts.Reset();
     ActiveGraph = nullptr;
     ActiveNodeId.Reset();
     ActiveNpcId = FMythicEntityId();

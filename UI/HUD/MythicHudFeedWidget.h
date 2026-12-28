@@ -9,6 +9,8 @@
 #include "MythicHudFeedWidget.generated.h"
 
 class UPanelWidget;
+class UCommonActivatableWidget;
+class UCommonActivatableWidgetContainerBase;
 class UCommonTextBlock;
 
 UCLASS(Abstract, meta = (DisableNativeTick))
@@ -66,6 +68,10 @@ private:
 
     void ExpireLines();
     void ShowLine(int32 Index);
+    void ClearReadingArea(UCommonActivatableWidget *Page);
+    void MoveReports(EHorizontalAlignment Side);
+
+    TWeakObjectPtr<UCommonActivatableWidgetContainerBase> Modal;
 
     UPROPERTY()
     TArray<FMythicFeedEntry> Entries;

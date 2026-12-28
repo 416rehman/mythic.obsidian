@@ -243,7 +243,7 @@ bool FMythicAffixPermanentApplicationRollbackTest::RunTest(const FString &Parame
     if (!TestNotNull(TEXT("engine is available"), GEngine)) return false;
     UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
     GameInstance->InitializeStandalone();
-    ON_SCOPE_EXIT { GameInstance->Shutdown(); };
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(GameInstance); };
     UWorld *World = GameInstance->GetWorld();
     if (!TestNotNull(TEXT("standalone world exists"), World)) return false;
 

@@ -101,6 +101,9 @@ void UMythicBackpackWidget::NativeOnActivated() {
         Coordinator->OnCompleted.AddUniqueDynamic(this, &ThisClass::OnPackReceipt);
     }
     AllowSorting(true);
+
+    // A tab can reparent the bag after Slate's prepass. Its outer frame still has zero size.
+    ForceLayoutPrepass();
 }
 
 void UMythicBackpackWidget::NativeOnDeactivated() {
