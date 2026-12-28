@@ -29,6 +29,15 @@ bool FMythicStatDisplayFormatsTest::RunTest(const FString& Parameters) {
     TestEqual(TEXT("a +0.06 additive contribution to a multiplier formats as six percentage points"),
               MythicStatDisplay::FormatBonus(0.06f, Percent).ToString(), FString(TEXT("+6%")));
 
+    FMythicStatNumberPresentation Recovery;
+    Recovery.Format = EMythicStatFormat::PerSecond;
+    Recovery.DecimalPlaces = 2;
+    TestEqual(TEXT("a small gain keeps its rate"),
+              MythicStatDisplay::FormatBonus(0.05f, Recovery).ToString(), FString(TEXT("+0.05/s")));
+    TestEqual(TEXT("a small penalty keeps its sign"),
+              MythicStatDisplay::FormatBonus(-0.05f, Recovery).ToString(), FString(TEXT("-0.05/s")));
+    TestTrue(TEXT("no change adds no rate"), MythicStatDisplay::FormatBonus(0.f, Recovery).IsEmpty());
+
     FMythicStatNumberPresentation Integer;
     Integer.Format = EMythicStatFormat::Integer;
     Integer.DecimalPlaces = 4;

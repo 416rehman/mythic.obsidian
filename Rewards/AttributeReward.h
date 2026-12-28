@@ -39,6 +39,9 @@ public:
 
     virtual FText GetPreviewText() const override;
 
+    /** A track can preview its next gain before the server creates the reward. */
+    static FText DescribeChange(const FMythicStatDefinitionHandle &Stat, EMassAbilityOperation Operation, float Amount);
+
     virtual bool CanReapplyOnLoad() const override { return true; }
 
 #if WITH_EDITOR

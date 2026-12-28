@@ -7,6 +7,7 @@
 #include "Blueprint/WidgetBlueprintGeneratedClass.h"
 #include "Blueprint/WidgetTree.h"
 #include "CommonSessionSubsystem.h"
+#include "Components/DynamicEntryBox.h"
 #include "Components/ListView.h"
 #include "Components/TileView.h"
 #include "Components/WrapBox.h"
@@ -55,6 +56,8 @@
 #include "Itemization/Sockets/MythicTags_Sockets.h"
 #include "UI/MythicUIKit.h"
 #include "UI/Widgets/MythicClothImage.h"
+#include "UI/Widgets/MythicButtonFeedback.h"
+#include "CommonButtonBase.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UI/Widgets/MythicMenuFrame.h"
@@ -73,6 +76,8 @@
 #include "Components/ScrollBox.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/Menu/MythicMenuShell.h"
+#include "UI/Menu/MythicProficiencyPageWidget.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "UI/Menu/MythicRunePickerWidget.h"
 #include "UI/Dialogue/MythicDialoguePanel.h"
 #include "PrimaryGameLayout.h"
@@ -239,6 +244,90 @@ bool FMythicCombatHudTest::RunTest(const FString &) {
             Row->GetChildAt(1) == Tree->FindWidget(TEXT("AbilityHUD")) && Keys->GetSize().SizeRule == ESlateSizeRule::Automatic
             && Keys->GetPadding().Left > 0.f && Keys->GetPadding().Left == Keys->GetPadding().Right);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicChapterFeedbackTest,
+    "Mythic.Arch.UI.ChapterFeedback", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicChapterFeedbackTest::RunTest(const FString &) {
+    TArray<const UMythicMenuShell *> Shells;
+    GatherAuthoredDefaults(Shells);
+    TSet<const UClass *> Seen;
+    for (const auto *Shell : Shells) {
+        for (const auto &Page : Shell->GetPages()) {
+            const auto *Tab = Cast<UWidgetBlueprintGeneratedClass>(Shell->GetTabButtonClass(Page).Get());
+            if (!TestNotNull(TEXT("Tab design"), Tab)) return false;
+            if (Seen.Contains(Tab)) continue;
+            Seen.Add(Tab);
+            int32 Count = 0;
+            Tab->GetWidgetTreeArchetype()->ForEachWidget([this, &Count](UWidget *Widget) {
+                if (const auto *Mark = Cast<UMythicButtonFeedback>(Widget)) {
+                    ++Count;
+                    TestTrue(TEXT("Only the active page wears a ribbon"), Mark->bSelectionOnly && !Mark->ChoiceLabel.IsNone());
+                    TestTrue(TEXT("The shell plays the page sound"), Mark->ActivationSound == EMythicInterfaceSound::Silent);
+                }
+            });
+            TestEqual(TEXT("One response per tab"), Count, 1);
+        }
+    }
+    return TestFalse(TEXT("The menu has tab designs"), Seen.IsEmpty());
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicProficiencyReadingsTest,
+    "Mythic.Arch.UI.ProficiencyReadings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
+    TArray<const UMythicProficiencyPageWidget *> Pages;
+    GatherAuthoredDefaults(Pages);
+    if (!TestEqual(TEXT("One proficiency page"), Pages.Num(), 1)) return false;
+    const auto *Page = Pages[0];
+    const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Page->GetClass())->GetWidgetTreeArchetype();
+    const auto *Trades = Cast<UListView>(Tree->FindWidget(TEXT("Trades")));
+    const auto *Lines = Cast<UDynamicEntryBox>(Tree->FindWidget(TEXT("MilestoneRows")));
+    TestTrue(TEXT("Recycled tracks retain rank and selection"), Trades && Trades->GetEntryWidgetClass()
+        && Trades->GetEntryWidgetClass()->IsChildOf(UMythicProficiencyEntry::StaticClass()));
+    TestTrue(TEXT("Each unlock has a threshold and reward"), Lines && Lines->GetEntryWidgetClass()
+        && Lines->GetEntryWidgetClass()->IsChildOf(UMythicMilestoneLine::StaticClass()));
+    TestNotNull(TEXT("Long reward lists can be read"), Cast<UScrollBox>(Tree->FindWidget(TEXT("Transcript"))));
+
+    const auto *Property = CastFieldChecked<FArrayProperty>(Page->GetClass()->FindPropertyByName(TEXT("Families")));
+    TSet<FGameplayTag> Placed;
+    for (const auto &Group : *Property->ContainerPtrToValuePtr<TArray<FMythicProficiencyFamily>>(Page)) {
+        TestTrue(TEXT("Groups have a heading and tracks"), !Group.Label.IsEmpty() && !Group.Tracks.IsEmpty());
+        for (const auto Tag : Group.Tracks) {
+            TestTrue(Tag.ToString(), Tag.IsValid() && !Placed.Contains(Tag));
+            Placed.Add(Tag);
+        }
+    }
+
+    TArray<FAssetData> Tracks;
+    FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get()
+        .GetAssetsByPath(TEXT("/Game/Mythic/Proficiencies"), Tracks, true);
+    auto *Roster = NewObject<UProficiencyComponent>();
+    for (const auto &Asset : Tracks) {
+        auto *Track = Cast<UProficiencyDefinition>(Asset.GetAsset());
+        if (!Track) continue;
+        TestTrue(Asset.AssetName.ToString(), !Track->Description.IsEmpty() && Placed.Remove(Track->TrackTag) == 1);
+
+        const int32 Index = Roster->Proficiencies.AddDefaulted();
+        auto &Trade = Roster->Proficiencies[Index];
+        Trade.Definition = Track;
+        Trade.GenerateTrack();
+        if (!TestEqual(Asset.AssetName.ToString(), Trade.Track.Num(), Track->MaxLevel)) continue;
+        for (int32 Level = 1; Level < Track->MaxLevel; ++Level) {
+            Trade.SavedXP = UProficiencyDefinition::CalcCumulativeXPForLevel(Level, Track);
+            const auto Reading = Roster->GetSummary(Index);
+            const auto &Grants = Trade.Track[Level].Rewards;
+            const FString At = FString::Printf(TEXT("%s after level %d"), *Asset.AssetName.ToString(), Level);
+            TestEqual(At, Reading.Level, Level);
+            if (!TestFalse(At, Grants.IsEmpty()) || !TestNotNull(At, Grants.Last())) continue;
+            TestFalse(At, Reading.NextLevelGain.IsEmpty());
+            TestEqual(At, Reading.NextLevelGain.ToString(), Grants.Last()->GetPreviewText().ToString());
+        }
+    }
+    TestFalse(TEXT("The proficiency roster exists"), Roster->Proficiencies.IsEmpty());
+    TestTrue(TEXT("Every tag in the book belongs to a real track"), Placed.IsEmpty());
     return true;
 }
 

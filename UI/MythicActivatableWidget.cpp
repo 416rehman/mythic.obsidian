@@ -6,6 +6,7 @@
 
 #include "CommonUITypes.h"
 #include "Components/ListView.h"
+#include "Components/ScrollBox.h"
 #include "Mythic.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "UI/MythicUIStyle.h"
@@ -169,3 +170,27 @@ void UMythicActivatableWidget::ValidateCompiledWidgetTree(const UWidgetTree &Blu
 #endif
 
 #undef LOCTEXT_NAMESPACE
+
+void UMythicReadingPage::ScrollReading(float Amount) {
+    Transcript->SetScrollOffset(FMath::Clamp(Transcript->GetScrollOffset() + Amount, 0.f, Transcript->GetScrollOffsetOfEnd()));
+}
+
+FReply UMythicReadingPage::NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) {
+    const auto &Style = FMythicUIStyle::Get();
+    if (Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Event.GetAnalogValue()) > Style.DetailStickThreshold) {
+        ScrollReading(-Event.GetAnalogValue() * Style.DetailScrollSpeed * FSlateApplication::Get().GetDeltaTime());
+        return FReply::Handled();
+    }
+    return Super::NativeOnAnalogValueChanged(Geometry, Event);
+}
+
+FReply UMythicReadingPage::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    const FKey Key = Event.GetKey();
+    // List views consume these keys before a parent can handle a bubbling key event.
+    if ((Key == EKeys::PageUp || Key == EKeys::PageDown) && Transcript->IsVisible() && Transcript->GetScrollOffsetOfEnd() > 0.f) {
+        const float Page = Transcript->GetCachedGeometry().GetLocalSize().Y;
+        ScrollReading(Key == EKeys::PageUp ? -Page : Page);
+        return FReply::Handled();
+    }
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
+}

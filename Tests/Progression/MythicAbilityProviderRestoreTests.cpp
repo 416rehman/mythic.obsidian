@@ -59,14 +59,37 @@ public:
         for (const auto& Row:Before) Test->TestTrue(*FString::Printf(TEXT("repeat replay preserves permanent base %s"),*Row.Key.GetName()),FMath::IsNearlyEqual(Row.Value,ASC->GetStatBase(Row.Key)));
         Test->TestFalse(TEXT("a repeated replay equips nothing"),HasEquipped());
         const auto Server=Component->GetSummary(0);
+        const auto &Compiled = Component->Proficiencies[0].Track;
+        if (Test->TestTrue(TEXT("the restored trade has a next level"), Compiled.IsValidIndex(Server.Level))) {
+            const auto &Gains = Compiled[Server.Level].Rewards;
+            if (Test->TestFalse(TEXT("the next level grants a stat"), Gains.IsEmpty())) {
+                Test->TestEqual(TEXT("preview matches the actual next gain"), Server.NextLevelGain.ToString(), Gains.Last()->GetPreviewText().ToString());
+            }
+        }
         Test->TestFalse(TEXT("a level 15 fighter still has a milestone ahead"),Server.NextMilestoneName.IsEmpty());
         // Only the server restores this component. An owning client has the roster and the stats, nothing else.
         Component->ASC=nullptr; Component->Proficiencies={Track};
         const auto Client=Component->GetSummary(0);
         Test->TestEqual(TEXT("the owning client reads the same level"),Client.Level,Server.Level);
         Test->TestEqual(TEXT("the owning client reads the same XP"),Client.CurrentXP,Server.CurrentXP);
+        Test->TestFalse(TEXT("next gain is legible without a compiled track"), Client.NextLevelGain.IsEmpty());
+        Test->TestEqual(TEXT("next level gain agrees across roles"), Client.NextLevelGain.ToString(), Server.NextLevelGain.ToString());
+        Test->TestEqual(TEXT("the reader includes past and future titles"), Client.Milestones.Num(), Combat->KeyMilestones.Num());
+        for (int32 Index = 0; Index < Client.Milestones.Num(); ++Index) {
+            const auto &Preview = Client.Milestones[Index];
+            Test->TestEqual(TEXT("a title has its actual level"), Preview.Level, Combat->GetMilestoneLevel(Index));
+            for (const auto *Grant : Combat->KeyMilestones[Index].Rewards) {
+                const auto Benefit = Grant->GetPreviewText().ToString();
+                Test->TestTrue(TEXT("each grant appears beside its own title"), !Benefit.IsEmpty() && Preview.Benefits.ToString().Contains(Benefit));
+            }
+        }
         Test->TestEqual(TEXT("the owning client names the same next milestone"),Client.NextMilestoneName.ToString(),Server.NextMilestoneName.ToString());
         Test->TestEqual(TEXT("the owning client places it at the same level"),Client.NextMilestoneLevel,Server.NextMilestoneLevel);
+        ASC->SetStatBase(Track.GetProgressAttribute(), UProficiencyDefinition::CalcCumulativeXPForLevel(Combat->MaxLevel, Combat));
+        const auto Master = Component->GetSummary(0);
+        Test->TestTrue(TEXT("a finished trade has no further benefits to promise"),
+            Master.bMastered && Master.NextLevelGain.IsEmpty() && Master.NextMilestoneName.IsEmpty()
+            && FMath::IsNearlyEqual(Master.ProgressFraction, 1.f));
         DestroyOwnedAbilityTestWorld(Game.Get()); return true;
     }
 };

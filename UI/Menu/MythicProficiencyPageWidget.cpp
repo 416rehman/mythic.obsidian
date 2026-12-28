@@ -2,390 +2,215 @@
 
 #include "MythicProficiencyPageWidget.h"
 
-#include <initializer_list>
-
-#include "GAS/MythicCombatComponent.h"
-#include "Blueprint/WidgetTree.h"
-#include "Mythic.h"
-#include "Components/HorizontalBox.h"
-#include "Components/HorizontalBoxSlot.h"
-#include "Components/Image.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
-#include "Components/PanelWidget.h"
-#include "Components/SizeBox.h"
-#include "Components/TextBlock.h"
-#include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
-#include "Components/UniformGridPanel.h"
-#include "Components/UniformGridSlot.h"
-#include "UI/Widgets/MythicSectionHeader.h"
-#include "Components/WrapBoxSlot.h"
-#include "Engine/Texture2D.h"
 #include "CommonTextBlock.h"
-#include "UI/MythicUIKit.h"
-#include "UI/MythicUIStyle.h"
-#include "GameFramework/PlayerState.h"
+#include "Components/DynamicEntryBox.h"
+#include "Components/Image.h"
+#include "Components/ListView.h"
+#include "Components/ScrollBox.h"
 #include "GAS/MythicStatComponent.h"
-#include "Materials/MaterialInstanceDynamic.h"
+#include "GameFramework/PlayerState.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/Proficiency/ProficiencyComponent.h"
-#include "Player/Proficiency/ProficiencyDefinition.h"
-#include "Stats/MythicTags_Stats.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicBarWidget.h"
 
-namespace {
-const FName Prof_Percent(TEXT("Percent"));
-const FName Prof_ChipPercent(TEXT("ChipPercent"));
-const FName Prof_FillStart(TEXT("FillColorStart"));
-const FName Prof_FillEnd(TEXT("FillColorEnd"));
-const FName Prof_Background(TEXT("BackgroundColor"));
-const FName Prof_ChipAlpha(TEXT("ChipAlpha"));
-const FLinearColor Prof_Track(0.14f, 0.11f, 0.075f, 1.0f);
+#define LOCTEXT_NAMESPACE "MythicProficiencies"
 
-constexpr float CardWidth = 432.0f;
-constexpr float CardHeight = 132.0f;
-constexpr float CardPadX = 18.0f;
-constexpr float CardPadY = 16.0f;
-constexpr float CardBarHeight = 12.0f;
-constexpr float CardIconSize = 48.0f;
-
-FSlateBrush MakeCardBrush() {
-    // A track card is a grouped block, so it takes the catalogue's card plate rather than a path typed here.
-    if (const UMythicUIKit *Kit = UMythicUIKit::Get()) {
-        return Kit->MakeBrush(TEXT("Plate.Card"), EMythicUIState::Normal, FVector2D(432.0, 132.0));
-    }
-    FSlateBrush Brush;
-    Brush.DrawAs = ESlateBrushDrawType::NoDrawType;
-    return Brush;
-}
+void UMythicProficiencyVM::Refresh(const UProficiencyComponent &Owner) {
+    Progress = Owner.GetSummary(RosterIndex);
+    UE_MVVM_BROADCAST_FIELD_VALUE_CHANGED(Progress);
 }
 
-
-namespace {
-FMythicProficiencyFamily MakeFamily(const TCHAR *Label, std::initializer_list<const TCHAR *> Tags) {
-    FMythicProficiencyFamily Family;
-    Family.Label = FText::FromString(Label);
-    for (const TCHAR *Tag : Tags) {
-        Family.Tracks.Add(FGameplayTag::RequestGameplayTag(FName(Tag), false));
-    }
-    return Family;
-}
-}
-
-UMythicProficiencyPageWidget::UMythicProficiencyPageWidget() {
-    Families = {
-        MakeFamily(TEXT("Battle & the Hunt"), {TEXT("Proficiency.Combat"), TEXT("Proficiency.Hunting"), TEXT("Proficiency.Fishing")}),
-        MakeFamily(TEXT("Field & Forage"), {TEXT("Proficiency.Mining"), TEXT("Proficiency.Woodcutting"), TEXT("Proficiency.Harvesting"),
-                                            TEXT("Proficiency.Farming"), TEXT("Proficiency.Husbandry"), TEXT("Proficiency.Beekeeping")}),
-        MakeFamily(TEXT("Craft & Trade"), {TEXT("Proficiency.Cooking"), TEXT("Proficiency.Alchemy"), TEXT("Proficiency.Crafting"),
-                                           TEXT("Proficiency.Construction"), TEXT("Proficiency.Trading")}),
-        MakeFamily(TEXT("The Road"), {TEXT("Proficiency.Exploration"), TEXT("Proficiency.Riding")}),
-    };
+void UMythicProficiencyEntry::NativeOnListItemObjectSet(UObject *Object) {
+    Super::NativeOnListItemObjectSet(Object);
+    if (Model.IsValid()) Model->RemoveAllFieldValueChangedDelegates(this);
+    auto *Entry = CastChecked<UMythicProficiencyVM>(Object);
+    Model = Entry;
+    const auto Field = UMythicProficiencyVM::FFieldNotificationClassDescriptor::Progress;
+    Entry->AddFieldValueChangedDelegate(Field, INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateUObject(
+        this, &ThisClass::UpdateRank));
+    GroupName->SetText(Entry->Heading);
+    GroupName->SetVisibility(Entry->Heading.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    Tool->SetBrushFromSoftTexture(Entry->Progress.Icon, false);
+    TrackName->SetText(Entry->Progress.Name);
+    UpdateRank(Entry, Field);
+    Highlight(IsListItemSelected());
 }
 
-void UMythicProficiencyPageWidget::NativeConstruct() {
-    EnsureSections();
-    if (TrackList) {
-        for (int32 i = RowPool.Num(); i < PrewarmRowCount; ++i) {
-            FMythicProficiencyRow &Row = GetOrCreateRow(i);
-            Row.Box->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
+void UMythicProficiencyEntry::NativeOnEntryReleased() {
+    if (Model.IsValid()) Model->RemoveAllFieldValueChangedDelegates(this);
+    Model.Reset();
+    Super::NativeOnEntryReleased();
+}
 
-    Super::NativeConstruct();
+void UMythicProficiencyEntry::UpdateRank(UObject *Source, UE::FieldNotification::FFieldId) {
+    Rank->SetText(FText::AsNumber(CastChecked<UMythicProficiencyVM>(Source)->Progress.Level));
+}
+
+void UMythicProficiencyEntry::NativeOnItemSelectionChanged(bool bSelected) {
+    Super::NativeOnItemSelectionChanged(bSelected);
+    Highlight(bSelected);
+}
+
+void UMythicProficiencyEntry::Highlight(bool bSelected) {
+    const auto &Style = FMythicUIStyle::Get();
+    TrackName->SetStyle(bSelected ? SelectedFace : NormalFace);
+    TrackName->SetColorAndOpacity(bSelected ? Style.Caution : Style.Ink);
+    Rank->SetColorAndOpacity(bSelected ? Style.Caution : Style.InkSubtle);
+    Tool->SetColorAndOpacity(bSelected ? Style.Caution : Style.Ink);
+}
+
+void UMythicMilestoneLine::Present(const FProficiencyMilestonePreview &Preview, int32 Current, int32 Next) {
+    const auto &Style = FMythicUIStyle::Get();
+    const bool bReached = Preview.Level <= Current;
+    const bool bNext = Preview.Level == Next;
+    Reached->SetVisibility(bReached ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Ahead->SetVisibility(bNext ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Threshold->SetText(FText::AsNumber(Preview.Level));
+    Threshold->SetColorAndOpacity(bNext ? Style.Caution : Style.InkSubtle);
+    MilestoneName->SetText(Preview.Name);
+    MilestoneName->SetVisibility(Preview.Name.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    MilestoneName->SetColorAndOpacity(bNext ? Style.Caution : bReached ? Style.Ink : Style.InkSubtle);
+    Benefits->SetText(Preview.Benefits);
+    Benefits->SetColorAndOpacity(bNext ? Style.Ink : Style.InkSubtle);
+    Benefits->SetVisibility(Preview.Benefits.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicProficiencyPageWidget::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    Trades->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectTrade);
 }
 
 void UMythicProficiencyPageWidget::NativeOnActivated() {
     Super::NativeOnActivated();
-    Bind();
-    Refresh();
+    if (const auto *Player = GetOwningPlayer<AMythicPlayerController>()) {
+        Progression = Player->GetProficiencyComponent();
+        Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(Player->PlayerState));
+    }
+    if (Progression.IsValid()) Progression->OnRosterChanged.AddUObject(this, &ThisClass::ReadRoster);
+    if (Stats.IsValid()) Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
+    ReadRoster();
 }
 
 void UMythicProficiencyPageWidget::NativeOnDeactivated() {
-    Unbind();
+    if (Stats.IsValid()) Stats->OnStatChanged.RemoveAll(this);
+    if (Progression.IsValid()) Progression->OnRosterChanged.RemoveAll(this);
+    UMythicUIManagerSubsystem::CancelTransition(Transcript);
+    Stats.Reset();
+    Progression.Reset();
+    ByExperience.Reset();
+    DisplayedTrade = {};
     Super::NativeOnDeactivated();
 }
 
-void UMythicProficiencyPageWidget::Bind() {
-    if (bBound) {
-        return;
-    }
-    APlayerController *PC = GetOwningPlayer();
-    if (!PC) {
-        return;
-    }
-    auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState));
-    if (!Stats) {
-        return;
-    }
-    Stats->OnStatChanged.AddUObject(this, &ThisClass::HandleStatChanged);
-    bBound = true;
+UWidget *UMythicProficiencyPageWidget::NativeGetDesiredFocusTarget() const {
+    if (Trades && Trades->GetNumItems()) return EntryOrList(Trades);
+    return Super::NativeGetDesiredFocusTarget();
 }
 
-void UMythicProficiencyPageWidget::Unbind() {
-    if (!bBound) {
-        return;
-    }
-    if (const APlayerController *PC = GetOwningPlayer()) {
-        if (auto *Stats = UMythicStatComponent::Find(UMythicCombatComponent::Find(PC->PlayerState))) {
-            Stats->OnStatChanged.RemoveAll(this);
+void UMythicProficiencyPageWidget::ReadRoster() {
+    ByExperience.Reset();
+    TArray<UMythicProficiencyVM *> Unplaced;
+    auto *Component = Progression.Get();
+    if (Component) {
+        Unplaced.Reserve(Component->Proficiencies.Num());
+        for (int32 Index = 0; Index < Component->Proficiencies.Num(); ++Index) {
+            const auto &Track = Component->Proficiencies[Index];
+            if (!Track.Definition) continue;
+            auto *Row = NewObject<UMythicProficiencyVM>(this);
+            Row->RosterIndex = Index;
+            Row->Refresh(*Component);
+            Unplaced.Add(Row);
+            ByExperience.Add(Track.GetProgressAttribute(), Row);
         }
     }
-    bBound = false;
+
+    TArray<UMythicProficiencyVM *> Rows;
+    Rows.Reserve(Unplaced.Num());
+    for (const auto &Family : Families) {
+        const int32 First = Rows.Num();
+        for (const auto Tag : Family.Tracks) {
+            const int32 Index = Unplaced.IndexOfByPredicate([Tag](const auto *Row) { return Row->Progress.TrackTag == Tag; });
+            if (Index == INDEX_NONE) continue;
+            if (Rows.Num() == First) Unplaced[Index]->Heading = Family.Label;
+            Rows.Add(Unplaced[Index]);
+            Unplaced.RemoveAt(Index, 1, EAllowShrinking::No);
+        }
+    }
+    if (!Unplaced.IsEmpty() && !Rows.IsEmpty()) Unplaced[0]->Heading = LOCTEXT("Other", "Other pursuits");
+    Rows.Append(Unplaced);
+    const auto *Kept = Rows.FindByPredicate([this](const auto *Row) { return Row->Progress.TrackTag == SelectedTrade; });
+    Trades->SetListItems(Rows);
+    Empty->SetVisibility(Rows.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Rows.IsEmpty()) {
+        UMythicUIManagerSubsystem::Transition(Transcript, ESlateVisibility::Collapsed);
+        return;
+    }
+    auto *Pick = Kept ? *Kept : Rows[0];
+    Trades->SetSelectedItem(Pick);
+    Trades->RequestScrollItemIntoView(Pick);
+    if (IsActivated()) RequestRefreshFocus();
+}
+
+void UMythicProficiencyPageWidget::SelectTrade(UObject *Object) {
+    if (!Object || !IsActivated()) return;
+    SelectedTrade = CastChecked<UMythicProficiencyVM>(Object)->Progress.TrackTag;
+    if (!DisplayedTrade.IsValid()) {
+        OpenTrade();
+        return;
+    }
+    UMythicUIManagerSubsystem::Transition(Transcript, ESlateVisibility::Collapsed,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::OpenTrade));
+}
+
+void UMythicProficiencyPageWidget::OpenTrade() {
+    const auto *Row = Trades->GetSelectedItem<UMythicProficiencyVM>();
+    if (!Row || !IsActivated()) return;
+    const auto &Progress = Row->Progress;
+    DisplayedTrade = Progress.TrackTag;
+    Emblem->SetBrushFromSoftTexture(Progress.Icon, false);
+    Trade->SetText(Progress.Name);
+    Description->SetText(Progress.Description);
+    ShowProgress(Progress);
+    Transcript->ScrollToStart();
+    UMythicUIManagerSubsystem::Transition(Transcript, ESlateVisibility::Visible);
 }
 
 void UMythicProficiencyPageWidget::HandleStatChanged(const FMythicStat &Stat, float, float) {
-    // Overall XP follows every change of a proficiency.
-    if (Stat == STAT_OVERALL_XP || Stat == STAT_OVERALL_XP_MAX) Refresh();
+    auto *Row = ByExperience.FindRef(Stat).Get();
+    if (!Row || !Progression.IsValid()) return;
+    Row->Refresh(*Progression);
+    if (Row->Progress.TrackTag == DisplayedTrade) ShowProgress(Row->Progress);
 }
 
-FMythicProficiencyRow &UMythicProficiencyPageWidget::GetOrCreateRow(int32 Index) {
-    if (RowPool.IsValidIndex(Index)) {
-        return RowPool[Index];
+void UMythicProficiencyPageWidget::ShowProgress(const FProficiencySummary &Progress) {
+    const auto LevelLabel = [](int32 Level) {
+        return FText::Format(LOCTEXT("Level", "Level {0}"), FText::AsNumber(Level));
+    };
+    CurrentLevel->SetText(LevelLabel(Progress.Level));
+    ProgressBar->SetPercent(Progress.ProgressFraction);
+    if (Progress.bMastered) {
+        Experience->SetText(LOCTEXT("Master", "Mastered"));
+    } else {
+        const int32 Earned = FMath::FloorToInt(Progress.CurrentXP - Progress.LevelXPStart);
+        const int32 Cost = FMath::CeilToInt(Progress.LevelXPEnd - Progress.LevelXPStart);
+        Experience->SetText(FText::Format(LOCTEXT("WithinRank", "{0} / {1} XP"), FText::AsNumber(Earned), FText::AsNumber(Cost)));
     }
+    NextGain->SetVisibility(Progress.NextLevelGain.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    NextLevel->SetText(LevelLabel(Progress.Level + 1));
+    Gain->SetText(Progress.NextLevelGain);
 
-    FMythicProficiencyRow Row;
-    /**
-     * No width or height on the card.
-     *
-     * A uniform grid divides the page between its cells, so twelve tracks fill the height whatever the
-     * viewport is. A SizeBox with typed pixels here is what left the bottom half of this page empty.
-     */
-    USizeBox *Box = WidgetTree->ConstructWidget<USizeBox>();
-    Row.Box = Box;
-
-    UOverlay *Layers = WidgetTree->ConstructWidget<UOverlay>();
-    Box->AddChild(Layers);
-
-    UImage *Sheet = WidgetTree->ConstructWidget<UImage>();
-    Sheet->SetBrush(MakeCardBrush());
-    Sheet->SetVisibility(ESlateVisibility::HitTestInvisible);
-    if (UOverlaySlot *S = Cast<UOverlaySlot>(Layers->AddChild(Sheet))) {
-        S->SetHorizontalAlignment(HAlign_Fill);
-        S->SetVerticalAlignment(VAlign_Fill);
-    }
-
-    UVerticalBox *Column = WidgetTree->ConstructWidget<UVerticalBox>();
-    if (UOverlaySlot *S = Cast<UOverlaySlot>(Layers->AddChild(Column))) {
-        S->SetHorizontalAlignment(HAlign_Fill);
-        // Centred, because the grid decides the cell's height. Content pinned to the top of a tall cell
-        // reads as a card that failed to load its bottom half.
-        S->SetVerticalAlignment(VAlign_Center);
-        S->SetPadding(FMargin(CardPadX, CardPadY, CardPadX, CardPadY));
-    }
-
-    UHorizontalBox *Head = WidgetTree->ConstructWidget<UHorizontalBox>();
-
-    Row.Icon = WidgetTree->ConstructWidget<UImage>();
-    Row.Icon->SetVisibility(ESlateVisibility::Collapsed);
-    // White silhouettes sit in the palette as aged brass, not stark white.
-    Row.Icon->SetColorAndOpacity(FLinearColor(0.86f, 0.76f, 0.58f, 0.95f));
-    if (UHorizontalBoxSlot *S = Cast<UHorizontalBoxSlot>(Head->AddChild(Row.Icon))) {
-        S->SetVerticalAlignment(VAlign_Center);
-        S->SetPadding(FMargin(0.0f, 0.0f, 14.0f, 0.0f));
-    }
-
-    Row.Name = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
-    if (UHorizontalBoxSlot *S = Cast<UHorizontalBoxSlot>(Head->AddChild(Row.Name))) {
-        S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        S->SetVerticalAlignment(VAlign_Center);
-    }
-    Row.Level = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
-    Row.Level->SetJustification(ETextJustify::Right);
-    if (UHorizontalBoxSlot *S = Cast<UHorizontalBoxSlot>(Head->AddChild(Row.Level))) {
-        S->SetVerticalAlignment(VAlign_Center);
-    }
-    Column->AddChild(Head);
-
-    Row.Bar = WidgetTree->ConstructWidget<UImage>();
-    if (BarMaterialAsset) {
-        FSlateBrush Brush;
-        Brush.SetResourceObject(BarMaterialAsset);
-        Brush.ImageSize = FVector2D(BarWidth, CardBarHeight);
-        Row.Bar->SetBrush(Brush);
-        Row.BarMaterial = Row.Bar->GetDynamicMaterial();
-        if (Row.BarMaterial) {
-            Row.BarMaterial->SetVectorParameterValue(Prof_FillStart, BarFillStart);
-            Row.BarMaterial->SetVectorParameterValue(Prof_FillEnd, BarFillEnd);
-            Row.BarMaterial->SetVectorParameterValue(Prof_Background, Prof_Track);
-            Row.BarMaterial->SetScalarParameterValue(Prof_ChipAlpha, 0.0f);
+    if (MilestoneRows->GetNumEntries() != Progress.Milestones.Num()) {
+        MilestoneRows->Reset();
+        for (int32 Index = 0; Index < Progress.Milestones.Num(); ++Index) {
+            MilestoneRows->CreateEntry<UMythicMilestoneLine>();
         }
     }
-    if (UVerticalBoxSlot *S = Cast<UVerticalBoxSlot>(Column->AddChild(Row.Bar))) {
-        S->SetHorizontalAlignment(HAlign_Fill);
-        S->SetPadding(FMargin(0.0f, 14.0f, 0.0f, 12.0f));
-    }
-
-    UHorizontalBox *Foot = WidgetTree->ConstructWidget<UHorizontalBox>();
-    Row.Progress = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    if (UHorizontalBoxSlot *S = Cast<UHorizontalBoxSlot>(Foot->AddChild(Row.Progress))) {
-        S->SetVerticalAlignment(VAlign_Center);
-    }
-    Row.Milestone = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    Row.Milestone->SetJustification(ETextJustify::Right);
-    if (UHorizontalBoxSlot *S = Cast<UHorizontalBoxSlot>(Foot->AddChild(Row.Milestone))) {
-        S->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        S->SetVerticalAlignment(VAlign_Center);
-        S->SetPadding(FMargin(12.0f, 0.0f, 0.0f, 0.0f));
-    }
-    Column->AddChild(Foot);
-
-    Box->SetVisibility(ESlateVisibility::Collapsed);
-
-    RowPool.Add(Row);
-    return RowPool.Last();
-}
-
-void UMythicProficiencyPageWidget::EnsureSections() {
-    if (SectionStack || !TrackList) {
-        return;
-    }
-    TrackList->ClearChildren();
-    SectionStack = WidgetTree->ConstructWidget<UVerticalBox>();
-    if (UPanelSlot *Added = TrackList->AddChild(SectionStack)) {
-        if (UUniformGridSlot *G = Cast<UUniformGridSlot>(Added)) {
-            G->SetHorizontalAlignment(HAlign_Fill);
-            G->SetVerticalAlignment(VAlign_Fill);
-        }
-    }
-
-    // One header and one grid per authored family, plus a trailing section for anything unclaimed.
-    const int32 SectionCount = Families.Num() + 1;
-    for (int32 i = 0; i < SectionCount; ++i) {
-        UMythicSectionHeader *Header = nullptr;
-        if (SectionHeaderClass) {
-            Header = CreateWidget<UMythicSectionHeader>(this, SectionHeaderClass);
-            const FText Label = Families.IsValidIndex(i) ? Families[i].Label
-                                                         : NSLOCTEXT("Mythic", "ProficiencyFamilyMore", "More");
-            Header->SetHeader(Label, FText::GetEmpty(), nullptr);
-            Header->SetVisibility(ESlateVisibility::Collapsed);
-            if (UVerticalBoxSlot *S = Cast<UVerticalBoxSlot>(SectionStack->AddChild(Header))) {
-                S->SetPadding(FMargin(0.0f, i == 0 ? 0.0f : 26.0f, 0.0f, 10.0f));
-            }
-        }
-        SectionHeaders.Add(Header);
-
-        UUniformGridPanel *Grid = WidgetTree->ConstructWidget<UUniformGridPanel>();
-        Grid->SetSlotPadding(FMargin(0.0f, 0.0f, RowGap * 2.0f, RowGap));
-        Grid->SetVisibility(ESlateVisibility::Collapsed);
-        if (UVerticalBoxSlot *S = Cast<UVerticalBoxSlot>(SectionStack->AddChild(Grid))) {
-            S->SetHorizontalAlignment(HAlign_Fill);
-        }
-        FamilyGrids.Add(Grid);
+    const auto &Lines = MilestoneRows->GetAllEntries();
+    for (int32 Index = 0; Index < Lines.Num(); ++Index) {
+        auto *Line = CastChecked<UMythicMilestoneLine>(Lines[Index]);
+        Line->Present(Progress.Milestones[Index], Progress.Level, Progress.NextMilestoneLevel);
     }
 }
 
-void UMythicProficiencyPageWidget::ApplyRow(FMythicProficiencyRow &Row, const FProficiencySummary &Summary) {
-    Row.Box->SetVisibility(ESlateVisibility::HitTestInvisible);
-
-    if (Row.Icon) {
-        // Twelve never-streamed UI textures, loaded the first time the page draws and then held by the brush.
-        if (UTexture2D *Mark = Summary.Icon.LoadSynchronous()) {
-            FSlateBrush Brush;
-            Brush.SetResourceObject(Mark);
-            Brush.DrawAs = ESlateBrushDrawType::Image;
-            Brush.ImageSize = FVector2D(CardIconSize, CardIconSize);
-            Row.Icon->SetBrush(Brush);
-            Row.Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-        else {
-            Row.Icon->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
-    if (Row.Name) {
-        Row.Name->SetText(Summary.Name);
-        Row.Name->SetColorAndOpacity(FSlateColor(NameColor));
-    }
-    if (Row.Level) {
-        Row.Level->SetText(FText::Format(NSLOCTEXT("Mythic", "ProfLevel", "Lv {0}"), FText::AsNumber(Summary.Level)));
-        Row.Level->SetColorAndOpacity(FSlateColor(NameColor));
-    }
-    if (Row.BarMaterial) {
-        const float Fraction = FMath::Clamp(Summary.ProgressFraction, 0.0f, 1.0f);
-        Row.BarMaterial->SetScalarParameterValue(Prof_Percent, FMath::Max(Fraction, 0.015f));
-        Row.BarMaterial->SetScalarParameterValue(Prof_ChipPercent, Fraction);
-    }
-    if (Row.Progress) {
-        const float Into = Summary.CurrentXP - Summary.LevelXPStart;
-        const float Needed = Summary.LevelXPEnd - Summary.LevelXPStart;
-        Row.Progress->SetText(Needed > 0.0f
-                                  ? FText::Format(NSLOCTEXT("Mythic", "ProfXP", "{0} / {1}"),
-                                                  FText::AsNumber(FMath::FloorToInt(Into)),
-                                                  FText::AsNumber(FMath::FloorToInt(Needed)))
-                                  : NSLOCTEXT("Mythic", "ProfMaxed", "Mastered"));
-        Row.Progress->SetColorAndOpacity(FSlateColor(SubtleColor));
-    }
-    if (Row.Milestone) {
-        if (Summary.NextMilestoneName.IsEmpty()) {
-            Row.Milestone->SetText(NSLOCTEXT("Mythic", "ProfNoMilestone", "All milestones earned"));
-            Row.Milestone->SetColorAndOpacity(FSlateColor(SubtleColor));
-        }
-        else {
-            Row.Milestone->SetText(FText::Format(NSLOCTEXT("Mythic", "ProfNextMilestone", "Next at Lv {1} — {0}"),
-                                                 Summary.NextMilestoneName,
-                                                 FText::AsNumber(Summary.NextMilestoneLevel)));
-            Row.Milestone->SetColorAndOpacity(FSlateColor(SubtleColor));
-        }
-    }
-}
-
-void UMythicProficiencyPageWidget::Refresh() {
-    if (!TrackList) {
-        return;
-    }
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer());
-    if (!PC) {
-        return;
-    }
-
-    const TArray<FProficiencySummary> Summaries = PC->GetProficiencySummaries();
-    EnsureSections();
-
-    // Bucket by family; a track no family claims lands in the trailing section rather than vanishing.
-    TArray<TArray<int32>> Buckets;
-    Buckets.SetNum(Families.Num() + 1);
-    for (int32 i = 0; i < Summaries.Num(); ++i) {
-        int32 Family = Families.Num();
-        for (int32 f = 0; f < Families.Num(); ++f) {
-            if (Families[f].Tracks.Contains(Summaries[i].TrackTag)) {
-                Family = f;
-                break;
-            }
-        }
-        Buckets[Family].Add(i);
-    }
-
-    int32 RowIndex = 0;
-    for (int32 f = 0; f < Buckets.Num(); ++f) {
-        const bool bHasAny = Buckets[f].Num() > 0;
-        if (SectionHeaders.IsValidIndex(f) && SectionHeaders[f]) {
-            SectionHeaders[f]->SetVisibility(bHasAny ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        }
-        UUniformGridPanel *Grid = FamilyGrids.IsValidIndex(f) ? FamilyGrids[f].Get() : nullptr;
-        if (Grid) {
-            Grid->SetVisibility(bHasAny ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
-        }
-        for (int32 c = 0; c < Buckets[f].Num(); ++c) {
-            FMythicProficiencyRow &Row = GetOrCreateRow(RowIndex++);
-            // Re-parent only when the assignment changed: child order is the costliest invalidation there is.
-            if (Grid && (Row.FamilyIndex != f || Row.CellIndex != c)) {
-                if (UUniformGridSlot *G = Grid->AddChildToUniformGrid(Row.Box, c / TrackColumns, c % TrackColumns)) {
-                    G->SetHorizontalAlignment(HAlign_Fill);
-                    G->SetVerticalAlignment(VAlign_Fill);
-                }
-                Row.FamilyIndex = f;
-                Row.CellIndex = c;
-            }
-            ApplyRow(Row, Summaries[Buckets[f][c]]);
-        }
-    }
-    for (int32 i = RowIndex; i < RowPool.Num(); ++i) {
-        if (RowPool[i].Box) {
-            RowPool[i].Box->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
-
-    if (Txt_Empty) {
-        Txt_Empty->SetVisibility(Summaries.Num() == 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-}
+#undef LOCTEXT_NAMESPACE

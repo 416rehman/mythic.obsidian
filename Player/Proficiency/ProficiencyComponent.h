@@ -13,6 +13,23 @@ struct FMilestone;
 class AMythicPlayerController;
 class UProficiencyDefinition;
 
+USTRUCT(BlueprintType)
+struct FProficiencyMilestonePreview {
+    GENERATED_BODY()
+
+    /** Level that earns the title. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    int32 Level = 0;
+
+    /** The title on the trade's progression track. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    FText Name;
+
+    /** Benefits in addition to the regular level gain. Empty for a title alone. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    FText Benefits;
+};
+
 /** Replication-safe, presentation-ready snapshot of one player's proficiency progress. */
 USTRUCT(BlueprintType)
 struct FProficiencySummary {
@@ -49,6 +66,18 @@ struct FProficiencySummary {
     /** Normalized progress from the current level to the next in the range 0..1. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Summary")
     float ProgressFraction = 0.0f;
+
+    /** True at the final level, where there is no next gain or XP threshold. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
+    bool bMastered = false;
+
+    /** Ordinary stat gain at the next level, in the target stat's display units. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
+    FText NextLevelGain;
+
+    /** Named ranks in level order, including those already reached. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
+    TArray<FProficiencyMilestonePreview> Milestones;
 
     /** Next named milestone ahead of the player; empty after every milestone has been earned. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Summary")
@@ -97,8 +126,10 @@ class MYTHIC_API UProficiencyComponent : public UActorComponent {
 
 public:
     /** Authored proficiency roster; each entry must reference one unique definition and Progress Stat. */
-    UPROPERTY(Replicated, EditAnywhere, BlueprintReadOnly, Category = "Proficiency")
+    UPROPERTY(ReplicatedUsing = OnRep_Proficiencies, EditAnywhere, BlueprintReadOnly, Category = "Proficiency")
     TArray<FProficiency> Proficiencies;
+
+    FSimpleMulticastDelegate OnRosterChanged;
 
     UPROPERTY()
     TObjectPtr<UMythicCombatComponent> ASC;
@@ -174,6 +205,9 @@ public:
     static int32 FindLevel(const AMythicPlayerController& Player, const UProficiencyDefinition* Definition);
 
 protected:
+    UFUNCTION()
+    void OnRep_Proficiencies() { OnRosterChanged.Broadcast(); }
+
     bool bIsRestoring = false;
     bool bSemanticDataRequestPending = false;
 

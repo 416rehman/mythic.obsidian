@@ -68,29 +68,27 @@ bool UAttributeReward::Give(FRewardContext &Context) const {
 }
 
 FText UAttributeReward::GetPreviewText() const {
-    const UMythicStatDefinition *Definition = TargetStat.GetAsset();
+    return DescribeChange(TargetStat, Modifier, Magnitude);
+}
+
+FText UAttributeReward::DescribeChange(const FMythicStatDefinitionHandle &Stat, EMassAbilityOperation Operation, float Amount) {
+    const UMythicStatDefinition *Definition = Stat.GetAsset();
     if (!Definition) {
         return MythicStatDisplay::GetUnknownStatDiagnostic();
     }
     const FText Label = Definition->DisplayName;
     const FMythicStatNumberPresentation Presentation =
-        MythicStatDisplay::ResolveModifierPresentation(*Definition, Modifier);
+        MythicStatDisplay::ResolveModifierPresentation(*Definition, Operation);
 
-    switch (Modifier) {
-        case EMassAbilityOperation::AddBase: {
-            const FText Bonus = MythicStatDisplay::FormatBonus(Magnitude, Presentation);
-            return Bonus.IsEmpty()
-                       ? FText::GetEmpty()
-                       : FText::Format(NSLOCTEXT("Mythic", "AttrRewardAdd", "{0} {1}"), Label, Bonus);
-        }
+    switch (Operation) {
         case EMassAbilityOperation::MultiplyAdditive:
             return FText::Format(NSLOCTEXT("Mythic", "AttrRewardMul", "{0} {1}"), Label,
-                                 MythicStatDisplay::FormatValue(Magnitude, Presentation));
+                                 MythicStatDisplay::FormatValue(Amount, Presentation));
         case EMassAbilityOperation::Override:
             return FText::Format(NSLOCTEXT("Mythic", "AttrRewardSet", "{0} set to {1}"), Label,
-                                 MythicStatDisplay::FormatValue(Magnitude, Presentation));
+                                 MythicStatDisplay::FormatValue(Amount, Presentation));
         default: {
-            const FText Bonus = MythicStatDisplay::FormatBonus(Magnitude, Presentation);
+            const FText Bonus = MythicStatDisplay::FormatBonus(Amount, Presentation);
             return Bonus.IsEmpty()
                        ? FText::GetEmpty()
                        : FText::Format(NSLOCTEXT("Mythic", "AttrRewardAdd", "{0} {1}"), Label, Bonus);

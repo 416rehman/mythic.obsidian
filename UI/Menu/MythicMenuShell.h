@@ -60,6 +60,7 @@ public:
 
     /** Read-only, for the validator that checks tab ids and the hotkeys aimed at them. */
     const TArray<FMythicMenuPage> &GetPages() const { return Pages; }
+    TSubclassOf<UCommonButtonBase> GetTabButtonClass(const FMythicMenuPage &Page) const;
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Menu")
     FName GetActivePageId() const { return ActivePageId; }

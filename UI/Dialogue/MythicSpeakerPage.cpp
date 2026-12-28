@@ -40,26 +40,3 @@ void UMythicSpeakerPage::NativeOnDeactivated() {
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
 }
-
-void UMythicSpeakerPage::ScrollReading(float Amount) {
-    Transcript->SetScrollOffset(FMath::Clamp(Transcript->GetScrollOffset() + Amount, 0.f, Transcript->GetScrollOffsetOfEnd()));
-}
-
-FReply UMythicSpeakerPage::NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) {
-    const auto &Style = FMythicUIStyle::Get();
-    if (Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Event.GetAnalogValue()) > Style.DetailStickThreshold) {
-        ScrollReading(-Event.GetAnalogValue() * Style.DetailScrollSpeed * GetWorld()->GetDeltaSeconds());
-        return FReply::Handled();
-    }
-    return Super::NativeOnAnalogValueChanged(Geometry, Event);
-}
-
-FReply UMythicSpeakerPage::NativeOnKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
-    const FKey Key = Event.GetKey();
-    if (Key == EKeys::PageUp || Key == EKeys::PageDown) {
-        const float Page = Transcript->GetCachedGeometry().GetLocalSize().Y;
-        ScrollReading(Key == EKeys::PageUp ? -Page : Page);
-        return FReply::Handled();
-    }
-    return Super::NativeOnKeyDown(Geometry, Event);
-}

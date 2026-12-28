@@ -7,6 +7,7 @@
 
 struct FUIInputConfig;
 class UListView;
+class UScrollBox;
 
 DECLARE_DYNAMIC_DELEGATE(FInputActionExecutedDelegate);
 
@@ -89,4 +90,19 @@ protected:
     /** The desired mouse behavior when the game gets input. */
     UPROPERTY(EditDefaultsOnly, Category = Input)
     EMouseCaptureMode GameMouseCaptureMode = EMouseCaptureMode::CapturePermanently;
+};
+
+/** A separately scrollable reading beside a focused list of choices. */
+UCLASS(Abstract)
+class MYTHIC_API UMythicReadingPage : public UMythicActivatableWidget {
+    GENERATED_BODY()
+
+protected:
+    virtual FReply NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UScrollBox> Transcript;
+
+private:
+    void ScrollReading(float Amount);
 };

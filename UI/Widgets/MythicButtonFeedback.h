@@ -19,6 +19,10 @@ public:
     UPROPERTY(EditAnywhere, Category = "Button")
     EMythicInterfaceSound ActivationSound = EMythicInterfaceSound::Accept;
 
+    /** Keep the mark on the selected tab. Hover and focus still change the label's weight and play its cue. */
+    UPROPERTY(EditAnywhere, Category = "Button")
+    bool bSelectionOnly = false;
+
     virtual void SynchronizeProperties() override;
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 

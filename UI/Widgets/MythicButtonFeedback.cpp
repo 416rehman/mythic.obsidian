@@ -105,7 +105,7 @@ void UMythicButtonFeedback::RefreshFeedback() {
     const bool bHover = bPointerOver && bEnabled;
     const bool bPress = bDown && bEnabled;
     const bool bSelected = Button->GetSelected();
-    const bool bLit = bCurrent || bHover || bPress || bSelected;
+    const bool bLit = bSelected || (!bSelectionOnly && (bCurrent || bHover || bPress));
     UMythicUIManagerSubsystem::Transition(this, bLit
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (UWidget *Indicator = Mark.Get()) {

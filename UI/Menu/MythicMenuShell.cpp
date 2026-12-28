@@ -2,6 +2,7 @@
 
 #include "MythicMenuShell.h"
 #include "MythicCharacterPageWidget.h"
+#include "MythicProficiencyPageWidget.h"
 #include "Player/MythicLocalPlayer.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
@@ -103,6 +104,10 @@ void UMythicMenuShell::BuildPages() {
     }
 }
 
+TSubclassOf<UCommonButtonBase> UMythicMenuShell::GetTabButtonClass(const FMythicMenuPage &Page) const {
+    return Page.TabButtonClass ? Page.TabButtonClass : DefaultTabButtonClass;
+}
+
 void UMythicMenuShell::RegisterTabs() {
     if (!TabList) {
         return;
@@ -116,7 +121,7 @@ void UMythicMenuShell::RegisterTabs() {
             continue;
         }
 
-        const TSubclassOf<UCommonButtonBase> ButtonClass = Page.TabButtonClass ? Page.TabButtonClass : DefaultTabButtonClass;
+        const auto ButtonClass = GetTabButtonClass(Page);
         if (!ButtonClass) {
             continue;
         }
@@ -135,8 +140,8 @@ void UMythicMenuShell::RegisterTabs() {
             }
 
             if (UImage *Emblem = Cast<UImage>(TabButton->GetWidgetFromName(TabIconWidgetName))) {
-                if (UTexture2D *Icon = Page.TabIcon.LoadSynchronous()) {
-                    Emblem->SetBrushFromTexture(Icon, false);
+                if (!Page.TabIcon.IsNull()) {
+                    Emblem->SetBrushFromSoftTexture(Page.TabIcon, false);
                     Emblem->SetVisibility(ESlateVisibility::HitTestInvisible);
                 }
                 else {
@@ -246,9 +251,9 @@ void UMythicMenuShell::OpenPage(FName PageId) {
     if (!ActivePageId.IsNone() && ActivePageId != PageId && IsActivated()) {
         UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
     }
-    // Leaving Gear for a sibling tab keeps the shell visible while the camera returns to play.
     if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Local && IsActivated()) {
-        if (Target->IsA<UMythicCharacterPageWidget>()) Local->FrameCharacter(*this);
+        const bool bShowCharacter = Target->IsA<UMythicCharacterPageWidget>() || Target->IsA<UMythicProficiencyPageWidget>();
+        if (bShowCharacter) Local->FrameCharacter(*this);
         else Local->ReleaseMenuView(*this, true);
     }
     ActivePageId = PageId;

@@ -77,6 +77,13 @@ URewardBase *MaterializeProficiencyReward(const UProficiencyDefinition &Definiti
     return RuntimeReward;
 }
 
+const FAttributeGoal &LevelGain(const UProficiencyDefinition &Definition, int32 Index, float &Amount) {
+    const int32 Count = Definition.AttributeGoals.Num();
+    const auto &Goal = Definition.AttributeGoals[Index % Count];
+    Amount = Goal.Goal / FMath::Max(1, Definition.MaxLevel / Count);
+    return Goal;
+}
+
 bool MaterializeProficiencyMilestone(const UProficiencyDefinition &Definition,
                                      const int32 TrackIndex,
                                      const int32 AuthoredMilestoneIndex,
@@ -132,8 +139,6 @@ void FProficiency::GenerateTrack() {
 
     this->Track.SetNum(MaxLevel);
 
-    const int GoalRewardSplitCount = FMath::Max(1, MaxLevel / NumGoals);
-
     int milestones_added = 0;
 
     for (int32 i = MaxLevel - 1; i >= 0; --i) {
@@ -154,17 +159,15 @@ void FProficiency::GenerateTrack() {
             }
         }
 
-        const auto &ChosenGoal = this->Definition->AttributeGoals[i % NumGoals];
-
         constexpr int32 GeneratedRewardOrdinal = 0;
         UAttributeReward *AttributeReward = NewObject<UAttributeReward>(
             GetTransientPackageAsObject(), NAME_None, RF_Transient);
         AttributeReward->PermanentSourceGuid = MakeProficiencyRewardSourceGuid(
             *this->Definition, EProficiencyRewardSourceKind::GeneratedAttributeGoal,
             i, GeneratedRewardOrdinal);
+        const auto &ChosenGoal = LevelGain(*Definition, i, AttributeReward->Magnitude);
         AttributeReward->TargetStat = ChosenGoal.TargetStat;
         AttributeReward->Modifier = ChosenGoal.Modifier;
-        AttributeReward->Magnitude = ChosenGoal.Goal / GoalRewardSplitCount;
 
         if (!AttributeReward->PermanentSourceGuid.IsValid()) {
             UE_LOG(Myth, Error,
@@ -622,24 +625,40 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     Summary.LevelXPStart = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level, Prof.Definition);
     Summary.LevelXPEnd = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level + 1, Prof.Definition);
 
-    if (Summary.Level >= Prof.Definition->MaxLevel) {
+    Summary.bMastered = Summary.Level >= Prof.Definition->MaxLevel;
+    if (Summary.bMastered) {
         Summary.ProgressFraction = 1.0f;
     } else {
-        float Cost = Summary.LevelXPEnd - Summary.LevelXPStart;
+        const float Cost = Summary.LevelXPEnd - Summary.LevelXPStart;
         if (Cost > 0.0f) {
             Summary.ProgressFraction = FMath::Clamp((Summary.CurrentXP - Summary.LevelXPStart) / Cost, 0.0f, 1.0f);
-        } else {
-            Summary.ProgressFraction = 0.0f;
+        }
+        if (!Prof.Definition->AttributeGoals.IsEmpty()) {
+            // The client has the definition and XP. Only the server builds the reward objects.
+            float Amount;
+            const auto &Gain = LevelGain(*Prof.Definition, Summary.Level, Amount);
+            Summary.NextLevelGain = UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
         }
     }
 
     const auto &Milestones = Prof.Definition->KeyMilestones;
+    Summary.Milestones.Reserve(Milestones.Num());
     for (int32 i = 0; i < Milestones.Num(); ++i) {
-        const int32 Level = Prof.Definition->GetMilestoneLevel(i);
-        if (Level > Summary.Level && !Milestones[i].Name.IsEmpty()) {
-            Summary.NextMilestoneName = Milestones[i].Name;
-            Summary.NextMilestoneLevel = Level;
-            break;
+        const auto &Milestone = Milestones[i];
+        TArray<FText> Grants;
+        for (const URewardBase *Reward : Milestone.Rewards) {
+            if (!Reward) continue;
+            const FText Grant = Reward->GetPreviewText();
+            if (!Grant.IsEmpty()) Grants.Add(Grant);
+        }
+        if (Milestone.Name.IsEmpty() && Grants.IsEmpty()) continue;
+        auto &Preview = Summary.Milestones.AddDefaulted_GetRef();
+        Preview.Level = Prof.Definition->GetMilestoneLevel(i);
+        Preview.Name = Milestone.Name;
+        Preview.Benefits = FText::Join(NSLOCTEXT("MythicProgress", "Together", "  ·  "), Grants);
+        if (Preview.Level > Summary.Level && Summary.NextMilestoneName.IsEmpty() && !Preview.Name.IsEmpty()) {
+            Summary.NextMilestoneName = Preview.Name;
+            Summary.NextMilestoneLevel = Preview.Level;
         }
     }
 
