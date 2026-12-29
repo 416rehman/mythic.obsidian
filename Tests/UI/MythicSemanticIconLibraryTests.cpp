@@ -2,7 +2,12 @@
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/RichTextBlockImageDecorator.h"
+#include "Engine/Font.h"
+#include "Fonts/FontCache.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Rendering/SlateRenderer.h"
 #include "Engine/DataTable.h"
 #include "UI/MythicRichTextIconLibrary.h"
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
@@ -158,6 +163,37 @@ bool FMythicSemanticIconVocabularyTest::RunTest(const FString &Parameters) {
                  EMythicSemanticIcon::None)
                  .IsEmpty());
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicPlayerNameGlyphs,
+    "Mythic.Arch.UI.PlayerNames.GlyphCoverage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicPlayerNameGlyphs::RunTest(const FString &) {
+    TArray<FAssetData> Assets;
+    FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get()
+        .GetAssetsByPath(TEXT("/Game/Mythic/UI/Fonts"), Assets, true);
+    const auto Cache = FSlateApplication::Get().GetRenderer()->GetFontCache();
+    bool bFoundFont = false;
+    for (const auto &Asset : Assets) {
+        if (Asset.AssetClassPath != UFont::StaticClass()->GetClassPathName()) continue;
+        const auto *Font = Cast<UFont>(Asset.GetAsset());
+        if (!TestNotNull(*Asset.GetObjectPathString(), Font)) continue;
+        bFoundFont = true;
+        FSlateFontInfo Info;
+        Info.FontObject = Font;
+        for (const UTF32CHAR Letter : U"ÉșΔЯїӨمبกภआरਅਮ風る한") {
+            if (!Letter) break;
+            float Scale;
+            const auto &Face = Cache->GetFontDataForCodepoint(Info, Letter, Scale);
+            if (!Face.GetFontFaceAsset() || !Cache->CanLoadCodepoint(Face, Letter)) {
+                AddError(FString::Printf(TEXT("%s cannot draw U+%04X in a player name"), *Font->GetName(), uint32(Letter)));
+            }
+        }
+    }
+    TestTrue(TEXT("The interface uses cooked font assets"), bFoundFont);
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
