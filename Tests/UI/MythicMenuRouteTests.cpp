@@ -876,6 +876,11 @@ bool FMythicMenuLayersTest::RunTest(const FString &) {
                 const auto *Wash = Cast<UMythicMenuFrame>(Tree->FindWidget(TEXT("MenuWash")));
                 TestTrue(Name + TEXT(" shades the screen edge while the commands stay put"),
                          Wash && Wash->bExtendBackdrop && Wash->bAnchorLeft && Wash->GetContent());
+                const auto *Shade = Wash ? Cast<UImage>(Wash->GetContent()) : nullptr;
+                const auto *Column = Cast<USizeBox>(Tree->FindWidget(
+                    Screen->IsA<UMythicConfirmPromptWidget>() ? TEXT("PromptWidth") : TEXT("MenuWidth")));
+                TestTrue(Name + TEXT(" lets the commands determine the width of the shade"),
+                         Shade && Column && Shade->GetBrush().GetImageSize().X <= Column->GetWidthOverride());
             }
             if (!bOwnFooter) continue;
             TestTrue(Name + TEXT(" handles Back locally"), IsAuthoredBackHandler(Screen));

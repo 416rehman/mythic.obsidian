@@ -1,5 +1,6 @@
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicLocalPlayer.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "Input/MythicControlsSettings.h"
@@ -71,6 +72,20 @@ void UMythicAbilityIntentComponent::InitializeLocalInput(UInputComponent* Input)
 
 FMythicCameraMode UMythicAbilityIntentComponent::GetSelectedCameraMode() const {
     return Definition && Definition->CameraModes.IsValidIndex(SelectedMode) ? Definition->CameraModes[SelectedMode] : FMythicCameraMode();
+}
+
+FMythicCameraMode UMythicAbilityIntentComponent::GetPresentedCameraMode() const {
+    const auto *Player = Cast<APlayerController>(GetOwner());
+    const auto *Local = Player ? Cast<UMythicLocalPlayer>(Player->GetLocalPlayer()) : nullptr;
+    if (Definition && Local) {
+        if (const auto Eyes = Local->PreviewFromEyes()) {
+            for (const auto &Mode : Definition->CameraModes) {
+                if (Mode.CameraRig && Mode.AbilityAimPolicy == EMythicAbilityAimPolicy::ViewCenter
+                    && Mode.bHideOwnerHead == *Eyes) return Mode;
+            }
+        }
+    }
+    return GetSelectedCameraMode();
 }
 
 bool UMythicAbilityIntentComponent::SelectCameraMode(int32 Index) {

@@ -509,10 +509,11 @@ void AMythicPlayerController::UpdateHiddenComponents(const FVector& ViewLocation
     const auto* Local = Cast<UMythicLocalPlayer>(GetLocalPlayer());
     const auto* Shape = Rider->GetCapsuleComponent();
     const bool bFraming = Local && Local->IsFramingPlayer(*Driven);
-    const bool bFirstPerson = AbilityIntentComponent && AbilityIntentComponent->GetSelectedCameraMode().bHideOwnerHead;
+    const bool bFirstPerson = AbilityIntentComponent && AbilityIntentComponent->GetPresentedCameraMode().bHideOwnerHead;
     const double Clearance = FMythicPortraitPath::BodyClearance(Shape->GetScaledCapsuleHalfHeight(), Shape->GetScaledCapsuleRadius());
+    // A blend into first person still sees the whole figure until the camera reaches the shoulders.
+    if (FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
     const bool bHeadOnly = bFirstPerson && !bFraming;
-    if (!bHeadOnly && FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
 
     // Pulling through the shoulders exposes the inside of the coat, even with the head hidden.
     const FName HeadTag = GetDefault<UMythicAppearanceSettings>()->OwnerHeadTag;
@@ -554,6 +555,7 @@ void AMythicPlayerController::PreClientTravel(
     }
     ResetInventoryActionSubmissionState();
     if (ULocalPlayer *LocalPlayer = GetLocalPlayer()) {
+        ReleaseHeldGameplayInput();
         if (UMythicInventoryInteractionCoordinator *Coordinator =
                 LocalPlayer->GetSubsystem<
                     UMythicInventoryInteractionCoordinator>()) {

@@ -1,10 +1,16 @@
 #include "Misc/AutomationTest.h"
 
+#include "Blueprint/WidgetBlueprintGeneratedClass.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/Image.h"
+#include "UI/Widgets/MythicMenuFrame.h"
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "CommonButtonBase.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
+#include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
@@ -59,6 +65,30 @@ bool FMythicSettingsReachableTest::RunTest(const FString &Parameters) {
                  Shell->GetRegisteredPageClass(TEXT("Settings")).Get());
     }
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicSettingsPresentationTest,
+    "Mythic.Arch.UI.Settings.ReadOnlyAndCamera",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsPresentationTest::RunTest(const FString &Parameters) {
+    const auto *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("Pause can open settings"), Screen)) return false;
+    auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
+    const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("Settings is authored in UMG"), Tree)) return false;
+    for (const TCHAR *Edge : {TEXT("EdgeLeft"), TEXT("EdgeRight")}) {
+        const auto *Frame = Cast<UMythicMenuFrame>(Tree->FindWidget(Edge));
+        TestTrue(Edge, Frame && Frame->bExtendBackdrop && Frame->bAnchorLeft);
+    }
+    auto *Toggle = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(EMythicSettingControl::Toggle).Get());
+    const auto *Row = Toggle ? Toggle->GetWidgetTreeArchetype() : nullptr;
+    const auto *Mark = Row ? Cast<UImage>(Row->FindWidget(TEXT("ReadOnlyMark"))) : nullptr;
+    const auto *Switch = Row ? Row->FindWidget(TEXT("Btn_Switch")) : nullptr;
+    TestTrue(TEXT("The lock fits in the switch's place without shifting the value"),
+        Mark && Mark->GetBrush().GetResourceObject() && Switch && Switch->GetParent() == Mark->GetParent());
     return true;
 }
 
@@ -144,6 +174,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     const UMythicSettingsScreenBase *Screen = ResolveSettingsScreen();
     if (!TestNotNull(TEXT("settings screen is reachable"), Screen)) {
         return false;
@@ -161,8 +192,8 @@ bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
         return false;
     }
     TestTrue(TEXT("the markers row is an available selector"), Row->Control == EMythicSettingControl::Select
-        && UMythicSettingAccess::IsSettingAvailable(*Row));
-    const TArray<FMythicSettingOption> Options = UMythicSettingAccess::GetAvailableOptions(*Row);
+        && Draft->IsSettingAvailable(*Row));
+    const TArray<FMythicSettingOption> Options = Draft->GetAvailableOptions(*Row);
     const float Distances[] = {0.0f, 1000.0f, 2000.0f, 3000.0f};
     if (!TestEqual(TEXT("the selector has Off and three distance options"), Options.Num(), static_cast<int32>(UE_ARRAY_COUNT(Distances)))) {
         return false;
@@ -197,14 +228,13 @@ bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("an invalid saved index stays within the selector"), Settings->GetInteractionMarkerRangeCentimeters(),
         Distances[Options.Num() - 1]);
 
-    UMythicSettingAccess::BeginStaging();
-    const int32 LiveIndex = UMythicSettingAccess::ReadOptionIndex(*Row);
+    const int32 LiveIndex = Draft->ReadOptionIndex(*Row);
     const int32 NextIndex = (LiveIndex + 1) % Options.Num();
-    UMythicSettingAccess::WriteOptionIndex(*Row, NextIndex);
-    TestTrue(TEXT("selecting a distance stages the setting"), UMythicSettingAccess::HasStagedChanges());
-    TestEqual(TEXT("the selector previews the staged range"), UMythicSettingAccess::ReadOptionIndex(*Row), NextIndex);
-    UMythicSettingAccess::RevertStaged();
-    TestEqual(TEXT("cancel restores the committed range"), UMythicSettingAccess::ReadOptionIndex(*Row), LiveIndex);
+    Draft->WriteOptionIndex(*Row, NextIndex);
+    TestTrue(TEXT("selecting a distance stages the setting"), Draft->HasStagedChanges());
+    TestEqual(TEXT("the selector previews the staged range"), Draft->ReadOptionIndex(*Row), NextIndex);
+    Draft->RevertStaged();
+    TestEqual(TEXT("cancel restores the committed range"), Draft->ReadOptionIndex(*Row), LiveIndex);
     return true;
 }
 

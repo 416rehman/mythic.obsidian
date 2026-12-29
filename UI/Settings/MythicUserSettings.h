@@ -496,10 +496,11 @@ public:
     bool GetCameraVignette() const { return bCameraVignette; }
 
     /** Preview the current shoulder and field of view without writing pending settings to disk. */
-    float GetSignedShoulderOffset() const;
-    float GetThirdPersonDistance() const;
-    float GetThirdPersonFOV() const;
-    float GetFirstPersonFOV() const;
+    float GetSignedShoulderOffset(const class UMythicSettingAccess &Draft) const;
+    float GetThirdPersonDistance(const class UMythicSettingAccess &Draft) const;
+    float GetThirdPersonFOV(const class UMythicSettingAccess &Draft) const;
+    float GetFirstPersonFOV(const class UMythicSettingAccess &Draft) const;
+    static FName FirstPersonLensKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FirstPersonFOV); }
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|HUD")
     bool GetAnnounceSightings() const { return bAnnounceSightings; }

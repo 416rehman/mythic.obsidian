@@ -1,6 +1,13 @@
 #include "UI/Controls/MythicUIActionRouter.h"
 
 #include "CommonInputSubsystem.h"
+#if WITH_EDITOR
+#include "Async/Async.h"
+#include "Engine/GameViewportClient.h"
+#include "Layout/WidgetPath.h"
+#include "Widgets/SViewport.h"
+#include "Widgets/SWindow.h"
+#endif
 #include "UI/Widgets/MythicCollectionBar.h"
 #include "CommonLocalPlayer.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
@@ -161,6 +168,66 @@ private:
     uint64 NextSerial = 0;
 };
 }
+
+void UMythicUIActionRouter::Initialize(FSubsystemCollectionBase &Subsystems) {
+    Super::Initialize(Subsystems);
+    if (FSlateApplication::IsInitialized()) {
+        // The base router unbinds all of its focus listeners on deinitialization.
+        FSlateApplication::Get().OnFocusChanging().AddUObject(this, &ThisClass::OnPlayerFocus);
+    }
+}
+
+void UMythicUIActionRouter::OnPlayerFocus(const FFocusEvent &Event, const FWeakWidgetPath &,
+                                         const TSharedPtr<SWidget> &Previous, const FWidgetPath &Path,
+                                         const TSharedPtr<SWidget> &Target) {
+    auto *Local = GetLocalPlayer();
+    if (!Target || !Local) return;
+    const auto User = Local->GetSlateUser();
+    if (!User || Event.GetUser() != static_cast<uint32>(User->GetUserIndex())) return;
+
+    // A device change can ask UMG to focus the already focused row. Slate declines,
+    // so UMG schedules a retry that would undo this same press's navigation.
+    if (Previous && (Event.GetCause() == EFocusCause::Navigation || Event.GetCause() == EFocusCause::Mouse)) {
+        FReply &Pending = Local->GetSlateOperations();
+        if (Pending.GetUserFocusRecepient() == Previous) Pending.CancelFocusRequest();
+    }
+
+#if WITH_EDITOR
+    if (!Local->ViewportClient || !GetWorld() || GetWorld()->WorldType != EWorldType::PIE) return;
+    if (Target != Local->ViewportClient->GetGameViewportWidget()
+        && (Path.Widgets.Num() != 1 || Target != Local->ViewportClient->GetWindow())) return;
+    // The new path is still provisional. Let a click into an actual control win.
+    AsyncTask(ENamedThreads::GameThread, [Weak = TWeakObjectPtr<UMythicUIActionRouter>(this)] {
+        if (auto *Router = Weak.Get()) Router->RestoreViewportInput();
+    });
+#endif
+}
+
+#if WITH_EDITOR
+void UMythicUIActionRouter::RestoreViewportInput() {
+    if (!FSlateApplication::IsInitialized() || FSlateApplication::Get().GetActiveModalWindow()) return;
+    const auto *Local = GetLocalPlayer();
+    if (!Local || !Local->ViewportClient) return;
+    const auto User = Local->GetSlateUser();
+    const auto Viewport = Local->ViewportClient->GetGameViewportWidget();
+    if (!User || !Viewport) return;
+    if (User->GetFocusedWidget() != Viewport) {
+        // A floating PIE window wraps its viewport in a single play-command host.
+        // Never take focus from an editor window with a docked viewport.
+        const auto Window = Local->ViewportClient->GetWindow();
+        if (Window && User->GetFocusedWidget() == Window && Viewport->GetParentWidget() == Window->GetContent()) {
+            FSlateApplication::Get().SetUserFocus(User->GetUserIndex(), Viewport, EFocusCause::WindowActivate);
+        }
+        return;
+    }
+
+    // CommonUI skips the leaf configuration while another PIE window has focus during travel.
+    auto *Leaf = GetLeafmostActivatableWidget();
+    if (!Leaf || !Leaf->IsActivated() || !Leaf->IsVisible()) return;
+    if (const auto Config = Leaf->GetDesiredInputConfig()) SetActiveUIInputConfig(*Config, Leaf);
+    if (GetActiveInputMode() == ECommonInputMode::Menu) Leaf->RequestRefreshFocus();
+}
+#endif
 
 bool UMythicUIActionRouter::IsPointerMoving(ULocalPlayer *Local) {
     const auto *Router = Local ? Local->GetSubsystem<UMythicUIActionRouter>() : nullptr;

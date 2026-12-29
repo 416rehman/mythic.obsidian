@@ -15,6 +15,7 @@
 #include "Tests/Combat/MythicSessionRulesTestGameState.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/Menu/MythicEscapeMenuWidget.h"
+#include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "UI/Settings/MythicSettingRowBase.h"
@@ -80,6 +81,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsSessionTabTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     const UMythicSettingsScreenBase *Screen = ResolveSessionSettingsScreen();
     if (!TestNotNull(TEXT("Escape resolves to a settings screen"), Screen)
         || !TestNotNull(TEXT("the screen points at a catalog"), Screen->GetCatalog())) {
@@ -117,8 +119,6 @@ bool FMythicSettingsSessionTabTest::RunTest(const FString &Parameters) {
     UGameInstance *Game = NewObject<UGameInstance>(GEngine);
     Game->InitializeStandalone();
     ON_SCOPE_EXIT {
-        UMythicSettingAccess::RevertStaged();
-        UMythicSettingAccess::ClearSessionContext();
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
@@ -129,9 +129,8 @@ bool FMythicSettingsSessionTabTest::RunTest(const FString &Parameters) {
     }
     TestTrue(TEXT("PvP turns on for the read"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::SetSessionContext(Host);
-    TestTrue(TEXT("the admin requirement is met with an admin context"), UMythicSettingAccess::IsRequirementMet(SessionAdminTag()));
+    Draft->PlayerControllerChanged(Host);
+    TestTrue(TEXT("the admin requirement is met with an admin context"), Draft->IsRequirementMet(SessionAdminTag()));
     int32 Resolved = 0;
     for (const FMythicSettingDefinition &Row : Screen->GetRowsForCategory(SessionIndex)) {
         if (UMythicSettingsScreenBase::IsGroupHeading(Row)) {
@@ -139,18 +138,18 @@ bool FMythicSettingsSessionTabTest::RunTest(const FString &Parameters) {
         }
         const FGameplayTag Rule = UMythicSettingAccess::GetSessionRuleTag(Row);
         TestEqual(FString::Printf(TEXT("%s reads the live GameState value"), *Row.Label.ToString()),
-                  UMythicSettingAccess::ReadValue(Row), GameState->GetSessionRule(Rule), 0.0f);
-        TestTrue(FString::Printf(TEXT("%s is available to the admin"), *Row.Label.ToString()), UMythicSettingAccess::IsSettingAvailable(Row));
+                  Draft->ReadValue(Row), GameState->GetSessionRule(Rule), 0.0f);
+        TestTrue(FString::Printf(TEXT("%s is available to the admin"), *Row.Label.ToString()), Draft->IsSettingAvailable(Row));
         ++Resolved;
     }
     const FMythicSettingDefinition PvPRow = MakeSessionRow(*FMythicSessionRules::FindDefinition(Config, SESSION_RULE_PVP));
-    TestEqual(TEXT("the PvP row reads 1 while PvP is on"), UMythicSettingAccess::ReadValue(PvPRow), 1.0f, 0.0f);
+    TestEqual(TEXT("the PvP row reads 1 while PvP is on"), Draft->ReadValue(PvPRow), 1.0f, 0.0f);
 
     // No context: the requirement fails closed and the value falls back to the authored default, never to a stale world.
-    UMythicSettingAccess::ClearSessionContext();
-    TestFalse(TEXT("the admin requirement fails closed with no context"), UMythicSettingAccess::IsRequirementMet(SessionAdminTag()));
-    TestFalse(TEXT("a session row is unavailable with no context"), UMythicSettingAccess::IsSettingAvailable(PvPRow));
-    TestEqual(TEXT("a session row reads its authored default with no context"), UMythicSettingAccess::ReadValue(PvPRow), 0.0f, 0.0f);
+    Draft->PlayerControllerChanged(nullptr);
+    TestFalse(TEXT("the admin requirement fails closed with no context"), Draft->IsRequirementMet(SessionAdminTag()));
+    TestFalse(TEXT("a session row is unavailable with no context"), Draft->IsSettingAvailable(PvPRow));
+    TestEqual(TEXT("a session row reads its authored default with no context"), Draft->ReadValue(PvPRow), 0.0f, 0.0f);
 
     AddInfo(FString::Printf(TEXT("%d session rows drawn and %d resolved against %d authored rules"), Drawn, Resolved, Config.Rules.Num()));
     return true;
@@ -162,11 +161,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     UGameInstance *Game = NewObject<UGameInstance>(GEngine);
     Game->InitializeStandalone();
     ON_SCOPE_EXIT {
-        UMythicSettingAccess::RevertStaged();
-        UMythicSettingAccess::ClearSessionContext();
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
@@ -190,37 +188,46 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("PvP turns on"), MythicSessionFixture::SetRule(World, SESSION_RULE_PVP, 1.0f));
     const uint32 RevisionBefore = GameState->GetSessionRulesRevision();
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::SetSessionContext(Guest);
-    TestFalse(TEXT("a non-admin sees the row unavailable"), UMythicSettingAccess::IsSettingAvailable(PvPRow));
-    TestEqual(TEXT("a non-admin still reads the live value"), UMythicSettingAccess::ReadValue(PvPRow), 1.0f, 0.0f);
-    UMythicSettingAccess::RestoreDefaults(Catalog);
-    TestFalse(TEXT("a non-admin Restore Defaults stages nothing"), UMythicSettingAccess::HasStagedChanges());
-    TestFalse(TEXT("unavailable rows never count as non-default"), UMythicSettingAccess::HasNonDefaultValues(Catalog));
+    Draft->PlayerControllerChanged(Guest);
+    TestFalse(TEXT("a non-admin sees the row unavailable"), Draft->IsSettingAvailable(PvPRow));
+    TestEqual(TEXT("a non-admin still reads the live value"), Draft->ReadValue(PvPRow), 1.0f, 0.0f);
+    Draft->RestoreDefaults(Catalog);
+    TestFalse(TEXT("a non-admin Restore Defaults stages nothing"), Draft->HasStagedChanges());
+    TestFalse(TEXT("unavailable rows never count as non-default"), Draft->HasNonDefaultValues(Catalog));
 
     // The buffer does not know who you are; the server does. A staged guest write must die at the RPC.
-    UMythicSettingAccess::WriteValue(PvPRow, 0.0f);
-    TestTrue(TEXT("a guest can still stage locally"), UMythicSettingAccess::HasStagedChanges());
+    Draft->WriteValue(PvPRow, 0.0f);
+    TestTrue(TEXT("a guest can still stage locally"), Draft->HasStagedChanges());
     AddExpectedMessagePlain(TEXT("is not the session admin"), ELogVerbosity::Warning, EAutomationExpectedMessageFlags::Contains, 1);
-    UMythicSettingAccess::CommitStaged();
+    Draft->CommitStaged();
     TestEqual(TEXT("a guest commit never reaches the GameState"), GameState->GetSessionRule(SESSION_RULE_PVP), 1.0f, 0.0f);
     TestEqual(TEXT("a guest commit bumps no revision"), GameState->GetSessionRulesRevision(), RevisionBefore);
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::SetSessionContext(Host);
-    TestTrue(TEXT("the admin sees the row available"), UMythicSettingAccess::IsSettingAvailable(PvPRow));
-    TestTrue(TEXT("the admin sees PvP as non-default"), UMythicSettingAccess::HasNonDefaultValues(Catalog));
-    UMythicSettingAccess::RestoreDefaults(Catalog);
-    TestTrue(TEXT("an admin Restore Defaults stages the reset"), UMythicSettingAccess::HasStagedChanges());
-    TestEqual(TEXT("the row previews the default"), UMythicSettingAccess::ReadValue(PvPRow), 0.0f, 0.0f);
+    Draft->PlayerControllerChanged(Host);
+    TestTrue(TEXT("the admin sees the row available"), Draft->IsSettingAvailable(PvPRow));
+    TestTrue(TEXT("the admin sees PvP as non-default"), Draft->HasNonDefaultValues(Catalog));
+    Draft->RestoreDefaults(Catalog);
+    TestTrue(TEXT("an admin Restore Defaults stages the reset"), Draft->HasStagedChanges());
+    TestEqual(TEXT("the row previews the default"), Draft->ReadValue(PvPRow), 0.0f, 0.0f);
+    auto *Visitor = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    Visitor->PlayerControllerChanged(Guest);
+    TestEqual(TEXT("A guest sees the live rule while the host previews a reset"), Visitor->ReadValue(PvPRow), 1.f);
+    TestFalse(TEXT("Opening the host page cannot make a guest an admin"), Visitor->IsSettingAvailable(PvPRow));
+    Visitor->CommitStaged();
+    TestTrue(TEXT("The guest cannot commit the host's change"), Draft->HasStagedChanges());
+    Visitor->RevertStaged();
+    TestTrue(TEXT("The guest cannot cancel the host's change"), Draft->HasStagedChanges());
+    Visitor->WriteValue(PvPRow, 0.f);
+    Visitor->PlayerControllerChanged(Host);
+    TestFalse(TEXT("A replacement controller never inherits a pending rule"), Visitor->HasStagedChanges());
     TestEqual(TEXT("nothing reaches the GameState before Apply"), GameState->GetSessionRule(SESSION_RULE_PVP), 1.0f, 0.0f);
-    UMythicSettingAccess::CommitStaged();
+    Draft->CommitStaged();
     TestEqual(TEXT("Apply reaches the GameState"), GameState->GetSessionRule(SESSION_RULE_PVP), 0.0f, 0.0f);
     TestEqual(TEXT("Apply bumps the revision once"), GameState->GetSessionRulesRevision(), RevisionBefore + 1);
-    TestFalse(TEXT("nothing is left pending after Apply"), UMythicSettingAccess::HasStagedChanges());
+    TestFalse(TEXT("nothing is left pending after Apply"), Draft->HasStagedChanges());
 
-    UMythicSettingAccess::WriteValue(FriendlyFireRow, 1.0f);
-    UMythicSettingAccess::CommitStaged();
+    Draft->WriteValue(FriendlyFireRow, 1.0f);
+    Draft->CommitStaged();
     TestEqual(TEXT("an admin edit reaches the GameState"), GameState->GetSessionRule(SESSION_RULE_FRIENDLYFIRE), 1.0f, 0.0f);
     TestEqual(TEXT("the second Apply bumps the revision again"), GameState->GetSessionRulesRevision(), RevisionBefore + 2);
 
@@ -231,23 +238,23 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
     const FDelegateHandle Reentry = GameState->OnSessionRuleChangedNative.AddLambda([&](FGameplayTag Rule, float, float) {
         for (const FMythicSettingDefinition &Def : Catalog->Settings) {
             if (UMythicSettingAccess::GetSessionRuleTag(Def) == Rule) {
-                UMythicSettingAccess::WriteValue(Def, UMythicSettingAccess::ReadValue(Def));
-                bPendingSeenMidCommit |= UMythicSettingAccess::HasStagedChanges();
+                Draft->WriteValue(Def, Draft->ReadValue(Def));
+                bPendingSeenMidCommit |= Draft->HasStagedChanges();
                 ++ReentrantWrites;
             }
         }
     });
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteOptionIndex(PvPRow, 1);
-    UMythicSettingAccess::WriteOptionIndex(FriendlyFireRow, 0);
-    TestTrue(TEXT("two toggles are staged through their options"), UMythicSettingAccess::HasStagedChanges());
-    UMythicSettingAccess::CommitStaged();
+
+    Draft->WriteOptionIndex(PvPRow, 1);
+    Draft->WriteOptionIndex(FriendlyFireRow, 0);
+    TestTrue(TEXT("two toggles are staged through their options"), Draft->HasStagedChanges());
+    Draft->CommitStaged();
     GameState->OnSessionRuleChangedNative.Remove(Reentry);
     TestEqual(TEXT("both re-entrant commits land"), ReentrantWrites, 2);
     TestEqual(TEXT("PvP landed through the re-entrant commit"), GameState->GetSessionRule(SESSION_RULE_PVP), 1.0f, 0.0f);
     TestEqual(TEXT("friendly fire landed through the re-entrant commit"), GameState->GetSessionRule(SESSION_RULE_FRIENDLYFIRE), 0.0f, 0.0f);
     TestFalse(TEXT("the buffer reads empty while the handler redraws mid-commit"), bPendingSeenMidCommit);
-    TestFalse(TEXT("nothing is left pending after the re-entrant Apply"), UMythicSettingAccess::HasStagedChanges());
+    TestFalse(TEXT("nothing is left pending after the re-entrant Apply"), Draft->HasStagedChanges());
 
     AddInfo(FString::Printf(TEXT("%d rows staged: 1 guest reset refused, 1 guest commit refused, 2 admin commits landed, 2 re-entrant commits landed"),
                             Catalog->Settings.Num()));
@@ -260,11 +267,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsSessionUnregisteredRuleTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     UGameInstance *Game = NewObject<UGameInstance>(GEngine);
     Game->InitializeStandalone();
     ON_SCOPE_EXIT {
-        UMythicSettingAccess::RevertStaged();
-        UMythicSettingAccess::ClearSessionContext();
         DestroyOwnedAbilityTestWorld(Game);
     };
     UWorld *World = Game->GetWorld();
@@ -289,7 +295,7 @@ bool FMythicSettingsSessionUnregisteredRuleTest::RunTest(const FString &Paramete
               FGameplayTag::RequestGameplayTag(BadRows[0].SourceName, false).IsValid());
     TestTrue(TEXT("control: the foreign tag is registered"), FGameplayTag::RequestGameplayTag(BadRows[1].SourceName, false).IsValid());
 
-    UMythicSettingAccess::SetSessionContext(Host);
+    Draft->PlayerControllerChanged(Host);
     AddExpectedMessagePlain(TEXT("names no registered Session.Rule tag"), ELogVerbosity::Warning,
                             EAutomationExpectedMessageFlags::Contains, UE_ARRAY_COUNT(BadRows));
     int32 Dropped = 0;
@@ -298,21 +304,20 @@ bool FMythicSettingsSessionUnregisteredRuleTest::RunTest(const FString &Paramete
         Row.SourceName = Bad.SourceName;
         const uint32 RevisionBefore = GameState->GetSessionRulesRevision();
 
-        UMythicSettingAccess::BeginStaging();
-        UMythicSettingAccess::WriteValue(Row, 1.0f);
-        TestTrue(FString::Printf(TEXT("%s stages"), Bad.Name), UMythicSettingAccess::HasStagedChanges());
-        UMythicSettingAccess::CommitStaged();
+        Draft->WriteValue(Row, 1.0f);
+        TestTrue(FString::Printf(TEXT("%s stages"), Bad.Name), Draft->HasStagedChanges());
+        Draft->CommitStaged();
         TestEqual(FString::Printf(TEXT("%s commits without reaching the GameState"), Bad.Name), GameState->GetSessionRulesRevision(), RevisionBefore);
-        TestFalse(FString::Printf(TEXT("%s leaves nothing pending"), Bad.Name), UMythicSettingAccess::HasStagedChanges());
+        TestFalse(FString::Printf(TEXT("%s leaves nothing pending"), Bad.Name), Draft->HasStagedChanges());
         ++Dropped;
     }
 
     // The control: the same commit through a registered rule reaches the GameState, so the two dropped writes are the gate and not a dead path.
     const FMythicSettingDefinition PvPRow = MakeSessionRow(*FMythicSessionRules::FindDefinition(Config, SESSION_RULE_PVP));
     const uint32 RevisionBefore = GameState->GetSessionRulesRevision();
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteValue(PvPRow, 1.0f);
-    UMythicSettingAccess::CommitStaged();
+
+    Draft->WriteValue(PvPRow, 1.0f);
+    Draft->CommitStaged();
     TestEqual(TEXT("control: a registered rule commits through the RPC"), GameState->GetSessionRulesRevision(), RevisionBefore + 1);
     TestEqual(TEXT("control: the registered rule landed"), GameState->GetSessionRule(SESSION_RULE_PVP), 1.0f, 0.0f);
 

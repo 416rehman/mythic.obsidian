@@ -54,17 +54,27 @@ public:
     void AlignMenuView(const UObject& Owner, float Centre, UWidget* IncomingPage = nullptr, UWidget* PageActions = nullptr);
 	void ReleaseMenuView(const UObject& Owner, bool bKeepPanelVisible = false);
 	bool IsFramingPlayer(const APawn& Pawn) const;
-	void SetCameraPreview(const UObject& Owner, bool bPreview) {
-		if (bPreview) CameraPreview = &Owner;
-		else if (CameraPreview == &Owner) CameraPreview.Reset();
-	}
+    void SetCameraPreview(const UObject &Owner, bool bPreview, bool bFromEyes = false,
+                          FVector2D Sides = FVector2D::ZeroVector, const UWidget *Actions = nullptr);
+    TOptional<bool> PreviewFromEyes() const {
+        return CameraPreview.IsValid() ? TOptional<bool>(bEyeLevel) : TOptional<bool>();
+    }
 
 private:
 	mutable TSharedPtr<FMythicMenuView> MenuView;
-	TWeakObjectPtr<const UObject> CameraPreview;
+    FIntPoint PreviousViewSize = FIntPoint::ZeroValue;
+    TWeakObjectPtr<const UObject> CameraPreview;
+    bool bEyeLevel = false;
+    TWeakObjectPtr<APlayerController> PausedPreview;
+    FVector2D PreviewSides = FVector2D::ZeroVector;
+    float PreviewBlend = 0.f;
+    TWeakObjectPtr<const UWidget> PreviewActions;
+    double FootLine = 1.;
 
 	UPROPERTY(Transient)
 	TObjectPtr<class UMaterialInstanceDynamic> SubjectGrade;
+
+    void FramePreview(FMinimalViewInfo &View) const;
 
 	void StartLogin(EMythicLoginRoute Route);
 	void ClearLoginRequest();

@@ -188,7 +188,7 @@ protected:
     FText ApplyLabel = NSLOCTEXT("Mythic", "SettingsApply", "Apply");
 
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    FText DefaultsLabel = NSLOCTEXT("Mythic", "SettingsDefaults", "Restore Defaults");
+    FText DefaultsLabel = NSLOCTEXT("Mythic", "SettingsDefaults", "Defaults");
 
     /** Footer label while there is nothing to discard. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
@@ -196,7 +196,7 @@ protected:
 
     /** Footer label while leaving will discard the staged transaction. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    FText CancelLabel = NSLOCTEXT("Mythic", "SettingsCancelChanges", "Cancel Changes");
+    FText CancelLabel = NSLOCTEXT("Mythic", "SettingsCancelChanges", "Discard");
 
     /** Shown when nothing has focus yet, so the detail panel is never three empty lines. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
@@ -244,6 +244,7 @@ private:
     void BuildScreen();
 
     void ApplyCategoryVisibility();
+    void UpdateCameraPreview(bool bPreview) const;
 
     /** Pushes title, detail panel and footer text into whichever bound widgets exist. */
     void PushChrome();
@@ -310,8 +311,8 @@ private:
     int32 SessionBindRetries = 0;
     static constexpr int32 MaxSessionBindRetries = 30;
 
-    /** The controller this activation registered as the session context. Only its own entry is cleared on the way out. */
-    TWeakObjectPtr<APlayerController> SessionContextController;
+    UPROPERTY(Transient)
+    TObjectPtr<class UMythicSettingAccess> Draft;
 
     UPROPERTY()
     TObjectPtr<UMythicBoundActionButton> ResetButton;
@@ -325,7 +326,6 @@ private:
     UPROPERTY() TObjectPtr<UMythicControlsPage> ControlsPage;
     int32 ControlsCategory = INDEX_NONE;
     int32 PreviewCategory = INDEX_NONE;
-    void RefreshPausedCamera() const;
     bool bLeavingSettings = false;
     void HandleControlsCapture(bool bCapturing);
     void HandleControlsFocusHelp(const FText& Title,const FText& Body);

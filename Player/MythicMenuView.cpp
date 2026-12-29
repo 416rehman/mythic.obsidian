@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Player/MythicLocalPlayer.h"
+#include "Player/MythicPlayerCameraManager.h"
 #include "Player/MythicPortraitPath.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Replication/MythicNpcReplication.h"
@@ -594,6 +595,19 @@ void UMythicLocalPlayer::ReleaseMenuView(const UObject &Owner, bool bKeepPanelVi
     }
 }
 
+void UMythicLocalPlayer::SetCameraPreview(const UObject &Owner, bool bPreview, bool bFromEyes,
+                                          FVector2D Sides, const UWidget *Actions) {
+    if (bPreview) {
+        CameraPreview = &Owner;
+        bEyeLevel = bFromEyes;
+        PreviewSides = Sides;
+        PreviewActions = Actions;
+    } else if (CameraPreview == &Owner) {
+        CameraPreview.Reset();
+        PreviewActions.Reset();
+    }
+}
+
 FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector &Location, FRotator &Rotation,
     FViewport *Viewport, FViewElementDrawer *Drawer, int32 StereoViewIndex) {
     const auto *Settings = UMythicUserSettings::Get();
@@ -601,7 +615,46 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
         MenuView->Advance(Settings && Settings->GetReducedInterfaceMotion());
         if (const auto *Body = MenuView->Character.Get()) MenuView->UpdatePortraitDepth(*Body);
     }
+    if (CameraPreview.IsValid() || PreviewBlend > 0.f) {
+        const auto &Style = FMythicUIStyle::Get();
+        const bool bOpening = CameraPreview.IsValid();
+        const auto *Screen = Cast<UWidget>(CameraPreview.Get());
+        if (Screen && PreviewActions.IsValid()) {
+            const auto &Page = Screen->GetCachedGeometry();
+            const auto &Actions = PreviewActions->GetCachedGeometry();
+            const double Height = Page.GetLocalSize().Y;
+            if (Height > 0. && Actions.GetLocalSize().Y > 0.) {
+                const auto Above = Actions.LocalToAbsolute(FVector2D(0., -Actions.GetLocalSize().Y));
+                FootLine = FMath::Clamp(2. * Page.AbsoluteToLocal(Above).Y / Height - 1., 0., 1.);
+            }
+        }
+        const float Duration = bOpening ? Style.RevealSeconds : Style.RetireSeconds;
+        const float Step = Settings && Settings->GetReducedInterfaceMotion() ? 1.f
+            : float(FApp::GetDeltaTime()) / Duration;
+        PreviewBlend = FMath::Clamp(PreviewBlend + (bOpening ? Step : -Step), 0.f, 1.f);
+    }
+    if (CameraPreview.IsValid() || PausedPreview.IsValid()) {
+        auto *PC = GetPlayerController(GetWorld());
+        if (Family->bWorldIsPaused && PC && (CameraPreview.IsValid() || PausedPreview == PC)) {
+            // Continue the return blend after the page closes if the pause menu is still up.
+            PausedPreview = PC;
+            if (auto *Manager = Cast<AMythicPlayerCameraManager>(PC->PlayerCameraManager)) {
+                Manager->RefreshPausedPreview();
+                Family->bWorldIsPaused = false;
+            }
+        } else {
+            PausedPreview.Reset();
+        }
+    }
     FSceneView *View = Super::CalcSceneView(Family, Location, Rotation, Viewport, Drawer, StereoViewIndex);
+    if (View && View->UnscaledViewRect.Size() != PreviousViewSize) {
+        PreviousViewSize = View->UnscaledViewRect.Size();
+        if (Family->bWorldIsPaused) {
+            // The cloud pass otherwise keeps sampling the old viewport until play resumes.
+            View->bCameraCut = true;
+            Family->bWorldIsPaused = false;
+        }
+    }
     if (MenuView) MenuView->RevealPanel(MenuView->Position);
     if (View && (MenuView || CameraPreview.IsValid())) {
         // The loot beams share one effect that can extend far beyond the picked item.
@@ -626,9 +679,54 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
     return View;
 }
 
+void UMythicLocalPlayer::FramePreview(FMinimalViewInfo &View) const {
+    const auto *PC = GetPlayerController(GetWorld());
+    const auto *Body = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
+    if (!Body || PC->GetViewTarget() != Body || !ViewportClient || !ViewportClient->Viewport) return;
+    const FIntPoint Pixels = ViewportClient->Viewport->GetSizeXY();
+    const FIntPoint Extent(FMath::TruncToInt(Pixels.X * Size.X), FMath::TruncToInt(Pixels.Y * Size.Y));
+    if (Extent.X <= 0 || Extent.Y <= 0) return;
+    const double Field = FMythicUIStyle::ReadingFraction(double(Extent.X) / Extent.Y);
+    FVector2D Pan((PreviewSides.Y - PreviewSides.X) * Field, 0.);
+    const auto *Capsule = Body->GetCapsuleComponent();
+    const FVector ToBody = Capsule->GetComponentLocation() - View.Location;
+    const FVector Forward = View.Rotation.Vector();
+    const double Depth = FVector::DotProduct(ToBody, Forward);
+    const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+    if (Depth > HalfHeight && View.FOV > 0.f) {
+        // A wide window may preserve vertical FOV. Project with the same axis and lens as the game.
+        FSceneViewProjectionData Data;
+        Data.SetViewRectangle(FIntRect(FIntPoint::ZeroValue, Extent));
+        FMinimalViewInfo Lens = View;
+        FMinimalViewInfo::CalculateProjectionMatrixGivenView(Lens, AspectRatioAxisConstraint, ViewportClient->Viewport, Data);
+
+        const double Radius = Capsule->GetScaledCapsuleRadius();
+        const double Across = Data.ProjectionMatrix.M[0][0] / Depth;
+        const double Gap = (1. - PreviewSides.X - PreviewSides.Y) * Field;
+        const double Room = FMath::Max(0., Gap - Radius * Across);
+        const double Side = FVector::DotProduct(ToBody, View.Rotation.RotateVector(FVector::RightVector)) * Across;
+        const double Clear = FMath::SmoothStep(HalfHeight, HalfHeight + Radius, Depth);
+        Pan.X += (Side - FMath::Clamp(Side, -Room, Room)) * Clear;
+
+        // A close-up can fill the screen. Do not chase the feet if it would cut off the head.
+        const FVector Down = -View.Rotation.RotateVector(FVector::UpVector);
+        const auto Y = [&](const FVector &Point) {
+            return FVector::DotProduct(Point, Down) * Data.ProjectionMatrix.M[1][1] / FVector::DotProduct(Point, Forward);
+        };
+        const FVector Crown = FVector::UpVector * HalfHeight;
+        const double Above = FMath::Max(0., 1. + Y(ToBody + Crown));
+        const double Below = FMath::Max(0., Y(ToBody - Crown) - FootLine);
+        Pan.Y -= FMath::Min(Above, Below) * Clear;
+    }
+    View.OffCenterProjectionOffset += Pan * FMath::SmoothStep(0.f, 1.f, PreviewBlend);
+}
+
 void UMythicLocalPlayer::GetViewPoint(FMinimalViewInfo &View) const {
     Super::GetViewPoint(View);
-    if (!MenuView) return;
+    if (!MenuView) {
+        if (PreviewBlend > 0.f && View.ProjectionMode == ECameraProjectionMode::Perspective) FramePreview(View);
+        return;
+    }
     const auto *PC = GetPlayerController(GetWorld());
     const auto *Body = MenuView->Character.Get();
     const auto *Settings = UMythicUserSettings::Get();

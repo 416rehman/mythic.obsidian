@@ -60,6 +60,8 @@ public:
     UFUNCTION(BlueprintCallable, Category="Ability Aim") bool CycleCameraMode();
     UFUNCTION(BlueprintCallable, Category="Ability Aim") bool SelectCameraMode(int32 Index);
     UFUNCTION(BlueprintPure, Category="Ability Aim") FMythicCameraMode GetSelectedCameraMode() const;
+    /** Viewport and camera director only. A settings preview never changes gameplay aim or the selected mode. */
+    UFUNCTION(BlueprintPure, Category="Camera") FMythicCameraMode GetPresentedCameraMode() const;
     UFUNCTION(BlueprintPure, Category="Ability Aim") int32 GetSelectedCameraModeIndex() const { return SelectedMode; }
     UFUNCTION(BlueprintCallable, Category="Ability Aim") bool TryCaptureAimDirection(float MaxRange, FVector& OutDirection);
     /** Position in this local player's constrained view, normalized 0..1. No world trace. */

@@ -340,17 +340,18 @@ void UMythicTitleScreen::RefreshIdentity() {
 void UMythicTitleScreen::PrepareComfort() {
     const auto *Screen = SettingsScreen ? Cast<UMythicSettingsScreenBase>(SettingsScreen->GetDefaultObject()) : nullptr;
     const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
-    if (!Catalog) return;
+    auto *Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(GetOwningLocalPlayer());
+    if (!Catalog || !Draft) return;
 
     if (!ComfortRows->HasAnyChildren()) {
         for (FName Key : ComfortOptions) {
             const auto *Def = Catalog->Settings.FindByPredicate([Key](const auto &Setting) {
                 return Setting.Source == EMythicSettingSource::Property && Setting.SourceName == Key;
             });
-            if (!Def || !UMythicSettingAccess::IsSettingAvailable(*Def)) continue;
+            if (!Def || !Draft->IsSettingAvailable(*Def)) continue;
             if (!ComfortControl) continue;
             auto *Row = WidgetTree->ConstructWidget<UMythicSettingRowBase>(ComfortControl);
-            Row->SetDefinition(*Def, nullptr);
+            Row->SetDefinition(*Def, nullptr, Draft);
             Row->OnAdjustment.BindUObject(this, &ThisClass::ApplyComfort);
             ComfortRows->AddChild(Row);
         }
@@ -377,7 +378,7 @@ void UMythicTitleScreen::PrepareComfort() {
 }
 
 void UMythicTitleScreen::ApplyComfort() {
-    UMythicSettingAccess::CommitStaged();
+    GetOwningLocalPlayer()->GetSubsystem<UMythicSettingAccess>()->CommitStaged();
     if (auto *Settings = UMythicUserSettings::Get()) Settings->ApplyComfort();
 }
 

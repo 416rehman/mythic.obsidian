@@ -8,6 +8,7 @@ class MYTHIC_API AMythicPlayerCameraManager : public APlayerCameraManager {
     GENERATED_BODY()
 
 public:
+    void RefreshPausedPreview();
     using Super::StartCameraShake;
     virtual UCameraShakeBase *StartCameraShake(TSubclassOf<UCameraShakeBase> ShakeClass,
         const FAddCameraShakeParams &Params) override;
@@ -20,6 +21,7 @@ private:
     float FieldAngle = 0.f;
     float Shoulder = 0.f;
     float DistanceScale = 1.f;
-    bool bWasFirstPerson = false;
+    bool bPreviewUpdate = false;
+    uint64 PreviewFrame = MAX_uint64;
     TWeakObjectPtr<UCameraShakeBase> ActiveImpactShake;
 };

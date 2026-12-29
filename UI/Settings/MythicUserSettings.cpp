@@ -32,7 +32,7 @@ UMythicUserSettings *UMythicUserSettings::Get() {
 }
 
 float UMythicUserSettings::GetInterfaceVolume() const {
-    return FMath::Clamp(UMythicSettingAccess::ReadPreview(InterfaceVolumeKey(), InterfaceVolume), 0.f, 1.f);
+    return FMath::Clamp(InterfaceVolume, 0.f, 1.f);
 }
 
 void UMythicUserSettings::SetMasterVolume(float NewVolume) {
@@ -462,25 +462,25 @@ void UMythicUserSettings::ApplyVibration() const {
 }
 
 
-float UMythicUserSettings::GetSignedShoulderOffset() const {
-    const bool bLeft = UMythicSettingAccess::ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bLeftShoulder), bLeftShoulder) > .5f;
-    const float Offset = ShoulderOffsetRange.Clamp(UMythicSettingAccess::ReadPreview(
+float UMythicUserSettings::GetSignedShoulderOffset(const UMythicSettingAccess &Draft) const {
+    const bool bLeft = Draft.ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bLeftShoulder), bLeftShoulder) > .5f;
+    const float Offset = ShoulderOffsetRange.Clamp(Draft.ReadPreview(
         GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ShoulderOffset), ShoulderOffset));
     return bLeft ? -Offset : Offset;
 }
 
-float UMythicUserSettings::GetThirdPersonDistance() const {
-    return ThirdPersonDistanceRange.Clamp(UMythicSettingAccess::ReadPreview(
+float UMythicUserSettings::GetThirdPersonDistance(const UMythicSettingAccess &Draft) const {
+    return ThirdPersonDistanceRange.Clamp(Draft.ReadPreview(
         GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonDistance), ThirdPersonDistance));
 }
 
-float UMythicUserSettings::GetThirdPersonFOV() const {
-    return ThirdPersonFOVRange.Clamp(UMythicSettingAccess::ReadPreview(
+float UMythicUserSettings::GetThirdPersonFOV(const UMythicSettingAccess &Draft) const {
+    return ThirdPersonFOVRange.Clamp(Draft.ReadPreview(
         GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonFOV), ThirdPersonFOV));
 }
 
-float UMythicUserSettings::GetFirstPersonFOV() const {
-    return FirstPersonFOVRange.Clamp(UMythicSettingAccess::ReadPreview(
+float UMythicUserSettings::GetFirstPersonFOV(const UMythicSettingAccess &Draft) const {
+    return FirstPersonFOVRange.Clamp(Draft.ReadPreview(
         GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FirstPersonFOV), FirstPersonFOV));
 }
 

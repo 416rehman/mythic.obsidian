@@ -112,9 +112,8 @@ bool OptionPayloadsEqual(const FMythicSettingOption &A, const FMythicSettingOpti
     return true;
 }
 
-int32 ResolveOptionIndex(const FMythicSettingDefinition &Def, float Current,
+int32 ResolveOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Current,
                          bool bAllowValueOnlyFallback) {
-    const TArray<FMythicSettingOption> Options = UMythicSettingAccess::GetAvailableOptions(Def);
 
     int32 ValueOnlyMatch = INDEX_NONE;
     int32 BestExactMatch = INDEX_NONE;
@@ -147,8 +146,7 @@ int32 ResolveOptionIndex(const FMythicSettingDefinition &Def, float Current,
     return bAllowValueOnlyFallback ? ValueOnlyMatch : INDEX_NONE;
 }
 
-int32 ResolveDefaultOptionIndex(const FMythicSettingDefinition &Def) {
-    const TArray<FMythicSettingOption> Options = UMythicSettingAccess::GetAvailableOptions(Def);
+int32 ResolveDefaultOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Default) {
 
     int32 MarkedDefault = INDEX_NONE;
     int32 MarkedCount = 0;
@@ -169,7 +167,7 @@ int32 ResolveDefaultOptionIndex(const FMythicSettingDefinition &Def) {
     // first match would make reorderings silently change which companion profile Reset restores.
     int32 UniqueValueMatch = INDEX_NONE;
     for (int32 Index = 0; Index < Options.Num(); ++Index) {
-        if (!FMath::IsNearlyEqual(Options[Index].Value, Def.DefaultValue, 0.001f)) {
+        if (!FMath::IsNearlyEqual(Options[Index].Value, Default, 0.001f)) {
             continue;
         }
         if (UniqueValueMatch != INDEX_NONE) {
@@ -182,42 +180,13 @@ int32 ResolveDefaultOptionIndex(const FMythicSettingDefinition &Def) {
 
 } // namespace
 
-TMap<TWeakObjectPtr<ULocalPlayer>, TWeakObjectPtr<APlayerController>> UMythicSettingAccess::SessionContexts;
-TWeakObjectPtr<ULocalPlayer> UMythicSettingAccess::ActiveSessionPlayer;
-
-void UMythicSettingAccess::SetSessionContext(APlayerController *Controller) {
-    if (!Controller) {
-        return;
+void UMythicSettingAccess::PlayerControllerChanged(APlayerController *NewController) {
+    Super::PlayerControllerChanged(NewController);
+    // A pending rule belongs to the world that offered it.
+    if (SessionController != NewController) {
+        RevertStaged();
+        SessionController = NewController;
     }
-    const TWeakObjectPtr<ULocalPlayer> Player = Controller->GetLocalPlayer();
-    SessionContexts.Add(Player, Controller);
-    ActiveSessionPlayer = Player;
-}
-
-void UMythicSettingAccess::ClearSessionContext(const APlayerController *Controller) {
-    for (auto It = SessionContexts.CreateIterator(); It; ++It) {
-        if (!It->Value.IsValid() || It->Value.Get() == Controller) {
-            It.RemoveCurrent();
-        }
-    }
-    if (SessionContexts.Contains(ActiveSessionPlayer)) {
-        return;
-    }
-    ActiveSessionPlayer.Reset();
-    for (const TPair<TWeakObjectPtr<ULocalPlayer>, TWeakObjectPtr<APlayerController>> &Entry : SessionContexts) {
-        ActiveSessionPlayer = Entry.Key;
-        break;
-    }
-}
-
-void UMythicSettingAccess::ClearSessionContext() {
-    SessionContexts.Reset();
-    ActiveSessionPlayer.Reset();
-}
-
-APlayerController *UMythicSettingAccess::GetSessionContext() {
-    const TWeakObjectPtr<APlayerController> *Found = SessionContexts.Find(ActiveSessionPlayer);
-    return Found ? Found->Get() : nullptr;
 }
 
 FGameplayTag UMythicSettingAccess::GetSessionRuleTag(const FMythicSettingDefinition &Def) {
@@ -238,7 +207,7 @@ bool UMythicSettingAccess::IsRequirementMet(FGameplayTag Requirement) {
     // Fails CLOSED, unlike the hardware gates below: a row that writes for everyone in the session must never
     // open because the screen forgot to say whose session it is.
     if (IsSessionAdminRequirement(Requirement)) {
-        const APlayerController *Controller = GetSessionContext();
+        const APlayerController *Controller = SessionController.Get();
         const AMythicPlayerState *State = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
         return State && State->IsSessionAdmin();
     }
@@ -261,7 +230,7 @@ bool UMythicSettingAccess::IsSettingAvailable(const FMythicSettingDefinition &De
 
 TArray<FMythicSettingOption> UMythicSettingAccess::GetAvailableOptions(const FMythicSettingDefinition &Def) {
     TArray<FMythicSettingOption> Options = Def.GetOptions();
-    Options.RemoveAll([](const FMythicSettingOption &Option) { return !IsRequirementMet(Option.Requires); });
+    Options.RemoveAll([this](const FMythicSettingOption &Option) { return !IsRequirementMet(Option.Requires); });
     return Options;
 }
 
@@ -271,15 +240,25 @@ float UMythicSettingAccess::ReadValue(const FMythicSettingDefinition &Def) {
     if (const FPending *Change = PendingChanges.Find(Def.SourceName)) {
         return Change->Value;
     }
-    return ReadValueUncached(Def);
+    return ReadCommittedValue(Def);
 }
 
-float UMythicSettingAccess::ReadPreview(FName Name, float Saved) {
+void UMythicSettingAccess::PreviewDrag(FName Setting, float Value) {
+    DraggedSetting = Setting;
+    DraggedValue = Value;
+}
+
+void UMythicSettingAccess::FinishDrag(FName Setting) {
+    if (DraggedSetting == Setting) DraggedSetting = NAME_None;
+}
+
+float UMythicSettingAccess::ReadPreview(FName Name, float Saved) const {
+    if (Name == DraggedSetting && !Name.IsNone()) return DraggedValue;
     const FPending *Change = PendingChanges.Find(Name);
     return Change ? Change->Value : Saved;
 }
 
-float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &Def) {
+float UMythicSettingAccess::ReadCommittedValue(const FMythicSettingDefinition &Def) {
     switch (Def.Source) {
         case EMythicSettingSource::CVar: {
             const IConsoleVariable *CVar = FindCVar(Def.SourceName);
@@ -326,7 +305,7 @@ float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &De
             return Level == INDEX_NONE ? Def.DefaultValue : static_cast<float>(Level);
         }
         case EMythicSettingSource::SessionRule: {
-            const APlayerController *Controller = GetSessionContext();
+            const APlayerController *Controller = SessionController.Get();
             return AMythicGameState::ResolveSessionRule(Controller ? Controller->GetWorld() : nullptr,
                                                         GetSessionRuleTag(Def));
         }
@@ -335,19 +314,13 @@ float UMythicSettingAccess::ReadValueUncached(const FMythicSettingDefinition &De
     }
 }
 
-TMap<FName, UMythicSettingAccess::FPending> UMythicSettingAccess::PendingChanges;
-
-void UMythicSettingAccess::BeginStaging() {
-    PendingChanges.Empty();
-}
-
 bool UMythicSettingAccess::HasStagedChanges() {
     return PendingChanges.Num() > 0;
 }
 
 bool UMythicSettingAccess::IsPartySuspended(const FMythicSettingDefinition &Def) {
     if (GetSessionRuleTag(Def) != SESSION_RULE_SHAREDPARTY) return false;
-    const auto *Controller = GetSessionContext();
+    const auto *Controller = SessionController.Get();
     const bool bLive = AMythicGameState::ResolveSessionRuleBool(Controller ? Controller->GetWorld() : nullptr, SESSION_RULE_PVP);
     const bool bPvP = ReadPreview(SESSION_RULE_PVP.GetTag().GetTagName(), bLive) >= .5f;
     return !UMythicPartySubsystem::ShouldFormCoopParty(true, bPvP);
@@ -371,12 +344,9 @@ bool UMythicSettingAccess::OnlyCameraAndScaleChanged() {
 }
 
 void UMythicSettingAccess::CommitStaged() {
-    // Replay every buffered change for real, in one pass, then let the caller save. Doing the whole set
-    // at once is also why Apply costs one scalability rebuild instead of one per keystroke.
-    // The batch is detached first: a session-rule write lands synchronously on a host and its change
-    // delegate re-enters WriteValue, which would otherwise remove the entry this loop is reading.
+    // Host rule changes can call WriteValue synchronously. Detach the batch before iterating.
     TMap<FName, FPending> Batch = MoveTemp(PendingChanges);
-    PendingChanges.Reset();
+    RevertStaged();
     for (const TPair<FName, FPending> &Pair : Batch) {
         const FPending &Change = Pair.Value;
         ApplyValueForReal(Change.Def, Change.Value);
@@ -394,13 +364,8 @@ void UMythicSettingAccess::CommitStaged() {
 }
 
 void UMythicSettingAccess::RevertStaged() {
-    // Nothing was ever applied, so discarding is just forgetting. No restore pass, and therefore no way
-    // for a restore to disagree with what was actually set.
-    PendingChanges.Empty();
-}
-
-float UMythicSettingAccess::ReadCommittedValue(const FMythicSettingDefinition &Def) {
-    return ReadValueUncached(Def);
+    PendingChanges.Reset();
+    DraggedSetting = NAME_None;
 }
 
 void UMythicSettingAccess::WriteValue(const FMythicSettingDefinition &Def, float Value) {
@@ -412,7 +377,7 @@ void UMythicSettingAccess::WriteValue(const FMythicSettingDefinition &Def, float
 
     // Dirty means different from the committed value, not merely "the row was touched". Returning a
     // slider or toggle to where it started must disable Apply and make Back read as Back again.
-    if (FMath::IsNearlyEqual(Value, ReadValueUncached(Def), 0.001f)) {
+    if (FMath::IsNearlyEqual(Value, ReadCommittedValue(Def), 0.001f)) {
         PendingChanges.Remove(Def.SourceName);
         return;
     }
@@ -476,7 +441,7 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
                        *Def.SourceName.ToString());
                 break;
             }
-            AMythicPlayerController *Controller = Cast<AMythicPlayerController>(GetSessionContext());
+            AMythicPlayerController *Controller = Cast<AMythicPlayerController>(SessionController.Get());
             if (!Controller) {
                 UE_LOG(Myth, Warning, TEXT("Session rule '%s' staged with no session context; write dropped"),
                        *Def.SourceName.ToString());
@@ -491,21 +456,16 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
 }
 
 int32 UMythicSettingAccess::ReadOptionIndex(const FMythicSettingDefinition &Def) {
-    if (const FPending *Change = PendingChanges.Find(Def.SourceName)) {
-        if (Change->bHasOption) {
-            const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
-            return Options.IndexOfByPredicate(
-                [Change](const FMythicSettingOption &Option) {
-                    return OptionPayloadsEqual(Option, Change->Option);
-                });
-        }
-        return ResolveOptionIndex(Def, Change->Value, /*bAllowValueOnlyFallback*/ true);
+    const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
+    const FPending *Change = PendingChanges.Find(Def.SourceName);
+    if (Change && Change->bHasOption) {
+        // Two profiles can share a value. Preserve the exact choice while it is staged.
+        return Options.IndexOfByPredicate([Change](const FMythicSettingOption &Option) {
+            return OptionPayloadsEqual(Option, Change->Option);
+        });
     }
-    /**
-     * Two options can share a primary value and differ only in the profile that rides them. Exact extra
-     * cvar matches therefore win over a bare value match; a live value matching nothing reports NONE.
-     */
-    return ResolveOptionIndex(Def, ReadValueUncached(Def), /*bAllowValueOnlyFallback*/ true);
+    const float Value = Change ? Change->Value : ReadCommittedValue(Def);
+    return ResolveOptionIndex(Options, Value, /*bAllowValueOnlyFallback*/ true);
 }
 
 void UMythicSettingAccess::WriteOptionIndex(const FMythicSettingDefinition &Def, int32 Index) {
@@ -514,7 +474,7 @@ void UMythicSettingAccess::WriteOptionIndex(const FMythicSettingDefinition &Def,
         return;
     }
 
-    if (Index == ResolveOptionIndex(Def, ReadValueUncached(Def),
+    if (Index == ResolveOptionIndex(Options, ReadCommittedValue(Def),
                                     /*bAllowValueOnlyFallback*/ false)) {
         PendingChanges.Remove(Def.SourceName);
         return;
@@ -570,12 +530,12 @@ TOptional<float> UMythicSettingAccess::ParseNumber(const FMythicSettingDefinitio
 bool UMythicSettingAccess::IsAtDefault(const FMythicSettingDefinition &Def) {
     if (Def.Control == EMythicSettingControl::Select ||
         Def.Control == EMythicSettingControl::Toggle) {
-        const int32 DefaultIndex = ResolveDefaultOptionIndex(Def);
+        const auto Options = GetAvailableOptions(Def);
+        const int32 DefaultIndex = ResolveDefaultOptionIndex(Options, Def.DefaultValue);
         if (DefaultIndex == INDEX_NONE) {
             return false;
         }
         if (const FPending *Change = PendingChanges.Find(Def.SourceName)) {
-            const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
             if (Change->bHasOption) {
                 return Options.IsValidIndex(DefaultIndex) &&
                        OptionPayloadsEqual(Change->Option, Options[DefaultIndex]);
@@ -584,7 +544,7 @@ bool UMythicSettingAccess::IsAtDefault(const FMythicSettingDefinition &Def) {
                    Options[DefaultIndex].ExtraCVars.IsEmpty() &&
                    FMath::IsNearlyEqual(Change->Value, Options[DefaultIndex].Value, 0.001f);
         }
-        return ResolveOptionIndex(Def, ReadValueUncached(Def),
+        return ResolveOptionIndex(Options, ReadCommittedValue(Def),
                                   /*bAllowValueOnlyFallback*/ false) == DefaultIndex;
     }
     return FMath::IsNearlyEqual(ReadValue(Def), Def.DefaultValue, 0.001f);
@@ -593,7 +553,8 @@ bool UMythicSettingAccess::IsAtDefault(const FMythicSettingDefinition &Def) {
 void UMythicSettingAccess::StageDefault(const FMythicSettingDefinition &Def) {
     if (Def.Control == EMythicSettingControl::Select ||
         Def.Control == EMythicSettingControl::Toggle) {
-        const int32 DefaultIndex = ResolveDefaultOptionIndex(Def);
+        const auto Options = GetAvailableOptions(Def);
+        const int32 DefaultIndex = ResolveDefaultOptionIndex(Options, Def.DefaultValue);
         if (DefaultIndex != INDEX_NONE) {
             WriteOptionIndex(Def, DefaultIndex);
             return;
@@ -612,7 +573,7 @@ void UMythicSettingAccess::RestoreDefaults(const UMythicSettingsCatalog *Catalog
     }
     // Reset is one proposal like every other edit. It must remain reversible until Apply, otherwise the
     // screen's Cancel button lies: pressing Reset and then Cancel would already have saved the reset.
-    PendingChanges.Empty();
+    RevertStaged();
     for (const FMythicSettingDefinition &Def : Catalog->Settings) {
         // A row this player cannot touch is not theirs to reset either; staging it would make Apply send a
         // write the server refuses.

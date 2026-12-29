@@ -4,6 +4,8 @@
 #include "CommonUITypes.h"
 #include "InputAction.h"
 #include "Misc/ScopeExit.h"
+#include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -32,6 +34,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsStageTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     // THE BEHAVIOUR THIS EXISTS FOR: a settings screen must be a proposal. Changing a row may not touch
     // the running game - it is what makes the screen safe to explore, and it is why stepping through five
     // quality levels costs five map writes instead of five renderer rebuilds.
@@ -44,46 +47,45 @@ bool FMythicSettingsStageTest::RunTest(const FString &Parameters) {
     const FMythicSettingDefinition Def = MakeCVarSetting(Name);
     const float Before = LiveCVar(Name);
 
-    UMythicSettingAccess::BeginStaging();
-    TestFalse(TEXT("a fresh screen has nothing pending"), UMythicSettingAccess::HasStagedChanges());
+    TestFalse(TEXT("a fresh screen has nothing pending"), Draft->HasStagedChanges());
 
     const float Proposed = Before + 0.25f;
-    UMythicSettingAccess::WriteValue(Def, Proposed);
+    Draft->WriteValue(Def, Proposed);
 
-    TestTrue(TEXT("the change is now pending"), UMythicSettingAccess::HasStagedChanges());
+    TestTrue(TEXT("the change is now pending"), Draft->HasStagedChanges());
     TestEqual(TEXT("the row shows what the player asked for"),
-              UMythicSettingAccess::ReadValue(Def), Proposed);
+              Draft->ReadValue(Def), Proposed);
     // The whole point: the game has not heard about it.
     TestEqual(TEXT("the live cvar is untouched before Apply"), LiveCVar(Name), Before);
 
     // Dirty means different, not merely touched. Returning a control to its opening value must turn Apply
     // back off and restore the footer's plain Back action without requiring a screen reopen.
-    UMythicSettingAccess::WriteValue(Def, Before);
+    Draft->WriteValue(Def, Before);
     TestFalse(TEXT("returning to the committed value clears dirty state"),
-              UMythicSettingAccess::HasStagedChanges());
+              Draft->HasStagedChanges());
     TestEqual(TEXT("the row reads the committed value after undoing the edit"),
-              UMythicSettingAccess::ReadValue(Def), Before);
+              Draft->ReadValue(Def), Before);
     TestEqual(TEXT("undoing a staged edit still does not touch the live cvar"), LiveCVar(Name), Before);
 
-    UMythicSettingAccess::WriteValue(Def, Proposed);
+    Draft->WriteValue(Def, Proposed);
 
     // Backing out discards, and because nothing was applied there is no restore pass to get wrong.
-    UMythicSettingAccess::RevertStaged();
-    TestFalse(TEXT("discarding clears the buffer"), UMythicSettingAccess::HasStagedChanges());
+    Draft->RevertStaged();
+    TestFalse(TEXT("discarding clears the buffer"), Draft->HasStagedChanges());
     TestEqual(TEXT("and the cvar is still what it always was"), LiveCVar(Name), Before);
-    TestEqual(TEXT("the row reads the live value again"), UMythicSettingAccess::ReadValue(Def), Before);
+    TestEqual(TEXT("the row reads the live value again"), Draft->ReadValue(Def), Before);
 
     // Apply is the only thing that reaches the renderer.
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteValue(Def, Proposed);
-    UMythicSettingAccess::CommitStaged();
+
+    Draft->WriteValue(Def, Proposed);
+    Draft->CommitStaged();
     TestEqual(TEXT("Apply writes the value for real"), LiveCVar(Name), Proposed);
-    TestFalse(TEXT("and nothing is left pending"), UMythicSettingAccess::HasStagedChanges());
+    TestFalse(TEXT("and nothing is left pending"), Draft->HasStagedChanges());
 
     // Leave the machine as we found it.
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteValue(Def, Before);
-    UMythicSettingAccess::CommitStaged();
+
+    Draft->WriteValue(Def, Before);
+    Draft->CommitStaged();
 
     return true;
 }
@@ -94,6 +96,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsRestoreDefaultsStageTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     const TCHAR *Name = TEXT("r.Tonemapper.Sharpen");
     if (!IConsoleManager::Get().FindConsoleVariable(Name)) {
         AddWarning(TEXT("r.Tonemapper.Sharpen is not registered in this build; staged defaults untested"));
@@ -107,20 +110,19 @@ bool FMythicSettingsRestoreDefaultsStageTest::RunTest(const FString &Parameters)
     UMythicSettingsCatalog *Catalog = NewObject<UMythicSettingsCatalog>(GetTransientPackage());
     Catalog->Settings.Add(Def);
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::RestoreDefaults(Catalog);
+    Draft->RestoreDefaults(Catalog);
 
     TestTrue(TEXT("Reset Defaults creates a pending proposal"),
-             UMythicSettingAccess::HasStagedChanges());
+             Draft->HasStagedChanges());
     TestEqual(TEXT("the row previews its authored default"),
-              UMythicSettingAccess::ReadValue(Def), Def.DefaultValue);
+              Draft->ReadValue(Def), Def.DefaultValue);
     TestEqual(TEXT("Reset Defaults does not mutate the running game before Apply"),
               LiveCVar(Name), Before);
 
-    UMythicSettingAccess::RevertStaged();
-    TestFalse(TEXT("Cancel clears a staged reset"), UMythicSettingAccess::HasStagedChanges());
+    Draft->RevertStaged();
+    TestFalse(TEXT("Cancel clears a staged reset"), Draft->HasStagedChanges());
     TestEqual(TEXT("Cancel restores the row to its committed value"),
-              UMythicSettingAccess::ReadValue(Def), Before);
+              Draft->ReadValue(Def), Before);
     TestEqual(TEXT("Cancel after Reset Defaults leaves the live cvar unchanged"),
               LiveCVar(Name), Before);
 
@@ -133,6 +135,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsOptionStageTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     // Two options can share a primary value and differ only by the profile riding them - Software and
     // Hardware Ray Tracing are both r.DynamicGlobalIlluminationMethod 1. Staging has to remember WHICH
     // option was chosen, or Apply replays the wrong extras and the setting silently reverts.
@@ -156,17 +159,16 @@ bool FMythicSettingsOptionStageTest::RunTest(const FString &Parameters) {
 
     const float Before = LiveCVar(Name);
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteOptionIndex(Def, 1);
+    Draft->WriteOptionIndex(Def, 1);
 
     TestEqual(TEXT("the second option stays chosen even though it shares a value"),
-              UMythicSettingAccess::ReadOptionIndex(Def), 1);
+              Draft->ReadOptionIndex(Def), 1);
     TestEqual(TEXT("and still nothing reached the cvar"), LiveCVar(Name), Before);
 
-    UMythicSettingAccess::RevertStaged();
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteValue(Def, Before);
-    UMythicSettingAccess::CommitStaged();
+    Draft->RevertStaged();
+
+    Draft->WriteValue(Def, Before);
+    Draft->CommitStaged();
 
     return true;
 }
@@ -177,6 +179,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsProfileDefaultTest::RunTest(const FString &Parameters) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     const FName PrimaryName(TEXT("r.Tonemapper.Sharpen"));
     const FName CompanionName(TEXT("r.MotionBlurQuality"));
     IConsoleVariable *Primary = IConsoleManager::Get().FindConsoleVariable(*PrimaryName.ToString());
@@ -202,19 +205,18 @@ bool FMythicSettingsProfileDefaultTest::RunTest(const FString &Parameters) {
     LiveProfile.ExtraCVars.Add(CompanionName, Companion->GetFloat());
     Def.Options = {DefaultProfile, LiveProfile};
 
-    UMythicSettingAccess::BeginStaging();
     TestFalse(TEXT("a matching primary value does not hide companion-profile drift"),
-              UMythicSettingAccess::IsAtDefault(Def));
+              Draft->IsAtDefault(Def));
 
-    UMythicSettingAccess::StageDefault(Def);
-    TestTrue(TEXT("the explicit default profile is staged"), UMythicSettingAccess::HasStagedChanges());
+    Draft->StageDefault(Def);
+    TestTrue(TEXT("the explicit default profile is staged"), Draft->HasStagedChanges());
     TestEqual(TEXT("staging preserves the explicit profile identity"),
-              UMythicSettingAccess::ReadOptionIndex(Def), 0);
-    TestTrue(TEXT("the staged default profile reads as default"), UMythicSettingAccess::IsAtDefault(Def));
+              Draft->ReadOptionIndex(Def), 0);
+    TestTrue(TEXT("the staged default profile reads as default"), Draft->IsAtDefault(Def));
     TestEqual(TEXT("staging a profile does not mutate its companion cvar"),
               Companion->GetFloat(), LiveProfile.ExtraCVars[CompanionName]);
 
-    UMythicSettingAccess::RevertStaged();
+    Draft->RevertStaged();
     return true;
 }
 
@@ -224,6 +226,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicCameraShakeSettingTest::RunTest(const FString &) {
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     UMythicUserSettings *Settings = UMythicUserSettings::Get();
     const auto *Catalog = LoadObject<UMythicSettingsCatalog>(nullptr,
         TEXT("/Game/Mythic/UI/Settings/DA_SettingsCatalog.DA_SettingsCatalog"));
@@ -240,7 +243,7 @@ bool FMythicCameraShakeSettingTest::RunTest(const FString &) {
     }
     const uint8 InitialIntensity = Settings->GetCameraShakeIntensity();
     ON_SCOPE_EXIT {
-        UMythicSettingAccess::RevertStaged();
+        Draft->RevertStaged();
         Settings->SetCameraShakeIntensity(InitialIntensity);
         Settings->SaveSettings();
     };
@@ -250,25 +253,24 @@ bool FMythicCameraShakeSettingTest::RunTest(const FString &) {
     TestEqual(TEXT("Light is the authored default"), Def->DefaultValue, 1.0f);
 
     Settings->SetCameraShakeIntensity(1);
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::WriteOptionIndex(*Def, 0);
-    TestEqual(TEXT("The row previews Off"), UMythicSettingAccess::ReadOptionIndex(*Def), 0);
+
+    Draft->WriteOptionIndex(*Def, 0);
+    TestEqual(TEXT("The row previews Off"), Draft->ReadOptionIndex(*Def), 0);
     TestEqual(TEXT("The active scale stays Light until Apply"), Settings->GetCameraShakeScale(), 0.25f);
-    UMythicSettingAccess::RevertStaged();
-    TestEqual(TEXT("Cancel returns the row to Light"), UMythicSettingAccess::ReadOptionIndex(*Def), 1);
+    Draft->RevertStaged();
+    TestEqual(TEXT("Cancel returns the row to Light"), Draft->ReadOptionIndex(*Def), 1);
 
     constexpr float Scales[] = {0.0f, 0.25f, 0.5f, 1.0f};
     for (int32 Index = 0; Index < UE_ARRAY_COUNT(Scales); ++Index) {
-        UMythicSettingAccess::BeginStaging();
-        UMythicSettingAccess::WriteOptionIndex(*Def, Index);
-        UMythicSettingAccess::CommitStaged();
+
+        Draft->WriteOptionIndex(*Def, Index);
+        Draft->CommitStaged();
         TestEqual(TEXT("Apply sets the selected scale"), Settings->GetCameraShakeScale(), Scales[Index]);
     }
 
-    UMythicSettingAccess::BeginStaging();
-    UMythicSettingAccess::StageDefault(*Def);
+    Draft->StageDefault(*Def);
     TestEqual(TEXT("The default proposal leaves Strong active until Apply"), Settings->GetCameraShakeScale(), 1.0f);
-    UMythicSettingAccess::CommitStaged();
+    Draft->CommitStaged();
     TestEqual(TEXT("Restore Defaults applies Light"), Settings->GetCameraShakeScale(), 0.25f);
     return true;
 }
@@ -293,7 +295,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicViewPreferencesTest, "Mythic.UI.CameraPr
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicViewPreferencesTest::RunTest(const FString &) {
-    using Access = UMythicSettingAccess;
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
     auto *Settings = UMythicUserSettings::Get();
     const auto *Catalog = LoadObject<UMythicSettingsCatalog>(nullptr,
         TEXT("/Game/Mythic/UI/Settings/DA_SettingsCatalog.DA_SettingsCatalog"));
@@ -314,12 +316,12 @@ bool FMythicViewPreferencesTest::RunTest(const FString &) {
     if (!Left || !Side || !Distance || !Third || !First) return false;
 
     TMap<const FMythicSettingDefinition *, float> Originals;
-    Access::BeginStaging();
-    for (auto *Row : {Left, Side, Distance, Third, First}) Originals.Add(Row, Access::ReadCommittedValue(*Row));
+
+    for (auto *Row : {Left, Side, Distance, Third, First}) Originals.Add(Row, Draft->ReadCommittedValue(*Row));
     ON_SCOPE_EXIT {
-        Access::RevertStaged();
-        for (const auto &Entry : Originals) Access::WriteValue(*Entry.Key, Entry.Value);
-        Access::CommitStaged();
+        Draft->RevertStaged();
+        for (const auto &Entry : Originals) Draft->WriteValue(*Entry.Key, Entry.Value);
+        Draft->CommitStaged();
     };
     for (auto *Row : {Side, Distance, Third, First}) {
         float Low = 0, High = 0, Default = 0;
@@ -329,42 +331,52 @@ bool FMythicViewPreferencesTest::RunTest(const FString &) {
         TestEqual(TEXT("Slider ceiling agrees with the camera"), Row->MaxValue, High);
         TestEqual(TEXT("Reset matches the authored camera"), Row->DefaultValue, Default);
     }
-    Access::WriteValue(*Left, Originals[Left] > 0.f ? 0.f : 1.f);
-    TestTrue(TEXT("Shoulder changes leave the display alone"), Access::OnlyCameraAndScaleChanged());
+    Draft->WriteValue(*Left, Originals[Left] > 0.f ? 0.f : 1.f);
+    TestTrue(TEXT("Shoulder changes leave the display alone"), Draft->OnlyCameraAndScaleChanged());
     const auto *Scale = Find(UMythicUserSettings::UIScaleKey());
     const auto *Audio = Find(UMythicUserSettings::InterfaceVolumeKey());
     if (!Scale || !Audio) return false;
-    const auto StageAnotherValue = [](const FMythicSettingDefinition &Row) {
-        Access::WriteValue(Row, Access::ReadCommittedValue(Row) == Row.MinValue ? Row.MaxValue : Row.MinValue);
+    const auto StageAnotherValue = [Draft](const FMythicSettingDefinition &Row) {
+        Draft->WriteValue(Row, Draft->ReadCommittedValue(Row) == Row.MinValue ? Row.MaxValue : Row.MinValue);
     };
     StageAnotherValue(*Scale);
-    TestTrue(TEXT("Changing scale and shoulder together avoids a display reset"), Access::OnlyCameraAndScaleChanged());
-    Access::WriteValue(*Left, Originals[Left]);
-    TestTrue(TEXT("Scale alone avoids a display reset"), Access::OnlyCameraAndScaleChanged());
+    TestTrue(TEXT("Changing scale and shoulder together avoids a display reset"), Draft->OnlyCameraAndScaleChanged());
+    Draft->WriteValue(*Left, Originals[Left]);
+    TestTrue(TEXT("Scale alone avoids a display reset"), Draft->OnlyCameraAndScaleChanged());
     StageAnotherValue(*Audio);
-    TestFalse(TEXT("Mixed changes still apply audio"), Access::OnlyCameraAndScaleChanged());
-    Access::RevertStaged();
-    Access::WriteValue(*Left, 1.f);
-    Access::WriteValue(*Side, Side->MaxValue);
-    Access::WriteValue(*Distance, Distance->MinValue);
-    Access::WriteValue(*First, First->MaxValue);
-    Access::WriteValue(*Third, Third->MinValue);
-    TestEqual(TEXT("Left shoulder previews on the other side"), Settings->GetSignedShoulderOffset(), -Side->MaxValue);
-    TestEqual(TEXT("Preview does not overwrite saved zoom"), Access::ReadCommittedValue(*Distance), Originals[Distance]);
-    TestEqual(TEXT("Zoom previews live"), Settings->GetThirdPersonDistance(), Distance->MinValue);
-    TestEqual(TEXT("First-person angle previews independently"), Settings->GetFirstPersonFOV(), First->MaxValue);
-    TestEqual(TEXT("Third-person angle previews independently"), Settings->GetThirdPersonFOV(), Third->MinValue);
-    Access::RevertStaged();
-    TestEqual(TEXT("Cancel restores zoom"), Settings->GetThirdPersonDistance(), Originals[Distance]);
-    TestEqual(TEXT("Cancel restores the angle"), Settings->GetFirstPersonFOV(), Originals[First]);
+    TestFalse(TEXT("Mixed changes still apply audio"), Draft->OnlyCameraAndScaleChanged());
+    Draft->RevertStaged();
+    Draft->WriteValue(*Left, 1.f);
+    Draft->WriteValue(*Side, Side->MaxValue);
+    Draft->WriteValue(*Distance, Distance->MinValue);
+    Draft->WriteValue(*First, First->MaxValue);
+    Draft->WriteValue(*Third, Third->MinValue);
+    TestEqual(TEXT("Left shoulder previews on the other side"), Settings->GetSignedShoulderOffset(*Draft), -Side->MaxValue);
+    TestEqual(TEXT("Preview does not overwrite saved zoom"), Draft->ReadCommittedValue(*Distance), Originals[Distance]);
+    TestEqual(TEXT("Zoom previews live"), Settings->GetThirdPersonDistance(*Draft), Distance->MinValue);
+    auto *Other = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    Other->PreviewDrag(Distance->SourceName, Distance->MaxValue);
+    TestEqual(TEXT("A drag shows the current lens"), Settings->GetThirdPersonDistance(*Other), Distance->MaxValue);
+    TestFalse(TEXT("A drag by itself cannot enable Apply"), Other->HasStagedChanges());
+    TestEqual(TEXT("A second player's drag leaves our zoom alone"), Settings->GetThirdPersonDistance(*Draft), Distance->MinValue);
+    Other->FinishDrag(Distance->SourceName);
+    TestEqual(TEXT("Losing capture restores the second lens"), Settings->GetThirdPersonDistance(*Other), Originals[Distance]);
+    Other->WriteValue(*Distance, Distance->MaxValue);
+    Other->RevertStaged();
+    TestEqual(TEXT("Back on the other page keeps our staged value"), Draft->ReadValue(*Distance), Distance->MinValue);
+    TestEqual(TEXT("First-person angle previews independently"), Settings->GetFirstPersonFOV(*Draft), First->MaxValue);
+    TestEqual(TEXT("Third-person angle previews independently"), Settings->GetThirdPersonFOV(*Draft), Third->MinValue);
+    Draft->RevertStaged();
+    TestEqual(TEXT("Cancel restores zoom"), Settings->GetThirdPersonDistance(*Draft), Originals[Distance]);
+    TestEqual(TEXT("Cancel restores the angle"), Settings->GetFirstPersonFOV(*Draft), Originals[First]);
 
-    Access::WriteValue(*Left, 0.f);
-    Access::WriteValue(*Side, Side->MaxValue);
-    Access::CommitStaged();
-    TestEqual(TEXT("Apply commits the right shoulder"), Settings->GetSignedShoulderOffset(), Side->MaxValue);
-    for (const auto &Entry : Originals) Access::StageDefault(*Entry.Key);
-    Access::CommitStaged();
-    TestTrue(TEXT("Default camera leaves the centre clear"), Settings->GetSignedShoulderOffset() > 0.f);
-    TestEqual(TEXT("Reset lets the authored zoom work"), Settings->GetThirdPersonDistance(), 1.f);
+    Draft->WriteValue(*Left, 0.f);
+    Draft->WriteValue(*Side, Side->MaxValue);
+    Draft->CommitStaged();
+    TestEqual(TEXT("Apply commits the right shoulder"), Settings->GetSignedShoulderOffset(*Draft), Side->MaxValue);
+    for (const auto &Entry : Originals) Draft->StageDefault(*Entry.Key);
+    Draft->CommitStaged();
+    TestTrue(TEXT("Default camera leaves the centre clear"), Settings->GetSignedShoulderOffset(*Draft) > 0.f);
+    TestEqual(TEXT("Reset lets the authored zoom work"), Settings->GetThirdPersonDistance(*Draft), 1.f);
     return true;
 }

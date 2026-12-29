@@ -11,6 +11,7 @@ class UButton;
 class UEditableTextBox;
 class UImage;
 class UMythicSettingsScreenBase;
+class UMythicSettingAccess;
 
 /** One focus target for a setting. Its Widget Blueprint owns the layout, art and pointer controls. */
 UCLASS(Abstract, Blueprintable)
@@ -64,7 +65,8 @@ public:
 
     /** Hands this row the setting it represents. Calls OnDefinitionSet so the Blueprint can redraw. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
-    void SetDefinition(const FMythicSettingDefinition &InDefinition, UMythicSettingsScreenBase *InScreen);
+    void SetDefinition(const FMythicSettingDefinition &InDefinition, UMythicSettingsScreenBase *InScreen,
+                       UMythicSettingAccess *InDraft);
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     const FMythicSettingDefinition &GetDefinition() const { return Definition; }
@@ -191,6 +193,9 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UButton> Btn_Switch;
 
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UImage> ReadOnlyMark;
+
     /** TrackBox includes the comfortable grab area above and below the line. */
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class USizeBox> TrackBox;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> BeforeKnob;
@@ -211,7 +216,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Palette", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float RestingGroundOpacity = 0.f;
 
-    /** Dimmed when a requirement is unmet, so an unavailable row still reads but looks inert. */
+    /** Opacity for unavailable steppers and sliders. The label and value stay legible. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
     FLinearColor UnavailableTint = FLinearColor(1.0f, 1.0f, 1.0f, 0.35f);
 
@@ -220,6 +225,9 @@ protected:
 
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Settings")
     TWeakObjectPtr<UMythicSettingsScreenBase> Screen;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UMythicSettingAccess> Draft;
 
     /** Tells the screen a staged change is waiting, and redraws this row. */
     void NotifyChanged();

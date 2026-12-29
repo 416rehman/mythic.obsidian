@@ -57,13 +57,13 @@ UMythicSettingsScreenBase::UMythicSettingsScreenBase(const FObjectInitializer &O
 }
 
 void UMythicSettingsScreenBase::HandleApplyAction() {
-    if (UMythicSettingAccess::HasStagedChanges()) {
+    if (Draft->HasStagedChanges()) {
         ApplyAndSave();
     }
 }
 
 void UMythicSettingsScreenBase::HandleRestoreDefaultsAction() {
-    if (UMythicSettingAccess::HasNonDefaultValues(GetCatalog())) {
+    if (Draft->HasNonDefaultValues(GetCatalog())) {
         RestoreDefaults();
     }
 }
@@ -84,6 +84,8 @@ TArray<FMythicSettingCategory> UMythicSettingsScreenBase::GetCategories() const 
 
 void UMythicSettingsScreenBase::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(GetOwningLocalPlayer());
+    if (!Draft) return;
     // Resolve the scroll host through the bound content instead of a designer widget name.
     for (UWidget *Host : {RowList.Get(), LensRows.Get()}) {
         for (UWidget *Parent = Host; Parent; Parent = Parent->GetParent()) {
@@ -99,9 +101,12 @@ void UMythicSettingsScreenBase::NativeOnInitialized() {
 
 void UMythicSettingsScreenBase::NativeOnActivated() {
     bLeavingSettings=false;
-    // Session rows answer "whose session, and may they write it" from this. Before the rows read anything.
-    SessionContextController = GetOwningPlayer();
-    UMythicSettingAccess::SetSessionContext(SessionContextController.Get());
+    if (!Draft) {
+        Super::NativeOnActivated();
+        DeactivateWidget();
+        return;
+    }
+    Draft->RevertStaged();
     SessionBindRetries = 0;
     // Built before Super, because activation drives the first focus pass and a screen whose rows do not
     // exist yet focuses nothing and never gets asked again.
@@ -113,9 +118,6 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
     // This widget instance can be popped and pushed repeatedly without being destroyed. Activation owns
     // these handles, so clean up any stale pair before registering the new routing epoch.
     ReleaseActionBindings();
-
-    // Everything from here is a preview until Apply. Opening the screen is the baseline.
-    UMythicSettingAccess::BeginStaging();
 
     BindCategoryActions();
 
@@ -210,7 +212,7 @@ void UMythicSettingsScreenBase::BuildScreen() {
                 continue;
             }
             UMythicSettingRowBase *Row = WidgetTree->ConstructWidget<UMythicSettingRowBase>(RowClass);
-            Row->SetDefinition(Def, this);
+            Row->SetDefinition(Def, this, Draft);
             if (Def.Source == EMythicSettingSource::SessionRule) {
                 SessionRows.Add(Row);
             }
@@ -232,25 +234,26 @@ void UMythicSettingsScreenBase::BuildScreen() {
 }
 
 void UMythicSettingsScreenBase::PushChrome() {
-    bPendingApply = UMythicSettingAccess::HasStagedChanges();
+    bPendingApply = Draft->HasStagedChanges();
     const bool bControlHelp=bControlsFocusHelp && ActiveCategory==ControlsCategory;
     const bool bHasFocus = !FocusedRow.Label.IsEmpty();
+    const bool bReadOnly = bHasFocus && !bControlHelp && FocusedRow.Source == EMythicSettingSource::SessionRule
+        && !Draft->IsSettingAvailable(FocusedRow);
     if (LensHelp && ActiveCategory == PreviewCategory) LensHelp->SetText(FocusedRow.Description);
     if (Text_DetailTitle) {
         Text_DetailTitle->SetText(bControlHelp ? ControlsFocusTitle : (bHasFocus ? FocusedRow.Label : FText::GetEmpty()));
     }
     if (Text_DetailBody) {
         FText Detail = bControlHelp ? ControlsFocusBody : (bHasFocus ? FocusedRow.Description : EmptyDetailHint);
-        if (!bControlHelp && bHasFocus && UMythicSettingAccess::IsPartySuspended(FocusedRow)) {
-            Detail = FText::Format(NSLOCTEXT("Mythic", "PartyAfterPvP",
-                "Turn off Player vs Player to change this rule. Shared Party will be {0}."),
-                UMythicSettingAccess::GetDisplayText(FocusedRow));
+        if (!bControlHelp && bHasFocus && Draft->IsPartySuspended(FocusedRow)) {
+            const FText Hint = bReadOnly
+                ? NSLOCTEXT("Mythic", "GuestPartyAfterPvP", "Shared Party will be {0} when Player vs Player ends.")
+                : NSLOCTEXT("Mythic", "PartyAfterPvP", "Turn off Player vs Player to change this rule. Shared Party will be {0}.");
+            Detail = FText::Format(Hint, Draft->GetDisplayText(FocusedRow));
         }
         Text_DetailBody->SetText(Detail);
     }
     if (Text_Status) {
-        const bool bReadOnly = bHasFocus && !bControlHelp && FocusedRow.Source == EMythicSettingSource::SessionRule
-            && !UMythicSettingAccess::IsSettingAvailable(FocusedRow);
         Text_Status->SetText(bReadOnly ? SessionReadOnlyHint : PendingApplyHint);
         UMythicUIManagerSubsystem::Transition(Text_Status, bReadOnly || bPendingApply
             ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -329,8 +332,8 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
         return;
     }
 
-    const bool bPending = UMythicSettingAccess::HasStagedChanges();
-    const bool bCanReset = UMythicSettingAccess::HasNonDefaultValues(GetCatalog());
+    const bool bPending = Draft->HasStagedChanges();
+    const bool bCanReset = Draft->HasNonDefaultValues(GetCatalog());
     bPendingApply = bPending;
 
     if (ResetButton) {
@@ -338,7 +341,7 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
         ResetButton->SetIsEnabled(bCanReset);
         ResetButton->SetToolTipText(
             NSLOCTEXT("MythicSettings", "ResetTooltip",
-                      "Stage every setting at its authored default. Apply confirms; Cancel Changes discards."));
+                      "Preview the default settings. Choose Apply to keep them or Discard to go back."));
     }
     if (BackButton) {
         BackButton->SetLabelOverride(bPending ? CancelLabel : BackLabel);
@@ -395,17 +398,31 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
     }
 }
 
-void UMythicSettingsScreenBase::RefreshPausedCamera() const {
-    // Level tick normally skips cameras while solo play is paused. Refresh only the local view.
-    auto *Player = GetOwningPlayer();
-    if (PreviewCategory != INDEX_NONE && Player && Player->IsLocalController() && UGameplayStatics::IsGamePaused(this)) {
-        Player->UpdateCameraManager(0.f);
+void UMythicSettingsScreenBase::UpdateCameraPreview(bool bPreview) const {
+    auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    if (!Local) return;
+    const auto *Washes = Cast<UHorizontalBox>(CameraWashes);
+    if (!bPreview || !Washes || Washes->GetChildrenCount() < 3) {
+        Local->SetCameraPreview(*this, false);
+        return;
+    }
+    const auto Width = [Washes](int32 Index) {
+        return CastChecked<UHorizontalBoxSlot>(Washes->GetChildAt(Index)->Slot)->GetSize().Value;
+    };
+    const int32 Last = Washes->GetChildrenCount() - 1;
+    float Total = 0.f;
+    for (int32 Index = 0; Index <= Last; ++Index) Total += Width(Index);
+    const bool bEyes = FocusedRow.SourceName == UMythicUserSettings::FirstPersonLensKey();
+    if (Total > 0.f) {
+        Local->SetCameraPreview(*this, true, bEyes, FVector2D(Width(0), Width(Last)) / Total, ActionBar);
+    } else {
+        Local->SetCameraPreview(*this, false);
     }
 }
 
 void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
     const bool bPreview = PreviewCategory != INDEX_NONE && ActiveCategory == PreviewCategory;
-    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->SetCameraPreview(*this, bPreview);
+    UpdateCameraPreview(bPreview);
     const auto Show = [](UWidget *Panel, bool bVisible, ESlateVisibility Visible) {
         UMythicUIManagerSubsystem::Transition(Panel, bVisible ? Visible : ESlateVisibility::Collapsed);
     };
@@ -645,6 +662,9 @@ TArray<FMythicSettingDefinition> UMythicSettingsScreenBase::GetRowsForCategory(i
 void UMythicSettingsScreenBase::SetFocusedRow(const FMythicSettingDefinition &Row) {
     bControlsFocusHelp=false;
     FocusedRow = Row;
+    if (PreviewCategory != INDEX_NONE && ActiveCategory == PreviewCategory) {
+        UpdateCameraPreview(true);
+    }
     if (!Row.SourceName.IsNone()) LastSettingByCategory.Add(Row.Category, Row.SourceName);
     if (auto *Player = GetOwningPlayer()) {
         const auto *Current = ActiveRows.FindByPredicate([Player](const auto &Active) {
@@ -668,8 +688,7 @@ void UMythicSettingsScreenBase::MarkPendingApply() {
         }
     }
     const bool bWasPending = bPendingApply;
-    if (PreviewCategory == ActiveCategory) RefreshPausedCamera();
-    bPendingApply = UMythicSettingAccess::HasStagedChanges();
+    bPendingApply = Draft->HasStagedChanges();
     PushChrome();
     if (bWasPending != bPendingApply) {
         OnPendingApplyChanged();
@@ -686,10 +705,7 @@ void UMythicSettingsScreenBase::NativeOnDeactivated() {
     if (ControlsPage) ControlsPage->DeactivateWidget();
     ReleaseActionBindings();
     UnbindSessionRules();
-    UMythicSettingAccess::RevertStaged();
-    RefreshPausedCamera();
-    UMythicSettingAccess::ClearSessionContext(SessionContextController.Get());
-    SessionContextController.Reset();
+    if (Draft) Draft->RevertStaged();
     bPendingApply = false;
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
@@ -711,7 +727,7 @@ void UMythicSettingsScreenBase::BindSessionRules() {
         GameStateSetHandle = World->GameStateSetEvent.AddUObject(this, &UMythicSettingsScreenBase::HandleGameStateSet);
     }
 
-    const APlayerController *Controller = SessionContextController.Get();
+    const APlayerController *Controller = GetOwningPlayer();
     AMythicPlayerState *State = Controller ? Controller->GetPlayerState<AMythicPlayerState>() : nullptr;
     if (State) {
         BoundPlayerState = State;
@@ -788,7 +804,7 @@ void UMythicSettingsScreenBase::HandleSessionRuleChanged(FGameplayTag Rule, floa
     if (const UMythicSettingsCatalog *Loaded = GetCatalog()) {
         for (const FMythicSettingDefinition &Def : Loaded->Settings) {
             if (UMythicSettingAccess::GetSessionRuleTag(Def) == Rule) {
-                UMythicSettingAccess::WriteValue(Def, UMythicSettingAccess::ReadValue(Def));
+                Draft->WriteValue(Def, Draft->ReadValue(Def));
                 break;
             }
         }
@@ -873,7 +889,7 @@ void UMythicSettingsScreenBase::ReleaseActionBindings() {
 }
 
 void UMythicSettingsScreenBase::ApplyAndSave() {
-    if (!UMythicSettingAccess::HasStagedChanges()) {
+    if (!Draft->HasStagedChanges()) {
         return;
     }
     if (NeedsPvPConfirm()) {
@@ -892,7 +908,7 @@ bool UMythicSettingsScreenBase::NeedsPvPConfirm() const {
         if (UMythicSettingAccess::GetSessionRuleTag(Def) != SESSION_RULE_PVP) {
             continue;
         }
-        return UMythicSettingAccess::ReadValue(Def) >= 0.5f && UMythicSettingAccess::ReadCommittedValue(Def) < 0.5f;
+        return Draft->ReadValue(Def) >= 0.5f && Draft->ReadCommittedValue(Def) < 0.5f;
     }
     return false;
 }
@@ -913,9 +929,8 @@ void UMythicSettingsScreenBase::OpenPvPConfirm() {
                   "Everyone outside your party becomes attackable and the shared party dissolves."),
         NSLOCTEXT("Mythic", "PvPPromptYes", "Enable"), NSLOCTEXT("Mythic", "PvPPromptNo", "Keep Off"),
         FMythicPromptAnswered::CreateWeakLambda(this, [this](EMythicPromptAnswer Answer) {
-            // Declining leaves the staged flip where it was: the player can still Cancel Changes or flip it back.
             if (Answer == EMythicPromptAnswer::Confirmed && IsActivated() && !bLeavingSettings
-                && UMythicSettingAccess::HasStagedChanges()) {
+                && Draft->HasStagedChanges()) {
                 CommitApply();
             }
         }));
@@ -923,12 +938,11 @@ void UMythicSettingsScreenBase::OpenPvPConfirm() {
 
 void UMythicSettingsScreenBase::CommitApply() {
     // Changing the host's rules needs no display reconfiguration on this machine.
-    auto *Settings = UMythicSettingAccess::HasLocalChanges() ? UMythicUserSettings::Get() : nullptr;
+    auto *Settings = Draft->HasLocalChanges() ? UMythicUserSettings::Get() : nullptr;
     const FIntPoint Resolution = Settings ? Settings->GetScreenResolution() : FIntPoint::ZeroValue;
     const auto WindowMode = Settings ? Settings->GetFullscreenMode() : EWindowMode::Windowed;
-    const bool bViewOnly = UMythicSettingAccess::OnlyCameraAndScaleChanged();
-    UMythicSettingAccess::CommitStaged();
-    RefreshPausedCamera();
+    const bool bViewOnly = Draft->OnlyCameraAndScaleChanged();
+    Draft->CommitStaged();
     if (Settings) {
         // The saved resolution may differ from the player's live window after a manual resize.
         if (Resolution != Settings->GetScreenResolution() || WindowMode != Settings->GetFullscreenMode()) {
@@ -947,9 +961,8 @@ void UMythicSettingsScreenBase::CommitApply() {
 }
 
 void UMythicSettingsScreenBase::RestoreDefaults() {
-    UMythicSettingAccess::RestoreDefaults(GetCatalog());
-    RefreshPausedCamera();
-    bPendingApply = UMythicSettingAccess::HasStagedChanges();
+    Draft->RestoreDefaults(GetCatalog());
+    bPendingApply = Draft->HasStagedChanges();
     PushChrome();
     OnPendingApplyChanged();
 

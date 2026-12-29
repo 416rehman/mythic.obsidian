@@ -11,14 +11,17 @@
 #include "UI/Controls/MythicUIActionRouter.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundMix.h"
+#include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicUserSettings.h"
 
 namespace {
 using EGesture = EMythicInterfaceSound;
 
-float InterfaceLevel() {
+float InterfaceLevel(ULocalPlayer *Player) {
     const UMythicUserSettings *Settings = UMythicUserSettings::Get();
-    return Settings ? Settings->GetInterfaceVolume() : 1.f;
+    const float Volume = Settings ? Settings->GetInterfaceVolume() : 1.f;
+    const auto *Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(Player);
+    return Draft ? FMath::Clamp(Draft->ReadPreview(UMythicUserSettings::InterfaceVolumeKey(), Volume), 0.f, 1.f) : Volume;
 }
 
 bool IsMovement(EGesture Gesture) {
@@ -112,7 +115,7 @@ void UMythicInterfaceAudioSubsystem::PlayPending() {
         MovementIndex = (MovementIndex + 1) % UE_ARRAY_COUNT(Variants);
     }
 
-    const float Volume = Gesture == EGesture::Change && Preview.IsSet() ? Preview.GetValue() : InterfaceLevel();
+    const float Volume = Gesture == EGesture::Change && Preview.IsSet() ? Preview.GetValue() : InterfaceLevel(GetLocalPlayer());
     if (USoundBase *Sound = Audio.Cues.FindRef(Gesture); Sound && Volume > 0.f) {
         UGameplayStatics::PlaySound2D(GetWorld(), Sound, Volume);
     }
@@ -131,7 +134,7 @@ void UMythicInterfaceAudioSubsystem::SetProgress(const UWidget &Source, float Pr
     }
 
     if (UAudioComponent *Audio = Voice.Get()) {
-        Audio->SetVolumeMultiplier(InterfaceLevel());
+        Audio->SetVolumeMultiplier(InterfaceLevel(GetLocalPlayer()));
     } else if (!ActiveSource.IsValid()) {
         StartPlayback(Source, Progress, FillDurationSeconds);
     }
@@ -165,7 +168,7 @@ void UMythicInterfaceAudioSubsystem::StartPlayback(const UWidget &Source, float 
     const float Start = Rise - FillSeconds * (1.f - Progress) * Rate;
     if (Start < 0.f) return;
     ActiveSource = &Source;
-    const float Volume = InterfaceLevel();
+    const float Volume = InterfaceLevel(GetLocalPlayer());
     if (Volume <= 0.f) return;
     if (UAudioComponent *Component = UGameplayStatics::CreateSound2D(Source.GetWorld(), Sound, Volume, Rate)) {
         Voice = Component;
