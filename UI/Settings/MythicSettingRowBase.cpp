@@ -416,11 +416,13 @@ void UMythicSettingRowBase::SetDefinition(const FMythicSettingDefinition &InDefi
 }
 
 FText UMythicSettingRowBase::GetValueText() const {
+    if (!Draft) return FText::GetEmpty();
     if (Draft->IsPartySuspended(Definition)) return NSLOCTEXT("Mythic", "PartyPaused", "Paused");
     return Draft->GetDisplayText(Definition);
 }
 
 float UMythicSettingRowBase::GetNormalisedValue() const {
+    if (!Draft) return 0.f;
     const float Span = Definition.MaxValue - Definition.MinValue;
     if (Span <= KINDA_SMALL_NUMBER) {
         return 0.0f;
@@ -430,6 +432,7 @@ float UMythicSettingRowBase::GetNormalisedValue() const {
 
 TArray<FText> UMythicSettingRowBase::GetOptionLabels() const {
     TArray<FText> Labels;
+    if (!Draft) return Labels;
     for (const FMythicSettingOption &Option : Draft->GetAvailableOptions(Definition)) {
         Labels.Add(Option.Label);
     }
@@ -437,7 +440,7 @@ TArray<FText> UMythicSettingRowBase::GetOptionLabels() const {
 }
 
 int32 UMythicSettingRowBase::GetOptionIndex() const {
-    return Draft->ReadOptionIndex(Definition);
+    return Draft ? Draft->ReadOptionIndex(Definition) : INDEX_NONE;
 }
 
 bool UMythicSettingRowBase::IsAvailable() const {
@@ -445,7 +448,7 @@ bool UMythicSettingRowBase::IsAvailable() const {
 }
 
 bool UMythicSettingRowBase::IsChangedFromDefault() const {
-    return !Draft->IsAtDefault(Definition);
+    return Draft && !Draft->IsAtDefault(Definition);
 }
 
 void UMythicSettingRowBase::StepOption(int32 Delta) {
@@ -482,6 +485,7 @@ void UMythicSettingRowBase::SetNormalisedValue(float Normalised) {
 }
 
 void UMythicSettingRowBase::ResetToDefault() {
+    if (!IsAvailable()) return;
     Draft->StageDefault(Definition);
     NotifyChanged();
 }

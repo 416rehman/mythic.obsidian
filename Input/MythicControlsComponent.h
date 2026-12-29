@@ -69,8 +69,11 @@ public:
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
     FText DescribeKey(FKey Key) const;
     FText GetBindingLabel(EMythicControl Control, bool bGamepad) const;
+    FText DescribeBinding(EMythicControl Control, FKey Key) const;
     const UInputAction* GetInputAction(EMythicControl Control) const;
     FGameplayTag GetAbilityInputTag(EMythicControl Control) const;
+    /** Empty on success. Swap names the other action only when both replacement keys are legal. */
+    FText ReviewBinding(EMythicControl Control, bool bGamepad, FKey Key, EMythicControl &Swap) const;
     bool RemapControl(EMythicControl Control, bool bGamepad, FKey Key, FText& OutError);
     bool SwapControls(EMythicControl First, EMythicControl Second, bool bGamepad, FText& OutError);
     void ResetMappings();

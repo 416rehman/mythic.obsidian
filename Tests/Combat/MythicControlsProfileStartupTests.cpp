@@ -97,6 +97,27 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
         }
         TestEqual(TEXT("one first-slot mapping per control/device"),FirstCount,1);
     }
+    const auto *Catalog = GetDefault<UMythicControlsSettings>();
+    if (!TestNotNull(TEXT("Navigation context is available"), Catalog->MovementContext.LoadSynchronous())) return false;
+    using C = EMythicControl;
+    for (C Move : {C::MoveForward, C::MoveBackward, C::MoveLeft, C::MoveRight}) {
+        TestTrue(TEXT("The gamepad follows the actual stick axis"),
+            Catalog->GetStickDirection(Move, Settings->GetActiveKeyProfileId()).IsGamepadKey());
+        TestFalse(TEXT("There is no assignable gamepad cell for an axis"), Catalog->CanAssign(Move, true));
+    }
+    C Swap;
+    for (bool Pad : {true, false}) {
+        TestFalse(TEXT("The settings route cannot be cleared"), Controls->ReviewBinding(C::SystemMenu, Pad, EKeys::Invalid, Swap).IsEmpty());
+    }
+    TestFalse(TEXT("The ability modifier cannot be cleared"), Controls->ReviewBinding(C::AbilityLayer, true, EKeys::Invalid, Swap).IsEmpty());
+    TestFalse(TEXT("The keyboard has no separate modifier"), Catalog->CanAssign(C::AbilityLayer, false));
+    TestTrue(TEXT("Two distinct keyboard actions can be traded"), Controls->ReviewBinding(C::Interact, false,
+        Controls->GetEffectiveKey(C::MoveForward, false), Swap).IsEmpty() && Swap == C::MoveForward);
+    for (C Always : {C::Jump, C::Dash, C::Secondary, C::AbilityLayer}) {
+        TestFalse(TEXT("A key used by both Interact and an ability cannot move to an always available action"),
+            Controls->ReviewBinding(Always, true, Controls->GetEffectiveKey(C::Interact, true), Swap).IsEmpty());
+        TestTrue(TEXT("No impossible swap is offered"), Swap == C::Count);
+    }
     const int32 RowCount=Profile->GetPlayerMappingRows().Num();
     FMapPlayerKeyArgs Args; Args.MappingName=UMythicControlsSettings::MappingName(EMythicControl::MoveForward,false);
     Args.ProfileIdString=Settings->GetActiveKeyProfileId(); Args.Slot=EPlayerMappableKeySlot::First;
@@ -143,6 +164,22 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
     TestTrue(TEXT("The gameplay dash control leaves controller Back available to CommonUI"),
         BackKeys.Contains(EKeys::Gamepad_FaceButton_Right));
 
+    Args.NewKey = EKeys::Invalid;
+    Errors.Reset();
+    Settings->MapPlayerKey(Args, Errors);
+    Subsystem->ControlMappingsRebuiltThisFrame();
+    TestTrue(TEXT("Clearing an action leaves an assignable slot"), Errors.IsEmpty() && Catalog->CanAssign(C::Interact, false)
+        && !Controls->GetEffectiveKey(C::Interact, false).IsValid());
+    TestFalse(TEXT("An empty slot cannot trade away someone else's key"),
+        Controls->ReviewBinding(C::Interact, false, Controls->GetEffectiveKey(C::MoveForward, false), Swap).IsEmpty());
+    TestTrue(TEXT("The cleared slot accepts a free key"),
+        Controls->ReviewBinding(C::Interact, false, EKeys::F11, Swap).IsEmpty() && Swap == C::Count);
+    Args.MappingName = UMythicControlsSettings::MappingName(C::AbilityLayer, true);
+    Settings->MapPlayerKey(Args, Errors);
+    Subsystem->ControlMappingsRebuiltThisFrame();
+    TestTrue(TEXT("A profile can arrive without a modifier"), Errors.IsEmpty() && !Controls->GetEffectiveKey(C::AbilityLayer, true).IsValid());
+    TestFalse(TEXT("Do not offer an unusable chord without its modifier"),
+        Controls->ReviewBinding(C::SkillQ, true, EKeys::Gamepad_RightShoulder, Swap).IsEmpty());
     TestFalse(TEXT("no personal or fixture save was issued"),UGameplayStatics::DoesSaveGameExist(FixtureSlot,0));
     return true;
 }

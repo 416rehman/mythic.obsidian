@@ -196,6 +196,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "Settings")
     TArray<FMythicSettingDefinition> GetSettingsInCategory(FGameplayTag CategoryId) const;
 
+    UMythicSettingsCatalog *CreatePersonalView(UObject *Owner) const;
+
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(class FDataValidationContext &Context) const override;
 #endif

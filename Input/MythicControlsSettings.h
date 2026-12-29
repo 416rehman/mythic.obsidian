@@ -7,6 +7,7 @@
 #include "MythicControlsSettings.generated.h"
 
 class UInputAction;
+class UInputMappingContext;
 class UMythicAbilityCameraDefinition;
 
 UENUM(BlueprintType)
@@ -26,6 +27,23 @@ struct MYTHIC_API FMythicControlBinding {
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FKey Keyboard;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FKey Gamepad;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bGamepadAbilityLayer = false;
+};
+
+USTRUCT()
+struct FMythicMovementAxis {
+    GENERATED_BODY()
+
+    /** Movement action in the navigation context. Settings follows its controller mapping in the active profile. */
+    UPROPERTY(EditAnywhere, Category = "Controls")
+    TSoftObjectPtr<UInputAction> Action;
+
+    /** Action shown for positive input on this axis. */
+    UPROPERTY(EditAnywhere, Category = "Controls")
+    EMythicControl Positive = EMythicControl::Count;
+
+    /** Action shown for negative input on this axis. */
+    UPROPERTY(EditAnywhere, Category = "Controls")
+    EMythicControl Negative = EMythicControl::Count;
 };
 
 /** Defaults are authored once; effective keys and persistence belong to Enhanced Input user profiles. */
@@ -75,6 +93,16 @@ public:
     /** Global scale multiplier from 0 to 1 applied to authored hit camera shakes before the user preference slider. Raise for stronger impact recoil or set 0 to silence hit shakes. */
     UPROPERTY(Config, EditAnywhere, Category="Combat|Camera", meta=(ClampMin="0.0", ClampMax="1.0"))
     float ImpactShakeScale = 0.5f;
+    /** Enhanced Input context used by the player controller for analog movement. Settings reads it without installing it. */
+    UPROPERTY(Config, EditAnywhere, Category = "Controls")
+    TSoftObjectPtr<UInputMappingContext> MovementContext;
+
+    /** Which actions the ends of each stick axis represent. Changing the assigned stick updates both direction marks. */
+    UPROPERTY(Config, EditAnywhere, Category = "Controls")
+    TArray<FMythicMovementAxis> MovementAxes;
+
+    bool CanAssign(EMythicControl Control, bool bGamepad) const;
+    FKey GetStickDirection(EMythicControl Control, const FString &ProfileId) const;
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     const FMythicControlBinding* Find(EMythicControl Control) const;
     // Keep retired enum ordinals and saved mapping names stable, but never register or route them.

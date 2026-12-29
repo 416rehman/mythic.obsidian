@@ -8,6 +8,8 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "UI/MythicUIManagerSubsystem.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
 #include "UI/MythicTags_UI.h"
 #include "Player/MythicLocalPlayer.h"
 #include "Input/CommonUIActionRouterBase.h"
@@ -23,9 +25,11 @@
 #include "CommonTextBlock.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "ICommonInputModule.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
+#include "Components/SizeBox.h"
 #include "Components/VerticalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/HorizontalBox.h"
@@ -56,13 +60,25 @@ UMythicSettingsScreenBase::UMythicSettingsScreenBase(const FObjectInitializer &O
     NextCategoryAction = NextAction.Object;
 }
 
+bool UMythicSettingsScreenBase::IsReadingBindings() const {
+    return bControlsFocusHelp && ActiveCategory == ControlsCategory && ControlsPage;
+}
+
 void UMythicSettingsScreenBase::HandleApplyAction() {
+    if (IsReadingBindings()) {
+        ControlsPage->AskToClear();
+        return;
+    }
     if (Draft->HasStagedChanges()) {
         ApplyAndSave();
     }
 }
 
 void UMythicSettingsScreenBase::HandleRestoreDefaultsAction() {
+    if (IsReadingBindings()) {
+        ControlsPage->RestoreKey();
+        return;
+    }
     if (Draft->HasNonDefaultValues(GetCatalog())) {
         RestoreDefaults();
     }
@@ -74,6 +90,7 @@ void UMythicSettingsScreenBase::HandleBackAction() {
 }
 
 UMythicSettingsCatalog *UMythicSettingsScreenBase::GetCatalog() const {
+    if (TitleCatalog) return TitleCatalog;
     return Catalog.IsNull() ? nullptr : Catalog.LoadSynchronous();
 }
 
@@ -86,6 +103,9 @@ void UMythicSettingsScreenBase::NativeOnInitialized() {
     Super::NativeOnInitialized();
     Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(GetOwningLocalPlayer());
     if (!Draft) return;
+    if (const UWorld *World = GetWorld(); World && !UMythicAuthorityWorldSubsystem::IsPlayMap(*World)) {
+        if (const auto *Loaded = GetCatalog()) TitleCatalog = Loaded->CreatePersonalView(this);
+    }
     // Resolve the scroll host through the bound content instead of a designer widget name.
     for (UWidget *Host : {RowList.Get(), LensRows.Get()}) {
         for (UWidget *Parent = Host; Parent; Parent = Parent->GetParent()) {
@@ -107,6 +127,10 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
         return;
     }
     Draft->RevertStaged();
+    ResizeHandle = FViewport::ViewportResizedEvent.AddUObject(this, &ThisClass::OnViewportResized);
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        InterfaceHandle = Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RequestFocusInView);
+    }
     SessionBindRetries = 0;
     // Built before Super, because activation drives the first focus pass and a screen whose rows do not
     // exist yet focuses nothing and never gets asked again.
@@ -187,20 +211,20 @@ void UMythicSettingsScreenBase::BuildScreen() {
         if (LensRows && GetOwningPlayerPawn() && Cats[CatIndex].Id == SETTINGS_CATEGORY_CAMERA) {
             PreviewCategory = CatIndex;
         }
-        auto *Container = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
-        (CatIndex == PreviewCategory ? LensRows : RowList)->AddChild(Container);
-        CategoryContainers.Add(Container);
-
-        if (Cats[CatIndex].Id==FGameplayTag::RequestGameplayTag(TEXT("Settings.Category.Controls"))) {
-            ControlsCategory=CatIndex;
-            ControlsPage=CreateWidget<UMythicControlsPage>(GetOwningPlayer(),UMythicControlsPage::StaticClass());
-            if (ControlsPage) {
-                ControlsPage->InitializeControls(GetOwningPlayer() ? GetOwningPlayer()->FindComponentByClass<UMythicControlsComponent>():nullptr);
-                ControlsPage->OnCaptureStateChanged.AddUObject(this,&ThisClass::HandleControlsCapture);
-                ControlsPage->OnFocusHelp.AddUObject(this,&ThisClass::HandleControlsFocusHelp);
-                Container->AddChild(ControlsPage);
-            }
+        UVerticalBox *Container;
+        if (Cats[CatIndex].Id == SETTINGS_CATEGORY_CONTROLS) {
+            ControlsCategory = CatIndex;
+            auto *Player = GetOwningPlayer();
+            ControlsPage->InitializeControls(Player ? Player->FindComponentByClass<UMythicControlsComponent>() : nullptr);
+            ControlsPage->OnCaptureStateChanged.AddUObject(this, &ThisClass::HandleControlsCapture);
+            ControlsPage->OnFocusHelp.AddUObject(this, &ThisClass::HandleControlsFocusHelp);
+            ControlsPage->OnSaveNoteChanged.BindUObject(this, &ThisClass::HandleBindingSaveNote);
+            Container = ControlsPage->GetSettingsColumn();
+        } else {
+            Container = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
+            (CatIndex == PreviewCategory ? LensRows : RowList)->AddChild(Container);
         }
+        CategoryContainers.Add(Container);
         const TArray<FMythicSettingDefinition> CatRows = GetRowsForCategory(CatIndex);
 
         for (const FMythicSettingDefinition &Def : CatRows) {
@@ -218,9 +242,6 @@ void UMythicSettingsScreenBase::BuildScreen() {
             }
             UPanelSlot *Added = Column->AddChild(Row);
             if (UVerticalBoxSlot *VSlot = Cast<UVerticalBoxSlot>(Added)) {
-                // Wide above a heading, tight below it. Every row butted against the next before this, so
-                // five sections read as one long list and the headings looked like rows that had lost
-                // their control.
                 const bool bHeading = IsGroupHeading(Def);
                 const bool bFirst = Column->GetChildrenCount() <= 1;
                 const UMythicUIStyleSettings &S = FMythicUIStyle::Get();
@@ -251,11 +272,21 @@ void UMythicSettingsScreenBase::PushChrome() {
                 : NSLOCTEXT("Mythic", "PartyAfterPvP", "Turn off Player vs Player to change this rule. Shared Party will be {0}.");
             Detail = FText::Format(Hint, Draft->GetDisplayText(FocusedRow));
         }
+        if (bReadOnly && bPendingApply) {
+            Detail = FText::Format(NSLOCTEXT("Mythic", "PersonalPending", "{0}\n\n{1}"), Detail, SessionReadOnlyHint);
+        }
         Text_DetailBody->SetText(Detail);
     }
     if (Text_Status) {
-        Text_Status->SetText(bReadOnly ? SessionReadOnlyHint : PendingApplyHint);
-        UMythicUIManagerSubsystem::Transition(Text_Status, bReadOnly || bPendingApply
+        const bool bBindings = ControlsPage && ActiveCategory == ControlsCategory;
+        const bool bRecording = bBindings && ControlsPage->IsCapturing();
+        const bool bSaveNote = bBindings && !ControlsPage->GetSaveNote().IsEmpty();
+        FText Note = bSaveNote ? ControlsPage->GetSaveNote() : PendingApplyHint;
+        if (bReadOnly) Note = bPendingApply
+            ? NSLOCTEXT("Mythic", "GuestEdits", "Your personal settings have unapplied changes.")
+            : SessionReadOnlyHint;
+        Text_Status->SetText(Note);
+        UMythicUIManagerSubsystem::Transition(Text_Status, !bRecording && (bSaveNote || bReadOnly || bPendingApply)
             ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 
@@ -293,7 +324,12 @@ UMythicBoundActionButton *UMythicSettingsScreenBase::CreateActionButton(
     Button->SetShouldSelectUponReceivingFocus(false);
     Button->bNavigateToNextWidgetOnDisable = true;
 
-    if (UPanelSlot *Added = ActionBar->AddChild(Button)) {
+    // Clear and Default key come and go as focus moves. Keep Back still under the pointer.
+    auto *Room = WidgetTree->ConstructWidget<USizeBox>();
+    Room->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    Room->SetMinDesiredWidth(Style.ActionButtonMinWidth);
+    Room->SetContent(Button);
+    if (UPanelSlot *Added = ActionBar->AddChild(Room)) {
         if (UHorizontalBoxSlot *FooterSlot = Cast<UHorizontalBoxSlot>(Added)) {
             FooterSlot->SetVerticalAlignment(VAlign_Center);
             FooterSlot->SetPadding(
@@ -333,14 +369,20 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
     }
 
     const bool bPending = Draft->HasStagedChanges();
-    const bool bCanReset = Draft->HasNonDefaultValues(GetCatalog());
+    const bool bKey = IsReadingBindings();
+    const bool bCanApply = bKey ? ControlsPage->CanClearKey() : bPending;
+    const bool bGuest = !bKey && FocusedRow.Source == EMythicSettingSource::SessionRule && !Draft->IsSettingAvailable(FocusedRow);
+    const bool bCanReset = bKey ? ControlsPage->CanRestoreKey() : Draft->HasNonDefaultValues(GetCatalog());
     bPendingApply = bPending;
 
     if (ResetButton) {
-        ResetButton->SetLabelOverride(DefaultsLabel);
+        ResetButton->SetLabelOverride(bKey ? NSLOCTEXT("Mythic", "RestoreOneKey", "Default key")
+            : bGuest ? NSLOCTEXT("Mythic", "LocalDefaults", "My defaults") : DefaultsLabel);
         ResetButton->SetIsEnabled(bCanReset);
-        ResetButton->SetToolTipText(
-            NSLOCTEXT("MythicSettings", "ResetTooltip",
+        UMythicUIManagerSubsystem::Transition(ResetButton, bKey && !bCanReset ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+        ResetButton->SetToolTipText(bKey
+            ? NSLOCTEXT("Mythic", "ReturnBinding", "Review the original key for this action.")
+            : NSLOCTEXT("MythicSettings", "ResetTooltip",
                       "Preview the default settings. Choose Apply to keep them or Discard to go back."));
     }
     if (BackButton) {
@@ -353,10 +395,13 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
                 : NSLOCTEXT("MythicSettings", "BackTooltip", "Return to the previous screen."));
     }
     if (ApplyButton) {
-        ApplyButton->SetLabelOverride(ApplyLabel);
-        ApplyButton->SetIsEnabled(bPending);
-        ApplyButton->SetToolTipText(
-            bPending
+        ApplyButton->SetLabelOverride(bKey ? NSLOCTEXT("Mythic", "BindClear", "Clear")
+            : bGuest ? NSLOCTEXT("Mythic", "LocalApply", "Apply mine") : ApplyLabel);
+        ApplyButton->SetIsEnabled(bCanApply);
+        UMythicUIManagerSubsystem::Transition(ApplyButton, bKey && !bCanApply ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+        ApplyButton->SetToolTipText(bKey
+            ? NSLOCTEXT("Mythic", "RemoveBinding", "Choose whether to remove this key.")
+            : bPending
                 ? NSLOCTEXT("MythicSettings", "ApplyTooltip", "Apply and save every staged setting.")
                 : NSLOCTEXT("MythicSettings", "ApplyDisabledTooltip", "No unapplied changes."));
     }
@@ -388,7 +433,7 @@ void UMythicSettingsScreenBase::RefreshActionBar() {
             break;
         }
     }
-    UWidget *FooterTarget = bPending && ApplyButton ? static_cast<UWidget *>(ApplyButton.Get())
+    UWidget *FooterTarget = bPending && ApplyButton && ApplyButton->GetIsEnabled() ? static_cast<UWidget *>(ApplyButton.Get())
                                                     : static_cast<UWidget *>(BackButton.Get());
     if (LastSetting && FooterTarget) {
         LastSetting->SetNavigationRuleExplicit(EUINavigation::Down, FooterTarget);
@@ -431,7 +476,9 @@ void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
     Show(LensHelp, bPreview, ESlateVisibility::HitTestInvisible);
     Show(StandardColumns, !bPreview, ESlateVisibility::SelfHitTestInvisible);
     Show(CameraColumns, bPreview, ESlateVisibility::SelfHitTestInvisible);
-    bControlsFocusHelp=ActiveCategory==ControlsCategory;
+    bControlsFocusHelp = ActiveCategory == ControlsCategory;
+    Show(ListScroll, !bControlsFocusHelp, ESlateVisibility::Visible);
+    Show(ControlsPage, bControlsFocusHelp, ESlateVisibility::SelfHitTestInvisible);
     ControlsFocusTitle=NSLOCTEXT("Mythic","ControlsFocusTitle","Bindings");
     ControlsFocusBody=NSLOCTEXT("Mythic","ControlsFocusHint","Choose a keyboard or controller binding. Review changes before applying them.");
     ActiveRows.Reset();
@@ -521,6 +568,7 @@ void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
 }
 
 void UMythicSettingsScreenBase::SetActiveCategoryIndex(int32 Index) {
+    if (ControlsPage && ControlsPage->IsCapturing()) return;
     const auto *Loaded = GetCatalog();
     if (!Loaded || !Loaded->Categories.IsValidIndex(Index)) return;
     const int32 Current = IsTurningPage() ? PendingCategory : ActiveCategory;
@@ -695,7 +743,37 @@ void UMythicSettingsScreenBase::MarkPendingApply() {
     }
 }
 
+void UMythicSettingsScreenBase::OnViewportResized(FViewport *Viewport, uint32) {
+    const auto *World = GetWorld();
+    const auto *Client = World ? World->GetGameViewport() : nullptr;
+    if (Client && Client->Viewport == Viewport) RequestFocusInView();
+}
+
+void UMythicSettingsScreenBase::RequestFocusInView() {
+    if (bReflowPending || !IsActivated()) return;
+    bReflowPending = true;
+    // Wrapping measures its new width on paint. Ask for the current choice after that pass.
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateUObject(this, &ThisClass::BringFocusIntoView));
+}
+
+void UMythicSettingsScreenBase::BringFocusIntoView() {
+    bReflowPending = false;
+    if (!IsActivated() || bLeavingSettings) return;
+    UWidget *Target = NativeGetDesiredFocusTarget();
+    for (UWidget *Parent = Target; Parent && Parent != this;) {
+        if (auto *Scroll = Cast<UScrollBox>(Parent)) {
+            Scroll->ScrollWidgetIntoView(Target, false, EDescendantScrollDestination::IntoView,
+                                         Scroll->GetNavigationScrollPadding());
+            break;
+        }
+        if (auto *Panel = Parent->GetParent()) Parent = Panel;
+        else Parent = Parent->GetTypedOuter<UUserWidget>();
+    }
+}
+
 void UMythicSettingsScreenBase::NativeOnDeactivated() {
+    FViewport::ViewportResizedEvent.Remove(ResizeHandle);
+    if (auto *Settings = UMythicUserSettings::Get()) Settings->OnInterfaceChanged.Remove(InterfaceHandle);
     if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->SetCameraPreview(*this, false);
     bLeavingSettings=true;
     if (IsTurningPage()) {
@@ -713,6 +791,7 @@ void UMythicSettingsScreenBase::NativeOnDeactivated() {
 
 void UMythicSettingsScreenBase::BindSessionRules() {
     UnbindSessionRules();
+    if (SessionRows.IsEmpty()) return;
     UWorld *World = GetWorld();
     if (!World) {
         return;
@@ -849,7 +928,16 @@ void UMythicSettingsScreenBase::HandleControlsFocusHelp(const FText& Title,const
     PushChrome();
 }
 
+void UMythicSettingsScreenBase::HandleBindingSaveNote() {
+    if (!IsActivated() || bLeavingSettings || ActiveCategory != ControlsCategory) return;
+    PushChrome();
+    RequestFocusInView();
+}
+
 void UMythicSettingsScreenBase::HandleControlsCapture(bool bCapturing) {
+    const auto Commands = bCapturing ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible;
+    UMythicUIManagerSubsystem::Transition(ActionBar, Commands);
+    if (Rail) Rail->SetVisibility(bCapturing ? ESlateVisibility::HitTestInvisible : ESlateVisibility::SelfHitTestInvisible);
     ReleaseActionBindings();
     if (bCapturing || bLeavingSettings || !IsActivated()) return;
     BindCategoryActions();
@@ -1010,6 +1098,6 @@ void UMythicSettingsScreenBase::HandleCategoryInput(int32 Delta) {
 void UMythicSettingsScreenBase::RefreshCategoryHints() {
     PreviousTabCue->SetInputActionBinding(PreviousCategoryBinding);
     NextTabCue->SetInputActionBinding(NextCategoryBinding);
-    TabCues->SetVisibility(PreviousCategoryBinding.IsValid() && NextCategoryBinding.IsValid()
+    UMythicUIManagerSubsystem::Transition(TabCues, PreviousCategoryBinding.IsValid() && NextCategoryBinding.IsValid()
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }

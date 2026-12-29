@@ -18,6 +18,8 @@ class MYTHIC_API UMythicControlGlyph : public UUserWidget {
 public:
     UFUNCTION(BlueprintCallable) void SetControl(EMythicControl InControl);
     void SetDisplayInputType(ECommonInputType Type);
+    void ShowKey(EMythicControl Action, bool bGamepad, FKey Key);
+
     /** Show a remapped gameplay chord even while a menu owns its keys. */
     void SetBindingHint(bool bPreview);
 
@@ -25,20 +27,20 @@ public:
     void SetGesture(bool bSustained, bool bActive);
     UPROPERTY(EditAnywhere,BlueprintReadWrite) float GlyphHeight=22;
 
-    /** A remapping screen can preview a key before it belongs to an Enhanced Input action. */
-    static bool SetKeyPreview(UImage *Image, const UCommonInputSubsystem *Input,
-                              const FKey &Key, ECommonInputType Type, float Height);
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 private:
+    static bool SetKeyPreview(UImage *Image, const UCommonInputSubsystem *Input,
+                              const FKey &Key, ECommonInputType Type, float Height);
     void Refresh();
     void DeviceChanged(ECommonInputType);
     bool bSustainedPress = false;
     bool bGestureActive = false;
     EMythicControl Control=EMythicControl::Count;
     TOptional<ECommonInputType> DisplayInputType;
+    TOptional<FKey> PreviewKey;
     bool bBindingHint = false;
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;

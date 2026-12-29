@@ -28,6 +28,15 @@ private:
     bool bReframing = false;
 };
 
+/** A variable-height line fades at the clipping edge of its scroll box. */
+UCLASS()
+class MYTHIC_API UMythicScrollRow : public USizeBox {
+    GENERATED_BODY()
+
+protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+};
+
 /** Recycled rows share pointer and selection states. The containing list owns navigation and activation. */
 UCLASS(Abstract, meta = (DisableNativeTick))
 class MYTHIC_API UMythicListEntry : public UCommonUserWidget, public IUserObjectListEntry {

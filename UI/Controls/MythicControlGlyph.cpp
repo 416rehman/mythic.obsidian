@@ -30,7 +30,19 @@ void UMythicControlGlyph::NativeOnInitialized() {
         Preview = WidgetTree->ConstructWidget<UImage>();
         Preview->SetVisibility(ESlateVisibility::Collapsed);
         Layers->AddChildToOverlay(Action)->SetVerticalAlignment(VAlign_Center);
-        Layers->AddChildToOverlay(Preview)->SetVerticalAlignment(VAlign_Center);
+        FMythicActionRim::Attach(*Action);
+        // A key under review has no action binding yet. Share the action's tap ground, sized by the key art.
+        auto *Sample = WidgetTree->ConstructWidget<UOverlay>();
+        auto *Ground = WidgetTree->ConstructWidget<UImage>();
+        FSlateBrush Ink = Action->ProgressMaterialBrush;
+        Ink.DrawAs = ESlateBrushDrawType::Image;
+        Ink.SetImageSize(FVector2D::ZeroVector);
+        Ground->SetBrush(Ink);
+        auto *Bed = Sample->AddChildToOverlay(Ground);
+        Bed->SetHorizontalAlignment(HAlign_Fill);
+        Bed->SetVerticalAlignment(VAlign_Fill);
+        Sample->AddChildToOverlay(Preview);
+        Layers->AddChildToOverlay(Sample)->SetVerticalAlignment(VAlign_Center);
         Size->SetContent(Layers);
         Row->AddChildToHorizontalBox(Size)->SetVerticalAlignment(VAlign_Center);
     };
@@ -38,10 +50,10 @@ void UMythicControlGlyph::NativeOnInitialized() {
     AddGlyph(Modifier, ModifierPreview, ModifierBox);
     Plus = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
     Plus->SetText(FText::FromString(TEXT("+")));
-    Row->AddChildToHorizontalBox(Plus)->SetPadding(FMargin(2, 0, 2, 0));
+    auto *Join = Row->AddChildToHorizontalBox(Plus);
+    Join->SetVerticalAlignment(VAlign_Center);
+    Join->SetPadding(FMargin(2, 0, 2, 0));
     AddGlyph(Button, ButtonPreview, ButtonBox);
-    FMythicActionRim::Attach(*Button);
-    FMythicActionRim::Attach(*Modifier);
     Unbound = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
     Row->AddChildToHorizontalBox(Unbound)->SetVerticalAlignment(VAlign_Center);
     SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -78,6 +90,7 @@ void UMythicControlGlyph::NativeDestruct() {
 
 void UMythicControlGlyph::SetControl(EMythicControl InControl) {
     Control = InControl;
+    PreviewKey.Reset();
     Refresh();
 }
 
@@ -92,6 +105,13 @@ void UMythicControlGlyph::SetGesture(bool bSustained, bool bActive) {
 
 void UMythicControlGlyph::SetDisplayInputType(ECommonInputType Type) {
     DisplayInputType = Type;
+    Refresh();
+}
+
+void UMythicControlGlyph::ShowKey(EMythicControl Action, bool bGamepad, FKey Key) {
+    Control = Action;
+    DisplayInputType = bGamepad ? ECommonInputType::Gamepad : ECommonInputType::MouseAndKeyboard;
+    PreviewKey = Key;
     Refresh();
 }
 
@@ -113,6 +133,9 @@ bool UMythicControlGlyph::SetKeyPreview(UImage *Image, const UCommonInputSubsyst
         && Brush.GetResourceObject();
     if (bHasArt) {
         const FVector2D Size = Brush.GetImageSize();
+        // Preserve the CommonUI brush's share of the ground when previewing a larger key.
+        const double Diameter = FMath::Max(1.f, FMythicUIStyle::Get().ActionRimSize);
+        Image->SetRenderScale(FVector2D(Size.Y / Diameter));
         Brush.SetImageSize(FVector2D(Height * Size.X / FMath::Max(1.0, Size.Y), Height));
         Image->SetBrush(Brush);
     }
@@ -128,11 +151,15 @@ void UMythicControlGlyph::Refresh() {
     const ECommonInputType Type = DisplayInputType.Get(Input ? Input->GetCurrentInputType() : ECommonInputType::MouseAndKeyboard);
     const bool bGamepad = Type == ECommonInputType::Gamepad;
     const bool bChord = bGamepad && UMythicControlsSettings::UsesModifier(Control);
-    const FKey Key = Controls.IsValid() ? Controls->GetEffectiveKey(Control, bGamepad) : EKeys::Invalid;
+    const FKey Key = PreviewKey.IsSet() ? *PreviewKey
+        : Controls.IsValid() ? Controls->GetEffectiveKey(Control, bGamepad) : EKeys::Invalid;
     const FKey Layer = Controls.IsValid() ? Controls->GetEffectiveKey(EMythicControl::AbilityLayer, true) : EKeys::Invalid;
     const bool bBound = Key.IsValid() && (!bChord || Layer.IsValid());
     const bool bPreview = DisplayInputType.IsSet() || bBindingHint;
 
+    const auto Sample = bPreview ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+    ButtonPreview->GetParent()->SetVisibility(Sample);
+    ModifierPreview->GetParent()->SetVisibility(Sample);
     bool bShowGlyph = bBound;
     if (bPreview) {
         const bool bButtonArt = SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
@@ -158,8 +185,11 @@ void UMythicControlGlyph::Refresh() {
     ModifierBox->SetVisibility(ModifierVisibility);
     Plus->SetVisibility(ModifierVisibility);
 
-    const FText Label = bBound ? Controls->GetBindingLabel(Control, bGamepad)
-        : NSLOCTEXT("Mythic", "GlyphUnbound", "Unbound");
+    FText Label = Controls.IsValid() ? Controls->DescribeBinding(Control, Key) : Key.GetDisplayName();
+    if (!bBound) {
+        Label = PreviewKey.IsSet() && !Key.IsValid() ? NSLOCTEXT("Mythic", "EmptyBinding", "Assign")
+                                   : NSLOCTEXT("Mythic", "GlyphUnbound", "Unbound");
+    }
     Unbound->SetText(Label);
     Unbound->SetVisibility(bShowGlyph ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     SetToolTipText(Label);

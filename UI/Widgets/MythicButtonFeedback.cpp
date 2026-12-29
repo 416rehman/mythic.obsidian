@@ -111,7 +111,8 @@ void UMythicButtonFeedback::RefreshFeedback() {
     UCommonButtonBase *Button = OwnerButton.Get();
     if (!Button) return;
     const bool bEnabled = Button->GetIsEnabled() && Button->IsInteractionEnabled() && !Button->GetLocked();
-    const bool bCurrent = bFocused && bEnabled;
+    // CommonUI can focus a locked choice so the player can read its explanation.
+    const bool bCurrent = bFocused && Button->GetIsEnabled() && (bEnabled || Button->GetLocked());
     const bool bHover = bPointerOver && bEnabled;
     const bool bPress = bDown && bEnabled;
     const bool bSelected = Button->GetSelected();

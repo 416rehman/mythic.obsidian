@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CommonButtonBase.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "UI/MythicActivatableWidget.h"
 #include "Input/MythicControlsSettings.h"
 #include "MythicControlsPage.generated.h"
@@ -9,29 +11,40 @@ class UMythicControlsComponent;
 class UMythicControlGlyph;
 class UImage;
 class UMythicControlUserSettings;
-class UCommonButtonBase;
 class UCommonTextBlock;
 class UVerticalBox;
-class UHorizontalBox;
+class UScrollBox;
 class FMythicModalInputProcessor;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicCaptureStateChanged,bool);
 DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicControlFocusHelp,const FText&,const FText&);
 
-USTRUCT()
-struct FMythicControlRowWidgets {
+UCLASS(Abstract, meta=(DisableNativeTick))
+class MYTHIC_API UMythicBindingKey : public UCommonButtonBase {
     GENERATED_BODY()
-    EMythicControl Control=EMythicControl::Count;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Keyboard;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Gamepad;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> KeyboardLabel;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> GamepadLabel;
-    UPROPERTY() TObjectPtr<UMythicControlGlyph> KeyboardGlyph;
-    UPROPERTY() TObjectPtr<UMythicControlGlyph> GamepadGlyph;
+public:
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> KeyMark;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> FixedMark;
+};
+
+UCLASS(Abstract, meta=(DisableNativeTick))
+class MYTHIC_API UMythicBindingRow : public UUserWidget {
+    GENERATED_BODY()
+public:
+    EMythicControl Control = EMythicControl::Count;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> ActionName;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> GroupName;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> KeyboardPrint;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> GamepadPrint;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicBindingKey> Keyboard;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicBindingKey> Gamepad;
+    UMythicBindingKey *Cell(bool bPad) const { return bPad ? Gamepad.Get() : Keyboard.Get(); }
+    void SetHeading(const FText &Name);
+    void SetAction(const FMythicControlBinding &Binding);
 };
 
 /** Embedded under the existing Settings Controls category; never a new shell page. */
-UCLASS(meta=(DisableNativeTick))
+UCLASS(Abstract, meta=(DisableNativeTick))
 class MYTHIC_API UMythicControlsPage : public UMythicActivatableWidget {
     GENERATED_BODY()
 public:
@@ -39,8 +52,15 @@ public:
     void InitializeControls(UMythicControlsComponent* Owner);
     bool IsCapturing() const { return CaptureControl!=EMythicControl::Count; }
     void CancelCapture();
+    bool CanRestoreKey() const;
+    bool CanClearKey() const;
+    void RestoreKey();
+    void AskToClear();
     UWidget* GetBindingFocus() const { return NativeGetDesiredFocusTarget(); }
+    UVerticalBox *GetSettingsColumn() const { return OtherSettings; }
     void SetRailFocus(UWidget* Rail,UWidget* FollowingSetting=nullptr);
+    FSimpleDelegate OnSaveNoteChanged;
+    const FText &GetSaveNote() const { return SaveStatus; }
     FMythicControlFocusHelp OnFocusHelp;
     FMythicCaptureStateChanged OnCaptureStateChanged;
     virtual bool TryHandleNestedBackAction() override;
@@ -49,13 +69,16 @@ protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeOnDeactivated() override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual UWidget* NativeGetDesiredFocusTarget() const override;
+    virtual FReply NativeOnFocusReceived(const FGeometry &Geometry, const FFocusEvent &Event) override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry&,const FKeyEvent&) override;
     virtual FReply NativeOnKeyUp(const FGeometry&,const FKeyEvent&) override;
     virtual FReply NativeOnMouseButtonDown(const FGeometry&,const FPointerEvent&) override;
     virtual FReply NativeOnMouseButtonUp(const FGeometry&,const FPointerEvent&) override;
 
 private:
+    friend class FMythicControlsPresentationTest;
     void Build();
     void Refresh();
     void RefreshFooterNavigation();
@@ -70,32 +93,53 @@ private:
     TSet<FKey> PassthroughCaptureMouse;
     void CaptureKey(FKey Key);
     void ConfirmCapture();
-    void ClearCapture();
+    EMythicControl SelectedControl() const;
+    bool bKeySelected = false;
     void ResetAll();
     void BindSaveState();
     void RefreshSaveState();
     void HandleSaveState(bool bSaving,bool bSuccess);
     void RetrySave();
+    void ClearSavedNote();
     FReply CaptureEvent(FKey Key,EInputEvent Event,bool bRepeat=false);
     bool OwnsUser(int32 Index) const;
-    UCommonButtonBase* AddButton(UHorizontalBox* Host,const FText& Text,UCommonTextBlock*& Label);
-    UCommonButtonBase* AddBindingButton(UHorizontalBox* Host,EMythicControl Control,bool bGamepad,UCommonTextBlock*& Label,UMythicControlGlyph*& Glyph);
-    UCommonButtonBase* FindRowButton(EMythicControl Control,bool bGamepad) const;
+    void UpdateReview();
+    void ShowReview(bool bReview);
+    void ReturnToKey();
+    UMythicBindingKey *FindRowButton(EMythicControl Control, bool bGamepad) const;
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;
     TWeakObjectPtr<UMythicControlUserSettings> ControlUserSettings;
     FDelegateHandle SaveStateChanged;
     bool bObservedSaveSuccess=false;
-    UPROPERTY() TArray<FMythicControlRowWidgets> Rows;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Status;
-    UPROPERTY() TObjectPtr<UImage> CandidateGlyph;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> SaveStatus;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Retry;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Confirm;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> ConfirmLabel;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Cancel;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Clear;
-    UPROPERTY() TObjectPtr<UCommonButtonBase> Reset;
+    /** Shared row for each group heading and its actions. The two device marks stay in the same columns. */
+    UPROPERTY(EditDefaultsOnly, Category="Controls")
+    TSubclassOf<UMythicBindingRow> RowClass;
+
+    TWeakObjectPtr<UMythicBindingKey> LastKey;
+    TWeakObjectPtr<UCommonButtonBase> LastCommand;
+    FText SaveStatus;
+    UPROPERTY(Transient) FUserWidgetPool RowPool{*this};
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicBindingRow>> Rows;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UScrollBox> ReadingScroll;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> OtherSettings;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> BindingList;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UScrollBox> ReviewScroll;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> PadDevice;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> KeysDevice;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> ReviewTitle;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> CurrentKey;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> ProposedKey;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> Waiting;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Status;
+
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Retry;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Confirm;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Cancel;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Reset;
+    FKey Original;
+    bool bLastPad = false;
+    FText ReviewIssue;
     EMythicControl CaptureControl=EMythicControl::Count;
     EMythicControl Conflict=EMythicControl::Count;
     FKey Candidate;

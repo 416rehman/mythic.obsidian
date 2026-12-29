@@ -34,6 +34,20 @@ TArray<FMythicSettingDefinition> UMythicSettingsCatalog::GetSettingsInCategory(F
     return Out;
 }
 
+UMythicSettingsCatalog *UMythicSettingsCatalog::CreatePersonalView(UObject *Owner) const {
+    auto *View = NewObject<UMythicSettingsCatalog>(Owner, NAME_None, RF_Transient);
+    TSet<FGameplayTag> Visible;
+    for (const auto &Setting : Settings) {
+        if (Setting.Source == EMythicSettingSource::SessionRule) continue;
+        View->Settings.Add(Setting);
+        Visible.Add(Setting.Category);
+    }
+    for (const auto &Category : Categories) {
+        if (Visible.Contains(Category.Id)) View->Categories.Add(Category);
+    }
+    return View;
+}
+
 #if WITH_EDITOR
 EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);

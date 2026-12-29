@@ -195,9 +195,12 @@ FText UMythicControlsComponent::DescribeKey(FKey Key) const {
 }
 
 FText UMythicControlsComponent::GetBindingLabel(EMythicControl Control, bool bGamepad) const {
-    const FKey Key = GetEffectiveKey(Control, bGamepad);
+    return DescribeBinding(Control, GetEffectiveKey(Control, bGamepad));
+}
+
+FText UMythicControlsComponent::DescribeBinding(EMythicControl Control, FKey Key) const {
     if (!Key.IsValid()) return FText::GetEmpty();
-    if (!bGamepad || !UMythicControlsSettings::UsesModifier(Control)) return DescribeKey(Key);
+    if (!Key.IsGamepadKey() || !UMythicControlsSettings::UsesModifier(Control)) return DescribeKey(Key);
     const FKey Layer = GetEffectiveKey(EMythicControl::AbilityLayer, true);
     if (!Layer.IsValid()) return FText::GetEmpty();
     return FText::Format(NSLOCTEXT("Controls", "Chord", "{0} + {1}"), DescribeKey(Layer), DescribeKey(Key));
@@ -859,18 +862,60 @@ void UMythicControlsComponent::CancelInteraction() {
         OnInteractionHoldProgress.Broadcast(Subject, Hold, 0.0f, FillDurationSeconds);
     }
 }
-bool UMythicControlsComponent::RemapControl(EMythicControl C,bool bGamepad,FKey Key,FText& Error) {
-    Error=FText::GetEmpty();
-    const auto* Target=EffectiveBindings.FindByPredicate([C](const auto& B){return B.Control==C;});
-    const auto* Default=GetDefault<UMythicControlsSettings>()->Find(C);
-    const bool bAuthored=Default && (bGamepad ? Default->Gamepad:Default->Keyboard).IsValid();
-    if (!Target || !bAuthored || Key.IsAxis1D() || Key.IsAxis2D() || Key.IsAxis3D() || (Key.IsValid() && Key.IsGamepadKey()!=bGamepad) || !UserSettings.IsValid()) { Error=NSLOCTEXT("Controls","InvalidKey","Choose a button on the same input device."); return false; }
-    for (const auto& Binding:EffectiveBindings) {
-        if (!Key.IsValid() || Binding.Control==C || (bGamepad ? Binding.Gamepad:Binding.Keyboard)!=Key) continue;
-        const bool bSameLayer=!bGamepad || Binding.bGamepadAbilityLayer==Target->bGamepadAbilityLayer;
-        const bool bModifier=Binding.Control==EMythicControl::AbilityLayer || C==EMythicControl::AbilityLayer;
-        const bool bAlwaysAvailable=Binding.Control==EMythicControl::Jump || Binding.Control==EMythicControl::Dash || Binding.Control==EMythicControl::Secondary || C==EMythicControl::Jump || C==EMythicControl::Dash || C==EMythicControl::Secondary;
-        if (bSameLayer || bModifier || bAlwaysAvailable) { Error=FText::Format(NSLOCTEXT("Controls","Conflict","Already assigned to {0}."),Binding.Label); return false; }
+FText UMythicControlsComponent::ReviewBinding(EMythicControl Control, bool bGamepad, FKey Key, EMythicControl &Swap) const {
+    Swap = EMythicControl::Count;
+    const auto *Settings = GetDefault<UMythicControlsSettings>();
+    if (!UserSettings.IsValid() || !UserSettings->GetActiveKeyProfile()
+        || !UserSettings->GetActiveKeyProfile()->FindKeyMappingRow(UMythicControlsSettings::MappingName(Control, bGamepad))) {
+        return NSLOCTEXT("Controls", "NoProfile", "The input profile is unavailable.");
+    }
+    if (!Settings->CanAssign(Control, bGamepad) || Key.IsAxis1D() || Key.IsAxis2D() || Key.IsAxis3D()
+        || (Key.IsValid() && Key.IsGamepadKey() != bGamepad)) {
+        return NSLOCTEXT("Controls", "InvalidKey", "Choose a button on the same input device.");
+    }
+    if (!Key.IsValid()) {
+        if (Control == EMythicControl::AbilityLayer) {
+            return NSLOCTEXT("Controls", "KeepModifier", "Choose a replacement so you can still use your abilities.");
+        }
+        return Control == EMythicControl::SystemMenu
+            ? NSLOCTEXT("Controls", "KeepSystemMenu", "Choose a replacement so you can open Settings again.")
+            : FText::GetEmpty();
+    }
+    if (bGamepad && UMythicControlsSettings::UsesModifier(Control)
+        && !GetEffectiveKey(EMythicControl::AbilityLayer, true).IsValid()) {
+        return NSLOCTEXT("Controls", "SetModifier", "Choose an ability modifier first.");
+    }
+    const FKey Previous = GetEffectiveKey(Control, bGamepad);
+    if (Previous == Key) return FText::GetEmpty();
+
+    // Jump, dash and secondary still work under the ability modifier. A matching key on either layer counts.
+    const auto Shared = [](EMythicControl C) {
+        return C == EMythicControl::AbilityLayer || C == EMythicControl::Jump
+            || C == EMythicControl::Dash || C == EMythicControl::Secondary;
+    };
+    const auto Conflict = [this, bGamepad, Shared](EMythicControl C, FKey Proposed, EMythicControl Except) {
+        const bool bLayer = bGamepad && UMythicControlsSettings::UsesModifier(C);
+        return EffectiveBindings.FindByPredicate([&](const FMythicControlBinding &Other) {
+            if (Other.Control == C || Other.Control == Except || (bGamepad ? Other.Gamepad : Other.Keyboard) != Proposed) return false;
+            return !bGamepad || Other.bGamepadAbilityLayer == bLayer || Shared(C) || Shared(Other.Control);
+        });
+    };
+    const auto *Other = Conflict(Control, Key, EMythicControl::Count);
+    if (!Other) return FText::GetEmpty();
+    if (!Previous.IsValid() || Conflict(Control, Key, Other->Control) || Conflict(Other->Control, Previous, Control)) {
+        return FText::Format(NSLOCTEXT("Controls", "Conflict", "Already assigned to {0}."), Other->Label);
+    }
+    Swap = Other->Control;
+    return FText::GetEmpty();
+}
+
+bool UMythicControlsComponent::RemapControl(EMythicControl C, bool bGamepad, FKey Key, FText &Error) {
+    EMythicControl Swap;
+    Error = ReviewBinding(C, bGamepad, Key, Swap);
+    if (!Error.IsEmpty()) return false;
+    if (const auto *Other = GetDefault<UMythicControlsSettings>()->Find(Swap)) {
+        Error = FText::Format(NSLOCTEXT("Controls", "Conflict", "Already assigned to {0}."), Other->Label);
+        return false;
     }
     CancelHeldInput(); FMapPlayerKeyArgs Args; Args.MappingName=UMythicControlsSettings::MappingName(C,bGamepad); Args.Slot=EPlayerMappableKeySlot::First;
     Args.NewKey=Key; Args.ProfileIdString=UserSettings->GetActiveKeyProfileId(); Args.bCreateMatchingSlotIfNeeded=false;
@@ -887,16 +932,14 @@ void UMythicControlsComponent::ResetMappings() {
     RefreshMappings(); UserSettings->AsyncSaveSettings();
 }
 bool UMythicControlsComponent::SwapControls(EMythicControl First,EMythicControl Second,bool bGamepad,FText& Error) {
-    Error=FText::GetEmpty();
-    const FKey A=GetEffectiveKey(First,bGamepad),B=GetEffectiveKey(Second,bGamepad);
-    if (First==Second || !A.IsValid() || !B.IsValid() || !UserSettings.IsValid()) return false;
-    auto Proposed=EffectiveBindings;
-    for (auto& Binding:Proposed) if (Binding.Control==First || Binding.Control==Second) (bGamepad ? Binding.Gamepad:Binding.Keyboard)=Binding.Control==First ? B:A;
-    for (int32 I=0;I<Proposed.Num();++I) for (int32 J=I+1;J<Proposed.Num();++J) {
-        const auto& L=Proposed[I]; const auto& R=Proposed[J]; const FKey LK=bGamepad ? L.Gamepad:L.Keyboard, RK=bGamepad ? R.Gamepad:R.Keyboard;
-        if (!LK.IsValid() || LK!=RK) continue;
-        const auto Always=[](EMythicControl C){return C==EMythicControl::AbilityLayer || C==EMythicControl::Jump || C==EMythicControl::Dash || C==EMythicControl::Secondary;};
-        if (!bGamepad || L.bGamepadAbilityLayer==R.bGamepadAbilityLayer || Always(L.Control) || Always(R.Control)) { Error=NSLOCTEXT("Controls","SwapConflict","This swap would conflict with another action or the ability modifier."); return false; }
+    const FKey A = GetEffectiveKey(First, bGamepad);
+    const FKey B = GetEffectiveKey(Second, bGamepad);
+    EMythicControl Swap;
+    Error = ReviewBinding(First, bGamepad, B, Swap);
+    if (!Error.IsEmpty()) return false;
+    if (Swap != Second || !B.IsValid() || Swap == EMythicControl::Count) {
+        Error = NSLOCTEXT("Controls", "SwapChanged", "The binding changed. Choose the key again.");
+        return false;
     }
     CancelHeldInput();
     bool bSucceeded=false;
@@ -912,7 +955,7 @@ bool UMythicControlsComponent::SwapControls(EMythicControl First,EMythicControl 
         if (!bSucceeded) { Map(First,A); Map(Second,B); }
     }
     RefreshMappings();
-    if (bSucceeded) UserSettings->AsyncSaveSettings(); else Error=NSLOCTEXT("Controls","SwapFailed","Could not apply this swap; the previous bindings were restored.");
+    if (bSucceeded) UserSettings->AsyncSaveSettings(); else Error=NSLOCTEXT("Controls","SwapFailed","Could not swap the two bindings. Your previous choices are still active.");
     return bSucceeded;
 }
 void UMythicControlsComponent::OpenControlsPage() { if (auto* PC=Player()) if (auto* HUD=PC->FindLocalHUDLayout()) HUD->OpenMenuOnPage(TEXT("Settings")); }

@@ -29,6 +29,23 @@ int32 TileColumns(const UTileView &Tiles) {
     return FMath::Max(1, FMath::FloorToInt(Width / FMath::Max(1.f, Pitch)));
 }
 
+class SMythicScrollRow final : public SBox {
+public:
+    int32 OnPaint(const FPaintArgs &Args, const FGeometry &Geometry, const FSlateRect &Clip,
+                  FSlateWindowElementList &Elements, int32 Layer, const FWidgetStyle &Style, bool bEnabled) const override {
+        const FSlateRect Bounds = Geometry.GetRenderBoundingRect();
+        if (Bounds.Top >= Clip.Top && Bounds.Bottom <= Clip.Bottom) {
+            return SBox::OnPaint(Args, Geometry, Clip, Elements, Layer, Style, bEnabled);
+        }
+        const float Middle = Bounds.GetCenter().Y;
+        const float Inset = FMath::Min(Middle - Clip.Top, Clip.Bottom - Middle);
+        if (Inset <= 0.f) return Layer;
+        FWidgetStyle Ink(Style);
+        const float Opacity = FMath::SmoothStep(0.f, Middle - Bounds.Top, Inset);
+        return SBox::OnPaint(Args, Geometry, Clip, Elements, Layer, Ink.BlendOpacity(Opacity), bEnabled);
+    }
+};
+
 class SMythicRowWindow final : public SBox {
 public:
     FSimpleDelegate SizeChanged;
@@ -51,6 +68,12 @@ public:
         }
     }
 };
+}
+
+TSharedRef<SWidget> UMythicScrollRow::RebuildWidget() {
+    MySizeBox = SNew(SMythicScrollRow);
+    if (GetChildrenCount()) CastChecked<USizeBoxSlot>(GetContentSlot())->BuildSlot(MySizeBox.ToSharedRef());
+    return MySizeBox.ToSharedRef();
 }
 
 TSharedRef<SWidget> UMythicRowWindow::RebuildWidget() {

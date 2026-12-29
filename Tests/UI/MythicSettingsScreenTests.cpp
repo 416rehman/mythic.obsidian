@@ -7,11 +7,18 @@
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "CommonButtonBase.h"
+#include "CommonTextBlock.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicSettingAccess.h"
+#include "UI/Controls/MythicControlsPage.h"
+#include "UI/Widgets/MythicListEntry.h"
+#include "Components/ScrollBox.h"
+#include "Components/EditableTextBox.h"
+#include "UI/Controls/MythicControlGlyph.h"
+#include "UI/Widgets/MythicButtonFeedback.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -68,6 +75,81 @@ bool FMythicSettingsReachableTest::RunTest(const FString &Parameters) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlsPresentationTest, "Mythic.Arch.UI.BindingPage",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
+    const auto *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("Settings opens from Pause"), Screen)) return false;
+    auto *PageType = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
+    auto *ScreenTree = PageType ? PageType->GetWidgetTreeArchetype() : nullptr;
+    const auto *Page = ScreenTree ? Cast<UMythicControlsPage>(ScreenTree->FindWidget(TEXT("ControlsPage"))) : nullptr;
+    if (!TestNotNull(TEXT("A designer owns the Controls page"), Page)) return false;
+    const auto *Bindings = Cast<UWidgetBlueprintGeneratedClass>(Page->GetClass());
+    const auto *Tree = Bindings ? Bindings->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("Bindings open a widget layout"), Tree)) return false;
+    TestNotNull(TEXT("The current key uses a live glyph"), Cast<UMythicControlGlyph>(Tree->FindWidget(TEXT("CurrentKey"))));
+    TestNotNull(TEXT("The proposed key uses the same glyph"), Cast<UMythicControlGlyph>(Tree->FindWidget(TEXT("ProposedKey"))));
+    const auto *List = Cast<UScrollBox>(Tree->FindWidget(TEXT("ReadingScroll")));
+    const auto *Question = Cast<UScrollBox>(Tree->FindWidget(TEXT("ReviewScroll")));
+    const auto *Options = ScreenTree->FindWidget(TEXT("ListScroll"));
+    TestTrue(TEXT("Review sits outside the scrolling settings"), Options && Page->GetParent() == Options->GetParent());
+    TestTrue(TEXT("The question names the input device in pictures"), Tree->FindWidget(TEXT("PadDevice"))
+        && Tree->FindWidget(TEXT("KeysDevice")));
+    const auto *Retry = Tree->FindWidget(TEXT("Retry"));
+    if (!TestTrue(TEXT("Retry stays outside the long list"), List && Retry && List->GetParent()
+        && List->GetParent() == Retry->GetParent())) return false;
+    TestTrue(TEXT("The question replaces the long list"), Question && List->GetParent()->GetParent() == Question->GetParent());
+    const UScrollBox *Lists[] = {List, Cast<UScrollBox>(Options), Cast<UScrollBox>(ScreenTree->FindWidget(TEXT("LensOptions")))};
+    for (const UScrollBox *Scroll : Lists) {
+        if (!TestNotNull(TEXT("A scrolling settings column"), Scroll)) return false;
+        TestTrue(TEXT("Navigation leaves room for the focus mark"), Scroll->GetNavigationScrollPadding() > 0.f);
+        const auto &Style = Scroll->GetWidgetStyle();
+        TestTrue(TEXT("Rows fade without darkening the world"), Style.TopShadowBrush.DrawAs == ESlateBrushDrawType::NoDrawType
+            && Style.BottomShadowBrush.DrawAs == ESlateBrushDrawType::NoDrawType);
+    }
+    auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Page->RowClass.Get());
+    const auto *RowTree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("The two devices share a row"), RowTree)) return false;
+    TestNotNull(TEXT("A key fades with its action"), Cast<UMythicScrollRow>(RowTree->RootWidget));
+    const auto *Reset = Tree->FindWidget(TEXT("Reset"));
+    TestTrue(TEXT("Reset fades at the last line"), Reset && Cast<UMythicScrollRow>(Reset->GetParent()));
+    using EControl = EMythicSettingControl;
+    for (const auto &Class : {Screen->GetGroupHeadingClass(), Screen->GetRowClassFor(EControl::Toggle),
+                              Screen->GetRowClassFor(EControl::Select), Screen->GetRowClassFor(EControl::Slider)}) {
+        const auto *Row = Cast<UWidgetBlueprintGeneratedClass>(Class.Get());
+        const auto *Column = Row ? Row->GetWidgetTreeArchetype() : nullptr;
+        if (!TestTrue(GetNameSafe(Class.Get()), Column && Cast<UMythicScrollRow>(Column->RootWidget))) return false;
+        for (FName Field : {FName(TEXT("Text_Label")), FName(TEXT("Text_Value"))}) {
+            const auto *Text = Cast<UCommonTextBlock>(Column->FindWidget(Field));
+            if (!Text) continue;
+            const auto *Policy = CastFieldChecked<FEnumProperty>(Text->GetClass()->FindPropertyByName(TEXT("WrappingPolicy")));
+            TestTrue(Field.ToString(), Text->GetAutoWrapText()
+                && *Policy->ContainerPtrToValuePtr<ETextWrappingPolicy>(Text) == ETextWrappingPolicy::AllowPerCharacterWrapping);
+        }
+    }
+    for (FName Field : {FName(TEXT("Keyboard")), FName(TEXT("Gamepad"))}) {
+        const auto *Cell = Cast<UMythicBindingKey>(RowTree->FindWidget(Field));
+        const auto *KeyClass = Cell ? Cast<UWidgetBlueprintGeneratedClass>(Cell->GetClass()) : nullptr;
+        const auto *Key = KeyClass ? KeyClass->GetWidgetTreeArchetype() : nullptr;
+        TestTrue(Field.ToString(), Key && Cast<UMythicControlGlyph>(Key->FindWidget(TEXT("KeyMark")))
+            && Cast<UImage>(Key->FindWidget(TEXT("FixedMark"))) && Cast<UMythicButtonFeedback>(Key->FindWidget(TEXT("ChoiceLight"))));
+    }
+
+    const auto *Sliders = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(EMythicSettingControl::Slider).Get());
+    const auto *Slider = Sliders ? Sliders->GetWidgetTreeArchetype() : nullptr;
+    const auto *Editor = Slider ? Cast<UEditableTextBox>(Slider->FindWidget(TEXT("Edit_Value"))) : nullptr;
+    TestTrue(TEXT("Numeric selection uses the painted ink"), Editor &&
+        Editor->GetWidgetStyle().TextStyle.SelectedBackgroundColor.IsColorSpecified());
+
+    const auto *Unbound = Screen->GetRowClassFor(EMythicSettingControl::Toggle).GetDefaultObject();
+    if (!TestNotNull(TEXT("A designer can inspect a toggle before binding it"), Unbound)) return false;
+    TestTrue(TEXT("An unbound row has no edits or formatting"), !Unbound->IsAvailable() && !Unbound->IsChangedFromDefault()
+        && Unbound->GetValueText().IsEmpty() && Unbound->GetOptionLabels().IsEmpty()
+        && Unbound->GetOptionIndex() == INDEX_NONE && Unbound->GetNormalisedValue() == 0.f);
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSettingsPresentationTest,
     "Mythic.Arch.UI.Settings.ReadOnlyAndCamera",
@@ -109,6 +191,18 @@ bool FMythicSettingsCatalogDrawableTest::RunTest(const FString &Parameters) {
     }
     TestTrue(TEXT("the catalog is not empty"), Catalog->Settings.Num() > 0);
     TestTrue(TEXT("the catalog declares tabs"), Catalog->Categories.Num() > 0);
+
+    const auto *Title = Catalog->CreatePersonalView(GetTransientPackage());
+    int32 Personal = 0;
+    for (const auto &Setting : Catalog->Settings) {
+        if (Setting.Source == EMythicSettingSource::SessionRule) continue;
+        if (!TestTrue(TEXT("A local choice is present on the title"), Title->Settings.IsValidIndex(Personal))) return false;
+        TestEqual(TEXT("Personal settings keep their order"), Title->Settings[Personal++].SourceName, Setting.SourceName);
+    }
+    TestEqual(TEXT("Session rules stay in the world"), Title->Settings.Num(), Personal);
+    for (const auto &Category : Title->Categories) {
+        TestFalse(Category.Label.ToString(), Title->GetSettingsInCategory(Category.Id).IsEmpty());
+    }
 
     for (const auto &Category : Catalog->Categories) {
         TestNotNull(Category.Label.ToString(), Category.Print.Get());

@@ -4,31 +4,44 @@
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicControlUserSettings.h"
 #include "EnhancedInputSubsystems.h"
-#include "Blueprint/WidgetTree.h"
-#include "CommonButtonBase.h"
 #include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
-#include "Components/HorizontalBox.h"
-#include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
+#include "Components/ScrollBox.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
 #include "Engine/LocalPlayer.h"
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/PlayerController.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Controls/MythicControlGlyph.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
 
 namespace {
 FText ControlGroup(EMythicControl C) {
     if (C<=EMythicControl::MoveRight || C==EMythicControl::Jump || C==EMythicControl::Dash || C==EMythicControl::Crouch) return NSLOCTEXT("Mythic","ControlsMovement","Movement");
-    if (C==EMythicControl::Heal || C==EMythicControl::Ping || C==EMythicControl::Interact) return NSLOCTEXT("Mythic","ControlsItems","Items and communication");
+    if (C == EMythicControl::Heal || C == EMythicControl::Ping || C == EMythicControl::Interact ||
+        C == EMythicControl::Whistle) return NSLOCTEXT("Mythic", "FieldActions", "Field actions");
     if (C<=EMythicControl::AbilityLayer || C==EMythicControl::LockTarget) return NSLOCTEXT("Mythic","ControlsCombat","Combat");
     if (C==EMythicControl::Inspect || C==EMythicControl::CameraMode) return NSLOCTEXT("Mythic","ControlsCamera","Camera");
     return NSLOCTEXT("Mythic","ControlsMenus","Menus");
 }
+}
+
+void UMythicBindingRow::SetHeading(const FText &Name) {
+    GroupName->SetText(Name);
+    ActionName->SetVisibility(ESlateVisibility::Collapsed);
+    Keyboard->SetVisibility(ESlateVisibility::Collapsed);
+    Gamepad->SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void UMythicBindingRow::SetAction(const FMythicControlBinding &Binding) {
+    Control = Binding.Control;
+    ActionName->SetText(Binding.Label);
+    GroupName->SetVisibility(ESlateVisibility::Collapsed);
+    KeyboardPrint->SetVisibility(ESlateVisibility::Collapsed);
+    GamepadPrint->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 UMythicControlsPage::UMythicControlsPage(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(true); InputConfig=EMythicWidgetInputMode::Menu; GameMouseCaptureMode=EMouseCaptureMode::NoCapture; }
@@ -39,133 +52,128 @@ void UMythicControlsPage::InitializeControls(UMythicControlsComponent* Owner) {
     if (Owner) Changed=Owner->OnControlsChanged.AddUObject(this,&ThisClass::Refresh);
     Build(); BindSaveState(); Refresh();
 }
-void UMythicControlsPage::NativeOnDeactivated() { CancelCaptureInternal(false); Super::NativeOnDeactivated(); }
+void UMythicControlsPage::NativeOnDeactivated() {
+    CancelCaptureInternal(false);
+    ClearSavedNote();
+    Super::NativeOnDeactivated();
+}
+
+FReply UMythicControlsPage::NativeOnFocusReceived(const FGeometry &Geometry, const FFocusEvent &Event) {
+    // Unreal can return focus to the recorder even after the window switch cancelled it.
+    if (IsActivated() && !IsCapturing()) {
+        if (auto *Target = NativeGetDesiredFocusTarget()) {
+            if (const auto Button = Target->GetCachedWidget()) return FReply::Handled().SetUserFocus(Button.ToSharedRef());
+        }
+    }
+    return Super::NativeOnFocusReceived(Geometry, Event);
+}
 void UMythicControlsPage::NativeDestruct() { CancelCaptureInternal(false); if (Controls.IsValid()) Controls->OnControlsChanged.Remove(Changed); Changed.Reset(); if (ControlUserSettings.IsValid()) ControlUserSettings->OnSaveState.Remove(SaveStateChanged); SaveStateChanged.Reset(); ControlUserSettings.Reset(); Super::NativeDestruct(); }
 
-UCommonButtonBase* UMythicControlsPage::AddButton(UHorizontalBox* Host,const FText& Text,UCommonTextBlock*& Label) {
-    auto* Button=Cast<UCommonButtonBase>(FMythicUIStyle::MakeButton(this,EMythicTextRole::Body,Label));
-    if (!Button || !Label) return nullptr;
-    Label->SetText(Text); Button->SetMinDimensions(0,36);
-    Button->OnFocusReceived().AddUObject(this,&ThisClass::PublishFocusHelp,Button);
-    auto* ButtonSlot=Host->AddChildToHorizontalBox(Button); ButtonSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    ButtonSlot->SetPadding(FMargin(Host->GetChildrenCount()>1 ? 8:0,0,0,0));
-    return Button;
+void UMythicControlsPage::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    RowPool.ReleaseAllSlateResources();
 }
-UCommonButtonBase* UMythicControlsPage::AddBindingButton(UHorizontalBox* Host,EMythicControl Control,bool Pad,UCommonTextBlock*& Label,UMythicControlGlyph*& Glyph) {
-    auto* Button=Cast<UCommonButtonBase>(FMythicUIStyle::MakeButton(this,EMythicTextRole::Body,Label));
-    if (!Button || !Label) return nullptr;
-    // Keep the house button and focus ring intact. Passive glyph content is a sibling overlay,
-    // because its authored CommonButton widget does not expose a native content slot.
-    Label->SetText(FText::GetEmpty()); Label->SetVisibility(ESlateVisibility::Hidden);
-    Button->SetMinDimensions(0,36);
-    Button->OnFocusReceived().AddUObject(this,&ThisClass::PublishFocusHelp,Button);
-    auto* Overlay=WidgetTree->ConstructWidget<UOverlay>();
-    auto* Column=Host->AddChildToHorizontalBox(Overlay); Column->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    Column->SetPadding(FMargin(Host->GetChildrenCount()>1 ? 8:0,0,0,0));
-    auto* Back=Overlay->AddChildToOverlay(Button); Back->SetHorizontalAlignment(HAlign_Fill); Back->SetVerticalAlignment(VAlign_Fill);
-    Glyph=CreateWidget<UMythicControlGlyph>(GetOwningPlayer());
-    if (Glyph) {
-        Glyph->SetControl(Control); Glyph->SetDisplayInputType(Pad ? ECommonInputType::Gamepad:ECommonInputType::MouseAndKeyboard);
-        auto* Front=Overlay->AddChildToOverlay(Glyph); Front->SetHorizontalAlignment(HAlign_Center); Front->SetVerticalAlignment(VAlign_Center);
-    }
-    return Button;
-}
+
 void UMythicControlsPage::Build() {
-    if (!WidgetTree || Rows.Num()) return;
-    auto* Root=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Root;
-    auto* Review=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(Review);
-    Status=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle); Status->SetAutoWrapText(true);
-    Review->AddChildToHorizontalBox(Status)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    CandidateGlyph=WidgetTree->ConstructWidget<UImage>();
-    auto* CandidateSlot=Review->AddChildToHorizontalBox(CandidateGlyph); CandidateSlot->SetVerticalAlignment(VAlign_Center); CandidateSlot->SetPadding(FMargin(8,0,0,0));
-    CandidateGlyph->SetVisibility(ESlateVisibility::Collapsed);
-    auto* SaveRow=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(SaveRow)->SetPadding(FMargin(0,6,0,0));
-    SaveStatus=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle); SaveStatus->SetAutoWrapText(true); SaveRow->AddChildToHorizontalBox(SaveStatus)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    UCommonTextBlock* RetryLabel=nullptr; Retry=AddButton(SaveRow,NSLOCTEXT("Mythic","RetryBindingsSave","Retry save"),RetryLabel);
-    if (Retry) { Retry->OnClicked().AddUObject(this,&ThisClass::RetrySave); Retry->SetVisibility(ESlateVisibility::Collapsed); }
-    auto Bindings=GetDefault<UMythicControlsSettings>()->Bindings;
-    Bindings.RemoveAll([](const auto& Binding) { return !UMythicControlsSettings::IsAvailable(Binding.Control); });
+    if (!BindingList || !RowClass || !Rows.IsEmpty()) return;
+    ReviewScroll->SetVisibility(ESlateVisibility::Collapsed);
+    for (auto *List : {ReadingScroll.Get(), ReviewScroll.Get()}) {
+        List->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::AnimatedScroll);
+        List->SetNavigationDestination(EDescendantScrollDestination::IntoView);
+    }
+    const auto &Bindings = GetDefault<UMythicControlsSettings>()->Bindings;
     TArray<FText> Groups;
-    for (const auto& Binding:Bindings) { const FText Group=ControlGroup(Binding.Control); if (!Groups.ContainsByPredicate([&](const FText& Old){return Old.EqualTo(Group);})) Groups.Add(Group); }
-    for (const FText& Group:Groups) {
-        auto* Heading=FMythicUIStyle::MakeText(this,EMythicTextRole::Heading); Heading->SetText(Group);
-        Root->AddChildToVerticalBox(Heading)->SetPadding(FMargin(0,24,0,6));
-        auto* Columns=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(Columns);
-        for (bool Pad:{false,true}) {
-            auto* Caption=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle);
-            Caption->SetText(Pad ? NSLOCTEXT("Mythic","BindingControllerColumn","Controller"):NSLOCTEXT("Mythic","BindingKeyboardColumn","Keyboard / mouse"));
-            Caption->SetJustification(ETextJustify::Center);
-            auto* CaptionSlot=Columns->AddChildToHorizontalBox(Caption); CaptionSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); CaptionSlot->SetPadding(FMargin(Pad ? 8:0,0,0,0));
-        }
-        for (const auto& Binding:Bindings) if (ControlGroup(Binding.Control).EqualTo(Group)) {
-            auto* Label=FMythicUIStyle::MakeText(this,EMythicTextRole::Body); Label->SetText(Binding.Label);
-            Root->AddChildToVerticalBox(Label)->SetPadding(FMargin(0,8,0,4));
-            auto* Pair=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(Pair);
-            FMythicControlRowWidgets Row; Row.Control=Binding.Control;
-            UCommonTextBlock* KeyboardLabel=nullptr; UCommonTextBlock* GamepadLabel=nullptr;
-            UMythicControlGlyph* KeyboardGlyph=nullptr; UMythicControlGlyph* GamepadGlyph=nullptr;
-            Row.Keyboard=AddBindingButton(Pair,Binding.Control,false,KeyboardLabel,KeyboardGlyph); Row.KeyboardLabel=KeyboardLabel; Row.KeyboardGlyph=KeyboardGlyph;
-            Row.Gamepad=AddBindingButton(Pair,Binding.Control,true,GamepadLabel,GamepadGlyph); Row.GamepadLabel=GamepadLabel; Row.GamepadGlyph=GamepadGlyph;
-            if (Row.Keyboard) Row.Keyboard->OnClicked().AddUObject(this,&ThisClass::BeginCapture,Binding.Control,false);
-            if (Row.Gamepad) Row.Gamepad->OnClicked().AddUObject(this,&ThisClass::BeginCapture,Binding.Control,true);
+    for (const auto &Binding : Bindings) {
+        if (!UMythicControlsSettings::IsAvailable(Binding.Control)) continue;
+        const FText Group = ControlGroup(Binding.Control);
+        if (!Groups.ContainsByPredicate([&](const FText &Other) { return Group.EqualTo(Other); })) Groups.Add(Group);
+    }
+    const auto AddRow = [this]() {
+        auto *Row = RowPool.GetOrCreateInstance<UMythicBindingRow>(RowClass);
+        BindingList->AddChild(Row);
+        return Row;
+    };
+    for (const FText &Group : Groups) {
+        AddRow()->SetHeading(Group);
+        for (const auto &Binding : Bindings) {
+            if (!UMythicControlsSettings::IsAvailable(Binding.Control) || !ControlGroup(Binding.Control).EqualTo(Group)) continue;
+            auto *Row = AddRow();
+            Row->SetAction(Binding);
+            for (bool bPad : {false, true}) {
+                UCommonButtonBase *Cell = Row->Cell(bPad);
+                Cell->OnClicked().AddUObject(this, &ThisClass::BeginCapture, Binding.Control, bPad);
+                Cell->OnFocusReceived().AddUObject(this, &ThisClass::PublishFocusHelp, Cell);
+            }
             Rows.Add(Row);
         }
     }
-    auto* Footer=WidgetTree->ConstructWidget<UHorizontalBox>(); Root->AddChildToVerticalBox(Footer)->SetPadding(FMargin(0,14,0,0));
-    UCommonTextBlock* Label=nullptr;
-    UCommonTextBlock* ApplyLabel=nullptr;
-    Confirm=AddButton(Footer,NSLOCTEXT("Mythic","BindApply","Apply binding"),ApplyLabel); ConfirmLabel=ApplyLabel;
-    Cancel=AddButton(Footer,NSLOCTEXT("Mythic","BindCancel","Cancel"),Label);
-    Clear=AddButton(Footer,NSLOCTEXT("Mythic","BindClear","Clear"),Label);
-    Reset=AddButton(Footer,NSLOCTEXT("Mythic","BindReset","Reset mappings"),Label);
-    if (Confirm) Confirm->OnClicked().AddUObject(this,&ThisClass::ConfirmCapture);
-    if (Cancel) Cancel->OnClicked().AddUObject(this,&ThisClass::CancelCapture);
-    if (Clear) Clear->OnClicked().AddUObject(this,&ThisClass::ClearCapture);
-    if (Reset) Reset->OnClicked().AddUObject(this,&ThisClass::ResetAll);
-    Refresh();
+
+    for (auto *Command : {Confirm.Get(), Cancel.Get(), Reset.Get(), Retry.Get()}) {
+        Command->OnFocusReceived().AddUObject(this, &ThisClass::PublishFocusHelp, Command);
+    }
+    Confirm->OnClicked().AddUObject(this, &ThisClass::ConfirmCapture);
+    Cancel->OnClicked().AddUObject(this, &ThisClass::CancelCapture);
+    Reset->OnClicked().AddUObject(this, &ThisClass::ResetAll);
+    Retry->OnClicked().AddUObject(this, &ThisClass::RetrySave);
+    FMythicUIStyle::SetCommand(Retry, NSLOCTEXT("Mythic", "RetryBindingsSave", "Retry save"));
+    Retry->SetVisibility(ESlateVisibility::Collapsed);
 }
-UCommonButtonBase* UMythicControlsPage::FindRowButton(EMythicControl C,bool Pad) const {
-    const auto* Row=Rows.FindByPredicate([&](const auto& R){return R.Control==C;}); return Row ? (Pad ? Row->Gamepad.Get():Row->Keyboard.Get()):nullptr;
+
+UMythicBindingKey *UMythicControlsPage::FindRowButton(EMythicControl C, bool bPad) const {
+    for (const auto &Row : Rows) if (Row->Control == C) return Row->Cell(bPad);
+    return nullptr;
 }
-void UMythicControlsPage::SetRailFocus(UWidget* Rail,UWidget* NextSetting) {
-    FollowingSetting=NextSetting;
-    if (NextSetting && Reset) NextSetting->SetNavigationRuleExplicit(EUINavigation::Up,Reset);
-    for (int32 Index=0;Index<Rows.Num();++Index) {
-        auto& Row=Rows[Index];
-        if (Row.Keyboard && Row.Gamepad) {
-            Row.Keyboard->SetNavigationRuleExplicit(EUINavigation::Right,Row.Gamepad);
-            Row.Gamepad->SetNavigationRuleExplicit(EUINavigation::Left,Row.Keyboard);
-            if (Rail) Row.Keyboard->SetNavigationRuleExplicit(EUINavigation::Left,Rail);
+
+void UMythicControlsPage::SetRailFocus(UWidget *Rail, UWidget *NextSetting) {
+    FollowingSetting = NextSetting;
+    if (NextSetting) NextSetting->SetNavigationRuleExplicit(EUINavigation::Up, Reset);
+
+    for (bool bPad : {false, true}) {
+        UWidget *Previous = nullptr;
+        for (const auto &Row : Rows) {
+            auto *Cell = Row->Cell(bPad);
+            if (!Cell->IsVisible()) continue;
+            auto *Other = Row->Cell(!bPad);
+            if (bPad && Other->IsVisible()) Cell->SetNavigationRuleExplicit(EUINavigation::Left, Other);
+            else if (Rail) Cell->SetNavigationRuleExplicit(EUINavigation::Left, Rail);
+            if (Previous) {
+                Previous->SetNavigationRuleExplicit(EUINavigation::Down, Cell);
+                Cell->SetNavigationRuleExplicit(EUINavigation::Up, Previous);
+            } else {
+                Cell->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Stop);
+            }
+            Previous = Cell;
         }
-        for (bool Pad:{false,true}) if (auto* Button=Pad ? Row.Gamepad.Get():Row.Keyboard.Get()) {
-            if (Index>0) Button->SetNavigationRuleExplicit(EUINavigation::Up,Pad ? Rows[Index-1].Gamepad.Get():Rows[Index-1].Keyboard.Get());
-            if (Index+1<Rows.Num()) Button->SetNavigationRuleExplicit(EUINavigation::Down,Pad ? Rows[Index+1].Gamepad.Get():Rows[Index+1].Keyboard.Get());
-            else if (Reset) Button->SetNavigationRuleExplicit(EUINavigation::Down,Reset);
-        }
+        if (Previous) Previous->SetNavigationRuleExplicit(EUINavigation::Down, Reset);
     }
     RefreshFooterNavigation();
 }
 
 void UMythicControlsPage::RefreshFooterNavigation() {
-    // Review disables every binding row and Reset. Spatial navigation cannot
-    // reliably reach adjacent buttons in this scrolled footer, so connect only
-    // the currently enabled rail without granting any disabled action focus.
     TArray<UCommonButtonBase*> Enabled;
-    for (auto* Button:{Confirm.Get(),Cancel.Get(),Clear.Get(),Reset.Get()}) {
+    for (auto* Button:{Confirm.Get(),Cancel.Get(),Reset.Get(),Retry.Get()}) {
         if (!Button) continue;
         for (const auto Direction:{EUINavigation::Left,EUINavigation::Right,EUINavigation::Up,EUINavigation::Down})
             Button->SetNavigationRuleBase(Direction,EUINavigationRule::Stop);
-        if (Button->GetIsEnabled() && Button->IsVisible()) Enabled.Add(Button);
+        const bool bDecision = Button == Confirm || Button == Cancel;
+        if (bDecision == IsCapturing() && Button->GetIsEnabled() && Button->IsVisible()) Enabled.Add(Button);
     }
     for (int32 Index=0;Index<Enabled.Num();++Index) {
         auto* Button=Enabled[Index];
+        if (Button == Retry && LastKey.IsValid()) {
+            Button->SetNavigationRuleExplicit(EUINavigation::Left, LastKey.Get());
+            Button->SetNavigationRuleExplicit(EUINavigation::Up, LastKey.Get());
+            continue;
+        }
         if (Index>0) Button->SetNavigationRuleExplicit(EUINavigation::Left,Enabled[Index-1]);
         if (Index+1<Enabled.Num()) Button->SetNavigationRuleExplicit(EUINavigation::Right,Enabled[Index+1]);
-        // Returning from Reset has a stable matching destination. During capture
-        // the cells remain disabled until Cancel/Apply/Clear returns the owner.
         if (!IsCapturing() && !Rows.IsEmpty()) {
-            auto* Last=Rows.Last().Keyboard.Get();
-            if (Last && Last->GetIsEnabled()) Button->SetNavigationRuleExplicit(EUINavigation::Up,Last);
+            for (int32 Row = Rows.Num() - 1; Row >= 0; --Row) {
+                auto *Cell = Rows[Row]->Cell(bLastPad);
+                if (!Cell->IsVisible() || !Cell->GetIsEnabled()) continue;
+                Button->SetNavigationRuleExplicit(EUINavigation::Up, Cell);
+                break;
+            }
             if (Button==Reset && FollowingSetting.IsValid()) Button->SetNavigationRuleExplicit(EUINavigation::Down,FollowingSetting.Get());
         }
     }
@@ -176,41 +184,67 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
     auto* Player=GetOwningPlayer();
     if (Button && (!Player || !Button->GetIsEnabled() ||
         (!Button->HasUserFocus(Player) && !Button->HasUserFocusedDescendants(Player)))) return;
-    const auto DescribeBinding=[this](EMythicControl Control,bool Pad) {
-        const auto* Definition=GetDefault<UMythicControlsSettings>()->Find(Control);
-        const FText Title=Definition ? Definition->Label:NSLOCTEXT("Mythic","ControlsFocusBinding","Binding");
-        const FText Current=Controls.IsValid() ? Controls->GetBindingLabel(Control,Pad):FText::GetEmpty();
-        const FText Value=Current.IsEmpty() ? NSLOCTEXT("Mythic","ControlsFocusUnbound","Unbound"):Current;
-        const FText Body=FText::Format(Pad
-            ? NSLOCTEXT("Mythic","ControlsPadFocusHelp","Controller binding: {0}. Choose a fresh button, release it, then review before applying.")
-            : NSLOCTEXT("Mythic","ControlsKeyFocusHelp","Keyboard / mouse binding: {0}. Choose a fresh key, release it, then review before applying."),Value);
-        OnFocusHelp.Broadcast(Title,Body);
-    };
+    const auto *Settings = GetDefault<UMythicControlsSettings>();
+    const auto *Previous = LastCommand.IsValid() ? LastCommand.Get() : LastKey.Get();
+    if (!Button || Button != Previous) ClearSavedNote();
+    bKeySelected = false;
     if (!Button) {
         if (IsCapturing()) {
-            const auto* Definition=GetDefault<UMythicControlsSettings>()->Find(CaptureControl);
-            OnFocusHelp.Broadcast(Definition ? Definition->Label:FText::GetEmpty(),Status ? Status->GetText():FText::GetEmpty());
+            const auto Device = bCaptureGamepad ? NSLOCTEXT("Mythic", "PadDevice", "Controller")
+                                               : NSLOCTEXT("Mythic", "KeyDevice", "Keyboard and mouse");
+            const auto Help = bCaptureGamepad
+                ? NSLOCTEXT("Mythic", "PadCapture", "Choose a button, then release it to review or cancel. Escape cancels immediately.")
+                : NSLOCTEXT("Mythic", "KeyCapture", "Escape or the controller’s cancel button stops recording.");
+            OnFocusHelp.Broadcast(Device, Help);
         }
         return;
     }
-    for (const auto& Row:Rows) {
-        if (Button==Row.Keyboard) { DescribeBinding(Row.Control,false); return; }
-        if (Button==Row.Gamepad) { DescribeBinding(Row.Control,true); return; }
+    for (const auto &Row : Rows) {
+        if (Button != Row->Keyboard && Button != Row->Gamepad) continue;
+        bLastPad = Button == Row->Gamepad;
+        LastCommand.Reset();
+        LastKey = Row->Cell(bLastPad);
+        bKeySelected = true;
+        RefreshFooterNavigation();
+        const auto Title = Row->ActionName->GetText();
+        if (!Settings->CanAssign(Row->Control, bLastPad)) {
+            OnFocusHelp.Broadcast(Title, NSLOCTEXT("Mythic", "StickBinding", "Movement follows the stick. Its directions are fixed."));
+            return;
+        }
+        FText Current = Controls.IsValid() ? Controls->GetBindingLabel(Row->Control, bLastPad) : FText::GetEmpty();
+        if (Current.IsEmpty()) Current = NSLOCTEXT("Mythic", "NotAssigned", "No key assigned");
+        const auto Pattern = bLastPad ? NSLOCTEXT("Mythic", "PadBinding", "{0} on the controller. Choose a button to change it.")
+                                      : NSLOCTEXT("Mythic", "KeyBinding", "{0}. Choose a key or mouse button to change it.");
+        OnFocusHelp.Broadcast(Title, FText::Format(Pattern, Current));
+        return;
+    }
+    if (Button == Reset || Button == Retry) LastCommand = Button;
+    if (Button == Reset) {
+        LastKey.Reset();
+        RefreshFooterNavigation();
     }
     if (Button==Reset) OnFocusHelp.Broadcast(NSLOCTEXT("Mythic","BindReset","Reset mappings"),
         NSLOCTEXT("Mythic","ControlsResetFocusHelp","Restore all keyboard and controller bindings to their defaults."));
     else if (Button==Retry) OnFocusHelp.Broadcast(NSLOCTEXT("Mythic","RetryBindingsSave","Retry save"),
         NSLOCTEXT("Mythic","ControlsRetryFocusHelp","Try saving your current bindings again."));
-    else if (Button==Confirm) {
-        const auto* Definition=GetDefault<UMythicControlsSettings>()->Find(CaptureControl);
-        OnFocusHelp.Broadcast(ConfirmLabel ? ConfirmLabel->GetText():FText::GetEmpty(),
-            FText::Format(NSLOCTEXT("Mythic","ControlsApplyFocusHelp","Set {0} to {1}. {2}"),
-                Definition ? Definition->Label:FText::GetEmpty(),Controls.IsValid() ? Controls->DescribeKey(Candidate) : FText::GetEmpty(),Status ? Status->GetText():FText::GetEmpty()));
+    else if (Button == Confirm && !ReviewIssue.IsEmpty()) {
+        OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "BindTryAgain", "Try again"),
+            NSLOCTEXT("Mythic", "ChooseAnother", "Choose a different binding. No changes have been made."));
+    }
+    else if (Button == Confirm) {
+        const auto *Other = Settings->Find(Conflict);
+        if (Other) {
+            OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "ReviewSwap", "Swap"),
+                FText::Format(NSLOCTEXT("Mythic", "SwapResult", "{0} will use\u00a0{1}."), Other->Label,
+                    Controls->DescribeBinding(Other->Control, Original)));
+        } else {
+            OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "ReviewApply", "Apply"),
+                                  NSLOCTEXT("Mythic", "BindingTakesEffect", "This change takes effect immediately."));
+        }
     }
     else if (Button==Cancel) OnFocusHelp.Broadcast(NSLOCTEXT("Mythic","BindCancel","Cancel"),
         NSLOCTEXT("Mythic","ControlsCancelFocusHelp","Discard the pending binding change and return to the selected action."));
-    else if (Button==Clear) OnFocusHelp.Broadcast(NSLOCTEXT("Mythic","BindClear","Clear"),
-        NSLOCTEXT("Mythic","ControlsClearFocusHelp","Remove the selected binding. Other bindings stay as they are."));
+
 }
 
 void UMythicControlsPage::BindSaveState() {
@@ -222,60 +256,137 @@ void UMythicControlsPage::BindSaveState() {
     RefreshSaveState();
 }
 void UMythicControlsPage::HandleSaveState(bool bSaving,bool bSuccess) {
-    bObservedSaveSuccess=!bSaving && bSuccess; RefreshSaveState();
+    bObservedSaveSuccess = !bSaving && bSuccess && IsActivated();
+    RefreshSaveState();
+}
+
+void UMythicControlsPage::ClearSavedNote() {
+    if (!bObservedSaveSuccess) return;
+    bObservedSaveSuccess = false;
+    SaveStatus = FText::GetEmpty();
 }
 void UMythicControlsPage::RefreshSaveState() {
-    if (!SaveStatus) return;
+    if (!Retry) return;
     const bool Saving=ControlUserSettings.IsValid() && ControlUserSettings->IsSaving();
     const bool Failed=ControlUserSettings.IsValid() && ControlUserSettings->DidSaveFail();
-    SaveStatus->SetText(Saving ? NSLOCTEXT("Mythic","BindingsSaving","Saving bindings..."):
+    SaveStatus = Saving ? NSLOCTEXT("Mythic","BindingsSaving","Saving bindings…"):
         Failed ? NSLOCTEXT("Mythic","BindingsSaveFailed","Bindings apply now, but could not be saved. Retry saving."):
-        bObservedSaveSuccess ? NSLOCTEXT("Mythic","BindingsSaved","Bindings saved."):FText::GetEmpty());
-    if (Retry) { Retry->SetVisibility(Failed && !Saving ? ESlateVisibility::Visible:ESlateVisibility::Collapsed); Retry->SetIsEnabled(Failed && !Saving && !IsCapturing()); }
+        bObservedSaveSuccess ? NSLOCTEXT("Mythic","BindingsSaved","Bindings saved."):FText::GetEmpty();
+    const bool bRetry = Failed && !Saving && !IsCapturing();
+    Retry->SetIsEnabled(bRetry);
+    UMythicUIManagerSubsystem::Transition(Retry, bRetry ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    for (const auto &Row : Rows) {
+        auto *Right = Row->Keyboard.Get();
+        if (Row->Gamepad->IsVisible()) {
+            Right->SetNavigationRuleExplicit(EUINavigation::Right, Row->Gamepad);
+            Right = Row->Gamepad;
+        }
+        if (bRetry) Right->SetNavigationRuleExplicit(EUINavigation::Right, Retry);
+        else Right->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
+    }
+    RefreshFooterNavigation();
+    OnSaveNoteChanged.ExecuteIfBound();
 }
-void UMythicControlsPage::RetrySave() { if (ControlUserSettings.IsValid() && !ControlUserSettings->IsSaving() && !IsCapturing()) ControlUserSettings->AsyncSaveSettings(); }
+void UMythicControlsPage::RetrySave() {
+    if (!ControlUserSettings.IsValid() || ControlUserSettings->IsSaving() || IsCapturing()) return;
+    // Starting the save removes Retry from the focus path.
+    if (LastKey.IsValid()) ReturnToKey();
+    else Reset->SetUserFocus(GetOwningPlayer());
+    ControlUserSettings->AsyncSaveSettings();
+}
 
 void UMythicControlsPage::Refresh() {
-    if (!Status) return;
-    RefreshSaveState();
-    for (auto& Row:Rows) for (bool Pad:{false,true}) {
-        auto* Label=Pad ? Row.GamepadLabel.Get():Row.KeyboardLabel.Get(); auto* Button=Pad ? Row.Gamepad.Get():Row.Keyboard.Get();
-        auto* Glyph=Pad ? Row.GamepadGlyph.Get():Row.KeyboardGlyph.Get();
-        if (Glyph) { Glyph->SetControl(Row.Control); Glyph->SetDisplayInputType(Pad ? ECommonInputType::Gamepad:ECommonInputType::MouseAndKeyboard); }
-        // Retain a truthful text fallback if widget allocation failed; ordinary rows use shared platform art.
-        if (Label && !Glyph) { Label->SetVisibility(ESlateVisibility::HitTestInvisible); Label->SetText(Controls.IsValid() ? Controls->GetBindingLabel(Row.Control,Pad):NSLOCTEXT("Mythic","UnboundControl","Unbound")); }
-        if (Button) {
-            Button->SetIsEnabled(Controls.IsValid() && !IsCapturing());
-            const auto* Definition=GetDefault<UMythicControlsSettings>()->Find(Row.Control);
-            Button->SetToolTipText(FText::Format(Pad ? NSLOCTEXT("Mythic","ChangeControllerBinding","Change controller binding: {0}"):NSLOCTEXT("Mythic","ChangeKeyboardBinding","Change keyboard / mouse binding: {0}"),Definition ? Definition->Label:FText::GetEmpty()));
+    const auto *Settings = GetDefault<UMythicControlsSettings>();
+    const auto *Owner = Controls.Get();
+    const auto *Profile = ControlUserSettings.Get();
+    for (const auto &Row : Rows) {
+        for (bool bPad : {false, true}) {
+            const bool bAssignable = Settings->CanAssign(Row->Control, bPad);
+            const FKey Stick = !bAssignable && bPad && Profile
+                ? Settings->GetStickDirection(Row->Control, Profile->GetActiveKeyProfileId()) : EKeys::Invalid;
+            auto *Cell = Row->Cell(bPad);
+            // The empty column keeps the other device aligned.
+            Cell->SetVisibility(bAssignable || Stick.IsValid() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+            Cell->FixedMark->SetVisibility(Stick.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+            Cell->SetIsEnabled(Owner != nullptr);
+            Cell->SetIsLocked(!bAssignable);
+            Cell->KeyMark->ShowKey(Row->Control, bPad, bAssignable && Owner ? Owner->GetEffectiveKey(Row->Control, bPad) : Stick);
         }
     }
-    if (CandidateGlyph) {
-        UMythicControlGlyph::SetKeyPreview(CandidateGlyph, UCommonInputSubsystem::Get(GetOwningLocalPlayer()),
-                                          IsCapturing() ? Candidate : EKeys::Invalid,
-                                          bCaptureGamepad ? ECommonInputType::Gamepad : ECommonInputType::MouseAndKeyboard,
-                                          24.0f);
-    }
-    if (Confirm) Confirm->SetIsEnabled(IsCapturing() && IsCaptureReviewReady());
-    if (Cancel) Cancel->SetIsEnabled(IsCapturing() && CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued);
-    if (Clear) Clear->SetIsEnabled(IsCapturing() && CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued);
-    if (Reset) Reset->SetIsEnabled(Controls.IsValid() && !IsCapturing());
-    RefreshFooterNavigation();
-    if (ConfirmLabel) ConfirmLabel->SetText(Conflict!=EMythicControl::Count ? NSLOCTEXT("Mythic","BindSwap","Swap bindings"):NSLOCTEXT("Mythic","BindApply","Apply binding"));
-    if (!IsCapturing()) Status->SetText(NSLOCTEXT("Mythic","BindHelp","Choose a keyboard or controller binding. Review changes before applying them."));
+    FMythicUIStyle::SetCommand(Reset, NSLOCTEXT("Mythic", "BindReset", "Reset mappings"), Owner && !IsCapturing());
+    RefreshSaveState();
+    if (IsCapturing()) UpdateReview();
 }
-void UMythicControlsPage::BeginCapture(EMythicControl C,bool Pad) {
-    if (!Controls.IsValid() || IsCapturing()) return;
-    Controls->CancelHeldInput(); CaptureControl=C; bCaptureGamepad=Pad; Candidate=EKeys::Invalid; Conflict=EMythicControl::Count; bCandidateReleased=false;
-    IgnoreUntilRelease.Reset(); TArray<FKey> Keys; EKeys::GetAllKeys(Keys);
-    if (auto* PC=GetOwningPlayer()) for (const FKey& Key:Keys) if (PC->IsInputKeyDown(Key)) IgnoreUntilRelease.Add(Key);
-    OnCaptureStateChanged.Broadcast(true); Refresh();
-    Status->SetText(NSLOCTEXT("Mythic","BindCapture","Press a fresh key or button, release it, then apply. Escape cancels."));
+
+void UMythicControlsPage::ShowReview(bool bReview) {
+    if (bReview) {
+        ReviewScroll->ScrollToStart();
+        PadDevice->SetVisibility(bCaptureGamepad ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        KeysDevice->SetVisibility(bCaptureGamepad ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    }
+    UMythicUIManagerSubsystem::Transition(ReadingScroll, bReview ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+    UMythicUIManagerSubsystem::Transition(ReviewScroll, bReview ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    OnCaptureStateChanged.Broadcast(bReview);
+}
+
+void UMythicControlsPage::UpdateReview() {
+    if (!Controls.IsValid() || !IsCapturing()) return;
+    const auto *Settings = GetDefault<UMythicControlsSettings>();
+    const auto *Other = Settings->Find(Conflict);
+    const bool bReady = IsCaptureReviewReady();
+    const bool bReleased = CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued;
+    if (const auto *Action = Settings->Find(CaptureControl)) ReviewTitle->SetText(Action->Label);
+    CurrentKey->ShowKey(CaptureControl, bCaptureGamepad, Original);
+    ProposedKey->ShowKey(CaptureControl, bCaptureGamepad, Candidate);
+    UMythicUIManagerSubsystem::Transition(ProposedKey, Candidate.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    UMythicUIManagerSubsystem::Transition(Waiting, Candidate.IsValid() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+
+    FText Message;
+    if (bCancelCaptureQueued) Message = NSLOCTEXT("Mythic", "ReleaseToLeave", "Release to cancel.");
+    else if (!ReviewIssue.IsEmpty()) Message = ReviewIssue;
+    else if (!Candidate.IsValid()) Message = bCaptureGamepad ? NSLOCTEXT("Mythic", "AwaitPad", "Press a controller button.")
+        : NSLOCTEXT("Mythic", "AwaitKey", "Press a key or mouse button.");
+    else if (!bReady) Message = NSLOCTEXT("Mythic", "AwaitRelease", "Release to review.");
+    else if (Other) Message = FText::Format(NSLOCTEXT("Mythic", "SwitchWith", "Swap with {0}?"), Other->Label);
+    else Message = NSLOCTEXT("Mythic", "UseNewKey", "Use this binding?");
+    Status->SetText(Message);
+
+    const FText Primary = !ReviewIssue.IsEmpty() ? NSLOCTEXT("Mythic", "BindTryAgain", "Try again")
+        : Other ? NSLOCTEXT("Mythic", "ReviewSwap", "Swap") : NSLOCTEXT("Mythic", "ReviewApply", "Apply");
+    FMythicUIStyle::SetCommand(Confirm, Candidate.IsValid() ? Primary : FText::GetEmpty(), bReady);
+    FMythicUIStyle::SetCommand(Cancel, NSLOCTEXT("Mythic", "BindCancel", "Cancel"), bReleased);
+    RefreshFooterNavigation();
+}
+
+void UMythicControlsPage::BeginCapture(EMythicControl C, bool Pad) {
+    if (!Controls.IsValid() || IsCapturing() || !GetDefault<UMythicControlsSettings>()->CanAssign(C, Pad)) return;
+    Controls->CancelHeldInput();
+    CaptureControl = C;
+    bCaptureGamepad = Pad;
+    Original = Controls->GetEffectiveKey(C, Pad);
+    Candidate = EKeys::Invalid;
+    Conflict = EMythicControl::Count;
+    bCandidateReleased = false;
+    ReviewIssue = FText::GetEmpty();
+    LastCommand.Reset();
+    bLastPad = Pad;
+    LastKey = FindRowButton(C, Pad);
+
+    IgnoreUntilRelease.Reset();
+    TArray<FKey> Keys;
+    EKeys::GetAllKeys(Keys);
+    if (auto *PC = GetOwningPlayer()) {
+        for (const FKey &Key : Keys) if (PC->IsInputKeyDown(Key)) IgnoreUntilRelease.Add(Key);
+    }
+    ShowReview(true);
+    Refresh();
     PublishFocusHelp(nullptr);
     SetUserFocus(GetOwningPlayer());
     if (!StartCaptureInput()) {
-        CancelCaptureInternal(false);
-        Status->SetText(NSLOCTEXT("Mythic","BindCaptureUnavailable","Binding capture could not claim this controls page. Focus it and try again."));
+        CancelCaptureInternal(true);
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "RecordingStopped", "Recording stopped"),
+            NSLOCTEXT("Mythic", "FocusToRetry", "Focus Controls and choose the key again."));
     }
 }
 bool UMythicControlsPage::StartCaptureInput() {
@@ -303,37 +414,125 @@ void UMythicControlsPage::StopCaptureInput() {
 FReply UMythicControlsPage::CapturePointerEvent(const FPointerEvent& Event,EInputEvent Input) {
     const FKey Key=Event.GetEffectingButton();
     if (Input==IE_Released && PassthroughCaptureMouse.Remove(Key)>0) return FReply::Unhandled();
-    // Escape remains available on keyboard; real Cancel/Clear button clicks remain available while awaiting a key.
+    // Cancel needs its own click while every other mouse press is a possible binding.
     const auto Over=[&](const UCommonButtonBase* Button) {
         return Button && Button->GetIsEnabled() && Button->IsVisible()
             && Button->GetCachedGeometry().IsUnderLocation(Event.GetScreenSpacePosition());
     };
-    if (Input==IE_Pressed && Key==EKeys::LeftMouseButton && (Over(Cancel)||Over(Clear))) {
+    if (Input == IE_Pressed && Key == EKeys::LeftMouseButton && !IsCaptureReviewReady() && Over(Cancel)) {
         PassthroughCaptureMouse.Add(Key); return FReply::Unhandled();
     }
     return CaptureEvent(Key,Input);
 }
 void UMythicControlsPage::CaptureKey(FKey Key) {
-    if (!Controls.IsValid() || !IsCapturing() || Key.IsGamepadKey()!=bCaptureGamepad || Key.IsAnalog()) return;
-    Candidate=Key; bCandidateReleased=false; Conflict=EMythicControl::Count;
-    const bool Layer=bCaptureGamepad && UMythicControlsSettings::UsesModifier(CaptureControl);
-    for (const auto& Row:GetDefault<UMythicControlsSettings>()->Bindings) if (Row.Control!=CaptureControl && (!bCaptureGamepad || Row.bGamepadAbilityLayer==Layer) && Controls->GetEffectiveKey(Row.Control,bCaptureGamepad)==Key) { Conflict=Row.Control; break; }
-    const auto* Other=GetDefault<UMythicControlsSettings>()->Find(Conflict);
-    Status->SetText(Other ? FText::Format(NSLOCTEXT("Mythic","BindConflictGlyph","This button is used by {0}. Release, then choose Swap or Cancel."),Other->Label):NSLOCTEXT("Mythic","BindReviewGlyph","Use this binding? Release it, then apply or cancel."));
-    Refresh();
-    PublishFocusHelp(nullptr);
+    if (!Controls.IsValid() || !IsCapturing() || Key.IsGamepadKey() != bCaptureGamepad || Key.IsAnalog()) return;
+    Candidate = Key;
+    bCandidateReleased = false;
+    ReviewIssue = Controls->ReviewBinding(CaptureControl, bCaptureGamepad, Candidate, Conflict);
+    UMythicInterfaceAudioSubsystem::Respond(this, ReviewIssue.IsEmpty() ? EMythicInterfaceSound::Change : EMythicInterfaceSound::Denied);
+    UpdateReview();
 }
+
 void UMythicControlsPage::ConfirmCapture() {
-    if (!Controls.IsValid() || !IsCapturing() || !IsCaptureReviewReady()) return;
-    FText Error;
-    const bool Success=Conflict==EMythicControl::Count ? Controls->RemapControl(CaptureControl,bCaptureGamepad,Candidate,Error):Controls->SwapControls(CaptureControl,Conflict,bCaptureGamepad,Error);
-    if (Success) CancelCapture(); else { Status->SetText(Error); if (Cancel) Cancel->SetUserFocus(GetOwningPlayer()); }
+    if (!Controls.IsValid() || !IsCaptureReviewReady() || !IsCapturing()) return;
+    if (!ReviewIssue.IsEmpty()) {
+        ReviewIssue = FText::GetEmpty();
+        Candidate = EKeys::Invalid;
+        Conflict = EMythicControl::Count;
+        bCandidateReleased = false;
+        UpdateReview();
+        PublishFocusHelp(nullptr);
+        SetUserFocus(GetOwningPlayer());
+        return;
+    }
+    if (Controls->GetEffectiveKey(CaptureControl, bCaptureGamepad) != Original ||
+        (Conflict != EMythicControl::Count && Controls->GetEffectiveKey(Conflict, bCaptureGamepad) != Candidate)) {
+        CancelCapture();
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "KeyUnchanged", "Binding unchanged"),
+            NSLOCTEXT("Controls", "SwapChanged", "The binding changed. Choose the key again."));
+        return;
+    }
+    const bool bApplied = Conflict == EMythicControl::Count
+        ? Controls->RemapControl(CaptureControl, bCaptureGamepad, Candidate, ReviewIssue)
+        : Controls->SwapControls(CaptureControl, Conflict, bCaptureGamepad, ReviewIssue);
+    if (bApplied) {
+        CancelCapture();
+    } else {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        UpdateReview();
+        PublishFocusHelp(Confirm);
+    }
 }
-void UMythicControlsPage::ClearCapture() { if (!Controls.IsValid() || !IsCapturing() || !CaptureConsumedDowns.IsEmpty() || bCancelCaptureQueued) return; FText Error; if (Controls->RemapControl(CaptureControl,bCaptureGamepad,EKeys::Invalid,Error)) CancelCapture(); else Status->SetText(Error); }
+
+EMythicControl UMythicControlsPage::SelectedControl() const {
+    if (bKeySelected && LastKey.IsValid() && !IsCapturing()) {
+        for (const auto &Row : Rows) if (Row->Cell(bLastPad) == LastKey.Get()) return Row->Control;
+    }
+    return EMythicControl::Count;
+}
+
+bool UMythicControlsPage::CanClearKey() const {
+    const auto C = SelectedControl();
+    if (!Controls.IsValid() || !Controls->GetEffectiveKey(C, bLastPad).IsValid()) return false;
+    EMythicControl Other;
+    return Controls->ReviewBinding(C, bLastPad, EKeys::Invalid, Other).IsEmpty();
+}
+
+bool UMythicControlsPage::CanRestoreKey() const {
+    const auto C = SelectedControl();
+    const auto *Binding = GetDefault<UMythicControlsSettings>()->Find(C);
+    if (!Binding || !Controls.IsValid()) return false;
+    const auto &Key = bLastPad ? Binding->Gamepad : Binding->Keyboard;
+    return Key.IsValid() && Key != Controls->GetEffectiveKey(C, bLastPad);
+}
+
+void UMythicControlsPage::RestoreKey() {
+    if (!CanRestoreKey()) return;
+    const auto C = SelectedControl();
+    const auto *Binding = GetDefault<UMythicControlsSettings>()->Find(C);
+    const FKey Key = bLastPad ? Binding->Gamepad : Binding->Keyboard;
+    BeginCapture(C, bLastPad);
+    if (!IsCapturing()) return;
+    CaptureKey(Key);
+    bCandidateReleased = true;
+    UpdateReview();
+    Confirm->SetUserFocus(GetOwningPlayer());
+}
+
+void UMythicControlsPage::AskToClear() {
+    if (!CanClearKey()) return;
+    const auto C = SelectedControl();
+    const bool bPad = bLastPad;
+    const FKey Key = Controls->GetEffectiveKey(C, bPad);
+    const auto *Binding = GetDefault<UMythicControlsSettings>()->Find(C);
+    auto *Prompt = FMythicUIStyle::PushConfirmPrompt(GetOwningLocalPlayer());
+    if (!Prompt) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        return;
+    }
+    Prompt->Ask(FText::Format(NSLOCTEXT("Mythic", "ClearKeyFor", "Clear {0}?"), Binding->Label),
+        FText::Format(NSLOCTEXT("Mythic", "ClearKeyDetail", "Remove {0} from this action. Your other bindings will stay as they are."),
+            Controls->DescribeBinding(C, Key)),
+        NSLOCTEXT("Mythic", "BindClear", "Clear"), NSLOCTEXT("Mythic", "KeepKey", "Keep"),
+        FMythicPromptAnswered::CreateWeakLambda(this, [this, C, bPad, Key](EMythicPromptAnswer Answer) {
+            if (!IsActivated() || !Controls.IsValid() || IsCapturing()) return;
+            if (Answer == EMythicPromptAnswer::Confirmed && Controls->GetEffectiveKey(C, bPad) == Key) {
+                FText Reason;
+                if (!Controls->RemapControl(C, bPad, EKeys::Invalid, Reason)) {
+                    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+                    OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "KeyUnchanged", "Binding unchanged"), Reason);
+                    return;
+                }
+            }
+            RequestRefreshFocus();
+        }));
+}
+
 void UMythicControlsPage::CancelCapture() {
     if (IsCapturing() && !CaptureConsumedDowns.IsEmpty()) {
-        bCancelCaptureQueued=true; Refresh();
-        if (Status) Status->SetText(NSLOCTEXT("Mythic","BindCancelRelease","Release held buttons to cancel binding capture."));
+        bCancelCaptureQueued = true;
+        UpdateReview();
         return;
     }
     CancelCaptureInternal(true);
@@ -341,32 +540,64 @@ void UMythicControlsPage::CancelCapture() {
 void UMythicControlsPage::CancelCaptureInternal(bool bRestoreFocus) {
     StopCaptureInput(); bCancelCaptureQueued=false;
     if (!IsCapturing()) return;
-    const auto C=CaptureControl; const bool Pad=bCaptureGamepad;
-    CaptureControl=EMythicControl::Count; Candidate=EKeys::Invalid; Conflict=EMythicControl::Count; IgnoreUntilRelease.Reset();
-    OnCaptureStateChanged.Broadcast(false); Refresh();
-    if (auto* Button=FindRowButton(C,Pad); bRestoreFocus && Button && IsActivated()) Button->SetUserFocus(GetOwningPlayer());
+    CaptureControl = EMythicControl::Count;
+    Candidate = EKeys::Invalid;
+    Conflict = EMythicControl::Count;
+    IgnoreUntilRelease.Reset();
+    ShowReview(false);
+    Refresh();
+    if (bRestoreFocus) ReturnToKey();
 }
-void UMythicControlsPage::ResetAll() { if (Controls.IsValid() && !IsCapturing()) { Controls->ResetMappings(); Refresh(); } }
+
+void UMythicControlsPage::ReturnToKey() {
+    if (LastKey.IsValid() && IsActivated() && !IsCapturing()) LastKey->SetUserFocus(GetOwningPlayer());
+}
+
+void UMythicControlsPage::ResetAll() {
+    if (IsCapturing() || !Controls.IsValid()) return;
+    LastCommand = Reset;
+    if (auto *Prompt = FMythicUIStyle::PushConfirmPrompt(GetOwningLocalPlayer())) {
+        Prompt->Ask(NSLOCTEXT("Mythic", "ResetAllBindings", "Reset all bindings?"),
+            NSLOCTEXT("Mythic", "ResetAllBindingsDetail", "Restore the original keyboard, mouse and controller bindings. Other settings will stay as they are."),
+            NSLOCTEXT("Mythic", "ResetBindingsYes", "Reset all"), NSLOCTEXT("Mythic", "KeepBindings", "Keep bindings"),
+            FMythicPromptAnswered::CreateWeakLambda(this, [this](EMythicPromptAnswer Answer) {
+                if (!IsActivated() || !Controls.IsValid() || IsCapturing()) return;
+                if (Answer == EMythicPromptAnswer::Confirmed) Controls->ResetMappings();
+                RequestRefreshFocus();
+            }));
+    } else {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+    }
+}
 bool UMythicControlsPage::TryHandleNestedBackAction() { if (!IsCapturing()) return false; CancelCapture(); return true; }
 UWidget* UMythicControlsPage::NativeGetDesiredFocusTarget() const {
-    // CommonUI requests this again on input-device changes, before the triggering
-    // navigation key is routed. Preserve this owner's current cell/footer rather
-    // than moving to row zero and applying that key to the wrong binding.
+    // A device switch requests focus before the first direction is processed.
     if (IsCapturing() && !IsCaptureReviewReady()) return const_cast<UMythicControlsPage*>(this);
     auto* Player=GetOwningPlayer();
     const auto IsCurrentFocus=[Player](const UCommonButtonBase* Button) {
         return Player && Button && Button->GetIsEnabled() && Button->IsVisible()
             && (Button->HasUserFocus(Player) || Button->HasUserFocusedDescendants(Player));
     };
-    for (const auto& Row:Rows) {
-        if (IsCurrentFocus(Row.Keyboard.Get())) return Row.Keyboard.Get();
-        if (IsCurrentFocus(Row.Gamepad.Get())) return Row.Gamepad.Get();
+    if (!IsCapturing()) {
+        for (const auto &Row : Rows) {
+            if (IsCurrentFocus(Row->Keyboard)) return Row->Keyboard;
+            if (IsCurrentFocus(Row->Gamepad)) return Row->Gamepad;
+        }
     }
-    for (auto* Button:{Confirm.Get(),Cancel.Get(),Clear.Get(),Reset.Get()}) {
+    for (auto* Button:{Confirm.Get(),Cancel.Get(),Reset.Get(),Retry.Get()}) {
         if (IsCurrentFocus(Button)) return Button;
     }
     if (IsCapturing()) return Confirm ? static_cast<UWidget*>(Confirm.Get()):const_cast<UMythicControlsPage*>(this);
-    return Rows.IsEmpty() ? nullptr:Rows[0].Keyboard.Get();
+    if (LastCommand.IsValid()) return LastCommand->IsVisible() ? LastCommand.Get() : Reset.Get();
+    if (LastKey.IsValid() && LastKey->IsVisible()) return LastKey.Get();
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    const bool bPad = Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
+    for (const auto &Row : Rows) {
+        auto *Cell = Row->Cell(bPad);
+        if (Cell->IsVisible() && !Cell->GetLocked()) return Cell;
+    }
+    return Reset;
+
 }
 bool UMythicControlsPage::OwnsUser(int32 Index) const { const auto* LP=GetOwningLocalPlayer(); const auto User=LP ? LP->GetSlateUser():nullptr; return User && User->GetUserIndex()==Index; }
 FReply UMythicControlsPage::CaptureEvent(FKey Key,EInputEvent Event,bool Repeat) {
@@ -378,16 +609,19 @@ FReply UMythicControlsPage::CaptureEvent(FKey Key,EInputEvent Event,bool Repeat)
             CaptureConsumedDowns.Remove(Key); IgnoreUntilRelease.Remove(Key);
             if (Candidate==Key) bCandidateReleased=true;
             if (bCancelCaptureQueued && CaptureConsumedDowns.IsEmpty()) { CancelCaptureInternal(true); return FReply::Handled(); }
-            Refresh();
+            UpdateReview();
             if (IsCaptureReviewReady() && Confirm) Confirm->SetUserFocus(GetOwningPlayer());
         }
         return FReply::Handled();
     }
     if (IsCaptureReviewReady()) return FReply::Unhandled();
     if (Event==IE_Released) { IgnoreUntilRelease.Remove(Key); return FReply::Handled(); }
-    CaptureConsumedDowns.Add(Key); Refresh();
+    CaptureConsumedDowns.Add(Key);
     if (bCancelCaptureQueued || Repeat || IgnoreUntilRelease.Contains(Key)) return FReply::Handled();
-    if (Key==EKeys::Escape) { CancelCapture(); return FReply::Handled(); }
+    if (Key == EKeys::Escape || (!bCaptureGamepad && Key == EKeys::Gamepad_FaceButton_Right)) {
+        CancelCapture();
+        return FReply::Handled();
+    }
     if (Candidate.IsValid()) return FReply::Handled();
     CaptureKey(Key); return FReply::Handled();
 }

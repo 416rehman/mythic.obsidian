@@ -218,6 +218,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Backdrop;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CameraWashes;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> StandardColumns;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ListScroll;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CameraColumns;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> LensRows;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LensHelp;
@@ -253,6 +254,13 @@ private:
     void BuildActionBar();
 
     /** Updates labels, enabled states and explicit focus routes from the current staging transaction. */
+    bool IsReadingBindings() const;
+    void OnViewportResized(FViewport *Viewport, uint32);
+    void RequestFocusInView();
+    void BringFocusIntoView();
+    bool bReflowPending = false;
+    FDelegateHandle ResizeHandle;
+    FDelegateHandle InterfaceHandle;
     void RefreshActionBar();
 
     /** Unregisters activation-owned CommonUI bindings so reopening this same screen cannot duplicate them. */
@@ -265,7 +273,7 @@ private:
 
     void HandleTabClicked(int32 CategoryIndex);
 
-    /** One container per tab, parented to RowList in authored order. */
+    /** One column per tab in the same order as the category rail. */
     UPROPERTY()
     TArray<TObjectPtr<UPanelWidget>> CategoryContainers;
 
@@ -323,10 +331,12 @@ private:
     UPROPERTY()
     TObjectPtr<UMythicBoundActionButton> ApplyButton;
 
-    UPROPERTY() TObjectPtr<UMythicControlsPage> ControlsPage;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UMythicControlsPage> ControlsPage;
     int32 ControlsCategory = INDEX_NONE;
     int32 PreviewCategory = INDEX_NONE;
     bool bLeavingSettings = false;
+    void HandleBindingSaveNote();
     void HandleControlsCapture(bool bCapturing);
     void HandleControlsFocusHelp(const FText& Title,const FText& Body);
     bool bControlsFocusHelp=false;
@@ -345,5 +355,6 @@ private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> TabCues;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousTabCue;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextTabCue;
+    UPROPERTY(Transient) TObjectPtr<UMythicSettingsCatalog> TitleCatalog;
     bool bScreenBuilt = false;
 };

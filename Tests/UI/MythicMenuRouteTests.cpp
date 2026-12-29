@@ -165,6 +165,7 @@ bool FMythicJourneyTest::RunTest(const FString &) {
     const auto *Stepper = Cast<UWidgetBlueprintGeneratedClass>(Control->GetObjectPropertyValue_InContainer(Title));
     if (!TestNotNull(TEXT("compact first-visit controls"), Stepper)) return false;
     const auto *Tree = Stepper->GetWidgetTreeArchetype();
+    TestNotNull(TEXT("The quick controls fade at the scroll edge"), Cast<UMythicScrollRow>(Tree->RootWidget));
     for (FName Part : {FName(TEXT("Btn_Left")), FName(TEXT("Btn_Right")), FName(TEXT("Text_Value"))}) {
         TestNotNull(Part.ToString(), Tree->FindWidget(Part));
     }
