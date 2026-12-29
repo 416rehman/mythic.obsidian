@@ -86,19 +86,7 @@ FBox2D ViewerBounds(const APawn &Pawn, const ULocalPlayer &Player) {
     FSceneViewProjectionData View;
     if (!Player.ViewportClient || !Player.ViewportClient->Viewport ||
         !Player.GetProjectionData(Player.ViewportClient->Viewport, View)) return FBox2D(ForceInit);
-    const auto Body = FBox::BuildAABB(Pawn.GetActorLocation(), Pawn.GetSimpleCollisionCylinderExtent());
-    if (Body.IsInsideOrOn(View.ViewOrigin)) return FBox2D(ForceInit);
-    const FMatrix Projection = View.ComputeViewProjectionMatrix();
-    const FIntRect Rect = View.GetConstrainedViewRect();
-    FVector Corners[8];
-    Body.GetVertices(Corners);
-    FBox2D Bounds(ForceInit);
-    for (const auto &Point : Corners) {
-        FVector2D Pixel;
-        if (!FSceneView::ProjectWorldToScreen(Point, Rect, Projection, Pixel)) return FBox2D(ForceInit);
-        Bounds += Pixel - FVector2D(Rect.Min);
-    }
-    return Bounds;
+    return UMythicNameplateDirector::ProjectBody(Pawn, View);
 }
 
 int32 DirectorTierOrdinal(const EMythicNameplateDisclosureTier Tier) {
@@ -172,6 +160,31 @@ bool UMythicNameplateDirector::ShouldCreateSubsystem(UObject *Outer) const {
     return LocalPlayer && !LocalPlayer->IsTemplate();
 }
 
+const FBox2D *UMythicNameplateDirector::FindVisibleName(const FMythicEntityPresentationInstance &Subject) const {
+    for (const auto &Entry : ActiveEntries) {
+        if (Entry.Projection.Instance == Subject && !Entry.bReleasing && HigherPriorityBounds.IsValidIndex(Entry.BoundsIndex)) {
+            return &HigherPriorityBounds[Entry.BoundsIndex];
+        }
+    }
+    return nullptr;
+}
+
+FBox2D UMythicNameplateDirector::ProjectBody(const APawn &Pawn, const FSceneViewProjectionData &View) {
+    const auto Body = FBox::BuildAABB(Pawn.GetActorLocation(), Pawn.GetSimpleCollisionCylinderExtent());
+    if (Body.IsInsideOrOn(View.ViewOrigin)) return FBox2D(ForceInit);
+    const FMatrix Projection = View.ComputeViewProjectionMatrix();
+    const FIntRect Rect = View.GetConstrainedViewRect();
+    FVector Corners[8];
+    Body.GetVertices(Corners);
+    FBox2D Bounds(ForceInit);
+    for (const auto &Point : Corners) {
+        FVector2D Pixel;
+        if (!FSceneView::ProjectWorldToScreen(Point, Rect, Projection, Pixel)) return FBox2D(ForceInit);
+        Bounds += Pixel - FVector2D(Rect.Min);
+    }
+    return Bounds;
+}
+
 void UMythicNameplateDirector::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     PresentationMode = EMythicNameplatePresentationMode::Contextual;
@@ -223,6 +236,7 @@ void UMythicNameplateDirector::Deinitialize() {
     KnowledgeFactDefinitions.Reset();
     ArchetypeLabels.Reset();
     ActiveEntries.Reset();
+    HigherPriorityBounds.Reset();
     PendingAmbientWhisperChallenger.Reset();
     PendingAmbientWhisperChallengerSinceSeconds = 0.0;
     OnNameplateProjectionsChanged.Clear();
@@ -1620,6 +1634,7 @@ void UMythicNameplateDirector::CommitBoundedEntries(
 }
 
 void UMythicNameplateDirector::UpdateActivePlacements() {
+    HigherPriorityBounds.Reset(ActiveEntries.Num());
     UMythicNameplateLayer *Layer = PresentationLayer.Get();
     ULocalPlayer *LocalPlayer = GetLocalPlayer();
     UWorld *World = GetTickableGameObjectWorld();
@@ -1695,12 +1710,11 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             SelectedPrompt = EInteractionPrompt::Harvest;
         }
     }
-    TArray<FBox2D, TInlineAllocator<16>> HigherPriorityBounds;
-    HigherPriorityBounds.Reserve(ActiveEntries.Num());
 
     bool bHasExpandedRail = false;
     bool bFoundStaleEntry = false;
     for (FProjectionEntry &Entry : ActiveEntries) {
+        Entry.BoundsIndex = INDEX_NONE;
         const bool bShowPlate = !bMenu || Entry.bKeepDuringMenu;
         if (Entry.bFrozenRetiring) {
             Entry.TemporalAlpha =
@@ -1863,7 +1877,7 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
             Entry.bCollisionSuppressed = !bVisible;
         }
         if (bVisible) {
-            HigherPriorityBounds.Add(ResolvedBounds);
+            Entry.BoundsIndex = HigherPriorityBounds.Add(ResolvedBounds);
         }
         const float PresentationAlpha = bVisible
             ? UnoccludedAlpha : 0.0f;

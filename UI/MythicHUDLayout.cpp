@@ -50,24 +50,27 @@ void UMythicHUDLayout::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
     if (WorldOverlaySlot && WidgetTree && !WorldOverlayStack) {
-        UWidget* Existing=WorldOverlaySlot->GetContent();
+        UWidget *Existing = WorldOverlaySlot->GetContent();
         if (Existing) Existing->RemoveFromParent();
-        WorldOverlayStack=WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(),TEXT("CombatWorldOverlayStack"));
+        WorldOverlayStack = WidgetTree->ConstructWidget<UOverlay>();
         WorldOverlayStack->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
         WorldOverlaySlot->AddChild(WorldOverlayStack);
-        const auto AddWorldLayer=[this](UWidget* Widget) {
+        const auto AddWorldLayer = [this](UWidget *Widget) {
             if (!Widget) return;
-            auto* Slot=WorldOverlayStack->AddChildToOverlay(Widget);
-            Slot->SetHorizontalAlignment(HAlign_Fill); Slot->SetVerticalAlignment(VAlign_Fill);
+            auto *Layer = WorldOverlayStack->AddChildToOverlay(Widget);
+            Layer->SetHorizontalAlignment(HAlign_Fill);
+            Layer->SetVerticalAlignment(VAlign_Fill);
         };
         AddWorldLayer(Existing);
-        NameplateLayer=Cast<UMythicNameplateLayer>(Existing);
+        NameplateLayer = Cast<UMythicNameplateLayer>(Existing);
         if (!NameplateLayer && NameplateLayerClass) {
-            NameplateLayer=CreateWidget<UMythicNameplateLayer>(GetOwningPlayer(),NameplateLayerClass);
+            NameplateLayer = WorldLayers.GetOrCreateInstance<UMythicNameplateLayer>(NameplateLayerClass);
             AddWorldLayer(NameplateLayer);
         }
-        CombatUtilityOverlay=CreateWidget<UMythicCombatUtilityOverlay>(GetOwningPlayer(),UMythicCombatUtilityOverlay::StaticClass());
-        AddWorldLayer(CombatUtilityOverlay);
+        if (PartySignalsClass) {
+            CombatUtilityOverlay = WorldLayers.GetOrCreateInstance<UMythicCombatUtilityOverlay>(PartySignalsClass);
+            AddWorldLayer(CombatUtilityOverlay);
+        }
     }
 
     if (ULocalPlayer *LocalPlayer = GetOwningLocalPlayer()) {
@@ -95,6 +98,11 @@ TOptional<FUIInputConfig> UMythicHUDLayout::GetDesiredInputConfig() const {
 void UMythicHUDLayout::HandleAccessibilityChanged() {
     SetSalienceTicking(true);
     OnHUDRevealChanged.Broadcast(IsHUDRevealed());
+}
+
+void UMythicHUDLayout::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    WorldLayers.ReleaseAllSlateResources();
 }
 
 void UMythicHUDLayout::NativeDestruct() {

@@ -2,41 +2,84 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "Input/MythicCombatUtilityComponent.h"
-#include "Styling/SlateBrush.h"
-#include "Styling/SlateTypes.h"
 #include "MythicCombatUtilityOverlay.generated.h"
 
+class UCanvasPanel;
+class UCommonTextBlock;
+class UImage;
 class UMythicEntityAttentionSubsystem;
 class UMythicEntityPresentationComponent;
 class UMythicEntityPresentationRegistry;
 
-/** Passive, exact-local-player renderer. Receives only the utility component's permitted public projection. */
-UCLASS()
+struct FMythicSignalPlacement {
+    FVector2D Centre;
+    FVector2D Direction;
+
+    static FMythicSignalPlacement Fit(FVector2D Offset, bool bBehind, FVector2D ViewCentre, FVector2D Reach,
+                                       FVector2D Size, TConstArrayView<FBox2D> Taken);
+};
+
+UCLASS(meta = (DisableNativeTick))
+class MYTHIC_API UMythicPartySignalWidget : public UUserWidget {
+    GENERATED_BODY()
+public:
+    void Show(const FMythicPartyPing &Call);
+    void YieldToAction(bool bCovered);
+    void Place(const FMythicSignalPlacement &Layout, float Remaining);
+    FGuid Id;
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> LifeRing;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Mark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Bearing;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Contact;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Command;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Ink;
+    bool bConcealed = true;
+    bool bEdge = false;
+    bool bTarget = false;
+    bool bContact = false;
+};
+
+UCLASS(meta = (DisableNativeTick))
 class MYTHIC_API UMythicCombatUtilityOverlay : public UUserWidget {
     GENERATED_BODY()
 public:
-    explicit UMythicCombatUtilityOverlay(const FObjectInitializer& Initializer);
-    virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
-    virtual int32 NativePaint(const FPaintArgs& Args,const FGeometry& Geometry,const FSlateRect& CullingRect,
-        FSlateWindowElementList& Elements,int32 Layer,const FWidgetStyle& Style,bool bParentEnabled) const override;
-    UFUNCTION(BlueprintPure,Category="Combat Utility") int32 GetActivePingCount() const;
+    void ReleaseSlateResources(bool bReleaseChildren) override;
+    UFUNCTION(BlueprintPure, Category = "Combat Utility")
+    int32 GetActivePingCount() const;
+
+protected:
+    /** One widget per live signal. Inactive widgets can show a new signal once their fade has ended. */
+    UPROPERTY(EditDefaultsOnly, Category = "Signals")
+    TSubclassOf<UMythicPartySignalWidget> SignalClass;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCanvasPanel> Field;
+
 private:
     UFUNCTION() void RefreshProjection();
     void HandleAttentionChanged(uint64 Revision);
-    void HandleRegistryChanged(const FMythicEntityPresentationInstance& Instance,UMythicEntityPresentationComponent* Component);
+    void HandleRegistryChanged(const FMythicEntityPresentationInstance &, UMythicEntityPresentationComponent *);
     void Unbind();
     double ServerTime() const;
+    UMythicPartySignalWidget *Acquire();
+    UMythicPartySignalWidget *AddMarker();
+    void Retire();
+    void PlaceSignals();
+    void SetProjectionActive(bool bActive);
+    TWeakObjectPtr<UGameViewportClient> Viewport;
+    FDelegateHandle DrawHandle;
+    UPROPERTY(Transient) FUserWidgetPool SignalPool{*this};
     TWeakObjectPtr<UMythicCombatUtilityComponent> BoundUtility;
     TWeakObjectPtr<UMythicEntityAttentionSubsystem> BoundAttention;
     TWeakObjectPtr<UMythicEntityPresentationRegistry> BoundRegistry;
-    FDelegateHandle AttentionHandle,RegisteredHandle,UnregisteredHandle;
+    FDelegateHandle AttentionHandle, RegisteredHandle, UnregisteredHandle, SoundHandle;
     TArray<FMythicPartyPing> Pings;
-    UPROPERTY(Transient) FSlateBrush Plate;
-    UPROPERTY(Transient) FSlateFontInfo Font;
-    UPROPERTY(Transient) TArray<FText> Labels;
-    TArray<FString> LabelStrings;
-    TArray<FVector2D> LabelSizes;
+    TArray<FBox2D> Occupied;
+    TArray<UMythicPartySignalWidget *> Active;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicPartySignalWidget>> Markers;
+    bool bChoosing = false;
 };

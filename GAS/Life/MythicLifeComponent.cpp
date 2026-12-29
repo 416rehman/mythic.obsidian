@@ -205,6 +205,7 @@ void UMythicLifeComponent::UninitializeFromAbilitySystem() {
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
     UMythicClockSubsystem::CancelHandle(GetWorld(), MovementSampleDeadlineHandle);
+    CancelGivingIn();
     ResetMovementSampling();
 
     CancelReviveChannel();
@@ -306,6 +307,7 @@ FMassEntityHandle UMythicLifeComponent::GetMassEntity() const {
 
 void UMythicLifeComponent::RestoreLifeState(const FMythicEntityLifeState &InState, const double WorldTime) {
     LifeState = InState;
+    CancelGivingIn();
     // A saved deadline survives a reconnect. A helper's button press cannot.
     ClearReviveChannel();
     if (IsOwnerRevivablePlayer()) {
@@ -334,6 +336,7 @@ void UMythicLifeComponent::SyncLifeState() {
     if (!World || !Owner || !Owner->HasAuthority()) {
         return;
     }
+    if (!IsDowned() || RescueDeadline != LifeState.BleedOutAt) CancelGivingIn();
     RescueDeadline = LifeState.BleedOutAt;
     if (LifePhase != LifeState.Phase) {
         LifePhase = LifeState.Phase;
@@ -406,6 +409,40 @@ float UMythicLifeComponent::GetBleedOutFraction(double WorldTime) const {
     const float Span = GetDefault<UMythicCombatSettings>()->DownedBleedOutSeconds;
     if (!IsDowned() || Span <= 0.f || LifeState.BleedOutAt <= 0.) return 0.f;
     return 1.f - FMath::Min(GetBleedOutRemaining(WorldTime) / Span, 1.f);
+}
+
+void UMythicLifeComponent::ServerStartGivingIn_Implementation(double ObservedDeadline) {
+    if (!IsDowned() || ObservedDeadline != LifeState.BleedOutAt || ObservedDeadline <= 0.) return;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    CancelGivingIn();
+    if (Now < LifeState.BleedOutAt) GiveInStartedAt = Now;
+}
+
+void UMythicLifeComponent::CancelGivingIn() {
+    GiveInStartedAt.Reset();
+    UMythicClockSubsystem::CancelHandle(GetWorld(), GiveInHandle);
+}
+
+void UMythicLifeComponent::CompleteGivingIn(double Deadline) {
+    GiveInHandle = 0;
+    ServerFinishGivingIn_Implementation(Deadline, true);
+}
+
+void UMythicLifeComponent::ServerFinishGivingIn_Implementation(double ObservedDeadline, bool bCompleted) {
+    // An old release can arrive after a rescue and another fall.
+    if (!IsDowned() || ObservedDeadline != LifeState.BleedOutAt || !GiveInStartedAt) return;
+    const double Start = *GiveInStartedAt;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    const float Seconds = GetDefault<UMythicCombatSettings>()->GiveInHoldSeconds;
+    using FHold = FMythicContextActionProjectionRules;
+    if (bCompleted && FHold::CanWaitForHold(Start, Now, Seconds)
+        && FHold::DeferHold(*GetWorld(), Start + Seconds, GiveInHandle,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::CompleteGivingIn, ObservedDeadline))) return;
+    CancelGivingIn();
+    if (!bCompleted || Now >= LifeState.BleedOutAt || Seconds <= 0.f
+        || !FHold::IsHoldCompletionTimingValid(Start, Now, Seconds)) return;
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    HandleBleedOutDeadline();
 }
 
 void UMythicLifeComponent::ScheduleBleedOut() {

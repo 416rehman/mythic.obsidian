@@ -26,6 +26,7 @@ public:
 
     void Play(EMythicInterfaceSound Gesture);
     void SetFallen(bool bActive);
+    void PlaySignal(const struct FMythicPartyPing &Ping);
     double PlayHeartbeat(float ElapsedFraction);
     void PreviewVolume(float Level);
     void SetProgress(const UWidget &Source, float Progress, float FillDurationSeconds);

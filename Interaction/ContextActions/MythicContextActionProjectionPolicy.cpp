@@ -3,6 +3,8 @@
 #include <limits>
 
 #include "Interaction/ContextActions/MythicTags_ContextActions.h"
+#include "Input/MythicControlsSettings.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Misc/DataValidation.h"
 
 #define LOCTEXT_NAMESPACE "MythicContextActionProjectionPolicy"
@@ -129,6 +131,20 @@ bool FMythicContextActionProjectionRules::IsHoldDurationValid(
         && (HoldDurationSeconds == 0.0f
             || (HoldDurationSeconds >= HardMinimumHoldDurationSeconds
                 && HoldDurationSeconds <= HardMaximumHoldDurationSeconds));
+}
+
+bool FMythicContextActionProjectionRules::CanWaitForHold(double Start, double Now, float RequiredSeconds) {
+    const double Elapsed = Now - Start;
+    const double Missing = (Start + RequiredSeconds) - Now;
+    // A tap must never turn into a queued hold, even for a very short action.
+    return Start >= 0. && IsHoldDurationValid(RequiredSeconds) && Missing > 0. && Missing < Elapsed
+        && Missing <= GetDefault<UMythicControlsSettings>()->HoldDeliveryWindow;
+}
+
+bool FMythicContextActionProjectionRules::DeferHold(UWorld &World, double End, uint64 &Handle, FSimpleDelegate Complete) {
+    if (Handle) return true;
+    if (auto *Clock = World.GetSubsystem<UMythicClockSubsystem>()) Handle = Clock->ScheduleAt(End, MoveTemp(Complete));
+    return Handle != 0;
 }
 
 bool FMythicContextActionProjectionRules::IsHoldCompletionTimingValid(

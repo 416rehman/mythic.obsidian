@@ -138,7 +138,7 @@ bool ExerciseBodyImpact(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         && Heavy->ContactHeight == 50 && Heavy->ContactSide == 0);
 }
 
-bool ExerciseSoloDeath(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
+bool ExerciseCompanionRescue(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture, bool bSurrender) {
     auto &World = *Fixture.World;
     auto *Parties = World.GetSubsystem<UMythicPartySubsystem>();
     auto *Player = World.SpawnActor<AMythicPlayerState>();
@@ -157,11 +157,54 @@ bool ExerciseSoloDeath(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) 
     const auto Companion = FMythicParticipant::Find(World, Id);
     Test.TestTrue(TEXT("the companion can act and use their hands"), Companion && Companion->HasHands());
     Test.TestTrue(TEXT("a companion can help a solo player"), Life->HasNearbyRescuer());
-    Test.TestTrue(TEXT("a dismissed companion leaves the rescue roster"), Parties->RemoveCompanion(Leader, Id) && !Life->HasNearbyRescuer());
+    if (!bSurrender) Test.TestTrue(TEXT("a dismissed companion leaves the rescue roster"),
+        Parties->RemoveCompanion(Leader, Id) && !Life->HasNearbyRescuer());
     const TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
     const auto Attacker = Fixture.Place(MythicTestIdentity::GuardRole(), EMythicEntityIdentityProvenance::Runtime, Near);
-    MythicMassHit::NpcHitsPlayer(*Fixture.Living, Attacker, *Body, Life->GetMaxHealth() * 5.f, GAS_HIT_NATURALATTACK);
-    return Test.TestTrue(TEXT("death goes straight to the return when nobody can help"), Life->IsDead() && Life->GetLifeState().BleedOutAt == 0.);
+    const auto Fall = [&] {
+        MythicMassHit::NpcHitsPlayer(*Fixture.Living, Attacker, *Body, Life->GetMaxHealth() * 5.f, GAS_HIT_NATURALATTACK);
+        return Life->GetLifeState().BleedOutAt;
+    };
+    const double First = Fall();
+    if (!bSurrender) return Test.TestTrue(TEXT("death goes straight to the return when nobody can help"), Life->IsDead() && First == 0.);
+
+    const float Hold = GetDefault<UMythicCombatSettings>()->GiveInHoldSeconds;
+    if (!Test.TestTrue(TEXT("there is time to change one's mind"), Life->IsDowned() && Hold > 0.f
+        && Hold < Life->GetBleedOutRemaining(UMythicClockSubsystem::Now(World)))) return false;
+    Life->ServerStartGivingIn(First);
+    Life->ServerFinishGivingIn(First, true);
+    Test.TestTrue(TEXT("a tap cannot give in"), Life->IsDowned());
+    Life->ServerStartGivingIn(First);
+    Life->ServerFinishGivingIn(First, false);
+    Fixture.Step(Hold);
+    Life->ServerFinishGivingIn(First, true);
+    Test.TestTrue(TEXT("the original press ended at release"), Life->IsDowned());
+    const float Difference = .12f;
+    Life->ServerStartGivingIn(First);
+    Fixture.Step(Hold - Difference);
+    Life->ServerFinishGivingIn(First, true);
+    Test.TestTrue(TEXT("an early receipt still needs the server deadline"), Life->IsDowned());
+    Life->ServerReviveFromDowned();
+    const double Second = Fall();
+    if (!Test.TestTrue(TEXT("rescued and then downed again"), Second > First && Life->IsDowned())) return false;
+    Life->ServerStartGivingIn(First);
+    Fixture.Step(Hold);
+    Life->ServerFinishGivingIn(First, true);
+    Life->ServerFinishGivingIn(Second, true);
+    Test.TestTrue(TEXT("the old press does not belong to this fall"), Life->IsDowned());
+    int32 Deaths = 0;
+    const auto Observer = Life->OnDeathResolved.AddLambda([&](const FMythicDeathRecord &) { ++Deaths; });
+    Life->ServerStartGivingIn(Second);
+    Fixture.Step(Hold - Difference);
+    Life->ServerFinishGivingIn(Second, true);
+    Life->ServerFinishGivingIn(Second, true);
+    Test.TestTrue(TEXT("an early repeat cannot shorten the hold"), Life->IsDowned());
+    Fixture.Step(Difference);
+    Test.TestTrue(TEXT("a full press ends this fall early"), Life->IsDead());
+    Life->ServerFinishGivingIn(Second, true);
+    Fixture.Step(Second - UMythicClockSubsystem::Now(World) + Hold);
+    Life->OnDeathResolved.Remove(Observer);
+    return Test.TestEqual(TEXT("neither a repeated release nor the old countdown causes another death"), Deaths, 1);
 }
 
 bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
@@ -351,7 +394,14 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSoloDeathTest, "Mythic.Combat.Life.SoloA
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSoloDeathTest::RunTest(const FString &) {
-    return RunNpcTest(*this, ExerciseSoloDeath);
+    return RunNpcTest(*this, [](auto &Test, auto &Fixture) { return ExerciseCompanionRescue(Test, Fixture, false); });
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGiveInTest, "Mythic.Combat.Life.GiveIn",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicGiveInTest::RunTest(const FString &) {
+    return RunNpcTest(*this, [](auto &Test, auto &Fixture) { return ExerciseCompanionRescue(Test, Fixture, true); });
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcDeathTest, "Mythic.Combat.Life.NpcDeath",

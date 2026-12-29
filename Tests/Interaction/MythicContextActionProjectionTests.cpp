@@ -210,6 +210,12 @@ bool FMythicContextActionHoldTimingTest::RunTest(
               Rules::IsHoldDurationValid(
                   std::numeric_limits<float>::quiet_NaN()));
 
+    TestFalse(TEXT("a tap cannot enter the delivery window"), Rules::CanWaitForHold(100., 100., .1f));
+    TestFalse(TEXT("waiting is never longer than the press"), Rules::CanWaitForHold(100., 100.01, .1f));
+    TestTrue(TEXT("a varying delay can be waited out"), Rules::CanWaitForHold(100., 102.28, 2.4f));
+    TestFalse(TEXT("the exact deadline cannot reschedule itself"), Rules::CanWaitForHold(100., 100. + 2.4f, 2.4f));
+    TestFalse(TEXT("a long abandoned press is never queued"), Rules::CanWaitForHold(100., 106., 2.4f));
+
     TestFalse(TEXT("a tap cannot satisfy the hold handshake"),
               Rules::IsHoldCompletionTimingValid(100.0, 100.0, 0.5f));
     TestFalse(TEXT("an early completion cannot bypass dwell"),

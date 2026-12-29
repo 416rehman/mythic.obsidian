@@ -96,10 +96,10 @@ void UMythicCombatUtilityComponent::BeginPlay() {
     LockAcquireRange=Policy->LockRange; LockMaintainRange=Policy->LockBreakRange; LockAcquireDegrees=Policy->LockAngleDegrees;
     LockCursorRadius=Policy->LockCursorRadius; LockLineOfSightGrace=Policy->LockOcclusionGrace;
     PingRange=Policy->PingRange; PingLifetime=Policy->PingLifetime;
-    SenderToken=FGuid::NewGuid(); LastPingTokenTime=ServerTime();
     BoundRegistry=GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
     if (BoundRegistry.IsValid()) RegistryHandle=BoundRegistry->OnPresentationUnregistered.AddUObject(this,&ThisClass::HandleUnregistered);
     if (Controller()->HasAuthority()) {
+        SenderToken = FGuid::NewGuid();
         BoundParties=GetWorld()->GetSubsystem<UMythicPartySubsystem>();
         if (BoundParties.IsValid()) PartnersHandle=BoundParties->OnPartnersChanged.AddUObject(this,&ThisClass::HandlePartnersChanged);
     }
@@ -117,12 +117,21 @@ void UMythicCombatUtilityComponent::EndPlay(const EEndPlayReason::Type Reason) {
     OnUtilityProjectionChanged.Broadcast(); // Clears passive HUD projection before component teardown.
     Super::EndPlay(Reason);
 }
+const UMythicLifeComponent* UMythicCombatUtilityComponent::OwnerLife() const {
+    const auto* PC = Controller();
+    const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+    if (!IsValid(Pawn) || Pawn->IsActorBeingDestroyed() || Pawn->GetWorld() != GetWorld()) return nullptr;
+    const auto* Life = UMythicLifeComponent::FindHealthComponent(Pawn);
+    return Life && Life->IsInitialized() && !Life->IsDead() ? Life : nullptr;
+}
 bool UMythicCombatUtilityComponent::HasLiveOwner() const {
-    const auto* PC=Controller(); const APawn* Pawn=PC ? PC->GetPawn() : nullptr;
-    const auto* Life=UMythicLifeComponent::FindHealthComponent(Pawn);
-    return PC && IsValid(Pawn) && !Pawn->IsActorBeingDestroyed() && Pawn->GetWorld()==GetWorld()
-        && Life && Life->IsInitialized() && !Life->IsDead() && !Life->IsDowned()
-        && FMath::IsFinite(Life->GetHealth()) && Life->GetHealth()>0;
+    const auto* Life = OwnerLife();
+    return Life && !Life->IsDowned() && FMath::IsFinite(Life->GetHealth()) && Life->GetHealth() > 0;
+}
+bool UMythicCombatUtilityComponent::CanSendPing(double Deadline) const {
+    if (Deadline == 0.) return HasLiveOwner();
+    const auto* Life = OwnerLife();
+    return Life && Life->IsDowned() && Life->GetLifeState().BleedOutAt == Deadline;
 }
 UMythicEntityPresentationComponent* UMythicCombatUtilityComponent::ResolvePublic(const FMythicEntityPresentationInstance& Instance) const {
     auto* Registry=GetWorld() ? GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>() : nullptr;
@@ -500,7 +509,7 @@ bool UMythicCombatUtilityComponent::SubmitPing(EMythicPingIntent Intent,FMythicE
     auto* PC=Controller();
     if (!PC || !PC->IsLocalController() || PC->IsGameplayAbilityInputBlocked() || !HasLiveOwner() || !ValidPolicy(*this)
         || Point.ContainsNaN() || static_cast<uint8>(Intent)>static_cast<uint8>(EMythicPingIntent::Acknowledge)) return false;
-    ServerSubmitPing(Intent,Subject,Point); return true;
+    ServerSubmitPing(Intent,Subject,Point,0.); return true;
 }
 bool UMythicCombatUtilityComponent::IsRecipientAllowed(AMythicPlayerController* Recipient) const {
     auto* PC=Controller(); auto* Session=GetWorld()->GetSubsystem<UMythicPartySubsystem>();
@@ -543,14 +552,41 @@ void UMythicCombatUtilityComponent::DirectCompanions(EMythicPingIntent Intent,
     }
 }
 
-void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingIntent Intent,FMythicEntityPresentationInstance Subject,FVector_NetQuantize Point) {
-    auto* PC=Controller();
-    if (!PC || !PC->HasAuthority() || !HasLiveOwner() || !ValidPolicy(*this) || bStopping || bSubmittingPing || Point.ContainsNaN()
-        || static_cast<uint8>(Intent)>static_cast<uint8>(EMythicPingIntent::Acknowledge) || !IsRecipientAllowed(PC)) return;
+bool UMythicCombatUtilityComponent::HasSentHelp() const {
+    const double Now = ServerTime();
+    return LocalPings.ContainsByPredicate([Now](const auto &Ping) {
+        return Ping.bOwn && Ping.bRescue && Ping.ExpiryServerTime > Now;
+    });
+}
+
+void UMythicCombatUtilityComponent::CallForHelp() {
+    const auto* PC = Controller();
+    const auto* Life = OwnerLife();
+    if (PC && PC->IsLocalController() && !PC->IsWorldInputBlocked() && Life && Life->IsDowned()
+        && Life->GetReviveProgress01() <= 0.f && !HasSentHelp()) {
+        ServerSubmitPing(EMythicPingIntent::NeedHelp, {}, FVector::ZeroVector, Life->GetLifeState().BleedOutAt);
+    }
+}
+
+void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingIntent Intent,
+    FMythicEntityPresentationInstance Subject, FVector_NetQuantize Point, double Deadline) {
+    auto* PC = Controller();
+    if (!PC || !PC->HasAuthority() || !CanSendPing(Deadline) || !ValidPolicy(*this) || bStopping || bSubmittingPing
+        || Point.ContainsNaN() || Intent > EMythicPingIntent::Acknowledge || !IsRecipientAllowed(PC)) return;
+    if (Deadline != 0.) {
+        // A distress call can only reveal the sender's own position.
+        if (Intent != EMythicPingIntent::NeedHelp || Deadline < 0. || OwnerLife()->GetReviveProgress01() > 0.f
+            || (HelpDeadline == Deadline && AuthorityPing.ExpiryServerTime > ServerTime())) return;
+        Subject.Reset();
+        Point = PC->GetPawn()->GetActorLocation();
+    }
     TGuardValue<bool> SubmissionGuard(bSubmittingPing,true);
-    const double Now=ServerTime(); PingTokens=FMath::Min(2.0,PingTokens+FMath::Max(0.0,Now-LastPingTokenTime)*2.0); LastPingTokenTime=Now;
-    if (PingTokens<1) return;
-    --PingTokens; // Rejected spatial requests still spend the anti-spam token, never a gameplay resource.
+    const double Now = ServerTime();
+    const auto *Policy = GetDefault<UMythicControlsSettings>();
+    // Count even refused targets, since testing their sight and range costs time.
+    RecentRequests.RemoveAll([Now](double At) { return At <= Now - 1. || At > Now; });
+    if (RecentRequests.Num() >= Policy->PingRequestsPerSecond) return;
+    RecentRequests.Add(Now);
     if (FVector::DistSquared(PC->GetPawn()->GetActorLocation(),Point)>FMath::Square(PingRange)) return;
     FTargetPoint Target;
     if (Subject.IsValid()) {
@@ -567,7 +603,10 @@ void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingI
     }
     if (EligibleRecipients.IsEmpty()) return;
     RevokeAuthorityPing();
-    if (bStopping || !HasLiveOwner() || !IsRecipientAllowed(PC)) return;
+    if (bStopping || !CanSendPing(Deadline) || !IsRecipientAllowed(PC)) return;
+    HelpDeadline = Deadline;
+    AuthorityPing.bRescue = Deadline > 0.;
+    AuthorityPing.DurationSeconds = PingLifetime;
     AuthorityAvatar=PC->GetPawn();
     const auto* Presentation=PC->GetPawn()->FindComponentByClass<UMythicEntityPresentationComponent>();
     AuthorityAvatarInstance=Presentation ? Presentation->GetPresentationInstance() : FMythicEntityPresentationInstance();
@@ -579,6 +618,7 @@ void UMythicCombatUtilityComponent::ServerSubmitPing_Implementation(EMythicPingI
 }
 void UMythicCombatUtilityComponent::RevokeAuthorityPing() {
     const FMythicPartyPing Previous=AuthorityPing; AuthorityPing={};
+    HelpDeadline = 0.;
     TArray<FRecipient> PreviousRecipients=MoveTemp(Recipients); Recipients.Reset();
     for (const auto& Recipient:PreviousRecipients) if (auto* Component=Recipient.Component.Get()) Component->ClientRemovePing(Previous.SenderToken,Previous.PingId);
     RefreshTick();
@@ -586,11 +626,15 @@ void UMythicCombatUtilityComponent::RevokeAuthorityPing() {
 void UMythicCombatUtilityComponent::RefreshAuthorityPing(bool bForce) {
     if (!AuthorityPing.PingId.IsValid()) return;
     const double Now=ServerTime();
-    if (Now>=AuthorityPing.ExpiryServerTime || !HasLiveOwner() || !IsRecipientAllowed(Controller())) { RevokeAuthorityPing(); return; }
+    if (Now>=AuthorityPing.ExpiryServerTime || !CanSendPing(HelpDeadline) || !IsRecipientAllowed(Controller())) { RevokeAuthorityPing(); return; }
     if (!bForce && Now<NextPingRefresh) return;
-    NextPingRefresh=Now+0.5;
+    NextPingRefresh = Now + GetDefault<UMythicControlsSettings>()->PingFollowSeconds;
     FTargetPoint Target;
-    if (AuthorityPing.Subject.IsValid()) {
+    if (AuthorityPing.bRescue) {
+        Target.Actor = Controller()->GetPawn();
+        AuthorityPing.Location = Target.Actor->GetActorLocation();
+        AuthorityPing.Subject = AuthorityAvatarInstance;
+    } else if (AuthorityPing.Subject.IsValid()) {
         if (GetTargetPoint(AuthorityPing.Subject, true, Target, EUse::Ping)
             && HasSight(Controller(), Target.Actor, Target.Center, false)
             && FVector::DistSquared(Controller()->GetPawn()->GetActorLocation(), Target.Center) <= FMath::Square(PingRange)) {
@@ -610,6 +654,7 @@ void UMythicCombatUtilityComponent::RefreshAuthorityPing(bool bForce) {
             continue;
         }
         FMythicPartyPing Message=AuthorityPing;
+        Message.bOwn = Component == this;
         if (Message.Subject.IsValid() && (!HasSight(PC, Target.Actor, Message.Location, false)
             || (Target.Actor && !Target.Actor->IsNetRelevantFor(PC, PC->GetPawn(), PC->GetPawn()->GetActorLocation())))) Message.Subject.Reset();
         const auto Last=Recipients[Index].Last;
@@ -621,11 +666,15 @@ void UMythicCombatUtilityComponent::RefreshAuthorityPing(bool bForce) {
 void UMythicCombatUtilityComponent::ClientReceivePing_Implementation(FMythicPartyPing Ping) {
     const auto* PC=Controller();
     if (bStopping || !PC || !PC->IsLocalController() || !Ping.SenderToken.IsValid() || !Ping.PingId.IsValid()
+        || !FMath::IsFinite(Ping.DurationSeconds) || Ping.DurationSeconds <= 0.f
         || Ping.Location.ContainsNaN() || !FMath::IsFinite(Ping.ExpiryServerTime) || Ping.ExpiryServerTime<=ServerTime()
-        || Ping.ExpiryServerTime>ServerTime()+9 || static_cast<uint8>(Ping.Intent)>static_cast<uint8>(EMythicPingIntent::Acknowledge)) return;
+        || static_cast<uint8>(Ping.Intent)>static_cast<uint8>(EMythicPingIntent::Acknowledge)) return;
     PruneLocalPings();
-    if (auto* Existing=LocalPings.FindByPredicate([&](const FMythicPartyPing& Value){ return Value.SenderToken==Ping.SenderToken; })) *Existing=Ping;
+    auto* Existing = LocalPings.FindByPredicate([&](const FMythicPartyPing& Value) { return Value.SenderToken == Ping.SenderToken; });
+    const bool bFirst = !Existing || Existing->PingId != Ping.PingId;
+    if (Existing) *Existing = Ping;
     else LocalPings.Add(Ping);
+    if (bFirst) OnSignalReceived.Broadcast(Ping);
     RefreshTick(); OnUtilityProjectionChanged.Broadcast();
 }
 void UMythicCombatUtilityComponent::ClientRemovePing_Implementation(FGuid Sender,FGuid Id) {
@@ -674,11 +723,11 @@ void UMythicCombatUtilityComponent::TickComponent(float DeltaTime,ELevelTick Tic
     Super::TickComponent(DeltaTime,TickType,Tick);
     auto* PC=Controller(); if (!PC || bStopping) return;
     if (PC->HasAuthority() && (AuthorityLock.IsValid() || AuthorityPing.PingId.IsValid())) {
-        if (!HasLiveOwner() || AuthorityAvatar.Get()!=PC->GetPawn() || !ResolvePublic(AuthorityAvatarInstance)) AuthorityEndUtilitySession();
+        if (!CanSendPing(HelpDeadline) || AuthorityAvatar.Get()!=PC->GetPawn() || !ResolvePublic(AuthorityAvatarInstance)) AuthorityEndUtilitySession();
         else {
             if (AuthorityLock.IsValid()) {
                 FTargetPoint Target;
-                bool Keep = GetTargetPoint(AuthorityLock, true, Target)
+                bool Keep = !AuthorityPing.bRescue && GetTargetPoint(AuthorityLock, true, Target)
                     && FVector::DistSquared(PC->GetPawn()->GetActorLocation(), Target.Center) <= FMath::Square(LockMaintainRange);
                 if (Keep && HasSight(PC, Target.Actor, Target.Center, false)) LockLastVisible = ServerTime();
                 else if (Keep) Keep=ServerTime()-LockLastVisible<=LockLineOfSightGrace;

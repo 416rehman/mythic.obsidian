@@ -10,6 +10,9 @@
 #include "GameFramework/Pawn.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Controls/MythicControlGlyph.h"
+#include "Input/MythicControlsComponent.h"
+#include "Input/MythicCombatUtilityComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/HorizontalBox.h"
@@ -138,6 +141,22 @@ void Vitals_PlaceReadout(UCommonTextBlock *Text, float InsetPx) {
 void UMythicPlayerStatusWidget::NativeConstruct() {
     Super::NativeConstruct();
 
+    HelpButton->SetControl(EMythicControl::Ping);
+    GiveInButton->SetControl(EMythicControl::Interact);
+    GiveInButton->SetGesture(true, false);
+    GiveInWord->SetText(NSLOCTEXT("Mythic", "GiveIn", "Give in"));
+    GiveInWord->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().InkSubtle));
+    if (auto *PC = GetOwningPlayer()) {
+        RescueInput = PC->FindComponentByClass<UMythicControlsComponent>();
+        if (auto *Controls = RescueInput.Get()) {
+            GiveInHandle = Controls->OnGiveInProgress.AddUObject(GiveInButton.Get(), &UMythicControlGlyph::SetHoldProgress);
+        }
+        Signals = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
+        if (auto *Utility = Signals.Get()) {
+            Utility->OnUtilityProjectionChanged.AddUniqueDynamic(this, &ThisClass::RefreshHelp);
+        }
+    }
+
     Vitals_EnsureCap(this, TEXT("HealthBarGroup"), TEXT("Terminal_Health_R"), 14.0f, HAlign_Right, 0.80f);
     Vitals_EnsureCap(this, TEXT("StaminaBarGroup"), TEXT("Terminal_Stamina"), 12.0f, HAlign_Left, 0.70f);
     if (StaminaBar) {
@@ -186,9 +205,16 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
     if (auto *Owner = GetOwningPlayer()) Owner->OnPossessedPawnChanged.RemoveDynamic(this, &ThisClass::FollowPawn);
     if (Life.IsValid()) Life->OnLifePhaseChanged.RemoveAll(this);
     Life.Reset();
+    if (auto *Controls = RescueInput.Get()) Controls->OnGiveInProgress.Remove(GiveInHandle);
+    if (auto *Utility = Signals.Get()) Utility->OnUtilityProjectionChanged.RemoveDynamic(this, &ThisClass::RefreshHelp);
+    GiveInButton->SetHoldProgress(0.f, 0.f);
+    UMythicUIManagerSubsystem::CancelTransition(HelpWord);
+    UMythicUIManagerSubsystem::CancelTransition(HelpButton);
+    UMythicUIManagerSubsystem::CancelTransition(HelpReceipt);
+    UMythicUIManagerSubsystem::CancelTransition(HelpProgress);
+    UMythicUIManagerSubsystem::CancelTransition(RescueActions);
     UMythicUIManagerSubsystem::CancelTransition(RescueRow);
     UMythicUIManagerSubsystem::CancelTransition(VitalsStack);
-    UMythicUIManagerSubsystem::CancelTransition(LifeWord);
     UMythicUIManagerSubsystem::CancelTransition(RescueTime);
     if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) Audio->SetFallen(false);
     if (const UWorld *World = GetWorld()) {
@@ -379,23 +405,55 @@ void UMythicPlayerStatusWidget::ShowLife() {
     RescueTime->SetColorAndOpacity(FSlateColor(Style.InkSubtle));
     DownMark->SetVisibility(bDowned ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     DeathMark->SetVisibility(bDowned ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    UMythicUIManagerSubsystem::CancelTransition(LifeWord);
     UMythicUIManagerSubsystem::CancelTransition(RescueTime);
-    LifeWord->SetRenderOpacity(1.f);
     RescueTime->SetVisibility(ESlateVisibility::Collapsed);
     SecondsShown = INDEX_NONE;
     NextBeat = 0.;
-    if (bDowned) ProjectRescue();
+    RescueActions->SetVisibility(ESlateVisibility::Collapsed);
+    if (bDowned) {
+        if (const auto *Kit = UMythicUIKit::Get()) {
+            if (const auto *Signal = Kit->Signals.Find(EMythicPingIntent::NeedHelp)) {
+                HelpReceipt->SetBrush(Signal->Symbol);
+                HelpReceipt->SetDesiredSizeOverride(FVector2D(Style.ActionRimSize));
+            }
+        }
+        LifeWord->SetText(NSLOCTEXT("Mythic", "DownedPlayer", "Downed"));
+        ProjectRescue();
+    }
     else LifeWord->SetText(NSLOCTEXT("Mythic", "FallenPlayer", "Fallen"));
     UMythicUIManagerSubsystem::Transition(RescueRow, ESlateVisibility::HitTestInvisible);
 }
 
-void UMythicPlayerStatusWidget::ShowRescueWord() {
+void UMythicPlayerStatusWidget::RefreshHelp() {
+    if (bDowned && Life.IsValid()) UpdateHelp(Life->GetReviveProgress01(), false);
+}
+
+void UMythicPlayerStatusWidget::UpdateHelp(float Progress, bool bFirst) {
+    const EHelp Next = Progress > 0.f ? EHelp::InProgress
+        : Signals.IsValid() && Signals->HasSentHelp() ? EHelp::Sent : EHelp::Available;
+    if (!bFirst && Next == Help) return;
+    Help = Next;
+    if (bFirst) {
+        ShowHelp();
+        return;
+    }
+    UMythicUIManagerSubsystem::Transition(HelpWord, ESlateVisibility::HitTestInvisible,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::ShowHelp), 0.f);
+}
+
+void UMythicPlayerStatusWidget::ShowHelp() {
     if (!bDowned) return;
     const auto &Style = FMythicUIStyle::Get();
-    DownMark->SetColorAndOpacity(bAssisted ? Style.Positive : Style.Negative);
-    LifeWord->SetText(bAssisted ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped") : NSLOCTEXT("Mythic", "DownedPlayer", "Downed"));
-    UMythicUIManagerSubsystem::Transition(LifeWord, ESlateVisibility::HitTestInvisible);
+    const bool bHelping = Help == EHelp::InProgress;
+    const bool bCanCall = Help == EHelp::Available;
+    DownMark->SetColorAndOpacity(bHelping ? Style.Positive : Style.Negative);
+    HelpWord->SetText(bHelping ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped")
+        : bCanCall ? NSLOCTEXT("Mythic", "PingHelp", "Need help") : NSLOCTEXT("Mythic", "HelpSent", "Help sent"));
+    HelpWord->SetColorAndOpacity(FSlateColor(bCanCall ? Style.Ink : Style.Positive));
+    UMythicUIManagerSubsystem::Transition(HelpWord, ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(HelpButton, bCanCall ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    UMythicUIManagerSubsystem::Transition(HelpReceipt, bCanCall ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(HelpProgress, bHelping ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicPlayerStatusWidget::ProjectRescue() {
@@ -408,14 +466,16 @@ void UMythicPlayerStatusWidget::ProjectRescue() {
         if (Seconds > 0) {
             RescueTime->SetText(FText::Format(NSLOCTEXT("Mythic", "RescueSeconds", "{0} s"), FText::AsNumber(Seconds)));
         }
-        UMythicUIManagerSubsystem::Transition(RescueTime, Seconds > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        const auto Visible = Seconds > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+        UMythicUIManagerSubsystem::Transition(RescueTime, Visible);
+        UMythicUIManagerSubsystem::Transition(RescueActions, Visible);
     }
-    const bool bHelping = Life->GetReviveProgress01() > 0.f;
-    if (bFirst || bAssisted != bHelping) {
-        bAssisted = bHelping;
-        if (bFirst) ShowRescueWord();
-        else UMythicUIManagerSubsystem::Transition(LifeWord, ESlateVisibility::HitTestInvisible,
-            FSimpleDelegate::CreateUObject(this, &ThisClass::ShowRescueWord), 0.f);
+    const float Progress = Life->GetReviveProgress01();
+    if (bFirst || (Progress > 0.f) != (Help == EHelp::InProgress)) UpdateHelp(Progress, bFirst);
+    if (Progress > 0.f) {
+        if (auto *Ring = HelpProgress->GetDynamicMaterial()) {
+            Ring->SetScalarParameterValue(FMythicUIStyle::Get().HoldProgressParameter, Progress);
+        }
     }
     if (Seconds > 0 && Now >= NextBeat) {
         if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {

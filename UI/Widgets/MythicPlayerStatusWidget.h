@@ -12,6 +12,8 @@ class UImage;
 class UMaterialInstanceDynamic;
 class UMythicPlayerStatusViewModel;
 class UMythicRuneHudCellWidget;
+class UMythicControlGlyph;
+class UMythicCombatUtilityComponent;
 
 USTRUCT()
 struct FMythicVitalBar {
@@ -167,19 +169,41 @@ private:
     TObjectPtr<UCommonTextBlock> LifeWord;
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> RescueTime;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> RescueActions;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UMythicControlGlyph> HelpButton;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> HelpReceipt;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> HelpProgress;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> HelpWord;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UMythicControlGlyph> GiveInButton;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> GiveInWord;
+
+    UFUNCTION()
+    void RefreshHelp();
+    void UpdateHelp(float Progress, bool bFirst);
+    void ShowHelp();
+    TWeakObjectPtr<UMythicCombatUtilityComponent> Signals;
+    TWeakObjectPtr<class UMythicControlsComponent> RescueInput;
+    FDelegateHandle GiveInHandle;
+    enum class EHelp { Available, Sent, InProgress };
+    EHelp Help = EHelp::Available;
 
     UFUNCTION()
     void FollowPawn(APawn *OldBody, APawn *NewBody);
     void RefreshLife();
     void ShowLife();
-    void ShowRescueWord();
     void ProjectRescue();
     TWeakObjectPtr<class UMythicLifeComponent> Life;
     double NextBeat = 0.;
     int32 SecondsShown = INDEX_NONE;
     bool bFallen = false;
     bool bDowned = false;
-    bool bAssisted = false;
     void RefreshBars();
     int32 PresentedMaxHealth = INDEX_NONE;
     void RetryBind();

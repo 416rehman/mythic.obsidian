@@ -139,13 +139,15 @@ void FMythicHoldIndicator::SetRequiresHold(const bool bRequired) {
 
 void FMythicHoldIndicator::SetProgress(const float Percent, const float FillDurationSeconds) {
     const float Progress = bRequiresHold && FMath::IsFinite(Percent) ? FMath::Clamp(Percent, 0.0f, 1.0f) : 0.0f;
-    if (auto *Glyph = Symbol.Get()) Glyph->OnActionProgress(Progress);
-    if (const UOverlay *Overlay = Body.Get()) {
-        if (ULocalPlayer *Player = Overlay->GetOwningLocalPlayer()) {
-            if (UMythicInterfaceAudioSubsystem *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
-                Audio->SetProgress(*Overlay, Overlay->IsVisible() ? Progress : 0.0f, FillDurationSeconds);
-            }
-        }
+    if (auto *Glyph = Symbol.Get(); Glyph && Body.IsValid()) {
+        FMythicActionRim::Fill(*Glyph, *Body.Get(), Progress, FillDurationSeconds);
+    }
+}
+
+void FMythicActionRim::Fill(UCommonActionWidget &Glyph, const UWidget &Source, float Progress, float Seconds) {
+    Glyph.OnActionProgress(Progress);
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(Source.GetOwningLocalPlayer())) {
+        Audio->SetProgress(Source, Source.IsVisible() ? Progress : 0.f, Seconds);
     }
 }
 

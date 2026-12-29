@@ -42,6 +42,7 @@ struct FMythicWheelOpenToken {
 };
 
 DECLARE_MULTICAST_DELEGATE(FMythicControlsChanged);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FMythicGiveInProgress, float, float);
 DECLARE_MULTICAST_DELEGATE_OneParam(FMythicCameraAdjustmentChanged,bool);
 DECLARE_MULTICAST_DELEGATE_FourParams(
     FMythicInteractionHoldProgress, const FMythicEntityPresentationInstance &, FGameplayTag, float, float);
@@ -87,6 +88,7 @@ public:
     bool IsControlKey(FKey Key, EMythicControl Control) const;
     FVector GetMovementIntent() const;
     FMythicControlsChanged OnControlsChanged;
+    FMythicGiveInProgress OnGiveInProgress;
     FMythicCameraAdjustmentChanged OnCameraAdjustmentChanged;
     FMythicInteractionHoldProgress OnInteractionHoldProgress;
     bool InterruptInteraction(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, uint32 Revision);
@@ -119,6 +121,9 @@ private:
     void StartWheel(FKey OpenerKey);
     void BindInteractionInput();
     void BeginInteraction(const FInputActionInstance &Instance);
+    void SetHoldTiming(const FInputActionInstance &Instance, float FirstFrameHoldSeconds);
+    class UMythicLifeComponent *DownedOwner() const;
+    void FinishGivingIn(bool bCompleted);
     void UpdateInteraction(const FInputActionInstance &Instance);
     void TriggerInteraction(const FInputActionInstance &Instance);
     void CancelInteraction();
@@ -158,6 +163,8 @@ private:
     TOptional<float> InteractionTapReleaseElapsedTime;
     float InteractionElapsedAtStart = 0.0f;
     float InteractionHoldSeconds = 0;
+    TWeakObjectPtr<UMythicLifeComponent> GivingIn;
+    double FallDeadline = 0.;
     bool bInitialized = false;
     bool bCameraAdjustment = false;
     bool bOpeningWheel = false;

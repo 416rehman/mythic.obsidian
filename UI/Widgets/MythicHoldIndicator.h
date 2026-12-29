@@ -14,6 +14,7 @@ struct FMythicActionRim {
     static void Attach(UCommonActionWidget &Glyph);
     static void BindNavigation(UCommonActionWidget &Choose, UCommonActionWidget &Back);
     static void SetGesture(UCommonActionWidget &Glyph, bool bSustained);
+    static void Fill(UCommonActionWidget &Glyph, const UWidget &Source, float Progress, float Seconds);
 };
 
 /** Keeps the active verb, binding, progress and rejection on the same action. */

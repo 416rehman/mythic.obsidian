@@ -21,6 +21,7 @@
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
 #include "Player/MythicCharacter_Player.h"
 #include "GAS/Life/MythicLifeComponent.h"
+#include "Settings/MythicCombatSettings.h"
 #include "GAS/MythicTagComponent.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -247,6 +248,11 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     if (Wheel && Wheel->HandlePageKey(Key)) { SuppressedKeys.Add(Key); return true; }
     const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
     auto* PC=Player(); if (!PC) return false;
+    if (Control == EMythicControl::Ping && DownedOwner()) {
+        SuppressedKeys.Add(Key);
+        if (auto *Utility = PC->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->CallForHelp();
+        return true;
+    }
     if (Placement.IsActive() && !IsMovement(Control)) {
         const bool bConfirm = Control == EMythicControl::Primary;
         if (bConfirm && !PC->IsGameplayAbilityInputBlocked()) Placement.Update(*PC, true);
@@ -534,7 +540,8 @@ void UMythicControlsComponent::AdvanceInput(float DeltaSeconds) {
     auto* ASC=AbilitySystem();
     if (!PC->GetPawn() || (ASC && (UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED)))) {
         Placement.Cancel();
-        if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment || InteractionHoldSeconds > 0.0f) { CancelHeldInput(); CloseWheel(false); }
+        if (!Presses.IsEmpty() || IsGameplayWheelOpen() || bCameraAdjustment ||
+            (InteractionHoldSeconds > 0.f && (!GivingIn.IsValid() || GivingIn.Get() != DownedOwner()))) CancelHeldInput();
         return;
     }
     if (Placement.IsActive()) Placement.Update(*PC);
@@ -694,9 +701,16 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
     const float FirstFrameHoldSeconds = ElapsedAtStart - InteractionTapReleaseElapsedTime.Get(0.0f);
     CancelInteraction();
     AMythicPlayerController *PC = Player();
-    if (!PC || bCancelingInput || PC->IsGameplayAbilityInputBlocked()) {
+    if (!PC || bCancelingInput) return;
+    if (auto *Life = DownedOwner()) {
+        GivingIn = Life;
+        FallDeadline = Life->GetLifeState().BleedOutAt;
+        InteractionHoldSeconds = GetDefault<UMythicCombatSettings>()->GiveInHoldSeconds;
+        SetHoldTiming(Instance, FirstFrameHoldSeconds);
+        Life->ServerStartGivingIn(FallDeadline);
         return;
     }
+    if (PC->IsGameplayAbilityInputBlocked()) return;
 
     if (Placement.IsActive()) {
         Placement.Update(*PC, true);
@@ -742,8 +756,30 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
     }
     bInteractionHoldStarted = bHoldAvailable;
 
-    // The engine has already counted this frame toward the hold when we capture the target.
-    InteractionElapsedAtStart = ElapsedAtStart;
+    SetHoldTiming(Instance, FirstFrameHoldSeconds);
+}
+
+UMythicLifeComponent *UMythicControlsComponent::DownedOwner() const {
+    const auto *PC = Player();
+    if (!PC || PC->IsWorldInputBlocked()) return nullptr;
+    auto *Life = UMythicLifeComponent::FindHealthComponent(PC->GetPawn());
+    return Life && Life->IsDowned() && Life->GetLifeState().BleedOutAt > 0. ? Life : nullptr;
+}
+
+void UMythicControlsComponent::FinishGivingIn(bool bCompleted) {
+    auto *Life = GivingIn.Get();
+    const double Deadline = FallDeadline;
+    GivingIn.Reset();
+    FallDeadline = 0.;
+    bCompleted = bCompleted && Life && Life == DownedOwner() && Life->GetLifeState().BleedOutAt == Deadline;
+    if (bCompleted) OnGiveInProgress.Broadcast(1.f, InteractionHoldSeconds);
+    OnGiveInProgress.Broadcast(0.f, InteractionHoldSeconds);
+    if (Life) Life->ServerFinishGivingIn(Deadline, bCompleted);
+}
+
+void UMythicControlsComponent::SetHoldTiming(const FInputActionInstance &Instance, float FirstFrameHoldSeconds) {
+    // Enhanced Input has counted this frame already.
+    InteractionElapsedAtStart = Instance.GetElapsedTime();
     const float FirstFrameSeconds = FMath::Max(0.0f, FirstFrameHoldSeconds);
     for (UInputTrigger *Trigger : Instance.GetTriggers()) {
         if (auto *HoldTrigger = Cast<UInputTriggerHold>(Trigger)) {
@@ -776,12 +812,18 @@ void UMythicControlsComponent::UpdateInteraction(const FInputActionInstance &Ins
     if (InteractionHoldSeconds <= 0.0f) {
         return;
     }
+    const float HeldSeconds = FMath::Max(0.0f, Instance.GetElapsedTime() - InteractionElapsedAtStart);
+    if (FallDeadline > 0.) {
+        const auto *Life = DownedOwner();
+        if (!Life || Life != GivingIn.Get() || Life->GetLifeState().BleedOutAt != FallDeadline) CancelInteraction();
+        else OnGiveInProgress.Broadcast(FMath::Min(1.f, HeldSeconds / InteractionHoldSeconds), InteractionHoldSeconds);
+        return;
+    }
     AMythicPlayerController *PC = Player();
     if (!PC || PC->IsGameplayAbilityInputBlocked()) {
         CancelInteraction();
         return;
     }
-    const float HeldSeconds = FMath::Max(0.0f, Instance.GetElapsedTime() - InteractionElapsedAtStart);
     UMythicNameplateDirector *Director = GetNameplateDirector();
     const FMythicNameplateActionRailProjection *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
     if (!Rail) {
@@ -810,6 +852,13 @@ void UMythicControlsComponent::UpdateInteraction(const FInputActionInstance &Ins
 }
 
 void UMythicControlsComponent::TriggerInteraction(const FInputActionInstance &Instance) {
+    if (FallDeadline > 0.) {
+        const bool bHeld = Instance.GetValue().Get<bool>();
+        FinishGivingIn(bHeld);
+        CancelInteraction();
+        if (!bHeld) InteractionTapReleaseElapsedTime = Instance.GetElapsedTime();
+        return;
+    }
     const AMythicPlayerController *PC = Player();
     if (!PC || PC->IsGameplayAbilityInputBlocked()) {
         CancelInteraction();
@@ -848,6 +897,7 @@ bool UMythicControlsComponent::InterruptInteraction(const FMythicEntityPresentat
 }
 
 void UMythicControlsComponent::CancelInteraction() {
+    if (FallDeadline > 0.) FinishGivingIn(false);
     const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
     const FMythicEntityPresentationInstance Subject = InteractionSubject;
     InteractionSubject.Reset();

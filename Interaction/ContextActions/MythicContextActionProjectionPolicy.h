@@ -118,6 +118,12 @@ struct MYTHIC_API FMythicContextActionProjectionRules {
         double NowSeconds, double LastAcceptedSeconds,
         float MinimumIntervalSeconds);
 
+    /** A shorter return trip may bring the end of a hold to the server before the action is due. */
+    static bool CanWaitForHold(double Start, double Now, float RequiredSeconds);
+
+    /** A second receipt for the same press must leave the original deadline in place. */
+    static bool DeferHold(UWorld &World, double End, uint64 &Handle, FSimpleDelegate Complete);
+
     /** True for a tap duration of zero or a finite authored hold inside the supported security and UX envelope. */
     static bool IsHoldDurationValid(float HoldDurationSeconds);
 

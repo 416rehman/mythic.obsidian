@@ -8,6 +8,10 @@
 #include "Components/OverlaySlot.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
+#include "UI/Widgets/MythicCombatUtilityOverlay.h"
+#include "Sound/SoundBase.h"
+#include "Sound/SoundAttenuation.h"
 #include "Components/TextBlock.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
@@ -198,5 +202,51 @@ bool FMythicSharedHoldActionPresentationTest::RunTest(
     TestTrue(TEXT("the rail preserves tap and hold order"), PrimaryRow && SecondaryRow
              && RailRow->GetChildAt(0) == PrimaryRow->GetParent()
              && RailRow->GetChildAt(1) == SecondaryRow->GetParent());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSignalTest, "Mythic.UI.Signals",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSignalTest::RunTest(const FString &) {
+    const auto *Kit = UMythicUIKit::Get();
+    if (!TestNotNull(TEXT("the player has an interface kit"), Kit)) return false;
+    TestTrue(TEXT("a distant call keeps its direction and volume"), Kit->Audio.SignalDirection
+        && Kit->Audio.SignalDirection->Attenuation.bSpatialize && !Kit->Audio.SignalDirection->Attenuation.bAttenuate);
+    TArray<const FSlateBrush *> Marks;
+    TSet<const USoundBase *> Cues;
+    const auto *Intents = StaticEnum<EMythicPingIntent>();
+    for (int32 Index = 0; Index < Intents->NumEnums() - 1; ++Index) {
+        const auto Intent = static_cast<EMythicPingIntent>(Intents->GetValueByIndex(Index));
+        const auto *Art = Kit->Signals.Find(Intent);
+        if (!TestNotNull(Intents->GetNameStringByIndex(Index), Art)) return false;
+        TestTrue(TEXT("a command with a painting"), !Art->Command.IsEmpty() && Art->Symbol.GetResourceObject());
+        const FBox2f Region = Art->Symbol.GetUVRegion();
+        for (const auto *Other : Marks) {
+            TestTrue(TEXT("every mark reads without colour"), Other->GetResourceObject() != Art->Symbol.GetResourceObject()
+                || Other->GetUVRegion() != Region);
+        }
+        Marks.Add(&Art->Symbol);
+        TestTrue(TEXT("a distinct audible cue"), Art->Sound && Art->Sound->GetDuration() > 0.f && !Cues.Contains(Art->Sound.Get()));
+        Cues.Add(Art->Sound.Get());
+    }
+    for (const FVector2D Half : {FVector2D(413., 319.), FVector2D(1720., 720.)}) {
+        const FVector2D Centre = Half + FVector2D(78., 113.);
+        const FBox2D Screen(Centre - Half, Centre + Half);
+        for (const auto &Offset : {FVector2D::ZeroVector, Half, Half * -2.}) {
+            TArray<FBox2D> Taken;
+            for (const auto *Mark : Marks) {
+                const FVector2D Size = FVector2D(Mark->GetImageSize()) + FVector2D(110., 58.);
+                const auto Spot = FMythicSignalPlacement::Fit(Offset, false, Centre, Half, Size, Taken);
+                const FBox2D Box(Spot.Centre - Size * .5, Spot.Centre + Size * .5);
+                TestTrue(TEXT("a signal remains inside its local view"), Screen.IsInsideOrOn(Box.Min) && Screen.IsInsideOrOn(Box.Max));
+                TestEqual(TEXT("only edge marks have a bearing"), Spot.Direction.IsNearlyZero(), Offset.IsNearlyZero());
+                for (const auto &Occupied : Taken) TestFalse(TEXT("neighbouring signals stay separate"), Occupied.Intersect(Box));
+                Taken.Add(Box);
+            }
+        }
+        const auto Behind = FMythicSignalPlacement::Fit({}, true, Centre, Half, FVector2D(140., 96.), {});
+        TestTrue(TEXT("directly behind has an unambiguous bearing"), Behind.Direction.Y > 0. && Behind.Centre.Y > Centre.Y);
+    }
     return true;
 }

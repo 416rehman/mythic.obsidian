@@ -6,6 +6,7 @@
 #include "GameplayTagContainer.h"
 #include "MythicActivatableWidget.h"
 #include "MythicHUDSalience.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicHUDLayout.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
@@ -67,6 +68,7 @@ public:
     static void PresentInteractionMenu(UMythicActivatableWidget *Menu);
 
     void NativeOnInitialized() override;
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeDestruct() override;
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
     virtual UWidget* NativeGetDesiredFocusTarget() const override { return nullptr; }
@@ -130,6 +132,10 @@ protected:
     /** Native/Blueprint layer class created once inside WorldOverlaySlot; null leaves the slot intentionally empty. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Presentation")
     TSubclassOf<UMythicNameplateLayer> NameplateLayerClass;
+
+    /** Passive signals for this local player's party. Use the same overlay for every gameplay camera. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Presentation")
+    TSubclassOf<UMythicCombatUtilityOverlay> PartySignalsClass;
 
     /** Returns the live local-player layer, or null when the HUD has no slot/class or creation failed. */
     UFUNCTION(BlueprintPure, Category = "World Presentation")
@@ -214,6 +220,8 @@ private:
 
     UPROPERTY(Transient)
     TWeakObjectPtr<UMythicMenuShell> ActiveMenuShell;
+
+    UPROPERTY(Transient) FUserWidgetPool WorldLayers{*this};
 
     /** Runtime layer owned by WorldOverlaySlot; never persisted and never shared across split-screen local players. */
     UPROPERTY(Transient)

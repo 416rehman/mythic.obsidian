@@ -13,6 +13,25 @@ class UTexture2D;
 class UItemDefinition;
 class USoundBase;
 class USoundMix;
+class USoundAttenuation;
+enum class EMythicPingIntent : uint8;
+
+USTRUCT(BlueprintType)
+struct FMythicSignalArt {
+    GENERATED_BODY()
+
+    /** Short verb in the wheel centre and under the marker. Leave the key and sender out. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Signals")
+    FText Command;
+
+    /** A different silhouette per intent. The wheel and the HUD use the same painted crop. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Signals")
+    FSlateBrush Symbol;
+
+    /** Short arrival sound. Choose a dry, gentle tap that stays clear under the world mix. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Signals")
+    TObjectPtr<USoundBase> Sound;
+};
 
 UENUM(BlueprintType)
 enum class EMythicInterfaceSound : uint8 {
@@ -51,6 +70,10 @@ struct FMythicInterfaceAudio {
     /** Seconds between beats at the start and end of rescue. Raise the second value to slow the heart as time runs out. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rescue", meta = (ClampMin = "0", Units = "s"))
     FVector2D PulseInterval = FVector2D::ZeroVector;
+
+    /** Spatialise incoming calls without losing distant party members. Own signals stay centred. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Signals")
+    TObjectPtr<USoundAttenuation> SignalDirection;
 
     /** Balance for continuous ambience while reading or downed. Keep combat, directional cues and speech at their normal levels. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")
@@ -148,6 +171,10 @@ public:
     /** Local feedback for all screens, menus, prompts and receipts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     FMythicInterfaceAudio Audio;
+
+    /** The party's shared commands. Set one mark, label and quiet sound per intent. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    TMap<EMythicPingIntent, FMythicSignalArt> Signals;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TArray<FMythicUIComponent> Components;

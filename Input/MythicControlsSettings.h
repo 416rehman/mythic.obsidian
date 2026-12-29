@@ -82,8 +82,23 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Targeting") float LockOcclusionGrace = 0.75f;
     /** Raw viewport pixels around the actual WorldCursor/virtual reticle. Server validates nominations separately. */
     UPROPERTY(Config, EditAnywhere, Category="Targeting", meta=(ClampMin="1", ToolTip="Acquisition radius around the cursor in viewport pixels.")) float LockCursorRadius = 250;
-    UPROPERTY(Config, EditAnywhere, Category="Communication") float PingRange = 10000;
-    UPROPERTY(Config, EditAnywhere, Category="Communication") float PingLifetime = 8;
+    /** Maximum delivery difference in seconds between press and release, zero to disable. Higher absorbs more jitter. The server still waits for the full hold and checks the action again. */
+    UPROPERTY(Config, EditAnywhere, Category="Interaction", meta=(ClampMin="0", Units="s"))
+    float HoldDeliveryWindow = .2f;
+
+    /** Signal range in centimetres, 100 to 10000. Raising it lets the player point companions at more distant targets. */
+    UPROPERTY(Config, EditAnywhere, Category="Communication", meta=(ClampMin="100", ClampMax="10000", Units="cm"))
+    float PingRange = 10000;
+    /** Signal lifetime in seconds, 1 to 8. Raising it keeps the mark, direction and receipt visible for longer. */
+    UPROPERTY(Config, EditAnywhere, Category="Communication", meta=(ClampMin="1", ClampMax="8", Units="s"))
+    float PingLifetime = 8;
+    /** Requests per player in a rolling second, at least one. Increase to allow faster changes of orders and more frequent sounds. */
+    UPROPERTY(Config, EditAnywhere, Category="Communication", meta=(ClampMin="1"))
+    int32 PingRequestsPerSecond = 2;
+    /** Seconds between server checks on moving subjects, zero for every frame. Raise to trade accuracy for fewer traces and updates. */
+    UPROPERTY(Config, EditAnywhere, Category="Communication", meta=(ClampMin="0", UIMin="0.1", Units="s"))
+    float PingFollowSeconds = .5f;
+
     /** Ability camera transition, FOV, and offset data asset preloaded by MythicAssetManager at startup. Leave unset until authored to use default player camera behaviour. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category="Input|Camera")
     TSoftObjectPtr<UMythicAbilityCameraDefinition> AbilityCameraDefinition;

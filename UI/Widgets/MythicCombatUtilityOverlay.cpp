@@ -1,177 +1,339 @@
 #include "UI/Widgets/MythicCombatUtilityOverlay.h"
 #include "CommonTextBlock.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/Image.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
-#include "Fonts/FontMeasure.h"
-#include "Framework/Application/SlateApplication.h"
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerState.h"
+#include "Player/MythicPlayerController.h"
 #include "Interaction/Attention/MythicEntityAttentionSubsystem.h"
-#include "Rendering/DrawElements.h"
-#include "Rendering/SlateRenderer.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "SceneView.h"
 #include "Slate/SGameLayerManager.h"
-#include "Styling/CoreStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIStyle.h"
-#include "World/Entity/MythicEntityPresentationComponent.h"
+#include "UI/Nameplate/MythicNameplateDirector.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
-#define LOCTEXT_NAMESPACE "MythicCombatUtilityOverlay"
+FMythicSignalPlacement FMythicSignalPlacement::Fit(FVector2D Offset, bool bBehind, FVector2D ViewCentre, FVector2D Reach,
+                                                    FVector2D Size, TConstArrayView<FBox2D> Taken) {
+    const FVector2D Limit = (Reach - Size * .5).ComponentMax(FVector2D::ZeroVector);
+    FVector2D Direction = FVector2D::ZeroVector;
+    if (bBehind || FMath::Abs(Offset.X) > Limit.X || FMath::Abs(Offset.Y) > Limit.Y) {
+        Direction = Offset.GetSafeNormal();
+        if (Direction.IsNearlyZero()) Direction = FVector2D(0., 1.);
+        const auto Distance = [](double Available, double Component) {
+            return FMath::IsNearlyZero(Component) ? DBL_MAX : Available / FMath::Abs(Component);
+        };
+        Offset = Direction * FMath::Min(Distance(Limit.X, Direction.X), Distance(Limit.Y, Direction.Y));
+    }
 
-UMythicCombatUtilityOverlay::UMythicCombatUtilityOverlay(const FObjectInitializer& Initializer):Super(Initializer) {
-    SetIsFocusable(false);
-    SetVisibility(ESlateVisibility::Collapsed);
+    const FVector2D Home = ViewCentre + Offset;
+    const FVector2D Half = Size * .5;
+    const auto Clear = [&](FVector2D At) {
+        const FBox2D Bounds(At - Half, At + Half);
+        return !Taken.ContainsByPredicate([&](const FBox2D &Area) { return Bounds.Intersect(Area); });
+    };
+    if (Clear(Home)) return {Home, Direction};
+
+    const double Gap = FMythicUIStyle::Get().SpaceS;
+    FVector2D Best = Home;
+    double DistanceSq = DBL_MAX;
+    const auto Try = [&](FVector2D Candidate) {
+        const auto At = Candidate.ComponentMax(ViewCentre - Limit).ComponentMin(ViewCentre + Limit);
+        const double Cost = FVector2D::DistSquared(Home, At);
+        if (Cost < DistanceSq && Clear(At)) {
+            Best = At;
+            DistanceSq = Cost;
+        }
+    };
+    for (const auto &Area : Taken) {
+        const FVector2D Middle = Home.ComponentMax(Area.Min).ComponentMin(Area.Max);
+        Try({Middle.X, Area.Min.Y - Half.Y - Gap});
+        Try({Middle.X, Area.Max.Y + Half.Y + Gap});
+        Try({Area.Min.X - Half.X - Gap, Middle.Y});
+        Try({Area.Max.X + Half.X + Gap, Middle.Y});
+    }
+    return {Best, Direction};
 }
 
-void UMythicCombatUtilityOverlay::NativeOnInitialized() {
-    Super::NativeOnInitialized();
-    Plate=FMythicUIStyle::MakeSlotBrush();
-    if (auto* Text=FMythicUIStyle::MakeText(this,EMythicTextRole::Subtle)) Font=Text->GetFont();
-    Font.Size=14;
-    Labels={LOCTEXT("GoHere","Go here"),LOCTEXT("Danger","Danger"),LOCTEXT("NeedHelp","Need help"),
-        LOCTEXT("Loot","Loot"),LOCTEXT("Wait","Wait"),LOCTEXT("DefendHere","Defend here"),
-        LOCTEXT("Regroup","Regroup"),LOCTEXT("Acknowledge","Acknowledged")};
-    LabelStrings.Reserve(Labels.Num()); LabelSizes.Reserve(Labels.Num());
-    for (const auto& Label:Labels) {
-        LabelStrings.Add(Label.ToString());
-        LabelSizes.Add(FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Label,Font));
+void UMythicPartySignalWidget::Show(const FMythicPartyPing &Call) {
+    bTarget = Call.Subject.IsValid();
+    if (Call.PingId == Id) return;
+    Id = Call.PingId;
+    const auto *Kit = UMythicUIKit::Get();
+    const auto *Art = Kit ? Kit->Signals.Find(Call.Intent) : nullptr;
+    if (!ensure(Art)) return;
+    const auto &Style = FMythicUIStyle::Get();
+    Mark->SetBrush(Art->Symbol);
+    Command->SetText(Call.Intent == EMythicPingIntent::Acknowledge
+        ? NSLOCTEXT("Mythic", "SignalAcknowledged", "Acknowledged") : Art->Command);
+    Command->SetColorAndOpacity(FSlateColor(Style.Ink));
+    if (!Ink) Ink = LifeRing->GetDynamicMaterial();
+    // The canvas origin can be far from the first valid bearing.
+    bConcealed = true;
+    SetRenderOpacity(0.f);
+    SetVisibility(ESlateVisibility::HitTestInvisible);
+    ForceLayoutPrepass();
+}
+
+void UMythicPartySignalWidget::YieldToAction(bool bCovered) {
+    if (bConcealed == bCovered) return;
+    bConcealed = bCovered;
+    UMythicUIManagerSubsystem::Transition(this, ESlateVisibility::HitTestInvisible, {}, bCovered ? 0.f : 1.f);
+}
+
+void UMythicPartySignalWidget::Place(const FMythicSignalPlacement &Layout, float Remaining) {
+    auto *Position = CastChecked<UCanvasPanelSlot>(Slot);
+    if (!Position->GetPosition().Equals(Layout.Centre)) Position->SetPosition(Layout.Centre);
+    if (Ink) Ink->SetScalarParameterValue(FMythicUIStyle::Get().HoldProgressParameter, Remaining);
+    const bool bAtEdge = !Layout.Direction.IsNearlyZero();
+    if (bEdge != bAtEdge) {
+        bEdge = bAtEdge;
+        UMythicUIManagerSubsystem::Transition(Bearing, bEdge ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    }
+    if (bEdge) {
+        Bearing->SetRenderTransformAngle(FMath::RadiansToDegrees(FMath::Atan2(Layout.Direction.Y, Layout.Direction.X)));
+        const double Radius = (LifeRing->GetDesiredSize().Y + Bearing->GetDesiredSize().Y) * .5;
+        Bearing->SetRenderTranslation(Layout.Direction * Radius);
+    }
+    if (bContact != (bTarget && !bEdge)) {
+        bContact = bTarget && !bEdge;
+        UMythicUIManagerSubsystem::Transition(Contact, bContact ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 }
 
 void UMythicCombatUtilityOverlay::NativeConstruct() {
     Super::NativeConstruct();
     Unbind();
-    auto* PC=GetOwningPlayer(); auto* LP=PC ? PC->GetLocalPlayer() : nullptr;
-    if (!PC || !LP || !PC->IsLocalController()) { RefreshProjection(); return; }
-    BoundUtility=PC->FindComponentByClass<UMythicCombatUtilityComponent>();
-    if (auto* Utility=BoundUtility.Get()) Utility->OnUtilityProjectionChanged.AddUniqueDynamic(this,&ThisClass::RefreshProjection);
-    BoundAttention=LP->GetSubsystem<UMythicEntityAttentionSubsystem>();
-    if (auto* Attention=BoundAttention.Get()) AttentionHandle=Attention->OnAttentionUpdated.AddUObject(this,&ThisClass::HandleAttentionChanged);
-    BoundRegistry=GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
-    if (auto* Registry=BoundRegistry.Get()) {
-        RegisteredHandle=Registry->OnPresentationRegistered.AddUObject(this,&ThisClass::HandleRegistryChanged);
-        UnregisteredHandle=Registry->OnPresentationUnregistered.AddUObject(this,&ThisClass::HandleRegistryChanged);
+    SetVisibility(ESlateVisibility::Collapsed);
+    bChoosing = false;
+    Field->SetRenderOpacity(1.f);
+    auto *PC = GetOwningPlayer();
+    auto *LP = GetOwningLocalPlayer();
+    if (!PC || !LP || !PC->IsLocalController()) return;
+    Viewport = LP->ViewportClient;
+    BoundUtility = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
+    if (auto *Utility = BoundUtility.Get()) {
+        Utility->OnUtilityProjectionChanged.AddUniqueDynamic(this, &ThisClass::RefreshProjection);
+        if (auto *Audio = LP->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
+            SoundHandle = Utility->OnSignalReceived.AddUObject(Audio, &UMythicInterfaceAudioSubsystem::PlaySignal);
+        }
+    }
+    if (const auto *State = GetWorld()->GetGameState(); State && SignalClass) {
+        while (Markers.Num() < State->PlayerArray.Num()) {
+            if (!AddMarker()) break;
+        }
+    }
+    BoundAttention = LP->GetSubsystem<UMythicEntityAttentionSubsystem>();
+    if (auto *Attention = BoundAttention.Get()) {
+        AttentionHandle = Attention->OnAttentionUpdated.AddUObject(this, &ThisClass::HandleAttentionChanged);
+    }
+    BoundRegistry = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>();
+    if (auto *Registry = BoundRegistry.Get()) {
+        RegisteredHandle = Registry->OnPresentationRegistered.AddUObject(this, &ThisClass::HandleRegistryChanged);
+        UnregisteredHandle = Registry->OnPresentationUnregistered.AddUObject(this, &ThisClass::HandleRegistryChanged);
     }
     RefreshProjection();
 }
 
 void UMythicCombatUtilityOverlay::Unbind() {
-    if (auto* Utility=BoundUtility.Get()) Utility->OnUtilityProjectionChanged.RemoveDynamic(this,&ThisClass::RefreshProjection);
-    if (auto* Attention=BoundAttention.Get()) Attention->OnAttentionUpdated.Remove(AttentionHandle);
-    if (auto* Registry=BoundRegistry.Get()) {
+    if (auto *Utility = BoundUtility.Get()) {
+        Utility->OnUtilityProjectionChanged.RemoveDynamic(this, &ThisClass::RefreshProjection);
+        Utility->OnSignalReceived.Remove(SoundHandle);
+    }
+    if (auto *Attention = BoundAttention.Get()) Attention->OnAttentionUpdated.Remove(AttentionHandle);
+    if (auto *Registry = BoundRegistry.Get()) {
         Registry->OnPresentationRegistered.Remove(RegisteredHandle);
         Registry->OnPresentationUnregistered.Remove(UnregisteredHandle);
     }
-    BoundUtility.Reset(); BoundAttention.Reset(); BoundRegistry.Reset();
-    AttentionHandle.Reset(); RegisteredHandle.Reset(); UnregisteredHandle.Reset();
+    BoundUtility.Reset();
+    BoundAttention.Reset();
+    BoundRegistry.Reset();
+    SetProjectionActive(false);
+    Viewport.Reset();
     Pings.Reset();
+    Active.Reset();
 }
 
 void UMythicCombatUtilityOverlay::NativeDestruct() {
-    Unbind(); ForceVolatile(false); SetVisibility(ESlateVisibility::Collapsed);
+    Unbind();
+    UMythicUIManagerSubsystem::CancelTransition(Field);
+    for (const auto &Marker : Markers) {
+        UMythicUIManagerSubsystem::CancelTransition(Marker);
+        Marker->Id.Invalidate();
+    }
+    Field->ClearChildren();
+    Markers.Reset();
+    SignalPool.ReleaseAll();
+    SetVisibility(ESlateVisibility::Collapsed);
     Super::NativeDestruct();
 }
 
 double UMythicCombatUtilityOverlay::ServerTime() const {
-    const auto* World=GetWorld(); const auto* State=World ? World->GetGameState() : nullptr;
-    return State ? State->GetServerWorldTimeSeconds() : World ? World->GetTimeSeconds() : 0;
+    const auto *World = GetWorld();
+    const auto *State = World ? World->GetGameState() : nullptr;
+    return State ? State->GetServerWorldTimeSeconds() : World ? World->GetTimeSeconds() : 0.;
 }
 
 int32 UMythicCombatUtilityOverlay::GetActivePingCount() const {
-    const auto* Utility=BoundUtility.Get();
-    if (!Utility || Utility->GetOwner()!=GetOwningPlayer() || Utility->GetWorld()!=GetWorld()) return 0;
-    int32 Count=0; const double Now=ServerTime();
-    for (const auto& Ping : Pings) if (Ping.ExpiryServerTime > Now) ++Count;
+    const auto *Utility = BoundUtility.Get();
+    if (!Utility || Utility->GetOwner() != GetOwningPlayer() || Utility->GetWorld() != GetWorld()) return 0;
+    int32 Count = 0;
+    const double Now = ServerTime();
+    for (const auto &Ping : Pings) if (Ping.ExpiryServerTime > Now) ++Count;
     return Count;
 }
 
+UMythicPartySignalWidget *UMythicCombatUtilityOverlay::Acquire() {
+    for (auto &Marker : Markers) {
+        if (!Marker->Id.IsValid() && !Marker->IsVisible()) return Marker;
+    }
+    return AddMarker();
+}
+
+UMythicPartySignalWidget *UMythicCombatUtilityOverlay::AddMarker() {
+    auto *NewMark = SignalPool.GetOrCreateInstance<UMythicPartySignalWidget>(SignalClass);
+    if (!NewMark) return nullptr;
+    auto *Location = Field->AddChildToCanvas(NewMark);
+    Location->SetAutoSize(true);
+    Location->SetAlignment(FVector2D(.5));
+    NewMark->SetVisibility(ESlateVisibility::Collapsed);
+    Markers.Add(NewMark);
+    return NewMark;
+}
+
+void UMythicCombatUtilityOverlay::Retire() {
+    if (!Active.IsEmpty()) return;
+    for (const auto &Marker : Markers) if (Marker->IsVisible()) return;
+    SetVisibility(ESlateVisibility::Collapsed);
+}
+
 void UMythicCombatUtilityOverlay::RefreshProjection() {
-    const auto* Utility = BoundUtility.Get();
-    if (Utility && Utility->GetOwner() == GetOwningPlayer()) Utility->GatherActivePings(Pings);
+    const auto *Utility = BoundUtility.Get();
+    if (SignalClass && Utility && Utility->GetOwner() == GetOwningPlayer()) Utility->GatherActivePings(Pings);
     else Pings.Reset();
-    ForceVolatile(!Pings.IsEmpty());
-    SetVisibility(Pings.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    InvalidateLayoutAndVolatility();
+    // A fallen player already gets the receipt beside the timer.
+    Pings.RemoveAll([](const FMythicPartyPing &Ping) { return Ping.bRescue && Ping.bOwn; });
+    Active.Reset(Pings.Num());
+    SetProjectionActive(!Pings.IsEmpty());
+    if (!Pings.IsEmpty()) SetVisibility(ESlateVisibility::HitTestInvisible);
+    for (const auto &Ping : Pings) {
+        const auto *Previous = Markers.FindByPredicate([&](const auto &Marker) { return Marker->Id == Ping.PingId; });
+        auto *Mark = Previous ? Previous->Get() : Acquire();
+        if (Mark) Mark->Show(Ping);
+        Active.Add(Mark);
+    }
+    for (const auto &Marker : Markers) {
+        if (Marker->Id.IsValid() && !Active.Contains(Marker.Get())) {
+            Marker->Id.Invalidate();
+            UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::Collapsed, FSimpleDelegate::CreateUObject(this, &ThisClass::Retire));
+        }
+    }
+    Retire();
 }
 
 void UMythicCombatUtilityOverlay::HandleAttentionChanged(uint64) {
     if (!Pings.IsEmpty()) RefreshProjection();
 }
-void UMythicCombatUtilityOverlay::HandleRegistryChanged(const FMythicEntityPresentationInstance&,UMythicEntityPresentationComponent*) {
+
+void UMythicCombatUtilityOverlay::HandleRegistryChanged(const FMythicEntityPresentationInstance &, UMythicEntityPresentationComponent *) {
     if (!Pings.IsEmpty()) RefreshProjection();
 }
 
-int32 UMythicCombatUtilityOverlay::NativePaint(const FPaintArgs& Args,const FGeometry& Geometry,const FSlateRect& CullingRect,
-    FSlateWindowElementList& Elements,int32 Layer,const FWidgetStyle& WidgetStyle,bool bParentEnabled) const {
-    Layer=Super::NativePaint(Args,Geometry,CullingRect,Elements,Layer,WidgetStyle,bParentEnabled);
-    if (GetActivePingCount()==0) return Layer;
-    const auto* PC=GetOwningPlayer(); const auto* LP=PC ? PC->GetLocalPlayer() : nullptr;
-    if (!PC || !PC->IsLocalController() || !LP || !LP->ViewportClient || !LP->ViewportClient->Viewport) return Layer;
-    const auto Layers=LP->ViewportClient->GetGameLayerManager();
-    FSceneViewProjectionData Projection;
-    if (!Layers || !LP->GetProjectionData(LP->ViewportClient->Viewport,Projection)) return Layer;
-    FVector2D Pixels; LP->ViewportClient->GetViewportSize(Pixels);
-    const FGeometry Host=Layers->GetViewportWidgetHostPaintGeometry();
-    if (Pixels.X<=0 || Pixels.Y<=0 || Host.GetLocalSize().X<=0 || Host.GetLocalSize().Y<=0) return Layer;
-    const auto ToLocal=[&](FVector2D Pixel) {
-        return Geometry.AbsoluteToLocal(Host.LocalToAbsolute(Pixel/Pixels*Host.GetLocalSize()));
-    };
-    const auto Rect=Projection.GetConstrainedViewRect();
-    const FVector2D Min=ToLocal(FVector2D(Rect.Min)),Max=ToLocal(FVector2D(Rect.Max));
-    const FVector2D Center=(Min+Max)*0.5;
-    const FMatrix Matrix=Projection.ComputeViewProjectionMatrix();
-    const auto& Tokens=FMythicUIStyle::Get();
-    const auto* White=FCoreStyle::Get().GetBrush(TEXT("WhiteBrush"));
-    const double Now=ServerTime();
-    const auto* Utility=BoundUtility.Get();
-    const double Lifetime=Utility ? FMath::Max(1.0f,Utility->PingLifetime) : 8.0;
-    for (const auto& Ping : Pings) {
-        const int32 Kind = static_cast<int32>(Ping.Intent);
-        if (Ping.ExpiryServerTime<=Now || !LabelSizes.IsValidIndex(Kind)) continue;
-        // Always project the communicated point, never a private actor transform. Current attention permits only the subject mark.
-        const FVector4 Clip=Matrix.TransformFVector4(FVector4(FVector(Ping.Location),1));
-        if (Clip.ContainsNaN() || !FMath::IsFinite(Clip.W) || FMath::Abs(Clip.W)<UE_SMALL_NUMBER) continue;
-        const FVector2D Ndc(Clip.X/FMath::Abs(Clip.W),-Clip.Y/FMath::Abs(Clip.W));
-        const FVector2D Pixel(Rect.Min.X+(Ndc.X+1)*0.5*Rect.Width(),Rect.Min.Y+(Ndc.Y+1)*0.5*Rect.Height());
-        const FVector2D Desired=ToLocal(Pixel);
-        const FVector2D Size(LabelSizes[Kind].X+32,FMath::Max(28.0,LabelSizes[Kind].Y+10));
-        const FVector2D Half=(Max-Min)*0.5-Size*0.5-FVector2D(12,12);
-        if (Desired.ContainsNaN() || Half.X<=0 || Half.Y<=0) continue;
-        FVector2D Offset=Desired-Center;
-        const bool Edge=Clip.W<=0 || FMath::Abs(Offset.X)>Half.X || FMath::Abs(Offset.Y)>Half.Y;
-        FVector2D Direction=Offset.GetSafeNormal();
-        if (Edge) {
-            if (Direction.IsNearlyZero()) Direction=FVector2D(0,1);
-            const double Reach=FMath::Min(FMath::Abs(Direction.X)>UE_SMALL_NUMBER ? Half.X/FMath::Abs(Direction.X) : DBL_MAX,
-                FMath::Abs(Direction.Y)>UE_SMALL_NUMBER ? Half.Y/FMath::Abs(Direction.Y) : DBL_MAX);
-            Offset=Direction*Reach;
-        }
-        const FVector2D Point=Center+Offset,TopLeft=Point-Size*0.5;
-        FLinearColor Ink=Ping.Intent==EMythicPingIntent::Danger ? Tokens.Negative
-            : Ping.Intent==EMythicPingIntent::NeedHelp ? Tokens.Caution : Tokens.Ink;
-        const FLinearColor Tint=WidgetStyle.GetColorAndOpacityTint();
-        FSlateDrawElement::MakeBox(Elements,Layer+1,Geometry.ToPaintGeometry(Size,FSlateLayoutTransform(TopLeft)),&Plate,ESlateDrawEffect::None,Tint);
-        FSlateDrawElement::MakeText(Elements,Layer+2,Geometry.ToPaintGeometry(LabelSizes[Kind],FSlateLayoutTransform(TopLeft+FVector2D(25,(Size.Y-LabelSizes[Kind].Y)*0.5))),LabelStrings[Kind],Font,ESlateDrawEffect::None,Ink*Tint);
-        // A filled public-subject dot vs a hollow communicated-point mark; no names, IDs, health, faction or inventory.
-        const FVector2D Dot=TopLeft+FVector2D(13,Size.Y*0.5);
-        const bool Subject = !Edge && Ping.Subject.IsValid();
-        if (Subject) FSlateDrawElement::MakeBox(Elements,Layer+2,Geometry.ToPaintGeometry(FVector2D(5,5),FSlateLayoutTransform(Dot-FVector2D(2.5,2.5))),White,ESlateDrawEffect::None,Ink*Tint);
-        else {
-            for (const FVector2D Sign:{FVector2D(-1,0),FVector2D(1,0),FVector2D(0,-1),FVector2D(0,1)})
-                FSlateDrawElement::MakeBox(Elements,Layer+2,Geometry.ToPaintGeometry(FVector2D(2,2),FSlateLayoutTransform(Dot+Sign*4-FVector2D(1,1))),White,ESlateDrawEffect::None,Ink*Tint);
-        }
-        const double Remaining=FMath::Clamp((Ping.ExpiryServerTime-Now)/Lifetime,0.0,1.0);
-        FSlateDrawElement::MakeBox(Elements,Layer+2,Geometry.ToPaintGeometry(FVector2D((Size.X-8)*Remaining,2),FSlateLayoutTransform(TopLeft+FVector2D(4,Size.Y-3))),White,ESlateDrawEffect::None,Ink*Tint);
-        if (Edge) {
-            const FVector2D Tip=Point+Direction*FMath::Min(Size.X,Size.Y)*0.5;
-            const FVector2D Side(-Direction.Y,Direction.X);
-            TArray<FVector2D> Arrow; Arrow.Reserve(3);
-            Arrow.Add(Tip-Direction*6+Side*4); Arrow.Add(Tip); Arrow.Add(Tip-Direction*6-Side*4);
-            FSlateDrawElement::MakeLines(Elements,Layer+3,Geometry.ToPaintGeometry(),Arrow,ESlateDrawEffect::None,Ink*Tint,true,1.5f);
-        }
-    }
-    return Layer+3;
+void UMythicCombatUtilityOverlay::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    SignalPool.ReleaseAllSlateResources();
 }
 
-#undef LOCTEXT_NAMESPACE
+void UMythicCombatUtilityOverlay::SetProjectionActive(bool bActive) {
+    auto *Client = Viewport.Get();
+    if (bActive && Client && !DrawHandle.IsValid()) {
+        DrawHandle = Client->OnDrawn().AddUObject(this, &ThisClass::PlaceSignals);
+    } else if (!bActive && DrawHandle.IsValid()) {
+        if (Client) Client->OnDrawn().Remove(DrawHandle);
+        DrawHandle.Reset();
+    }
+}
+
+void UMythicCombatUtilityOverlay::PlaceSignals() {
+    const auto &Geometry = GetCachedGeometry();
+    if (Geometry.GetLocalSize().IsNearlyZero()) return;
+    const auto *Utility = BoundUtility.Get();
+    const auto *LP = GetOwningLocalPlayer();
+    if (Pings.IsEmpty() || !Utility || !LP || !LP->ViewportClient || !LP->ViewportClient->Viewport) return;
+    const auto *Controller = GetOwningPlayer<AMythicPlayerController>();
+    const bool bBlocked = Controller && Controller->IsWorldInputBlocked();
+    if (bChoosing != bBlocked) {
+        bChoosing = bBlocked;
+        UMythicUIManagerSubsystem::Transition(Field, ESlateVisibility::HitTestInvisible, {}, bChoosing ? 0.f : 1.f);
+    }
+    if (bChoosing) return;
+
+    const auto Layers = LP->ViewportClient->GetGameLayerManager();
+    FSceneViewProjectionData Projection;
+    if (!Layers || !LP->GetProjectionData(LP->ViewportClient->Viewport, Projection)) return;
+    FVector2D Pixels;
+    LP->ViewportClient->GetViewportSize(Pixels);
+    const FGeometry Host = Layers->GetViewportWidgetHostPaintGeometry();
+    if (Pixels.X <= 0 || Pixels.Y <= 0 || Host.GetLocalSize().X <= 0 || Host.GetLocalSize().Y <= 0) return;
+    const auto ToLocal = [&](FVector2D Pixel) {
+        return Geometry.AbsoluteToLocal(Host.LocalToAbsolute(Pixel / Pixels * Host.GetLocalSize()));
+    };
+    const auto Rect = Projection.GetConstrainedViewRect();
+    const FVector2D Min = ToLocal(FVector2D(Rect.Min)), Max = ToLocal(FVector2D(Rect.Max));
+    const FVector2D Centre = (Min + Max) * .5, Half = (Max - Min) * .5;
+    const FMatrix Matrix = Projection.ComputeViewProjectionMatrix();
+    const double Now = ServerTime();
+    const FVector2D Reach = Half - FVector2D(FMythicUIStyle::Get().SpaceL);
+    const auto *Director = LP->GetSubsystem<UMythicNameplateDirector>();
+    const auto *Rail = Director ? Director->GetDisplayedInteractionActionRail() : nullptr;
+    const auto Origin = FVector2D(Rect.Min);
+    const auto Protect = [&](const FBox2D &Box) {
+        if (!Box.bIsValid) return;
+        Occupied.Emplace(ToLocal(Box.Min + Origin), ToLocal(Box.Max + Origin));
+    };
+    Occupied.Reset(Active.Num());
+    const auto *Viewer = GetOwningPlayerPawn();
+    if (Viewer) Protect(UMythicNameplateDirector::ProjectBody(*Viewer, Projection));
+    // A teammate between the camera and the viewer can fill the frame without being in focus.
+    if (const auto *State = GetWorld()->GetGameState()) {
+        for (const auto &Player : State->PlayerArray) {
+            const APawn *Body = Player ? Player->GetPawn() : nullptr;
+            if (Body && Body != Viewer && !Body->IsHidden() && Body->WasRecentlyRendered()) {
+                Protect(UMythicNameplateDirector::ProjectBody(*Body, Projection));
+            }
+        }
+    }
+    if (Director) for (const auto &Box : Director->GetOccupiedBounds()) Protect(Box);
+    for (int32 Index = 0; Index < Active.Num(); ++Index) {
+        auto *Marker = Active[Index];
+        if (!Marker) continue;
+        const auto &Ping = Pings[Index];
+        const bool bHasAction = Ping.bRescue && Rail && Ping.Subject.IsValid() && Ping.Subject == Rail->Instance;
+        Marker->YieldToAction(bHasAction);
+        if (bHasAction) continue;
+        // A hidden subject may have moved since the last shared location.
+        const FVector4 Clip = Matrix.TransformFVector4(FVector4(FVector(Ping.Location), 1.));
+        if (Clip.ContainsNaN() || !FMath::IsFinite(Clip.W)) continue;
+        FVector2D Offset = FVector2D(Clip.X, -Clip.Y) * Half / FMath::Max(UE_DOUBLE_SMALL_NUMBER, FMath::Abs(Clip.W));
+        const FVector2D Size = Marker->GetDesiredSize();
+        if (Size.IsNearlyZero()) continue;
+        if (const auto *Name = Director && Ping.Subject.IsValid() ? Director->FindVisibleName(Ping.Subject) : nullptr) {
+            const auto Top = ToLocal(Origin + FVector2D(Name->GetCenter().X, Name->Min.Y));
+            const auto Limit = (Reach - Size * .5).ComponentMax(FVector2D::ZeroVector);
+            const FVector2D Above = Top - Centre - FVector2D(0., Size.Y * .5 + FMythicUIStyle::Get().SpaceS);
+            Offset = Above.ComponentMax(-Limit).ComponentMin(Limit);
+        } else if (Clip.W > 0. && FMath::Abs(Offset.Y) + Size.Y <= Reach.Y) {
+            Offset.Y -= Size.Y * .5;
+        }
+        const auto Layout = FMythicSignalPlacement::Fit(Offset, Clip.W <= 0., Centre, Reach, Size, Occupied);
+        Occupied.Emplace(Layout.Centre - Size * .5, Layout.Centre + Size * .5);
+        Marker->Place(Layout, FMath::Clamp((Ping.ExpiryServerTime - Now) / Ping.DurationSeconds, 0., 1.));
+    }
+}

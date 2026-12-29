@@ -1,4 +1,5 @@
 #include "MythicPlayerController.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "UI/FrontEnd/MythicArrivalScreen.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
@@ -2346,7 +2347,14 @@ void AMythicPlayerController::ClientInterruptContextHold_Implementation(
     }
 }
 
+void AMythicPlayerController::CompleteTimedAction() {
+    auto &Held = PendingContextActionHold;
+    Held.CompletionHandle = 0;
+    if (Held.IsActive()) ServerExecuteContextAction_Implementation(Held.Subject, Held.ActionTag, Held.OfferRevision);
+}
+
 void AMythicPlayerController::ResetPendingContextActionHold() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), PendingContextActionHold.CompletionHandle);
     if (auto *Life = PendingContextActionHold.Rescue.Get()) Life->CancelReviveHold(this);
     PendingContextActionHold.Reset();
 }
@@ -2504,8 +2512,7 @@ void AMythicPlayerController::ServerBeginContextActionHold_Implementation(
     PendingContextActionHold.Subject = Subject;
     PendingContextActionHold.ActionTag = ActionTag;
     PendingContextActionHold.OfferRevision = CompactRevision;
-    PendingContextActionHold.AuthorityStartSeconds =
-        GetContextActionRequestClockSeconds();
+    PendingContextActionHold.AuthorityStartSeconds = UMythicClockSubsystem::Now(*GetWorld());
     PendingContextActionHold.RequiredDurationSeconds =
         Definition->HoldDurationSeconds;
 }
@@ -2566,18 +2573,18 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
         if (auto *Life = Rescue.Get()) Life->CancelReviveHold(this);
     };
     if (Definition->HoldDurationSeconds > 0.0f) {
-        const bool bMatchingHold = PendingContextActionHold.Matches(
-            Subject, ActionTag, CompactRevision);
-        const bool bUnchangedDuration = bMatchingHold
+        const bool bUnchangedDuration = bTargetsPendingHold
             && FMath::IsNearlyEqual(
                 PendingContextActionHold.RequiredDurationSeconds,
                 Definition->HoldDurationSeconds, UE_KINDA_SMALL_NUMBER);
-        const bool bTimingValid = bUnchangedDuration
-            && FMythicContextActionProjectionRules::
-                IsHoldCompletionTimingValid(
-                    PendingContextActionHold.AuthorityStartSeconds,
-                    GetContextActionRequestClockSeconds(),
-                    Definition->HoldDurationSeconds);
+        auto &Held = PendingContextActionHold;
+        const double Now = UMythicClockSubsystem::Now(*GetWorld());
+        using FHold = FMythicContextActionProjectionRules;
+        if (bUnchangedDuration && FHold::CanWaitForHold(Held.AuthorityStartSeconds, Now, Held.RequiredDurationSeconds)
+            && FHold::DeferHold(*GetWorld(), Held.AuthorityStartSeconds + Held.RequiredDurationSeconds, Held.CompletionHandle,
+                FSimpleDelegate::CreateUObject(this, &ThisClass::CompleteTimedAction))) return;
+        const bool bTimingValid = bUnchangedDuration && FHold::IsHoldCompletionTimingValid(
+            Held.AuthorityStartSeconds, Now, Held.RequiredDurationSeconds);
         if (bTimingValid) {
             Rescue = PendingContextActionHold.Rescue;
             PendingContextActionHold.Rescue.Reset();
@@ -3363,9 +3370,13 @@ void AMythicPlayerController::PostProcessInput(const float DeltaTime, const bool
 }
 
 bool AMythicPlayerController::IsGameplayAbilityInputBlocked() const {
-    if (!bAbilityApplicationActive || (GetWorld() && GetWorld()->IsPaused())) return true;
     const auto* ASC=GetCombatComponent();
-    if (!GetPawn() || !ASC || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD) || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED)) return true;
+    return !ASC || UMythicTagComponent::Has(ASC, GAS_STATE_DEAD)
+        || UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED) || IsWorldInputBlocked();
+}
+
+bool AMythicPlayerController::IsWorldInputBlocked() const {
+    if (!bAbilityApplicationActive || !GetPawn() || (GetWorld() && GetWorld()->IsPaused())) return true;
     if (ControlsComponent && (ControlsComponent->IsGameplayWheelOpen() || ControlsComponent->IsCameraAdjustmentOpen())) return true;
     const auto* LocalPlayer=GetLocalPlayer();
     const auto* Router=LocalPlayer ? LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>() : nullptr;

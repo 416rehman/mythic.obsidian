@@ -78,6 +78,11 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Nameplate")
     UMythicNameplatePolicy *GetNameplatePolicy() const { return Policy; }
 
+    /** In pixels from the constrained view origin. Signals yield to the viewer and the verbs already on screen. */
+    static FBox2D ProjectBody(const APawn &Pawn, const FSceneViewProjectionData &View);
+    const FBox2D *FindVisibleName(const FMythicEntityPresentationInstance &Subject) const;
+    TConstArrayView<FBox2D> GetOccupiedBounds() const { return HigherPriorityBounds; }
+
     /** Copies the current bounded, viewer-safe projection set for diagnostics or infrequent Blueprint consumers. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Nameplate")
     TArray<FMythicNameplateProjection> GetActiveProjections() const;
@@ -186,6 +191,7 @@ private:
         TWeakObjectPtr<UMythicEntityPresentationComponent> Component;
         FVector2D LastScreenPosition = FVector2D::ZeroVector;
         FVector2D LastResolvedScreenPosition = FVector2D::ZeroVector;
+        int32 BoundsIndex = INDEX_NONE;
         float Score = 0.0f;
         /** Latest camera-to-anchor distance in centimetres, owned only by this LocalPlayer. */
         float LastDistanceCentimeters = 0.0f;
@@ -407,6 +413,7 @@ private:
     FDelegateHandle InspectPageDeactivatedHandle;
 
     TArray<FProjectionEntry> ActiveEntries;
+    TArray<FBox2D, TInlineAllocator<16>> HigherPriorityBounds;
     TSet<FMythicEntityPresentationInstance> MarkerSubjects;
     TArray<FMassEntityHandle> NearbySites;
     TArray<int32> SightOrder;

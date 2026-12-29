@@ -335,6 +335,10 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", Units = "s"))
     float DownedBleedOutSeconds = 30.0f;
 
+    /** Seconds a downed player must keep Interact pressed to give in, from 0.1 to 10. Longer holds protect against slips but delay the return. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.1", ClampMax = "10", Units = "s"))
+    float GiveInHoldSeconds = 2.f;
+
     /** Fraction of maximum health restored when a teammate finishes reviving a downed player, from zero to one. Raise for safer recoveries or lower to require immediate healing after revive. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float ReviveHealthFraction = 0.5f;

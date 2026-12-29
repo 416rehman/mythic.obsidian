@@ -25,6 +25,7 @@ public:
 
     /** Keeps the extra rim on the committing key through device changes. Guard completes it only when accepted. */
     void SetGesture(bool bSustained, bool bActive);
+    void SetHoldProgress(float Progress, float Seconds);
     UPROPERTY(EditAnywhere,BlueprintReadWrite) float GlyphHeight=22;
 
 protected:
@@ -37,7 +38,8 @@ private:
     void Refresh();
     void DeviceChanged(ECommonInputType);
     bool bSustainedPress = false;
-    bool bGestureActive = false;
+    void RefreshGesture();
+    float GestureProgress = 0.f;
     EMythicControl Control=EMythicControl::Count;
     TOptional<ECommonInputType> DisplayInputType;
     TOptional<FKey> PreviewKey;

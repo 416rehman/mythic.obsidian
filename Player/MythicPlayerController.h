@@ -126,6 +126,7 @@ public:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Ability Aim")
     TObjectPtr<class UMythicAbilityIntentComponent> AbilityIntentComponent;
     bool IsGameplayAbilityInputBlocked() const;
+    bool IsWorldInputBlocked() const;
     /** Local projections may bind before PlayerState replication; no polling deadline can replace this readiness edge. */
     FSimpleMulticastDelegate OnLocalGameplayOwnerChanged;
     void ReleaseHeldGameplayInput();
@@ -704,6 +705,7 @@ private:
         FGameplayTag ActionTag;
         uint32 OfferRevision = 0;
         double AuthorityStartSeconds = -DBL_MAX;
+        uint64 CompletionHandle = 0;
         float RequiredDurationSeconds = 0.0f;
 
         bool IsActive() const {
@@ -747,6 +749,7 @@ private:
         FGameplayTag &OutFailureReason);
     void InterruptReviveHold();
     void ResetPendingContextActionHold();
+    void CompleteTimedAction();
     void EnterContextActionAuthorityBarrier();
     void AuthoritySetCombatPresentationFocus(
         FMythicEntityPresentationInstance Subject);

@@ -1,6 +1,8 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "Input/MythicCombatUtilityComponent.h"
+#include "Sound/SoundAttenuation.h"
 
 #include "Components/AudioComponent.h"
 #include "Components/Widget.h"
@@ -78,6 +80,15 @@ double UMythicInterfaceAudioSubsystem::PlayHeartbeat(float ElapsedFraction) {
         if (Volume > 0.f) UGameplayStatics::PlaySound2D(GetWorld(), Audio.Heartbeat, Volume);
     }
     return FMath::Max(double(Audio.Heartbeat->GetDuration()), FMath::Lerp(Audio.PulseInterval.X, Audio.PulseInterval.Y, ElapsedFraction));
+}
+
+void UMythicInterfaceAudioSubsystem::PlaySignal(const FMythicPartyPing &Ping) {
+    const auto *Art = Kit ? Kit->Signals.Find(Ping.Intent) : nullptr;
+    if (!Art || !Art->Sound || !GetWorld()) return;
+    const float Level = InterfaceLevel(GetLocalPlayer());
+    if (Level <= 0.f) return;
+    if (Ping.bOwn) UGameplayStatics::PlaySound2D(GetWorld(), Art->Sound, Level);
+    else UGameplayStatics::PlaySoundAtLocation(GetWorld(), Art->Sound, Ping.Location, Level, 1.f, 0.f, Kit->Audio.SignalDirection);
 }
 
 void UMythicInterfaceAudioSubsystem::UpdateMix() {

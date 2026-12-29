@@ -96,11 +96,19 @@ void UMythicControlGlyph::SetControl(EMythicControl InControl) {
 
 void UMythicControlGlyph::SetGesture(bool bSustained, bool bActive) {
     bSustainedPress = bSustained;
-    bGestureActive = bSustained && bActive;
-    if (Button) {
-        FMythicActionRim::SetGesture(*Button, bSustainedPress);
-        Button->OnActionProgress(bGestureActive ? 1.f : 0.f);
-    }
+    GestureProgress = bSustained && bActive ? 1.f : 0.f;
+    RefreshGesture();
+}
+
+void UMythicControlGlyph::RefreshGesture() {
+    if (!Button) return;
+    FMythicActionRim::SetGesture(*Button, bSustainedPress);
+    Button->OnActionProgress(GestureProgress);
+}
+
+void UMythicControlGlyph::SetHoldProgress(float Progress, float Seconds) {
+    GestureProgress = bSustainedPress && FMath::IsFinite(Progress) ? FMath::Clamp(Progress, 0.f, 1.f) : 0.f;
+    if (Button) FMythicActionRim::Fill(*Button, *this, GestureProgress, Seconds);
 }
 
 void UMythicControlGlyph::SetDisplayInputType(ECommonInputType Type) {
@@ -178,7 +186,7 @@ void UMythicControlGlyph::Refresh() {
     const float DisplayHeight = bPreview ? GlyphHeight : FMythicUIStyle::Get().ActionRimSize;
     ButtonBox->SetMaxDesiredHeight(DisplayHeight);
     ModifierBox->SetMaxDesiredHeight(DisplayHeight);
-    SetGesture(bSustainedPress, bGestureActive);
+    RefreshGesture();
     ButtonBox->SetVisibility(bShowGlyph ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     const ESlateVisibility ModifierVisibility = bShowGlyph && bChord
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;

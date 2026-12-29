@@ -163,6 +163,11 @@ public:
     float GetBleedOutFraction(double WorldTime) const;
     FSimpleMulticastDelegate OnLifePhaseChanged;
 
+    UFUNCTION(Server, Reliable)
+    void ServerStartGivingIn(double ObservedDeadline);
+    UFUNCTION(Server, Reliable)
+    void ServerFinishGivingIn(double ObservedDeadline, bool bCompleted);
+
     // True once the owner has latched the dead state (GAS.State.Dead). Distinct from downed: a dead pawn is NOT revivable.
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
     bool IsDead() const;
@@ -377,6 +382,8 @@ protected:
     void OnRep_OwnerVitals();
 
     void ScheduleBleedOut();
+    void CancelGivingIn();
+    void CompleteGivingIn(double Deadline);
     void HandleBleedOutDeadline();
     void HandleMovementSampleDeadline();
     void SyncLifeState();
@@ -405,6 +412,8 @@ protected:
 
     uint64 CombatTagDeadlineHandle = 0;
     uint64 BleedOutDeadlineHandle = 0;
+    TOptional<double> GiveInStartedAt;
+    uint64 GiveInHandle = 0;
     uint64 ReviveChannelCadenceHandle = 0;
     FSimpleDelegate InterruptHold;
     TOptional<double> HoldStartedAt;
