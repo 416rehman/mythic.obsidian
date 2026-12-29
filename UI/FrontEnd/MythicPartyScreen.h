@@ -23,12 +23,10 @@ protected:
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
+    virtual void NativeOnFocusChanging(const FWeakWidgetPath &Previous, const FWidgetPath &Next, const FFocusEvent &Event) override;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Roster;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> PartyListBounds;
-    /** Height of each roster entry in design units. Larger rows leave fewer names visible before scrolling. */
-    UPROPERTY(EditDefaultsOnly, Category = "Party", meta = (ClampMin = "1"))
-    float MemberHeight;
     /** Maximum scroll area in design units. Raise to show more party members before scrolling. */
     UPROPERTY(EditDefaultsOnly, Category = "Party", meta = (ClampMin = "1"))
     float RosterHeight;
@@ -50,6 +48,8 @@ protected:
 
 private:
     void RebuildRoster();
+    void UpdateChooseHint();
+    void SessionChanged(FName SessionName);
     void RefreshSession();
     void Invite();
     void ToggleCode();
@@ -64,6 +64,8 @@ private:
     FString SessionCode;
     bool bShowCode = false;
     bool bRefreshing = false;
+    FDelegateHandle LobbyChanged;
+    FDelegateHandle LobbyClosed;
     FDelegateHandle Update;
     FTimerHandle ResponseDeadline;
     TWeakObjectPtr<AMythicGameState> Game;

@@ -391,6 +391,7 @@ private:
     TWeakObjectPtr<UMythicNameplateLayer> PresentationLayer;
     TWeakObjectPtr<UMythicUserSettings> UserSettings;
     TWeakObjectPtr<UMythicEntityAttentionSubsystem> Attention;
+    TWeakObjectPtr<class AMythicGameState> RosterSource;
     TWeakObjectPtr<AMythicPlayerState> BoundPlayerState;
     TWeakObjectPtr<UMythicEntityViewerKnowledgeComponent> ViewerKnowledge;
     TWeakObjectPtr<UMythicEntityActionGrantComponent> ActionGrants;

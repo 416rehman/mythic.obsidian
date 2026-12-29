@@ -33,4 +33,14 @@ UMythicSessionSettings::UMythicSessionSettings() {
     }
 }
 
+FText UMythicSessionSettings::PublicName(const FText &Name, uint32 Number, bool bNamesake) const {
+    // Someone can type the exact label shown for another player.
+    FString Prefix;
+    const bool bHasBadge = Name.ToString().Split(NameNumberMark.ToString(), &Prefix, nullptr) && Prefix.TrimStartAndEnd().IsNumeric();
+    if (!bHasBadge && !bNamesake) return Name;
+
+    const FText Pattern = bHasBadge ? LOCTEXT("QuotedSeat", "{0} {1} “{2}”") : LOCTEXT("Namesake", "{0} {1} {2}");
+    return FText::Format(Pattern, FText::AsNumber(Number, &FNumberFormattingOptions::DefaultNoGrouping()), NameNumberMark, Name);
+}
+
 #undef LOCTEXT_NAMESPACE

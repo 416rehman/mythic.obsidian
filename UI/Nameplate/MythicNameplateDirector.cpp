@@ -31,6 +31,7 @@
 #include "Player/MythicPlayerController.h"
 #include "UI/MythicHUDLayout.h"
 #include "Player/MythicPlayerState.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "Replication/MythicNpcReplication.h"
 #include "Resources/MythicResourceISM.h"
 #include "Settings/MythicSessionSettings.h"
@@ -193,6 +194,8 @@ void UMythicNameplateDirector::Deinitialize() {
     RestoreWorldInteractionPrompts();
     UnbindUserSettings();
     UnbindPlayerState();
+    if (RosterSource.IsValid()) RosterSource->OnRosterChanged.RemoveAll(this);
+    RosterSource.Reset();
     UnbindAttention();
 
     if (SemanticDatabaseLoad.IsValid()) {
@@ -567,6 +570,13 @@ void UMythicNameplateDirector::EnsureRuntimeBindings() {
     UWorld *World = GetTickableGameObjectWorld();
     if (!LocalPlayer || !World) {
         return;
+    }
+
+    if (auto *Game = World->GetGameState<AMythicGameState>(); Game != RosterSource.Get()) {
+        if (RosterSource.IsValid()) RosterSource->OnRosterChanged.RemoveAll(this);
+        RosterSource = Game;
+        if (Game) Game->OnRosterChanged.AddUObject(this, &ThisClass::RequestProjectionRefresh);
+        RequestProjectionRefresh();
     }
 
     auto *Labels = AMythicLivingWorldReplicator::ForWorld(World);
@@ -2416,11 +2426,8 @@ FText UMythicNameplateDirector::ResolveIdentity(
         ? Definition->PublicKindTag : Identity.PublicKindTag;
     if (PublicKind == EntityKindPlayer && Component) {
         const APawn *PlayerPawn = Cast<APawn>(Component->GetOwner());
-        const APlayerState *PlayerState = PlayerPawn
-            ? PlayerPawn->GetPlayerState() : nullptr;
-        if (PlayerState && !PlayerState->GetPlayerName().IsEmpty()) {
-            return FText::FromString(PlayerState->GetPlayerName());
-        }
+        const auto *Player = PlayerPawn ? PlayerPawn->GetPlayerState<AMythicPlayerState>() : nullptr;
+        if (Player && !Player->GetRosterName().IsEmpty()) return Player->GetRosterName();
     }
     if (Knowledge && Knowledge->bNameKnown
         && !Knowledge->RecognizedName.IsEmpty()) {

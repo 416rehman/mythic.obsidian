@@ -48,7 +48,7 @@
 namespace {
 FText FindPersonName(const UWorld &World, const FMythicEntityId &Id) {
     const auto *Players = World.GetSubsystem<UMythicPlayerRegistrySubsystem>();
-    if (const auto *Player = Players ? Players->GetPlayerStateForEntity(Id) : nullptr) return FText::FromString(Player->GetPlayerName());
+    if (const auto *Player = Players ? Players->GetPlayerStateForEntity(Id) : nullptr) return Player->GetRosterName();
     const auto *People = World.GetSubsystem<UMythicLivingWorldSubsystem>()->GetPersistentNPCRegistry();
     const auto *Record = People->FindIdentityRecord(Id);
     return Record ? FText::FromString(FMythicNPCGenerator::ResolveName(People, Id, Record->NameSeed, Record->Origin.Faction)) : FText();

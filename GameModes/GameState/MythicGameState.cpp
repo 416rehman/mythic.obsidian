@@ -11,6 +11,7 @@
 #include "GameFramework/Controller.h"
 #include "GameFramework/WorldSettings.h"
 #include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
 #include "AI/Party/PartySubsystem.h"
 #include "Settings/MythicClockSettings.h"
 #include "Settings/MythicCombatSettings.h"
@@ -195,9 +196,48 @@ void AMythicGameState::AdvanceWorldTier() {
     UE_LOG(Myth, Log, TEXT("AdvanceWorldTier: WorldTier now %d (highest reached %d)"), WorldTier, HighestWorldTier);
 }
 
+void AMythicGameState::AdmitPlayer(AController &Controller) {
+    auto *Player = Controller.GetPlayerState<AMythicPlayerState>();
+    if (!HasAuthority() || !Player || Player->GetWorld() != GetWorld()) return;
+
+    auto &Seat = Player->PartySeat;
+    const bool bTaken = Seat.Number && Roster.ContainsByPredicate([&](const auto &Other) {
+        return Other.Get() != Player && Other->PartySeat.Number == Seat.Number;
+    });
+    if (!Seat.Number || bTaken) Seat.Number = ++LastSeat;
+    else LastSeat = FMath::Max(LastSeat, Seat.Number);
+    Seat.bHost = GetNetMode() == NM_ListenServer && Controller.IsLocalController();
+    Seat.bSetsRules = GetNetMode() != NM_Standalone && Player->IsSessionAdmin();
+    Player->ForceNetUpdate();
+    RefreshRoster();
+}
+
+void AMythicGameState::RefreshRoster() {
+    Roster.Reset();
+    const auto *Rules = GetDefault<UMythicSessionSettings>();
+    TMap<FString, int32> Names;
+    for (APlayerState *State : PlayerArray) {
+        auto *Player = Cast<AMythicPlayerState>(State);
+        if (!IsValid(Player) || Player->IsOnlyASpectator() || Player->IsInactive() || !Player->PartySeat.Number) continue;
+        Roster.Add(Player);
+        const FString Name = Player->GetPlayerName().TrimStartAndEnd();
+        Player->RosterName = Name.IsEmpty() ? Rules->UnnamedPlayerName : FText::AsCultureInvariant(Name);
+        ++Names.FindOrAdd(Player->RosterName.ToString());
+    }
+    Roster.Sort([](const AMythicPlayerState &A, const AMythicPlayerState &B) {
+        if (A.PartySeat.bHost != B.PartySeat.bHost) return A.PartySeat.bHost;
+        return A.PartySeat.Number < B.PartySeat.Number;
+    });
+    for (auto &Player : Roster) {
+        FText &Name = Player->RosterName;
+        Name = Rules->PublicName(Name, Player->PartySeat.Number, Names.FindRef(Name.ToString()) > 1);
+    }
+    OnRosterChanged.Broadcast();
+}
+
 void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
     Super::AddPlayerState(PlayerState);
-    OnRosterChanged.Broadcast();
+    RefreshRoster();
     if (HasAuthority()) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();
@@ -207,7 +247,7 @@ void AMythicGameState::AddPlayerState(APlayerState *PlayerState) {
 
 void AMythicGameState::RemovePlayerState(APlayerState *PlayerState) {
     Super::RemovePlayerState(PlayerState);
-    OnRosterChanged.Broadcast();
+    RefreshRoster();
     if (HasAuthority()) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
             Clock->SleepRosterChanged();

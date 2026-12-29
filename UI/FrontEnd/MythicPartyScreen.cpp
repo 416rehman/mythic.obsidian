@@ -14,6 +14,8 @@
 #include "Components/ListView.h"
 #include "Components/SizeBox.h"
 #include "Engine/LocalPlayer.h"
+#include "Framework/Application/SlateUser.h"
+#include "Layout/WidgetPath.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicTagComponent.h"
@@ -29,6 +31,7 @@
 #include "TimerManager.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "World/Camping/MythicTags_Camping.h"
@@ -36,11 +39,23 @@
 #define LOCTEXT_NAMESPACE "MythicParty"
 
 namespace {
-FText PartyDetail(const AMythicPlayerState &Player, bool bLocal, bool bHost) {
+bool ActiveSession(const FNamedOnlineSession *Lobby) {
+    if (!Lobby || !Lobby->SessionInfo.IsValid() || !Lobby->SessionInfo->IsValid()) return false;
+    const auto State = Lobby->SessionState;
+    return State == EOnlineSessionState::Pending || State == EOnlineSessionState::Starting || State == EOnlineSessionState::InProgress;
+}
+
+bool AcceptsInvites(const FNamedOnlineSession *Lobby) {
+    return ActiveSession(Lobby) && Lobby->SessionSettings.bAllowJoinInProgress && Lobby->SessionSettings.bAllowInvites;
+}
+
+FText PartyDetail(const AMythicPlayerState &Player, bool bLocal) {
     const auto *Status = Player.GetCombatComponent();
     TArray<FText> Parts;
     if (bLocal) Parts.Add(LOCTEXT("Self", "You"));
-    if (bHost) Parts.Add(LOCTEXT("Host", "Host"));
+    const auto &Seat = Player.GetPartySeat();
+    if (Seat.bHost) Parts.Add(Seat.bSetsRules ? LOCTEXT("Host", "Host") : LOCTEXT("HostLocked", "Host · Rules locked"));
+    else if (Seat.bSetsRules) Parts.Add(LOCTEXT("Admin", "Administrator"));
     if (UMythicTagComponent::Has(Status, GAS_STATE_DEAD)) Parts.Add(LOCTEXT("Dead", "Fallen"));
     else if (UMythicTagComponent::Has(Status, GAS_STATE_DOWNED)) Parts.Add(LOCTEXT("Down", "Downed"));
     else if (UMythicTagComponent::Has(Status, TAG_Status_Sleeping)) Parts.Add(LOCTEXT("Sleep", "Asleep"));
@@ -50,16 +65,13 @@ FText PartyDetail(const AMythicPlayerState &Player, bool bLocal, bool bHost) {
 
 void UMythicPartyScreen::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    PartyListBounds->SetMaxDesiredHeight(RosterHeight);
     const auto &Input = ICommonInputModule::GetSettings();
     FMythicActionRim::Attach(*ChooseSymbol);
     ChooseSymbol->SetEnhancedInputAction(Input.GetEnhancedInputClickAction());
     ReturnBtn->SetActionBarPromptOnly(false);
     ReturnBtn->SetGlyphEnhancedAction(Input.GetEnhancedInputBackAction());
     ReturnBtn->SetLabelOverride(LOCTEXT("Back", "Back"));
-    UCommonButtonBase *Actions[] = {InviteBtn, ShowCodeBtn, CopyCodeBtn, ReturnBtn, AccessChoice};
-    for (auto *Button : Actions) {
-        Button->OnFocusReceived().AddWeakLambda(this, [this, Button] { Focus = Button; });
-    }
     InviteBtn->OnClicked().AddUObject(this, &ThisClass::Invite);
     ShowCodeBtn->OnClicked().AddUObject(this, &ThisClass::ToggleCode);
     CopyCodeBtn->OnClicked().AddUObject(this, &ThisClass::CopyCode);
@@ -70,10 +82,7 @@ void UMythicPartyScreen::NativeOnInitialized() {
     AccessLeft->OnClicked.AddDynamic(AccessChoice.Get(), &UCommonRotator::ShiftTextLeft);
     AccessRight->OnClicked.AddDynamic(AccessChoice.Get(), &UCommonRotator::ShiftTextRight);
     Roster->OnItemSelectionChanged().AddWeakLambda(this, [this](UObject *Row) {
-        if (!bRefreshing && Row) {
-            Focus = Roster;
-            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
-        }
+        if (!bRefreshing && Row) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
     });
 }
 
@@ -85,8 +94,19 @@ void UMythicPartyScreen::NativeOnActivated() {
     ResultText->SetVisibility(ESlateVisibility::Collapsed);
     Game = GetWorld()->GetGameState<AMythicGameState>();
     if (Game.IsValid()) Game->OnRosterChanged.AddUObject(this, &ThisClass::RebuildRoster);
+    if (auto *Local = GetOwningPlayerState<AMythicPlayerState>()) {
+        Local->OnSessionAdminChangedNative.AddWeakLambda(this, [this](bool) {
+            ClearUpdate();
+            SessionChanged(NAME_GameSession);
+        });
+    }
+    if (const auto Service = Online::GetSessionInterface(GetWorld())) {
+        LobbyChanged = Service->AddOnSessionSettingsUpdatedDelegate_Handle(FOnSessionSettingsUpdatedDelegate::CreateWeakLambda(
+            this, [this](FName Name, const FOnlineSessionSettings &) { SessionChanged(Name); }));
+        LobbyClosed = Service->AddOnDestroySessionCompleteDelegate_Handle(FOnDestroySessionCompleteDelegate::CreateWeakLambda(
+            this, [this](FName Name, bool) { SessionChanged(Name); }));
+    }
     RebuildRoster();
-    RefreshSession();
     const auto *Settings = UMythicUserSettings::Get();
     if (Unfold && (!Settings || !Settings->GetReducedInterfaceMotion())) PlayAnimation(Unfold);
     RequestRefreshFocus();
@@ -94,8 +114,16 @@ void UMythicPartyScreen::NativeOnActivated() {
 
 void UMythicPartyScreen::NativeOnDeactivated() {
     if (Game.IsValid()) Game->OnRosterChanged.RemoveAll(this);
+    if (auto *Local = GetOwningPlayerState<AMythicPlayerState>()) Local->OnSessionAdminChangedNative.RemoveAll(this);
     ReleaseSubscriptions();
+    if (const auto Service = Online::GetSessionInterface(GetWorld())) {
+        Service->ClearOnSessionSettingsUpdatedDelegate_Handle(LobbyChanged);
+        Service->ClearOnDestroySessionCompleteDelegate_Handle(LobbyClosed);
+    }
+    LobbyChanged.Reset();
+    LobbyClosed.Reset();
     ClearUpdate();
+    bShowCode = false;
     SessionCode.Reset();
     ResultText->SetText(FText());
     Roster->ClearListItems();
@@ -117,42 +145,93 @@ void UMythicPartyScreen::HandleCondition(FGameplayTag Tag, int32 Count) {
 void UMythicPartyScreen::RebuildRoster() {
     if (!Game.IsValid() || bRefreshing) return;
     TGuardValue<bool> Updating(bRefreshing, true);
-    const auto *Chosen = Cast<UMythicJourneyVM>(Roster->GetSelectedItem());
-    const FString Keep = Chosen ? Chosen->Id : FString();
     const auto *Local = GetOwningPlayerState<AMythicPlayerState>();
-    const auto Platform = Online::GetSessionInterface(GetWorld());
-    const auto *Lobby = Platform ? Platform->GetNamedSession(NAME_GameSession) : nullptr;
-    Roster->ClearSelection();
-    Roster->ClearListItems();
+    auto *Chosen = Roster->GetSelectedItem();
+    const int32 Previous = Roster->GetIndexForItem(Chosen);
+    const bool bAtList = Roster->HasUserFocus(GetOwningPlayer()) || Roster->HasUserFocusedDescendants(GetOwningPlayer());
+    TMap<FString, UMythicJourneyVM *> BySeat;
+    for (auto *Object : Roster->GetListItems()) {
+        auto *Entry = CastChecked<UMythicJourneyVM>(Object);
+        BySeat.Add(Entry->Id, Entry);
+    }
+
     ReleaseSubscriptions();
-    UMythicJourneyVM *Selected = nullptr;
-    for (APlayerState *State : Game->PlayerArray) {
-        auto *Player = Cast<AMythicPlayerState>(State);
-        if (!IsValid(Player) || Player->IsOnlyASpectator() || Player->IsInactive()) continue;
-        auto *Entry = NewObject<UMythicJourneyVM>(this);
-        Entry->Id = LexToString(Player->GetPlayerId());
-        const FString Name = Player->GetPlayerName();
-        Entry->Name = Name.IsEmpty() ? GetDefault<UMythicSessionSettings>()->UnnamedPlayerName : FText::FromString(Name);
-        const bool bHost = Lobby && Lobby->OwningUserId.IsValid() && Player->GetUniqueId().IsValid()
-            && *Lobby->OwningUserId == *Player->GetUniqueId();
-        Entry->Record = bHost ? EMythicJourneyRecord::Host
-            : Player == Local ? EMythicJourneyRecord::Local : EMythicJourneyRecord::Friend;
-        Entry->Detail = PartyDetail(*Player, Player == Local, bHost);
-        Roster->AddItem(Entry);
-        if (!Selected || Entry->Id == Keep) Selected = Entry;
+    TArray<UObject *> Items;
+    UMythicJourneyVM *Self = nullptr;
+    for (const auto &Player : Game->GetRoster()) {
+        const auto &Seat = Player->GetPartySeat();
+        const FString Key = LexToString(Seat.Number);
+        auto *Entry = BySeat.FindRef(Key);
+        if (!Entry) {
+            Entry = NewObject<UMythicJourneyVM>(this);
+            Entry->Id = Key;
+        }
+        const bool bSelf = Player.Get() == Local;
+        if (bSelf) Self = Entry;
+        Entry->Name = Player->GetRosterName();
+        Entry->Record = Seat.bHost ? EMythicJourneyRecord::Host
+            : Seat.bSetsRules ? EMythicJourneyRecord::Server
+            : bSelf ? EMythicJourneyRecord::Local : EMythicJourneyRecord::Friend;
+        Entry->SetDetail(PartyDetail(*Player, bSelf));
+        Items.Add(Entry);
+        if (auto *Row = Cast<UMythicJourneyRow>(Roster->GetEntryWidgetFromItem(Entry))) Row->ShowRecord(*Entry);
         if (auto *Combat = Player->GetCombatComponent()) {
             UMythicTagComponent::OnAny(*Combat).AddUObject(this, &ThisClass::HandleCondition);
             Listeners.Add(Combat);
         }
     }
-    const bool bCanBrowse = Roster->GetNumItems() > 1;
+
+    const bool bCanBrowse = Items.Num() > 1;
     Roster->SetSelectionMode(bCanBrowse ? ESelectionMode::Single : ESelectionMode::None);
     Roster->SetVisibility(bCanBrowse ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible);
-    PartyListBounds->SetHeightOverride(FMath::Min(RosterHeight, MemberHeight * Roster->GetNumItems()));
-    if (Selected && bCanBrowse) {
-        Roster->SetSelectedItem(Selected);
-        Roster->RequestScrollItemIntoView(Selected);
+    if (Items != Roster->GetListItems()) {
+        Roster->SetListItems(Items);
+        if (bCanBrowse) {
+            const int32 Same = Items.IndexOfByKey(Chosen);
+            const int32 Near = Previous != INDEX_NONE ? Previous : Items.IndexOfByKey(Self);
+            const int32 Index = Same != INDEX_NONE ? Same : FMath::Clamp(Near, 0, Items.Num() - 1);
+            auto *Selected = Items[Index];
+            Roster->SetSelectedItem(Selected);
+            Roster->RequestScrollItemIntoView(Selected);
+        }
+        if (bAtList) {
+            Focus = bCanBrowse ? Roster.Get() : nullptr;
+            RequestRefreshFocus();
+        }
     }
+    RefreshSession();
+}
+
+void UMythicPartyScreen::NativeOnFocusChanging(const FWeakWidgetPath &Previous, const FWidgetPath &Next, const FFocusEvent &Event) {
+    Super::NativeOnFocusChanging(Previous, Next, Event);
+    if (!IsActivated()) return;
+    const auto *Local = GetOwningLocalPlayer();
+    const auto User = Local ? Local->GetSlateUser() : nullptr;
+    if (!User || static_cast<uint32>(User->GetUserIndex()) != Event.GetUser()) return;
+
+    // Returning to the selected person fires no selection event.
+    UWidget *Targets[] = {Roster, InviteBtn, ShowCodeBtn, CopyCodeBtn, ReturnBtn, AccessChoice};
+    for (auto *Target : Targets) {
+        if (Next.ContainsWidget(Target->GetCachedWidget().Get())) {
+            Focus = Target;
+            UpdateChooseHint();
+            break;
+        }
+    }
+}
+
+void UMythicPartyScreen::UpdateChooseHint() {
+    const bool bCanChoose = Focus.IsValid() && Focus.Get() != Roster && Focus.Get() != ReturnBtn;
+    UMythicUIManagerSubsystem::Transition(ChooseHint, bCanChoose ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UMythicPartyScreen::SessionChanged(FName SessionName) {
+    if (SessionName != NAME_GameSession || !IsActivated()) return;
+    bShowCode = false;
+    ResultText->SetText(FText::GetEmpty());
+    ResultText->SetVisibility(ESlateVisibility::Collapsed);
+    RefreshSession();
+    RequestRefreshFocus();
 }
 
 UWidget *UMythicPartyScreen::NativeGetDesiredFocusTarget() const {
@@ -173,19 +252,19 @@ void UMythicPartyScreen::RefreshSession() {
     const auto Service = Online::GetSessionInterface(GetWorld());
     const auto *Lobby = Service ? Service->GetNamedSession(NAME_GameSession) : nullptr;
     const auto *Player = GetOwningPlayerState<AMythicPlayerState>();
-    const bool bHosting = Lobby && Lobby->bHosting && GetWorld()->GetNetMode() == NM_ListenServer;
+    const bool bActive = ActiveSession(Lobby);
+    const bool bHosting = bActive && Lobby->bHosting && GetWorld()->GetNetMode() == NM_ListenServer;
     const bool bAdmin = bHosting && Player && Player->IsSessionAdmin();
-    const bool bActive = Lobby && Lobby->SessionInfo.IsValid();
-    const bool bJoinable = bActive && Lobby->SessionSettings.bAllowJoinInProgress;
-    const bool bInvite = bJoinable && Lobby->SessionSettings.bAllowInvites
-        && Online::GetExternalUIInterface(GetWorld()).IsValid();
-    const bool bCode = bJoinable && Lobby->SessionSettings.bShouldAdvertise;
+    const bool bInvite = !Update.IsValid() && AcceptsInvites(Lobby) && Online::GetExternalUIInterface(GetWorld()).IsValid();
+    const bool bCode = bActive && !Update.IsValid() && Lobby->SessionSettings.bAllowJoinInProgress
+        && UCommonSessionSubsystem::GetVisibility(Lobby->SessionSettings) == ECommonSessionVisibility::Public;
+    const bool bWasVisible = bShowCode;
     SessionCode = bCode ? Lobby->GetSessionIdStr() : FString();
     bShowCode &= !SessionCode.IsEmpty();
 
     AccessControls->SetVisibility(bAdmin ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     AccessControls->SetIsEnabled(!Update.IsValid());
-    if (bAdmin) {
+    if (bAdmin && !Update.IsValid()) {
         const auto AccessPolicy = UCommonSessionSubsystem::GetVisibility(Lobby->SessionSettings);
         AccessChoice->SetSelectedItem(static_cast<int32>(AccessPolicy));
         AccessChoice->ShowAccess(AccessPolicy == ECommonSessionVisibility::Invitation ? EMythicHostAccess::Invitation
@@ -204,11 +283,13 @@ void UMythicPartyScreen::RefreshSession() {
     FMythicUIStyle::SetCommand(ShowCodeBtn, SessionCode.IsEmpty() ? FText()
         : bShowCode ? LOCTEXT("HideCode", "Hide join code") : LOCTEXT("RevealCode", "Show join code"));
     FMythicUIStyle::SetCommand(CopyCodeBtn, bShowCode ? LOCTEXT("CopyCode", "Copy code") : FText());
-    const bool bActions = bInvite || bAdmin || bShowCode || !SessionCode.IsEmpty();
-    ChooseHint->SetVisibility(bActions ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    UpdateChooseHint();
     if (bShowCode) {
         ResultText->SetText(FText::FromString(SessionCode));
         ResultText->SetVisibility(ESlateVisibility::HitTestInvisible);
+    } else if (bWasVisible) {
+        ResultText->SetText(FText::GetEmpty());
+        ResultText->SetVisibility(ESlateVisibility::Collapsed);
     }
 }
 
@@ -222,7 +303,7 @@ void UMythicPartyScreen::Invite() {
     const auto Overlay = Online::GetExternalUIInterface(GetWorld());
     const auto Service = Online::GetSessionInterface(GetWorld());
     const auto *Lobby = Service ? Service->GetNamedSession(NAME_GameSession) : nullptr;
-    if (Overlay && Lobby && Lobby->SessionSettings.bAllowInvites
+    if (Overlay && !Update.IsValid() && AcceptsInvites(Lobby)
         && Overlay->ShowInviteUI(GetOwningLocalPlayer()->GetLocalPlayerIndex(), NAME_GameSession)) {
         UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     } else {
@@ -234,22 +315,33 @@ void UMythicPartyScreen::Invite() {
 
 void UMythicPartyScreen::ToggleCode() {
     bShowCode = !bShowCode;
+    ResultText->SetText(FText::GetEmpty());
     ResultText->SetVisibility(ESlateVisibility::Collapsed);
     RefreshSession();
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
 }
 
 void UMythicPartyScreen::CopyCode() {
-    if (!bShowCode || SessionCode.IsEmpty()) return;
+    if (!bShowCode) return;
+    const FString Shown = SessionCode;
+    RefreshSession();
+    if (!bShowCode || SessionCode != Shown) {
+        SessionChanged(NAME_GameSession);
+        return;
+    }
     FPlatformApplicationMisc::ClipboardCopy(*SessionCode);
+    bShowCode = false;
+    RefreshSession();
     Result(LOCTEXT("Copied", "Join code copied"), true);
+    Focus = ShowCodeBtn;
+    RequestRefreshFocus();
 }
 
 void UMythicPartyScreen::ChangeAccess(int32 Value, bool) {
     const auto Service = Online::GetSessionInterface(GetWorld());
     const auto *Lobby = Service ? Service->GetNamedSession(NAME_GameSession) : nullptr;
     const auto *Player = GetOwningPlayerState<AMythicPlayerState>();
-    if (!Lobby || !Lobby->bHosting || !Player || !Player->IsSessionAdmin() || Update.IsValid()
+    if (!ActiveSession(Lobby) || !Lobby->bHosting || !Player || !Player->IsSessionAdmin() || Update.IsValid()
         || GetWorld()->GetNetMode() != NM_ListenServer) {
         RefreshSession();
         return;
@@ -266,8 +358,7 @@ void UMythicPartyScreen::ChangeAccess(int32 Value, bool) {
     ResultText->SetVisibility(ESlateVisibility::Collapsed);
     Update = Service->AddOnUpdateSessionCompleteDelegate_Handle(
         FOnUpdateSessionCompleteDelegate::CreateUObject(this, &ThisClass::AccessChanged));
-    AccessControls->SetIsEnabled(false);
-    AccessNote->SetText(LOCTEXT("Updating", "Updating access…"));
+    RefreshSession();
     GetWorld()->GetTimerManager().SetTimer(ResponseDeadline, FTimerDelegate::CreateWeakLambda(this,
         [this] { AccessChanged(NAME_GameSession, false); }), GetDefault<UMythicSessionSettings>()->ConnectionTimeoutSeconds, false);
     if (!Service->UpdateSession(NAME_GameSession, Settings, true) && Update.IsValid()) {

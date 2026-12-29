@@ -679,7 +679,7 @@ FText SelectNpcLine(UMythicLivingWorldSubsystem &Living, FGameplayTag Role, FMyt
     }
 
     if (ListenerState) {
-        Vars.TargetName = ListenerState->GetPlayerName();
+        Vars.TargetName = ListenerState->GetRosterName().ToString();
         const auto Stance = MythicRegard::Between(*Listener->GetWorld(), Speaker, Context.Listener).Stance;
         Vars.PlayerReputationDescriptor = Stance == EMythicStance::Hostile ? TEXT("hostile")
             : Stance == EMythicStance::Friendly ? TEXT("friendly") : TEXT("neutral");

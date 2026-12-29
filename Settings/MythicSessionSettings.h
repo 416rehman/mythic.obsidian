@@ -101,6 +101,12 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Players")
     FText UnnamedPlayerName;
 
+    /** Use one punctuation mark between a visit number and a name in Party and Join. Longer marks leave less room for names. */
+    UPROPERTY(config, EditAnywhere, Category = "Players")
+    FText NameNumberMark;
+
+    FText PublicName(const FText &Name, uint32 Number, bool bNamesake) const;
+
     /** Rule writes one controller may land per second before the rest are dropped. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Admin", meta = (ClampMin = "1"))
     int32 MaxRuleWritesPerSecond = 8;

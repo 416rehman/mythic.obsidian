@@ -90,6 +90,65 @@ bool FMythicSessionAdminResolverTest::RunTest(const FString &Parameters) {
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicNamesakeTest,
+    "Mythic.Arch.UI.Party.Identities",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicNamesakeTest::RunTest(const FString &) {
+    UGameInstance *Game = NewObject<UGameInstance>(GEngine);
+    Game->InitializeStandalone();
+    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+    UWorld *World = Game->GetWorld();
+    auto *State = MythicSessionFixture::Install(World);
+    if (!TestNotNull(TEXT("World with its own roster"), State)) return false;
+
+    const auto *Rules = GetDefault<UMythicSessionSettings>();
+    TestFalse(TEXT("Numbers have a visible separator"), Rules->NameNumberMark.IsEmptyOrWhitespace());
+    const FString Name = Rules->UnnamedPlayerName.ToString();
+    const auto Join = [this, World, State, &Name]() -> AMythicPlayerState * {
+        auto *Controller = SpawnSessionController(World, false, false);
+        if (!Controller) return nullptr;
+        auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
+        Player->SetPlayerName(Name);
+        TestTrue(TEXT("A provisional login name stays private"), Player->GetRosterName().IsEmpty());
+        State->AdmitPlayer(*Controller);
+        return Player;
+    };
+    auto *First = Join();
+    if (!TestNotNull(TEXT("First player"), First)) return false;
+    TestEqual(TEXT("Solo keeps the original name"), First->GetRosterName().ToString(), Name);
+    TestFalse(TEXT("Solo is not a listen host"), First->GetPartySeat().bHost);
+    auto *Second = Join();
+    auto *Third = Join();
+    if (!TestNotNull(TEXT("Second player"), Second) || !TestNotNull(TEXT("Third player"), Third)) return false;
+    const auto &Roster = State->GetRoster();
+    if (!TestEqual(TEXT("Only admitted players appear"), Roster.Num(), 3)) return false;
+    const auto Distinct = [this, &Roster]() {
+        TSet<FString> Names;
+        for (const auto &Player : Roster) Names.Add(Player->GetRosterName().ToString());
+        TestEqual(TEXT("Each connected player has a distinct label"), Names.Num(), Roster.Num());
+    };
+    Distinct();
+    const FString Keep = Second->GetRosterName().ToString();
+    State->RemovePlayerState(First);
+    TestEqual(TEXT("A departure leaves the second label intact"), Second->GetRosterName().ToString(), Keep);
+    State->AddPlayerState(First);
+    TestTrue(TEXT("Adding in another order retains the first person"), Roster[0] == First);
+    Third->SetPlayerName(Keep);
+    Distinct();
+    TestEqual(TEXT("A copied label cannot move a badge"), Second->GetRosterName().ToString(), Keep);
+    TestTrue(TEXT("The copied part stays readable"), Third->GetRosterName().ToString().Contains(Keep));
+    TestEqual(TEXT("Typed numbers stay in the real name"), Third->GetPlayerName(), Keep);
+    TestEqual(TEXT("Labels never become saved names"), Second->GetPlayerName(), Name);
+    Third->SetPlayerName(TEXT("Ярина"));
+    TestEqual(TEXT("The same name returns after a lookalike leaves"), Second->GetRosterName().ToString(), Keep);
+    TestEqual(TEXT("A unique name keeps its letters"), Third->GetRosterName().ToString(), TEXT("Ярина"));
+    State->RemovePlayerState(First);
+    TestEqual(TEXT("No badge remains after the last namesake goes"), Second->GetRosterName().ToString(), Name);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSessionAdminRpcRejectedTest,
     "Mythic.Player.SessionAdmin.RpcRejected",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

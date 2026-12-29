@@ -207,7 +207,7 @@ protected:
 
     /** Status line while a session row the player cannot write has focus. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    FText SessionReadOnlyHint = NSLOCTEXT("Mythic", "SettingsSessionReadOnly", "Only the host can change session rules.");
+    FText SessionReadOnlyHint = NSLOCTEXT("Mythic", "SettingsSessionReadOnly", "You can view these rules but cannot change them.");
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> Rail;

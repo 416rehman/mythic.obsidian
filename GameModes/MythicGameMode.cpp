@@ -26,6 +26,7 @@
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "Settings/MythicCombatSettings.h"
 #include "Settings/MythicIdentitySettings.h"
@@ -331,6 +332,7 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
                     return;
                 }
                 // Identity arrives during deserialization. Possession must wait for inventory, grants and condition too.
+                if (auto *Game = GetGameState<AMythicGameState>()) Game->AdmitPlayer(*Player.Get());
                 Super::OnPostLogin(Player.Get());
                 if (!Player.IsValid() || !State.IsValid() || Player->PlayerState != State.Get() || State->IsOnlyASpectator()) return;
                 if (!Player->GetPawn()) Super::HandleStartingNewPlayer_Implementation(Player.Get());
@@ -426,6 +428,9 @@ bool AMythicGameMode::RemovePlayer(APlayerController *Player, const FText &Reaso
 void AMythicGameMode::HandleSeamlessTravelPlayer(AController*& Controller) {
     Super::HandleSeamlessTravelPlayer(Controller);
     StampSessionAdmin(Controller);
+    if (Controller) {
+        if (auto *Game = GetGameState<AMythicGameState>()) Game->AdmitPlayer(*Controller);
+    }
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->RegisterController(Cast<AMythicPlayerController>(Controller));
 }

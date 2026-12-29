@@ -94,7 +94,7 @@ bool UMythicHarvestRewardEscrowComponent::Perform(FMythicParticipant &User, cons
         Failure = CONTEXT_ACTION_REASON_INVENTORY_FULL;
         return false;
     }
-    const auto Name = FText::FromString(CastChecked<AMythicPlayerState>(GetOwner())->GetPlayerName());
+    const auto Name = CastChecked<AMythicPlayerState>(GetOwner())->GetRosterName();
     User.Read(FText::FormatNamed(Rules.Epitaph, TEXT("name"), Name), Offer.Effect.Lesson);
     return true;
 }

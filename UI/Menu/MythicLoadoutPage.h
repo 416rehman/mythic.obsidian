@@ -243,6 +243,7 @@ private:
     void HandleStatChanged(const FMythicStat &Stat, float Before, float After);
 
 
+    TWeakObjectPtr<class AMythicGameState> RosterSource;
     bool bProgressionBound = false;
 
     int32 LastShownLevel = MIN_int32;

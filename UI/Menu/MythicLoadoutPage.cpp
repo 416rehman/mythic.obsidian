@@ -20,6 +20,7 @@
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/MythicStatComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameModes/GameState/MythicGameState.h"
 #include "GameFramework/PlayerState.h"
 #include "Input/Events.h"
 #include "InputCoreTypes.h"
@@ -140,21 +141,8 @@ void UMythicLoadoutPage::RefreshHeader() {
     }
 
     if (Txt_CharacterName) {
-        const APlayerState *PS = PC->PlayerState;
-        FString PlayerName = PS ? PS->GetPlayerName() : FString();
-
-        // The default PlayerState name can expose the player's computer or account name.
-        const FString MachineName = FPlatformProcess::ComputerName();
-        const FString OsUserName = FPlatformProcess::UserName();
-        const bool bLeakedOsName =
-            (!MachineName.IsEmpty() && PlayerName.StartsWith(MachineName)) ||
-            (!OsUserName.IsEmpty() && PlayerName.StartsWith(OsUserName));
-        if (PlayerName.IsEmpty() || bLeakedOsName) {
-            Txt_CharacterName->SetText(NSLOCTEXT("Mythic", "UnnamedCharacter", "Unnamed"));
-        }
-        else {
-            Txt_CharacterName->SetText(FText::FromString(PlayerName));
-        }
+        const auto *Player = PC->GetPlayerState<AMythicPlayerState>();
+        Txt_CharacterName->SetText(Player ? Player->GetRosterName() : FText::GetEmpty());
     }
 
     const int32 Level = PC->GetPlayerLevel();
@@ -210,6 +198,10 @@ void UMythicLoadoutPage::Present(UMythicBackpackWidget &Pack,
     RefreshControlFocus();
     bReading = false;
     LoadoutLayout->SetVisibility(ESlateVisibility::Collapsed);
+    if (!RosterSource.IsValid()) {
+        RosterSource = GetWorld()->GetGameState<AMythicGameState>();
+        if (RosterSource.IsValid()) RosterSource->OnRosterChanged.AddUObject(this, &ThisClass::RefreshHeader);
+    }
     BindProgression();
     BindRunes();
     RefreshHeader();
@@ -233,6 +225,8 @@ void UMythicLoadoutPage::Disconnect() {
     ActivePack.Reset();
     UnbindSkills();
     UnbindRunes();
+    if (RosterSource.IsValid()) RosterSource->OnRosterChanged.RemoveAll(this);
+    RosterSource.Reset();
     UnbindProgression();
 }
 

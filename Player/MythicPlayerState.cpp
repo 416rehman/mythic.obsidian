@@ -106,16 +106,19 @@ void AMythicPlayerState::ServerWakeUp_Implementation() {
 }
 
 void AMythicPlayerState::SetPlayerName(const FString &Name) {
-    const bool bNew = GetPlayerName() != Name;
     Super::SetPlayerName(Name);
-    if (bNew && GetWorld() && GetNetMode() != NM_DedicatedServer) {
-        if (auto *Game = GetWorld()->GetGameState<AMythicGameState>()) Game->OnRosterChanged.Broadcast();
-    }
+    // Unreal calls OnRep_PlayerName locally in solo and listen games.
+    if (GetNetMode() == NM_DedicatedServer) OnRep_PartySeat();
 }
 
 void AMythicPlayerState::OnRep_PlayerName() {
     Super::OnRep_PlayerName();
-    if (auto *Game = GetWorld()->GetGameState<AMythicGameState>()) Game->OnRosterChanged.Broadcast();
+    OnRep_PartySeat();
+}
+
+void AMythicPlayerState::OnRep_PartySeat() {
+    if (!PartySeat.Number || !GetWorld()) return;
+    if (auto *Game = GetWorld()->GetGameState<AMythicGameState>()) Game->RefreshRoster();
 }
 
 void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {
@@ -123,6 +126,7 @@ void AMythicPlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &O
 
     DOREPLIFETIME_CONDITION(AMythicPlayerState, PersistentCharacterId, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(AMythicPlayerState, bSessionAdmin, COND_OwnerOnly);
+    DOREPLIFETIME(AMythicPlayerState, PartySeat);
 }
 
 void AMythicPlayerState::SetPersistentCharacterId(const FString &InCharacterId) {
@@ -172,6 +176,11 @@ void AMythicPlayerState::AuthoritySetSessionAdmin(bool bInSessionAdmin) {
         return;
     }
     bSessionAdmin = bInSessionAdmin;
+    if (PartySeat.Number && GetNetMode() != NM_Standalone) {
+        PartySeat.bSetsRules = bSessionAdmin;
+        OnRep_PartySeat();
+        ForceNetUpdate();
+    }
     OnSessionAdminChangedNative.Broadcast(bSessionAdmin);
 }
 

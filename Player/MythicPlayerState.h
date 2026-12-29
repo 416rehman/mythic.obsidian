@@ -14,6 +14,15 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicPlayerEntityIdentityReady,
 /** Fires wherever the admin bit lands: on authority in the stamp, on the owning client in the rep notify. */
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnMythicSessionAdminChanged, bool /*bSessionAdmin*/);
 
+/** Public for this visit only. Permissions and character IDs stay on the server and the owning connection. */
+USTRUCT()
+struct FMythicPartySeat {
+    GENERATED_BODY()
+
+    UPROPERTY() uint32 Number = 0;
+    UPROPERTY() bool bHost = false;
+    UPROPERTY() bool bSetsRules = false;
+};
 
 class UMythicSurvivalComponent;
 class UMythicReputationComponent;
@@ -190,6 +199,14 @@ protected:
     UFUNCTION()
     void OnRep_SessionAdmin();
 
+    UPROPERTY(ReplicatedUsing = OnRep_PartySeat)
+    FMythicPartySeat PartySeat;
+
+    UFUNCTION()
+    void OnRep_PartySeat();
+
+    FText RosterName;
+
     /** Private save-backed typed identity; no reflection or replication may expose it to clients or Blueprint. */
     FMythicEntityId PersistentEntityId;
 
@@ -293,6 +310,10 @@ public:
         return EntityViewerKnowledge;
     }
 
+    const FMythicPartySeat &GetPartySeat() const { return PartySeat; }
+    /** The visit number belongs on screen. Saves and lookups need the original name. */
+    const FText &GetRosterName() const { return RosterName; }
+
     virtual void SetPlayerName(const FString &Name) override;
     virtual void OnRep_PlayerName() override;
     virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const override;
@@ -352,6 +373,7 @@ public:
 
 private:
     friend struct FSerializedCharacterData;
+    friend class AMythicGameState;
     // A character may be loaded and saved between connections without ever having an inventory.
     bool bAwaitingStarterInventory = false;
     TUniquePtr<FTransform> LoginTransform;

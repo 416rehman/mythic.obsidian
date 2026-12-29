@@ -13,6 +13,7 @@
 
 class AMythicLivingWorldReplicator;
 class AMythicPOIReplicator;
+class AMythicPlayerState;
 class URewardManager;
 class UMythicHarvestWorldSubsystem;
 
@@ -189,10 +190,11 @@ public:
     /** Seconds since this client last received a replicated server time sample, or 0 on authority. */
     double GetServerTimeSampleAgeSeconds() const;
 
-    // Party size feeds NPC combat scaling; joins and leaves re-stamp every active NPC so a 4-player fight
-    // never lingers on a lone survivor.
-    /** Rebuild only visible rosters when a replicated participant arrives, leaves or receives their name. */
     FMythicRosterChanged OnRosterChanged;
+    void AdmitPlayer(AController &Controller);
+    void RefreshRoster();
+    const TArray<TObjectPtr<AMythicPlayerState>> &GetRoster() const { return Roster; }
+
     virtual void AddPlayerState(APlayerState *PlayerState) override;
     virtual void RemovePlayerState(APlayerState *PlayerState) override;
 
@@ -247,6 +249,10 @@ protected:
     void OnRep_SessionRules();
 
 private:
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<AMythicPlayerState>> Roster;
+    uint32 LastSeat = 0;
+
     /** What this machine last acted on, so OnRep can name exactly the rows that moved. */
     UPROPERTY(Transient)
     FMythicSessionRuleSet LastSeenSessionRules;
