@@ -30,6 +30,17 @@ struct MYTHIC_API FMythicControlBinding {
 };
 
 USTRUCT()
+struct FMythicWheelPageKeys {
+    GENERATED_BODY()
+
+    /** A button that turns back one page. Match the device of Next. */
+    UPROPERTY(EditAnywhere, Category="Wheels") FKey Previous;
+
+    /** A different button on the same device to turn forward one page. */
+    UPROPERTY(EditAnywhere, Category="Wheels") FKey Next;
+};
+
+USTRUCT()
 struct FMythicMovementAxis {
     GENERATED_BODY()
 
@@ -55,6 +66,31 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Controls") TArray<FMythicControlBinding> Bindings;
     UPROPERTY(Config, EditAnywhere, Category="Controls") TSoftObjectPtr<UInputAction> InteractAction;
     UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0.15",ClampMax="0.6")) float WheelHoldSeconds = 0.30f;
+    /** First free pair on each device wins. Put the most comfortable pair first. Preserve movement, escape and the held key. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels")
+    TArray<FMythicWheelPageKeys> WheelPageKeys;
+    /** Smallest share of the designed wheel diameter, from 0 to 1. Raise it for larger marks in a small safe area. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", ClampMax="1"))
+    float WheelMinimumScale = .65f;
+    /** Radius of the neutral pointer area as a fraction of the wheel radius, from 0 to 1. Higher makes cancelling easier. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", ClampMax="1"))
+    float WheelNeutralRadius = .30f;
+    /** Normalised travel after the user's dead zone. X clears, Y selects. Keep 0 <= X < Y <= 1. Raise Y to ignore drift. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", ClampMax="1"))
+    FVector2D WheelStickRange = FVector2D(.22, .30);
+    /** Change in filtered travel needed after turning a page, from 0 to 1. Raise to ignore a resting thumb. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", ClampMax="1"))
+    float WheelFreshTravel = .1f;
+    /** Degrees past a dividing direction required to change selection. Higher favours steady selection over fast turns. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", Units="deg"))
+    float WheelStickMargin = 5.f;
+    /** Strength of the small controller motor at selection, from 0 to 1. Scales with the user's vibration level. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", ClampMax="1"))
+    float WheelPulseStrength = .17f;
+    /** Seconds of feedback on a new choice. Zero disables the pulse. Keep it shorter than a movement cue. */
+    UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0", Units="s"))
+    float WheelPulseSeconds = .032f;
+
     /** Horizontal travel in cm, at least MinimumDashDistance. Longer moves reach farther and cost more sweep work. */
     UPROPERTY(Config, EditAnywhere, Category="Traversal", meta=(Units="cm"))
     float DashDistance = 0;

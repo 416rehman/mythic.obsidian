@@ -1,99 +1,128 @@
 #include "MythicQuickUseHudCell.h"
-#include "UI/Widgets/MythicIllustration.h"
-#include "Blueprint/WidgetTree.h"
+
 #include "CommonTextBlock.h"
-#include "Components/Image.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
-#include "Components/ScaleBox.h"
-#include "Components/VerticalBox.h"
+#include "Components/SizeBox.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/Texture2D.h"
 #include "GameFramework/PlayerController.h"
 #include "Itemization/Inventory/ItemDefinition.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Progression/Skills/MythicSkillDefinition.h"
 #include "UI/Controls/MythicControlGlyph.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicUIKit.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicClothImage.h"
+#include "UI/Widgets/MythicIllustration.h"
 
-UMythicQuickUseHudCell::UMythicQuickUseHudCell(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(false); }
-void UMythicQuickUseHudCell::NativeOnInitialized() { Super::NativeOnInitialized(); Build(); }
-void UMythicQuickUseHudCell::InitializePurpose(bool bInHealing) { bHealing=bInHealing; Build(); Refresh(); }
-void UMythicQuickUseHudCell::Build() {
-    if (!WidgetTree || Icon) return;
-    auto* Column=WidgetTree->ConstructWidget<UVerticalBox>(); WidgetTree->RootWidget=Column;
-    const auto Well = FMythicUIStyle::MakeHudSlot(*WidgetTree, *Column, FMythicUIStyle::MakeSlotBrush());
-    Icon = Well.Icon;
-    Glyph = Well.Glyph;
-    Empty = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Empty->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Ink));
-    auto* EmptySlot=Well.Layers->AddChildToOverlay(Empty); EmptySlot->SetHorizontalAlignment(HAlign_Center); EmptySlot->SetVerticalAlignment(VAlign_Center);
-    Count = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    auto *Fit = WidgetTree->ConstructWidget<UScaleBox>();
-    Fit->SetStretch(EStretch::ScaleToFit);
-    Fit->SetStretchDirection(EStretchDirection::DownOnly);
-    Fit->SetContent(Count);
-    auto *CountSlot = Well.Layers->AddChildToOverlay(Fit);
-    CountSlot->SetHorizontalAlignment(HAlign_Right);
-    CountSlot->SetVerticalAlignment(VAlign_Bottom);
-    CountSlot->SetPadding(FMargin(0.f, 0.f, FMythicUIStyle::Get().SpaceXS, 0.f));
-    SetVisibility(ESlateVisibility::HitTestInvisible);
+void UMythicQuickUseHudCell::InitializePurpose(EMythicControl Control) {
+    bHealing = Control == EMythicControl::Heal;
+    const float Diameter = FMythicUIStyle::Get().HudSlotSize;
+    Well->SetWidthOverride(Diameter);
+    Well->SetHeightOverride(Diameter);
+    ControlHint->SetControl(Control);
+    ControlHint->SetBindingHint(true);
+    SetVisibility(ESlateVisibility::Collapsed);
 }
+
 void UMythicQuickUseHudCell::NativeConstruct() {
-    Super::NativeConstruct(); bConstructed=true; Build();
-    QuickUse=GetOwningPlayer() ? GetOwningPlayer()->FindComponentByClass<UMythicQuickUseComponent>():nullptr;
-    if (QuickUse.IsValid()) EntriesChanged=QuickUse->OnEntriesChanged.AddUObject(this,&ThisClass::Refresh);
-    Refresh();
+    Super::NativeConstruct();
+    if (bHealing && GetOwningPlayer()) {
+        QuickUse = GetOwningPlayer()->FindComponentByClass<UMythicQuickUseComponent>();
+        if (QuickUse.IsValid()) EntriesChanged = QuickUse->OnEntriesChanged.AddUObject(this, &ThisClass::Refresh);
+        Refresh();
+    }
 }
-void UMythicQuickUseHudCell::ClearLoads() {
-    ++SelectionRevision; ++IconRevision;
-    if (DefinitionLoad) DefinitionLoad->CancelHandle(); DefinitionLoad.Reset();
-    if (IconLoad) IconLoad->CancelHandle(); IconLoad.Reset(); IconPath.Reset();
+
+void UMythicQuickUseHudCell::ClearDefinition() {
+    if (DefinitionLoad) DefinitionLoad->CancelHandle();
+    DefinitionLoad.Reset();
+    ShownKey = {};
+    Illustration->SetIcon(nullptr);
+    SetToolTipText(FText::GetEmpty());
 }
+
 void UMythicQuickUseHudCell::NativeDestruct() {
-    bConstructed=false; if (QuickUse.IsValid()) QuickUse->OnEntriesChanged.Remove(EntriesChanged);
-    EntriesChanged.Reset(); QuickUse.Reset(); ClearLoads(); ShownKey={};
+    if (QuickUse.IsValid()) QuickUse->OnEntriesChanged.Remove(EntriesChanged);
+    EntriesChanged.Reset();
+    QuickUse.Reset();
+    ShownSkill.Reset();
+    ClearDefinition();
+    UMythicUIManagerSubsystem::CancelTransition(this);
     Super::NativeDestruct();
 }
+
+FText UMythicQuickUseHudCell::StockLabel(int32 Quantity) {
+    // Leave the exact count in the preview. Never round up to a unit the player does not have.
+    if (const auto *Kit = UMythicUIKit::Get()) {
+        int32 Unit = 0;
+        const FText *Format = nullptr;
+        for (const auto &Pair : Kit->StockUnits) {
+            if (Pair.Key > Unit && Pair.Key <= Quantity && !Pair.Value.IsEmpty()) {
+                Unit = Pair.Key;
+                Format = &Pair.Value;
+            }
+        }
+        if (Format) return FText::Format(*Format, FText::AsNumber(Quantity / Unit));
+    }
+    return FText::AsNumber(Quantity);
+}
+
 void UMythicQuickUseHudCell::Refresh() {
-    if (!Icon) return;
-    Glyph->SetControl(bHealing ? EMythicControl::Heal:EMythicControl::Utility);
-    Empty->SetText(bHealing ? NSLOCTEXT("Mythic","QuickHudHeal","Heal"):NSLOCTEXT("Mythic","QuickHudItem","Item"));
-    const auto Key=QuickUse.IsValid() ? QuickUse->GetSelected(bHealing):FMythicQuickUseKey{};
-    const FMythicQuickUseEntry* Entry=QuickUse.IsValid() ? QuickUse->GetEntries(bHealing).FindByPredicate([&](const auto& Row){return Row.Key==Key;}):nullptr;
-    const bool Changed=!(Key==ShownKey);
-    if (Changed) { ClearLoads(); ShownKey=Key; Icon->SetBrush(FSlateBrush()); Icon->SetVisibility(ESlateVisibility::Collapsed); SetToolTipText(FText::GetEmpty()); }
-    // An absent row means zero currently eligible units, not "full health", "loading", or a failed request.
-    SetVisibility(Key.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    Count->SetText(Key.IsValid() ? FText::AsNumber(Entry ? FMath::Max(0,Entry->Quantity):0):FText::GetEmpty());
-    Icon->SetRenderOpacity(Entry && Entry->Quantity>0 ? 1.0f:0.35f);
-    Count->SetColorAndOpacity(FSlateColor(Entry && Entry->Quantity>0 ? FMythicUIStyle::Get().Ink:FMythicUIStyle::Get().AccentBright));
-    Empty->SetVisibility(Icon->GetVisibility()==ESlateVisibility::Collapsed ? ESlateVisibility::HitTestInvisible:ESlateVisibility::Collapsed);
-    if (UMythicIllustration::Paint(Icon, Key.Definition)) {
-        if (Entry) SetToolTipText(Entry->Name);
-        else if (const auto *Definition = Cast<UItemDefinition>(Key.Definition.ResolveObject())) SetToolTipText(Definition->Name);
-        Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Empty->SetVisibility(ESlateVisibility::Collapsed);
+    if (!QuickUse.IsValid()) return;
+    const auto Key = QuickUse->GetSelected(true);
+    const auto *Entry = QuickUse->GetEntries(true).FindByPredicate([&](const auto &Row) { return Row.Key == Key; });
+    UMythicUIManagerSubsystem::Transition(this, Key.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (!(Key == ShownKey)) {
+        ClearDefinition();
+        ShownKey = Key;
+        if (!Key.IsValid()) return;
+        if (Entry) {
+            SetToolTipText(Entry->Name);
+            if (!UMythicIllustration::Paint(Illustration, Key.Definition)) Illustration->SetIcon(Entry->Icon);
+        } else if (Key.Definition.ResolveObject()) {
+            ResolveSelectedDefinition();
+        } else {
+            DefinitionLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(Key.Definition,
+                FStreamableDelegate::CreateUObject(this, &ThisClass::ResolveSelectedDefinition));
+        }
     }
-    else if (Entry) { SetToolTipText(Entry->Name); RefreshIcon(Entry->Icon.ToSoftObjectPath()); }
-    else if (Changed && Key.IsValid()) {
-        const uint32 Revision=SelectionRevision;
-        if (Key.Definition.ResolveObject()) ResolveSelectedDefinition(Revision,Key);
-        else DefinitionLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Key.Definition,FStreamableDelegate::CreateWeakLambda(this,[this,Revision,Key](){ResolveSelectedDefinition(Revision,Key);}));
+    const int32 Quantity = Entry ? Entry->Quantity : 0;
+    Stock->SetText(StockLabel(Quantity));
+    Illustration->SetColorAndOpacity(Quantity > 0 ? FLinearColor::White : FMythicUIStyle::Get().InkLabel);
+}
+
+void UMythicQuickUseHudCell::ResolveSelectedDefinition() {
+    if (const auto *Definition = Cast<UItemDefinition>(ShownKey.Definition.ResolveObject())) {
+        SetToolTipText(Definition->Name);
+        Illustration->SetItem(Definition);
     }
 }
-void UMythicQuickUseHudCell::ResolveSelectedDefinition(uint32 Revision,FMythicQuickUseKey Key) {
-    if (!bConstructed || Revision!=SelectionRevision || !(ShownKey==Key)) return;
-    if (const auto* Definition=Cast<UItemDefinition>(Key.Definition.ResolveObject())) { SetToolTipText(Definition->Name); RefreshIcon(Definition->Icon2d.ToSoftObjectPath()); }
+
+void UMythicQuickUseHudCell::ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive) {
+    if (ShownSkill.Get() != Skill) {
+        ShownSkill = Skill;
+        Illustration->SetIcon(Skill ? Skill->Icon : TSoftObjectPtr<UTexture2D>());
+    }
+    UMythicUIManagerSubsystem::Transition(this, Skill ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    Illustration->SetColorAndOpacity(bAvailable ? FLinearColor::White : FMythicUIStyle::Get().InkLabel);
+    UMythicUIManagerSubsystem::Transition(ActiveMark, bActive ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
-void UMythicQuickUseHudCell::RefreshIcon(const FSoftObjectPath& Path) {
-    if (Path==IconPath) return;
-    if (IconLoad) IconLoad->CancelHandle(); IconLoad.Reset(); IconPath=Path;
-    const uint32 Revision=++IconRevision; Icon->SetBrushFromTexture(nullptr); Icon->SetVisibility(ESlateVisibility::Collapsed);
-    if (Path.IsNull()) return;
-    const auto Apply=[this,Revision,Path]() {
-        if (!bConstructed || Revision!=IconRevision || IconPath!=Path) return;
-        if (auto* Texture=Cast<UTexture2D>(Path.ResolveObject())) { Icon->SetBrushFromTexture(Texture); Icon->SetVisibility(ESlateVisibility::HitTestInvisible); Empty->SetVisibility(ESlateVisibility::Collapsed); }
-    };
-    if (Path.ResolveObject()) Apply();
-    else IconLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Path,FStreamableDelegate::CreateWeakLambda(this,Apply));
+
+void UMythicQuickUseHudCell::SetCountdown(int32 Seconds, float Progress) {
+    const bool bTimed = Seconds > 0;
+    if (ShownSeconds != Seconds) {
+        if (bTimed != (ShownSeconds > 0)) {
+            const auto Target = bTimed ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+            UMythicUIManagerSubsystem::Transition(Sweep, Target);
+            UMythicUIManagerSubsystem::Transition(Countdown, Target);
+            Sweep->ForceVolatile(bTimed);
+        }
+        ShownSeconds = Seconds;
+        if (bTimed) Countdown->SetText(FText::AsNumber(Seconds));
+    }
+    if (bTimed) {
+        if (auto *Material = Sweep->GetDynamicMaterial()) Material->SetScalarParameterValue(ProgressParameter, Progress);
+    }
 }

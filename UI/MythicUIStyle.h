@@ -11,13 +11,9 @@
 class UCommonActivatableWidget;
 class UCommonButtonBase;
 class ULocalPlayer;
-class UImage;
 class UMaterialParameterCollection;
 class UStaticMesh;
-class UOverlay;
-class UVerticalBox;
 class UWidgetTree;
-class UMythicControlGlyph;
 class UCommonButtonStyle;
 class UCommonTextStyle;
 class UCommonTextBlock;
@@ -212,7 +208,7 @@ public:
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Metrics")
     float SpaceM = 14.0f;
 
-    /** Side length of each skill and quick-use slot in Slate units. Larger squares improve readability and widen the HUD row. */
+    /** Diameter of each skill and remedy in Slate units. Larger values improve readability and widen the HUD row. */
     UPROPERTY(config, EditAnywhere, BlueprintReadOnly, Category = "Slots", meta = (ClampMin = "1"))
     float HudSlotSize = 64.0f;
 
@@ -566,16 +562,6 @@ struct MYTHIC_API FMythicUIStyle {
     static UCommonTextBlock *MakeText(UWidget *Owner, EMythicTextRole Role);
 
     static void ApplyTextStyle(UCommonTextBlock *Text, EMythicTextRole Role);
-
-    static FSlateBrush MakeSlotBrush(bool bLocked = false);
-    static UImage *AddHudLayer(UWidgetTree &Tree, UOverlay &Layers, float Inset = 0.f);
-    struct FHudSlot {
-        UOverlay *Layers;
-        UImage *Plate;
-        UImage *Icon;
-        UMythicControlGlyph *Glyph;
-    };
-    static FHudSlot MakeHudSlot(UWidgetTree &Tree, UVerticalBox &Column, const FSlateBrush &Brush);
 
     static UObject *WidgetOuterFor(UWidget *Owner);
 

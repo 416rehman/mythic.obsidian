@@ -16,6 +16,7 @@ class UMythicDialoguePanel;
 class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
 class UMythicCombatUtilityOverlay;
+class UMythicGameplayWheel;
 class UOverlay;
 class UNamedSlot;
 class UCommonUIActionRouterBase;
@@ -230,6 +231,7 @@ private:
     /** Stack preserves the existing nameplate child and owns the passive ping sibling. */
     UPROPERTY(Transient) TObjectPtr<UOverlay> WorldOverlayStack;
     UPROPERTY(Transient) TObjectPtr<UMythicCombatUtilityOverlay> CombatUtilityOverlay;
+    UPROPERTY(Transient) TObjectPtr<UMythicGameplayWheel> GameplayWheel;
 
 
     struct FMythicHUDElementState {

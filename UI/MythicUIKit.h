@@ -14,6 +14,7 @@ class UItemDefinition;
 class USoundBase;
 class USoundMix;
 class USoundAttenuation;
+class UMythicGameplayWheel;
 enum class EMythicPingIntent : uint8;
 
 USTRUCT(BlueprintType)
@@ -171,6 +172,14 @@ public:
     /** Local feedback for all screens, menus, prompts and receipts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     FMythicInterfaceAudio Audio;
+
+    /** The highest unit that fits the quantity supplies its short label. Use {0} for the whole part. Larger positive keys delay shortening. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    TMap<int32, FText> StockUnits;
+
+    /** One local wheel for signals, mixtures and rest. The HUD prepares it before play. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
+    TSubclassOf<UMythicGameplayWheel> GameplayWheelClass;
 
     /** The party's shared commands. Set one mark, label and quiet sound per intent. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")

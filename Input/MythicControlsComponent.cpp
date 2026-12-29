@@ -208,6 +208,12 @@ FText UMythicControlsComponent::DescribeBinding(EMythicControl Control, FKey Key
 }
 
 const UInputAction* UMythicControlsComponent::GetInputAction(EMythicControl C) const { const auto* Found=Actions.Find(C); return Found ? Found->Get():nullptr; }
+bool UMythicControlsComponent::KeepsKeyOnWheel(FKey Key) const {
+    const auto Action = ResolvePress(EffectiveBindings, Key, false);
+    return IsMovement(Action) || Action == EMythicControl::SystemMenu || Action == EMythicControl::CharacterMenu
+        || Action == EMythicControl::Jump || Action == EMythicControl::Dash;
+}
+
 bool UMythicControlsComponent::IsControlKey(FKey Key,EMythicControl C) const { return Key.IsValid() && Key==GetEffectiveKey(C,Key.IsGamepadKey()); }
 FGameplayTag UMythicControlsComponent::GetAbilityInputTag(EMythicControl C) const {
     switch(C) {
@@ -273,7 +279,12 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
             FMythicControlPress Press; Press.Control=Control; Press.StartedAt=FPlatformTime::Seconds(); Presses.Add(Key,Press); ++HeldActions.FindOrAdd(Control); return true;
         } else { SuppressedKeys.Add(Key); return true; }
     }
-    if (IsGameplayWheelOpen() && (Control==EMythicControl::CharacterMenu || Control==EMythicControl::SystemMenu)) CloseWheel(false);
+    if (IsGameplayWheelOpen() && Control == EMythicControl::SystemMenu) {
+        SuppressedKeys.Add(Key);
+        CloseWheel(false);
+        return true;
+    }
+    if (IsGameplayWheelOpen() && Control == EMythicControl::CharacterMenu) CloseWheel(false);
     if (IsGameplayWheelOpen()) {
         if (!IsMovement(Control)) { SuppressedKeys.Add(Key); return true; }
     } else if (PC->IsGameplayAbilityInputBlocked() && Control!=EMythicControl::SystemMenu && Control!=EMythicControl::CharacterMenu) { SuppressedKeys.Add(Key); return true; }
@@ -503,7 +514,13 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
         if (auto *Layout = PC->FindLocalHUDLayout()) Layout->PokeElementByName(TEXT("AbilityRow"));
         if (auto *Quick = PC->FindComponentByClass<UMythicQuickUseComponent>()) Quick->UseSelected(true);
     }
-    if (C==EMythicControl::Ping) ExecuteWheelCommand(C,0);
+    if (C == EMythicControl::Ping) {
+        if (auto *Utility = PC->FindComponentByClass<UMythicCombatUtilityComponent>()) {
+            FMythicEntityPresentationInstance Subject;
+            FVector Point;
+            if (Utility->TryCapturePingIntent(Subject, Point)) Utility->SubmitPing(EMythicPingIntent::GoHere, Subject, Point);
+        }
+    }
 }
 void UMythicControlsComponent::CancelHeldInput() {
     ++InputEpoch; // Even nested explicit cancellation defeats an in-flight handoff.
@@ -616,10 +633,15 @@ void UMythicControlsComponent::StartWheel(FKey OpenerKey) {
     }
     CancelInteraction();
     if (!IsWheelOpenCurrent(Token)) return;
-    bHasWheelPing=false;
-    if (C==EMythicControl::Ping) if (auto* Utility=Player()->FindComponentByClass<UMythicCombatUtilityComponent>()) bHasWheelPing=Utility->TryCapturePingIntent(WheelPingSubject,WheelPingPoint);
+    if (C == EMythicControl::Ping) {
+        if (auto *Utility = Player()->FindComponentByClass<UMythicCombatUtilityComponent>()) {
+            FVector Aim;
+            if (Utility->TryCapturePingIntent(Token.Subject, Aim)) Token.Point = Aim;
+        }
+    }
     if (!IsWheelOpenCurrent(Token)) return;
-    if (!Wheel) Wheel=CreateWidget<UMythicGameplayWheel>(Player(),UMythicGameplayWheel::StaticClass());
+    auto *HUD = Player()->FindLocalHUDLayout();
+    Wheel = HUD ? HUD->GameplayWheel : nullptr;
     if (Wheel && IsWheelOpenCurrent(Token)) {
         // CommonUI may flush before activation; only this exact retained opener can survive the transition.
         TGuardValue<bool> OpeningGuard(bOpeningWheel,true);
@@ -659,16 +681,6 @@ bool UMythicControlsComponent::CloseOverlayForTraversal(FKey Key) {
     const bool bCurrent=IsCurrent();
     if (!bCurrent && !bTraversalCloseReleased) SuppressedKeys.Add(Key);
     return bCurrent;
-}
-void UMythicControlsComponent::ExecuteWheelCommand(EMythicControl C,int32 Option) {
-    if (C==EMythicControl::Ping) {
-        if (auto* Utility=Player() ? Player()->FindComponentByClass<UMythicCombatUtilityComponent>():nullptr) {
-            FMythicEntityPresentationInstance Subject; FVector Point=FVector::ZeroVector;
-            const bool bCaptured=bHasWheelPing || Utility->TryCapturePingIntent(Subject,Point);
-            if (bHasWheelPing) { Subject=WheelPingSubject; Point=WheelPingPoint; bHasWheelPing=false; }
-            if (bCaptured) Utility->SubmitPing(static_cast<EMythicPingIntent>(FMath::Clamp(Option,0,7)),Subject,Point);
-        }
-    } else DispatchPress(C);
 }
 void UMythicControlsComponent::BeginCameraAdjustment() {
     if (bCameraAdjustment || !Player() || !Player()->IsLocalController()) return;

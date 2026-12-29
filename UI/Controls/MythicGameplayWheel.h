@@ -5,6 +5,7 @@
 #include "CommonInputTypeEnum.h"
 #include "Input/MythicControlsSettings.h"
 #include "Input/MythicQuickUseComponent.h"
+#include "World/Entity/MythicEntityPresentationTypes.h"
 #include "MythicGameplayWheel.generated.h"
 
 class UMythicControlsComponent;
@@ -16,18 +17,36 @@ class UImage;
 class UCommonTextBlock;
 class UCanvasPanel;
 class USizeBox;
-class UOverlay;
+class UHorizontalBox;
+class UMythicClothImage;
+class UMythicIllustration;
 class FViewport;
 class FMythicModalInputProcessor;
-struct FStreamableHandle;
 
-USTRUCT()
-struct FMythicWheelCell {
+
+UCLASS(meta=(DisableNativeTick))
+class MYTHIC_API UMythicWheelChoice : public UUserWidget {
     GENERATED_BODY()
-    UPROPERTY() TObjectPtr<UImage> Plate;
-    UPROPERTY() TObjectPtr<UImage> Icon;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Count;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Label;
+
+public:
+    void Clear();
+    void ShowSignal(const FSlateBrush &Mark);
+    void ShowHour(int32 Value);
+    void ShowEntry(const FMythicQuickUseEntry &Entry);
+    void SetStock(int32 Quantity);
+    void SetSelected(bool bSelected);
+    void SetPinned(bool bPinned);
+
+private:
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicClothImage> Stamp;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicIllustration> Icon;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Count;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Hour;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> Pin;
+
+    /** Opacity of an unavailable choice. Zero hides it, one shows it as strongly as a ready choice. */
+    UPROPERTY(EditDefaultsOnly, Category="Wheel", meta=(ClampMin="0", ClampMax="1"))
+    float SpentOpacity = .4f;
 };
 
 UCLASS(meta=(DisableNativeTick))
@@ -38,7 +57,6 @@ public:
     void OpenFor(UMythicControlsComponent* Owner, const FMythicWheelOpenToken& Token);
     void CommitHighlighted();
     void CloseWithoutCommit();
-    /** Paging keys turn the page instead of reaching a control while the wheel is open. */
     bool HandlePageKey(FKey Key);
 
 protected:
@@ -51,7 +69,7 @@ protected:
     virtual FReply NativeOnPreviewKeyDown(const FGeometry&,const FKeyEvent&) override;
     virtual FReply NativeOnKeyUp(const FGeometry&,const FKeyEvent&) override;
     virtual FReply NativeOnAnalogValueChanged(const FGeometry&,const FAnalogInputEvent&) override;
-    virtual FReply NativeOnMouseMove(const FGeometry&,const FPointerEvent&) override;
+    bool HandlePointer(const FPointerEvent &Event);
     virtual FReply NativeOnMouseWheel(const FGeometry&,const FPointerEvent&) override;
     virtual FReply NativeOnMouseButtonDown(const FGeometry&,const FPointerEvent&) override;
     virtual FReply NativeOnMouseButtonUp(const FGeometry&,const FPointerEvent&) override;
@@ -60,7 +78,19 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend struct FMythicGameplayWheelDirectionTestAccess;
 #endif
-    void Build();
+    bool BindChoices();
+    FMythicWheelPageKeys PageKeys(bool bGamepad) const;
+    bool CanUseKey(FKey Key) const;
+    void RefreshHints(ECommonInputType Device);
+    void Step(int32 Delta);
+    bool HasChoice(int32 Index) const;
+    bool CanChoose(int32 Index) const;
+    bool IsRestPage() const;
+    FText WakeTime(int32 Hour) const;
+    FVector2D FilterStick() const;
+    bool WantsStick(FVector2D Direction);
+    FText CaptionFor(int32 Index, bool bReady) const;
+    void ResetPreview();
     void QueueLayout();
     void RefreshLayout();
     void HandleViewportResize(FViewport*,uint32);
@@ -70,7 +100,7 @@ private:
     void RefreshCounts();
     void RefreshPage();
     void Highlight(int32 Index);
-    void RefreshItemPreview();
+    void RefreshItemPreview(bool bReady);
     void SelectDirection(FVector2D Direction,bool bStick);
     void ChangePage(int32 Delta);
     void DeviceChanged(ECommonInputType Type);
@@ -85,27 +115,49 @@ private:
     TWeakObjectPtr<UMythicQuickUseComponent> QuickUse;
     EMythicControl Opener = EMythicControl::Heal;
     TArray<FMythicQuickUseEntry> Entries;
-    UPROPERTY() TArray<FMythicWheelCell> Cells;
-    UPROPERTY() TObjectPtr<UCanvasPanel> WheelCanvas;
-    UPROPERTY() TObjectPtr<USizeBox> WheelSize;
-    UPROPERTY() TObjectPtr<UOverlay> SafeContent;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Title;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Detail;
-    UPROPERTY() TObjectPtr<USizeBox> ItemPreview;
-    UPROPERTY() TObjectPtr<UImage> PreviewIcon;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> PreviewName;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> PreviewCount;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> PreviewDescription;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> PageLabel;
-    UPROPERTY() TObjectPtr<UVerticalBox> Hint;
-    UPROPERTY() TObjectPtr<UMythicControlGlyph> OpenerGlyph;
-    TArray<TSharedPtr<FStreamableHandle>> IconLoads;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicWheelChoice>> Cells;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCanvasPanel> SafeContent;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> Face;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<USizeBox> WheelSize;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCanvasPanel> WheelCanvas;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicClothImage> Hand;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Detail;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<USizeBox> ItemPreview;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicIllustration> PreviewIcon;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> PreviewName;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> PreviewCount;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<class URichTextBlock> PreviewEffect;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> PreviewDescription;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UHorizontalBox> PageRow;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> PageLabel;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> PreviousPage;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> NextPage;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> OpenerGlyph;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Verb;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> CancelGlyph;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UHorizontalBox> Offer;
+
+    /** The sunrise that marks getting up immediately on the sleep page. */
+    UPROPERTY(EditDefaultsOnly, Category="Wheel") FSlateBrush Dawn;
+
+    FKey OpeningKey;
+    FMythicEntityPresentationInstance AimSubject;
+    TOptional<FVector> Aim;
+    int32 LastSignal = INDEX_NONE;
+    bool bWheelRight = true;
+    bool bCentreCursor = false;
+    bool bAcceptPointer = false;
+    void PlaceCursor();
+    float AuthoredDiameter = 0;
+    float PreviewWidth = 0;
+    float PreviewHeight = 0;
+    FVector2D ChoiceSize = FVector2D::ZeroVector;
     FDelegateHandle InventoryChanged;
     FDelegateHandle DeviceHandle;
     FDelegateHandle ViewportHandle;
     FTimerHandle LayoutTimer;
-    FVector2D WheelCenter=FVector2D(160,174);
-    float PointerNeutralRadius=48;
+    FVector2D WheelCenter = FVector2D::ZeroVector;
+    float PointerNeutralRadius = 0;
     FVector2D Stick = FVector2D::ZeroVector;
     FVector2D PageDirection = FVector2D::ZeroVector;
     FVector2D LastSelectionDirection = FVector2D::ZeroVector;
@@ -113,7 +165,6 @@ private:
     bool bGetUp = false;
     int32 Page = 0;
     int32 Selected = INDEX_NONE;
-    uint32 IconRevision = 0;
     bool bAwaitFreshDirection = true;
     bool bOpen = false;
     bool bCommitted = false;

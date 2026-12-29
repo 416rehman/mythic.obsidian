@@ -35,6 +35,8 @@ struct MYTHIC_API FMythicQuickUseEntry {
     UPROPERTY(BlueprintReadOnly) int32 Quantity = 0;
     UPROPERTY(BlueprintReadOnly) TSoftObjectPtr<UTexture2D> Icon;
     int32 SortPriority = 0;
+    // One surviving stack supplies batch values on demand. Rebuilding the catalogue need not format every recipe.
+    TWeakObjectPtr<class UConsumableEffectFragment> Effect;
 };
 
 DECLARE_MULTICAST_DELEGATE(FMythicQuickUseEntriesChanged);

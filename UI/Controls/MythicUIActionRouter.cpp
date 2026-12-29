@@ -19,16 +19,11 @@
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/PlayerController.h"
 #include "ICommonInputModule.h"
-#include "NativeGameplayTags.h"
+#include "UI/MythicTags_UI.h"
 #include "PrimaryGameLayout.h"
 #include "UI/MythicActivatableWidget.h"
 
 namespace {
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackModalLayer, "UI.Layer.Modal");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackMenuLayer, "UI.Layer.Menu");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_MythicBackGameMenuLayer, "UI.Layer.GameMenu");
-
-
 class FMythicAnalogCursor final : public FCommonAnalogCursor {
 public:
     explicit FMythicAnalogCursor(const UCommonUIActionRouterBase& Router)
@@ -286,7 +281,7 @@ UCommonActivatableWidget *UMythicUIActionRouter::FindActiveMenu() const {
         return nullptr;
     }
 
-    const FGameplayTag MenuLayers[] = {TAG_MythicBackModalLayer, TAG_MythicBackMenuLayer, TAG_MythicBackGameMenuLayer};
+    const FGameplayTag MenuLayers[] = {UI_LAYER_MODAL, UI_LAYER_MENU, UI_LAYER_GAME_MENU};
     for (const FGameplayTag &Tag : MenuLayers) {
         const UCommonActivatableWidgetContainerBase *Layer = Layout->GetLayerWidget(Tag);
         UCommonActivatableWidget *Menu = Layer && Layer->IsVisible() ? Layer->GetActiveWidget() : nullptr;

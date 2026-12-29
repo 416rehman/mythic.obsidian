@@ -34,6 +34,9 @@
 #include "GAS/MythicTagComponent.h"
 #include "TimerManager.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UI/Controls/MythicGameplayWheel.h"
+#include "UI/MythicUIKit.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicAbilityIntentComponent.h"
@@ -70,6 +73,20 @@ void UMythicHUDLayout::NativeOnInitialized() {
         if (PartySignalsClass) {
             CombatUtilityOverlay = WorldLayers.GetOrCreateInstance<UMythicCombatUtilityOverlay>(PartySignalsClass);
             AddWorldLayer(CombatUtilityOverlay);
+        }
+        if (const auto *Kit = UMythicUIKit::Get(); Kit && Kit->GameplayWheelClass) {
+            GameplayWheel = WorldLayers.GetOrCreateInstance<UMythicGameplayWheel>(Kit->GameplayWheelClass);
+            if (GameplayWheel) {
+                // The director keeps its current target while the wheel owns the verbs.
+                GameplayWheel->OnActivated().AddWeakLambda(this, [this] {
+                    if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::Collapsed);
+                    SetSalienceTicking(true);
+                });
+                GameplayWheel->OnDeactivated().AddWeakLambda(this, [this] {
+                    if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::SelfHitTestInvisible);
+                    SetSalienceTicking(true);
+                });
+            }
         }
     }
 
@@ -457,6 +474,7 @@ void UMythicHUDLayout::SetSalienceTicking(bool bEnabled) {
 void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
     // Expiry can change a target on the very tick that would otherwise stop the timer.
     const bool bWindowOpen = ApplyRules();
+    const bool bChoosing = GameplayWheel && GameplayWheel->IsActivated();
     bool bAnyMoving = false;
     const bool bRevealAll = ShouldRevealEverything();
 
@@ -469,7 +487,9 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
 
         const EMythicHUDSalience Want = HUDElements[Index].Want;
         const bool bReveal = bRevealAll && HUDElements[Index].Rule.bShowOnRequest;
-        const float TargetAlpha = SalienceTargetAlpha(Want, bReveal) * AccessibilityHUDOpacity();
+        // Let activity expire under the wheel. Vitals manage their own salience and stay live.
+        const bool bYield = bChoosing && HUDElements[Index].bHasRule;
+        const float TargetAlpha = bYield ? 0.f : SalienceTargetAlpha(Want, bReveal) * AccessibilityHUDOpacity();
         const float DimTint = HUDElements[Index].DimTintOverride >= 0.0f ? HUDElements[Index].DimTintOverride : DimOpacity;
         const float TargetTint = SalienceTargetTint(Want, bReveal, DimTint);
 
@@ -480,12 +500,13 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
         const bool bAlphaSettled = FMath::IsNearlyEqual(CurrentAlpha, TargetAlpha, 0.004f);
         const bool bTintSettled = !bTintable || FMath::IsNearlyEqual(CurrentTint, TargetTint, 0.004f);
 
+        const auto TargetVisibility = bAlphaSettled && TargetAlpha <= 0.f
+            ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
+        if (Widget->GetVisibility() != TargetVisibility) Widget->SetVisibility(TargetVisibility);
         if (bAlphaSettled && bTintSettled) {
             if (CurrentAlpha != TargetAlpha) {
                 Widget->SetRenderOpacity(TargetAlpha);
             }
-            const auto TargetVisibility = TargetAlpha > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-            if (Widget->GetVisibility() != TargetVisibility) Widget->SetVisibility(TargetVisibility);
             if (bTintable && CurrentTint != TargetTint) {
                 SetWidgetTint(Widget, TargetTint);
             }
@@ -500,9 +521,6 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
             const float Speed = TargetTint > CurrentTint ? SalienceFadeInSpeed : SalienceFadeOutSpeed;
             SetWidgetTint(Widget, FMath::FInterpConstantTo(CurrentTint, TargetTint, DeltaSeconds, Speed));
         }
-        Widget->SetVisibility(bAlphaSettled && TargetAlpha <= 0.0f
-                                  ? ESlateVisibility::Collapsed
-                                  : ESlateVisibility::HitTestInvisible);
         bAnyMoving = true;
     }
 

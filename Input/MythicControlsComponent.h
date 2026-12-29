@@ -39,6 +39,8 @@ struct FMythicWheelOpenToken {
     double StartedAt=0;
     EMythicControl Control=EMythicControl::Count;
     TWeakObjectPtr<APawn> Pawn;
+    FMythicEntityPresentationInstance Subject;
+    TOptional<FVector> Point;
 };
 
 DECLARE_MULTICAST_DELEGATE(FMythicControlsChanged);
@@ -84,7 +86,7 @@ public:
     void CloseWheel(bool bCommit);
     /** Only the synchronous overlay-close flush may preserve a pending physical traversal press. */
     bool IsClosingForTraversalInput() const { return bTraversalCloseHandoff; }
-    void ExecuteWheelCommand(EMythicControl Command, int32 Option = INDEX_NONE);
+    bool KeepsKeyOnWheel(FKey Key) const;
     bool IsControlKey(FKey Key, EMythicControl Control) const;
     FVector GetMovementIntent() const;
     FMythicControlsChanged OnControlsChanged;
@@ -175,7 +177,4 @@ private:
     bool bTraversalCloseReleased = false;
     FKey TraversalCloseKey;
     bool bEditingMappings = false;
-    bool bHasWheelPing = false;
-    FMythicEntityPresentationInstance WheelPingSubject;
-    FVector WheelPingPoint = FVector::ZeroVector;
 };

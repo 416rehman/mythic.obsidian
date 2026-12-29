@@ -2,40 +2,54 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Input/MythicControlsSettings.h"
 #include "Input/MythicQuickUseComponent.h"
+#include "MassAbilityCooldown.h"
 #include "MythicQuickUseHudCell.generated.h"
 
 class UImage;
 class UCommonTextBlock;
 class UMythicControlGlyph;
-struct FStreamableHandle;
+class UMythicIllustration;
+class UMythicSkillDefinition;
+class USizeBox;
 
-/** Passive view of the owner's current eligible inventory projection, never a use/admission test. */
+/** One authored action well. Only the remedy listens to inventory changes. */
 UCLASS(meta=(DisableNativeTick))
 class MYTHIC_API UMythicQuickUseHudCell : public UUserWidget {
     GENERATED_BODY()
 public:
-    UMythicQuickUseHudCell(const FObjectInitializer& Initializer);
-    void InitializePurpose(bool bInHealing);
+    void InitializePurpose(EMythicControl Control);
+    void ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive);
+    void SetCountdown(int32 Seconds, float Progress);
+    static FText StockLabel(int32 Quantity);
+    FMassAbilityCooldown Cooldown;
+
 protected:
-    virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+
 private:
-    void Build();
     void Refresh();
-    void ClearLoads();
-    void ResolveSelectedDefinition(uint32 Revision,FMythicQuickUseKey Key);
-    void RefreshIcon(const FSoftObjectPath& Path);
-    UPROPERTY() TObjectPtr<UImage> Icon;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Count;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Empty;
-    UPROPERTY() TObjectPtr<UMythicControlGlyph> Glyph;
+    void ClearDefinition();
+    void ResolveSelectedDefinition();
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> Well;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> Illustration;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Stock;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicControlGlyph> ControlHint;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Sweep;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Countdown;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicClothImage> ActiveMark;
+
+    /** Scalar on the cooldown sweep, from zero at cast to one when the action is ready. */
+    UPROPERTY(EditDefaultsOnly, Category = "Cooldown") FName ProgressParameter;
+
     TWeakObjectPtr<UMythicQuickUseComponent> QuickUse;
+    TWeakObjectPtr<UMythicSkillDefinition> ShownSkill;
     FMythicQuickUseKey ShownKey;
-    FSoftObjectPath IconPath;
-    TSharedPtr<FStreamableHandle> DefinitionLoad,IconLoad;
+    TSharedPtr<struct FStreamableHandle> DefinitionLoad;
     FDelegateHandle EntriesChanged;
-    uint32 SelectionRevision=0,IconRevision=0;
-    bool bHealing=true,bConstructed=false;
+    bool bHealing = false;
+    int32 ShownSeconds = INDEX_NONE;
 };

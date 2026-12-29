@@ -1,17 +1,8 @@
 #include "MythicAbilityHudWidget.h"
-#include "Blueprint/WidgetTree.h"
-#include "CommonTextBlock.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
-#include "Components/Image.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
 #include "Components/SizeBox.h"
-#include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
-#include "Engine/AssetManager.h"
-#include "Engine/StreamableManager.h"
-#include "Engine/Texture2D.h"
+#include "UI/MythicUIStyle.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GAS/MythicCombatComponent.h"
@@ -20,13 +11,10 @@
 #include "GAS/MythicTagComponent.h"
 #include "Input/MythicInputConfig.h"
 #include "Input/MythicControlsComponent.h"
-#include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicCharacter.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicPlayerController.h"
 #include "Progression/Skills/MythicSkillComponent.h"
-#include "UI/MythicUIKit.h"
-#include "UI/MythicUIStyle.h"
 #include "UI/Controls/MythicControlGlyph.h"
 #include "UI/Controls/MythicQuickUseHudCell.h"
 #include "TimerManager.h"
@@ -38,39 +26,26 @@ UMythicAbilityHudWidget::UMythicAbilityHudWidget(const FObjectInitializer& Initi
 void UMythicAbilityHudWidget::NativeOnInitialized() { Super::NativeOnInitialized(); BuildCells(); }
 
 void UMythicAbilityHudWidget::BuildCells() {
-    if (!WidgetTree || !Cells.IsEmpty()) return;
-    const auto &Style = FMythicUIStyle::Get();
-    const auto *Kit = UMythicUIKit::Get();
-    SlotPlate = FMythicUIStyle::MakeSlotBrush();
-    LockedPlate = FMythicUIStyle::MakeSlotBrush(true);
+    if (!PreparedSpace || !AbilityRow || !Remedy || !Cells.IsEmpty()) return;
     ZoomOut->SetControl(EMythicControl::Secondary);
     ZoomIn->SetControl(EMythicControl::Primary);
     FinishCamera->SetControl(EMythicControl::CameraMode);
     CameraAdjustmentHint->SetVisibility(ESlateVisibility::Collapsed);
-    auto* Heal=WidgetTree->ConstructWidget<UMythicQuickUseHudCell>(); Heal->InitializePurpose(true);
-    auto* HealSlot=AbilityRow->AddChildToHorizontalBox(Heal); HealSlot->SetVerticalAlignment(VAlign_Bottom); HealSlot->SetPadding(FMargin(0, 0, Style.SpaceM, 0));
-    Cells.SetNum(UMythicSkillComponent::SlotCount);
-    for (int32 Index=0;Index<UMythicSkillComponent::SlotCount;++Index) {
-        auto& Cell=Cells[Index];
-        auto* Column=WidgetTree->ConstructWidget<UVerticalBox>();
-        auto *CellWidth = WidgetTree->ConstructWidget<USizeBox>();
-        Cell.Root = CellWidth;
-        CellWidth->SetMinDesiredWidth(Style.HudSlotSize + Style.SpaceS);
-        CellWidth->SetVisibility(ESlateVisibility::Collapsed);
-        CellWidth->AddChild(Column);
-        AbilityRow->AddChildToHorizontalBox(CellWidth)->SetPadding(FMargin(Index ? Style.SpaceS : 0, 0, 0, 0));
-        const auto Well = FMythicUIStyle::MakeHudSlot(*WidgetTree, *Column, SlotPlate);
-        Cell.Plate = Well.Plate;
-        Cell.Icon = Well.Icon;
-        Well.Glyph->SetControl(static_cast<EMythicControl>(static_cast<uint8>(EMythicControl::SkillQ) + Index));
-        Cell.Sweep = FMythicUIStyle::AddHudLayer(*WidgetTree, *Well.Layers, Style.SpaceXS);
-        if (Kit) Cell.Sweep->SetBrush(Kit->MakeBrush(TEXT("Radial.Sweep"), EMythicUIState::Normal, FVector2D(Style.HudSlotSize, Style.HudSlotSize)));
-        Cell.SweepMaterial = Cell.Sweep->GetDynamicMaterial();
-        Cell.Countdown=FMythicUIStyle::MakeText(this,EMythicTextRole::Body);
-        auto* NumberSlot=Well.Layers->AddChildToOverlay(Cell.Countdown); NumberSlot->SetHorizontalAlignment(HAlign_Center); NumberSlot->SetVerticalAlignment(VAlign_Center);
-        Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed);
-        Cell.Countdown->SetVisibility(ESlateVisibility::Collapsed);
+    Remedy->InitializePurpose(EMythicControl::Heal);
+    // Budget the full loadout even at rest. A growing life bar looks like a heal.
+    const float Diameter = FMythicUIStyle::Get().HudSlotSize;
+    float Width = 0.f;
+    for (int32 Index = 0; Index < AbilityRow->GetChildrenCount(); ++Index) {
+        auto *Action = Cast<UMythicQuickUseHudCell>(AbilityRow->GetChildAt(Index));
+        if (!Action) continue;
+        const auto Spacing = CastChecked<UHorizontalBoxSlot>(Action->Slot)->GetPadding();
+        Width += Diameter + Spacing.Left + Spacing.Right;
+        if (Action == Remedy) continue;
+        if (Cells.Num() == UMythicSkillComponent::SlotCount) break;
+        Action->InitializePurpose(static_cast<EMythicControl>(static_cast<uint8>(EMythicControl::SkillQ) + Cells.Num()));
+        Cells.Add(Action);
     }
+    PreparedSpace->SetWidthOverride(Width);
     SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
@@ -137,14 +112,10 @@ void UMythicAbilityHudWidget::Unbind() {
     }
     ASC.Reset(); Skills.Reset(); BoundController.Reset();
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);
-    for (auto& Cell:Cells) {
-        ++Cell.IconRevision; if (Cell.IconLoad) Cell.IconLoad->CancelHandle(); Cell.IconLoad.Reset(); Cell.IconPath.Reset();
-        Cell.Definition=nullptr; Cell.Cooldown={}; Cell.ShownSeconds=INDEX_NONE;
-        Cell.Icon->SetBrushFromTexture(nullptr); Cell.Icon->SetVisibility(ESlateVisibility::Collapsed);
-        Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(false);
-        Cell.Countdown->SetVisibility(ESlateVisibility::Collapsed);
-        Cell.Plate->SetBrush(LockedPlate);
-        Cell.Root->SetVisibility(ESlateVisibility::Collapsed);
+    for (UMythicQuickUseHudCell *Cell : Cells) {
+        Cell->Cooldown = {};
+        Cell->SetCountdown(0, 0.f);
+        Cell->ShowSkill(nullptr, false, false);
     }
 }
 
@@ -152,7 +123,6 @@ void UMythicAbilityHudWidget::NativeDestruct() {
     bConstructed=false; Unbind();
     if (GetWorld()) { GetWorld()->GetTimerManager().ClearTimer(BindRetry); GetWorld()->GetTimerManager().ClearTimer(RefreshTimer); GetWorld()->GetTimerManager().ClearTimer(CooldownTimer); }
     bRefreshQueued=false;
-    for (auto& Cell:Cells) { ++Cell.IconRevision; if (Cell.IconLoad) Cell.IconLoad->CancelHandle(); Cell.IconLoad.Reset(); Cell.IconPath.Reset(); Cell.Definition=nullptr; }
     Super::NativeDestruct();
 }
 
@@ -178,20 +148,6 @@ void UMythicAbilityHudWidget::HandleTagChanged(FGameplayTag,int32) { QueueRefres
 void UMythicAbilityHudWidget::HandleStatChanged(const FMythicStat &Stat, float Before, float After) {
     if (Stat == STAT_STAMINA_COST_REDUCTION) QueueRefresh();
 }
-void UMythicAbilityHudWidget::RefreshIcon(int32 Index,const FSoftObjectPath& Path) {
-    auto& Cell=Cells[Index]; if (Cell.IconPath==Path) return;
-    Cell.IconPath=Path; const uint32 Revision=++Cell.IconRevision;
-    if (Cell.IconLoad) Cell.IconLoad->CancelHandle(); Cell.IconLoad.Reset();
-    Cell.Icon->SetBrushFromTexture(nullptr); Cell.Icon->SetVisibility(ESlateVisibility::Collapsed);
-    if (Path.IsNull()) return;
-    auto SetLoaded=[this,Index,Path,Revision]() {
-        if (!bConstructed || !Cells.IsValidIndex(Index) || Cells[Index].IconRevision!=Revision || Cells[Index].IconPath!=Path) return;
-        if (auto* Texture=Cast<UTexture2D>(Path.ResolveObject())) { Cells[Index].Icon->SetBrushFromTexture(Texture); Cells[Index].Icon->SetVisibility(ESlateVisibility::HitTestInvisible); }
-    };
-    if (Path.ResolveObject()) SetLoaded();
-    else Cell.IconLoad=UAssetManager::GetStreamableManager().RequestAsyncLoad(Path,FStreamableDelegate::CreateWeakLambda(this,SetLoaded));
-}
-
 void UMythicAbilityHudWidget::Refresh() {
     bRefreshQueued=false;
     if (!bConstructed || !GetWorld()) return;
@@ -204,17 +160,14 @@ void UMythicAbilityHudWidget::Refresh() {
     bool Timed=false;
     double CostDelay = 0.;
     const bool bMovingVitals = Component->HasActiveVitalRates();
-    const auto &Style = FMythicUIStyle::Get();
     const auto *Character = GetOwningPlayerPawn<AMythicCharacter>();
     const bool bLoaded = OwnerSkills->IsReady();
     const bool bAcceptsInput = bLoaded && Character && Component->GetAvatarActor() == Character && Component->CanAcceptAbilityInput();
     for (int32 Index=0;Index<Cells.Num();++Index) {
-        auto& Cell=Cells[Index]; Cell.Definition=OwnerSkills->GetSkillInSlot(Index);
-        // Only assigned actions compete with the world. The loadout page owns empty sockets and locks.
-        Cell.Root->SetVisibility(bLoaded && Cell.Definition ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        RefreshIcon(Index,Cell.Definition ? Cell.Definition->Icon.ToSoftObjectPath() : FSoftObjectPath{});
+        auto &Cell = *Cells[Index];
+        auto *Skill = bLoaded ? OwnerSkills->GetSkillInSlot(Index) : nullptr;
         const auto *Window = OwnerSkills->GetWindow(Index);
-        Cell.Cooldown = OwnerSkills->GetCooldown(Cell.Definition);
+        Cell.Cooldown = OwnerSkills->GetCooldown(Skill);
         const float Remaining = Cell.Cooldown.Remaining(Now).GetTotalSeconds();
         if (Remaining > 0.f) Timed = true;
         else Cell.Cooldown = {};
@@ -224,11 +177,8 @@ void UMythicAbilityHudWidget::Refresh() {
             && Window->CanStart(bMovingVitals ? &Delay : nullptr);
         if (Delay > 0. && (CostDelay == 0. || Delay < CostDelay)) CostDelay = Delay;
 
-        const bool bUnavailable = !bLoaded || !OwnerSkills->IsSlotUnlocked(Index)
-            || (Cell.Definition && !Active && !Ready && Remaining <= 0.f);
-        Cell.Plate->SetBrush(bUnavailable ? LockedPlate : SlotPlate);
-        Cell.Icon->SetColorAndOpacity(Ready || (Active && Remaining <= 0.f) ? FLinearColor::White : Style.InkLabel);
-        Cell.Sweep->SetVisibility(Remaining>0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed); Cell.Sweep->ForceVolatile(Remaining>0);
+        const bool bAvailable = OwnerSkills->IsSlotUnlocked(Index) && (Ready || (Active && Remaining <= 0.f));
+        Cell.ShowSkill(Skill, bAvailable, Skill && Active);
     }
     if (CostDelay > 0.) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
@@ -254,24 +204,16 @@ void UMythicAbilityHudWidget::AdvanceCooldowns() {
     if (!bConstructed || !GetWorld()) return;
     const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
     bool Timed = false, Expired = false;
-    for (auto& Cell:Cells) {
+    for (UMythicQuickUseHudCell *Action : Cells) {
+        auto &Cell = *Action;
         const float Remaining = Cell.Cooldown.Remaining(Now).GetTotalSeconds();
-        Timed |= Remaining > 0.f;
-        if (!Cell.Cooldown.GetDuration().IsZero() && Remaining <= 0.f) {
+        if (Remaining > 0.f) {
+            Timed = true;
+            Cell.SetCountdown(FMath::CeilToInt(Remaining), 1.f - Remaining / Cell.Cooldown.GetDuration().GetTotalSeconds());
+        } else {
+            Expired |= !Cell.Cooldown.GetDuration().IsZero();
             Cell.Cooldown = {};
-            Expired = true;
-            Cell.Sweep->SetVisibility(ESlateVisibility::Collapsed);
-            Cell.Sweep->ForceVolatile(false);
-        }
-        const int32 Seconds=Remaining>0 ? FMath::Max(1,FMath::CeilToInt(Remaining)) : 0;
-        if (Cell.ShownSeconds != Seconds) {
-            Cell.ShownSeconds = Seconds;
-            const auto Text = Seconds > 0 ? FText::AsNumber(Seconds) : FText::GetEmpty();
-            FMythicUIStyle::SetOptionalText(Cell.Countdown, Text, FMythicUIStyle::Get().Ink);
-        }
-        if (Cell.SweepMaterial && Remaining > 0.f) {
-            const float Duration = Cell.Cooldown.GetDuration().GetTotalSeconds();
-            Cell.SweepMaterial->SetScalarParameterValue(TEXT("Progress"), 1.f - Remaining / Duration);
+            Cell.SetCountdown(0, 0.f);
         }
     }
     if (!Timed) GetWorld()->GetTimerManager().ClearTimer(CooldownTimer);

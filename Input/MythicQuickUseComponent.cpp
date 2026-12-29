@@ -38,7 +38,8 @@ void UMythicQuickUseComponent::RefreshInventories() {
 }
 namespace {
 void AddQuickUseEntry(TArray<FMythicQuickUseEntry> &Entries, TMap<FMythicQuickUseKey, int32> &Indices,
-                      const FMythicQuickUseKey &Key, const UItemDefinition &Definition, int32 Quantity, int32 Priority) {
+                      const FMythicQuickUseKey &Key, const UItemDefinition &Definition, int32 Quantity,
+                      const FMythicItemUse &Use) {
     if (const auto *Index = Indices.Find(Key)) {
         Entries[*Index].Quantity += Quantity;
         return;
@@ -50,7 +51,8 @@ void AddQuickUseEntry(TArray<FMythicQuickUseEntry> &Entries, TMap<FMythicQuickUs
     Entry.Icon = Definition.Icon2d;
     Entry.Description = Definition.Description;
     Entry.Quantity = Quantity;
-    Entry.SortPriority = Priority;
+    Entry.Effect = Use.Effect;
+    Entry.SortPriority = Use.Config->QuickUsePriority;
 }
 }
 
@@ -71,7 +73,7 @@ void UMythicQuickUseComponent::RebuildEntries() {
             Key.Variant = Use.Config->QuickUseVariant;
             Key.Rolls = Use.Effect->GetRolls();
             const auto Add = [&](auto &Entries, auto &Indices) {
-                AddQuickUseEntry(Entries, Indices, Key, *Definition, Item->GetStacks(), Use.Config->QuickUsePriority);
+                AddQuickUseEntry(Entries, Indices, Key, *Definition, Item->GetStacks(), Use);
             };
             if (Use.Config->bHealing) Add(HealingEntries, HealingIndices);
             if (Use.Config->bUtility) Add(UtilityEntries, UtilityIndices);

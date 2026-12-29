@@ -74,6 +74,7 @@
 #include "CommonTextBlock.h"
 #include "Components/SizeBox.h"
 #include "Components/SizeBoxSlot.h"
+#include "UI/Widgets/MythicAbilityHudWidget.h"
 #include "Components/GridPanel.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/RichTextBlock.h"
@@ -303,10 +304,32 @@ bool FMythicCombatHudTest::RunTest(const FString &) {
         const auto *Left = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(0)->Slot);
         const auto *Keys = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(1)->Slot);
         const auto *Right = CastChecked<UHorizontalBoxSlot>(Row->GetChildAt(2)->Slot);
-        TestTrue(TEXT("The health track yields room to the longest active chord"),
-            Row->GetChildAt(0) == Tree->FindWidget(TEXT("PlayerStatus")) && Left->GetSize().SizeRule == ESlateSizeRule::Fill
-            && Left->GetHorizontalAlignment() == HAlign_Left && Right->GetSize().SizeRule == ESlateSizeRule::Fill
-            && Right->GetSize().Value == Left->GetSize().Value);
+        TStrongObjectPtr<UMythicAbilityHudWidget> Bar(NewObject<UMythicAbilityHudWidget>(
+            GetTransientPackage(), Row->GetChildAt(1)->GetClass()));
+        if (!TestTrue(TEXT("The action row binds"), Bar->Initialize() && Bar->PreparedSpace && Bar->AbilityRow)) return false;
+        Bar->BuildCells();
+        const auto *Fit = Cast<UScaleBox>(Bar->PreparedSpace->GetContent());
+        TestTrue(TEXT("Long bindings fit inside the reserved space"), Fit && Fit->GetContent() == Bar->AbilityRow
+            && Fit->GetStretch() == EStretch::ScaleToFit && Fit->GetStretchDirection() == EStretchDirection::DownOnly);
+        // A size box ignores its width if its direct child collapses. Measure both states after layout.
+        const auto Rail = Bar->PreparedSpace->TakeWidget();
+        const auto Measure = [&](ESlateVisibility State) {
+            Bar->AbilityRow->SetVisibility(State);
+            Rail->SlatePrepass(1.f);
+            return Rail->GetDesiredSize().X;
+        };
+        const auto Width = Measure(ESlateVisibility::HitTestInvisible);
+        TestTrue(TEXT("The action row keeps its place through a fade"),
+            Width > 0 && Measure(ESlateVisibility::Collapsed) == Width && Measure(ESlateVisibility::HitTestInvisible) == Width);
+        const auto *Reserve = Row->GetChildAt(0);
+        const auto *Health = Tree->FindWidget(TEXT("PlayerStatus"));
+        const auto *Track = Health ? Cast<UOverlaySlot>(Health->Slot) : nullptr;
+        TestTrue(TEXT("Fading health cannot move the prepared actions"),
+            Reserve->GetVisibility() != ESlateVisibility::Collapsed && Row->GetChildAt(2)->GetVisibility() != ESlateVisibility::Collapsed
+            && Track && Health->GetParent() == Reserve && Track->GetHorizontalAlignment() == HAlign_Left);
+        TestTrue(TEXT("The health track leaves room for the prepared actions"),
+            Left->GetSize().SizeRule == ESlateSizeRule::Fill && Left->GetHorizontalAlignment() == HAlign_Fill
+            && Right->GetSize().SizeRule == ESlateSizeRule::Fill && Right->GetSize().Value == Left->GetSize().Value);
         TestTrue(TEXT("The actions keep a gap on both sides of centre"),
             Row->GetChildAt(1) == Tree->FindWidget(TEXT("AbilityHUD")) && Keys->GetSize().SizeRule == ESlateSizeRule::Automatic
             && Keys->GetPadding().Left > 0.f && Keys->GetPadding().Left == Keys->GetPadding().Right);
