@@ -38,6 +38,10 @@ struct MYTHIC_API FMythicDurableCharacterSaveResult {
 DECLARE_DELEGATE_OneParam(FMythicDurableCharacterSaveComplete,
                           const FMythicDurableCharacterSaveResult &);
 
+/** A read-only check before the local player leaves the title. */
+enum class EMythicRosterState : uint8 { Ready, Older, Newer, Unavailable };
+DECLARE_DELEGATE_OneParam(FMythicRosterChecked, EMythicRosterState);
+
 enum class EMythicCharacterLoadResult : uint8 {
     Loaded,
     /** The character is loading or loaded for another player, or this player already plays a different one. */
@@ -284,6 +288,8 @@ public:
     /** The local profile owns its roster. A remote controller never chooses a host's local save. */
     TArray<FMythicCharacterMetadata> GetLocalCharacters(const APlayerController &Controller);
     FString GetLocalSelection(const APlayerController &Controller);
+    static EMythicRosterState InspectCharacter(const FString &Slot, const UMythicSaveGame *Save);
+    void CheckLocalCharacter(const APlayerController &Controller, const FString &CharacterId, FMythicRosterChecked Complete);
     bool SelectLocalCharacter(const APlayerController &Controller, const FString &CharacterId);
     bool CreateLocalCharacter(const APlayerController &Controller, const FString &Name, FText &Error);
     bool DeleteLocalCharacter(const APlayerController &Controller, const FString &CharacterId);

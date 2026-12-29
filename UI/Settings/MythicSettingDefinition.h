@@ -149,6 +149,7 @@ struct MYTHIC_API FMythicSettingDefinition {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     float DefaultValue = 0.0f;
 
+    float EffectiveDisplayScale() const { return DisplayScale != 0.f ? DisplayScale : 1.f; }
     TArray<FMythicSettingOption> GetOptions() const;
 };
 
@@ -164,6 +165,10 @@ struct MYTHIC_API FMythicSettingCategory {
     /** Localized label shown on the category rail. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     FText Label;
+
+    /** Print beside this category on the title and in play. Use the same mark for the same destination. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
+    TObjectPtr<class UMaterialInterface> Print;
 
     /** Group order within this tab. A group not listed here falls to the end in authoring order. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")

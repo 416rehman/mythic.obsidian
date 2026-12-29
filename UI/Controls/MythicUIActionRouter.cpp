@@ -6,6 +6,8 @@
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "EnhancedInputSubsystems.h"
 #include "Input/CommonAnalogCursor.h"
+#include "Input/MythicControlsComponent.h"
+#include "Player/MythicPlayerController.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Application/SlateUser.h"
 #include "GameFramework/PlayerController.h"
@@ -54,7 +56,13 @@ public:
         return FCommonAnalogCursor::HandleKeyDownEvent(Slate, Event);
     }
 
+    virtual bool HandleMouseButtonUpEvent(FSlateApplication& Slate, const FPointerEvent& Event) override {
+        if (!Event.IsTouchEvent()) ObserveRelease(Event.GetUserIndex(), Event.GetEffectingButton());
+        return FCommonAnalogCursor::HandleMouseButtonUpEvent(Slate, Event);
+    }
+
     virtual bool HandleKeyUpEvent(FSlateApplication& Slate, const FKeyEvent& Event) override {
+        ObserveRelease(Event.GetUserIndex(), Event.GetKey());
         const auto KeepAlive = AsShared();
         const FPress* Press = Presses.FindByPredicate([&](const FPress& P) { return SamePress(P.Event, Event); });
         const uint64 Serial = Press ? Press->Serial : 0;
@@ -102,6 +110,19 @@ protected:
     }
 
 private:
+    void ObserveRelease(uint32 User, FKey Key) const {
+        if (bDeinitializing || ForcedRelease.IsSet() || int32(User) != GetOwnerUserIndex()
+            || ActionRouter.CanProcessNormalGameInput()
+            || (Key.IsMouseButton() && ActionRouter.GetInputSubsystem().GetIsGamepadSimulatedClick())
+            || !IsGameViewportInFocusPathWithoutCapture()) return;
+
+        // A menu can keep the real up from PlayerInput after the controller has cancelled its holds.
+        // A live hold still belongs to the wheel, gameplay or the accepting widget.
+        const auto *Local = ActionRouter.GetLocalPlayer();
+        const auto *PC = Local ? Cast<AMythicPlayerController>(Local->GetPlayerController(Local->GetWorld())) : nullptr;
+        if (PC && PC->ControlsComponent) PC->ControlsComponent->ReleaseCancelledKey(Key);
+    }
+
     struct FPress {
         FKeyEvent Event;
         bool bMenuOrigin;

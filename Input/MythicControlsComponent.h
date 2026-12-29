@@ -54,6 +54,8 @@ public:
     UMythicControlsComponent();
     void InitializeLocalInput();
     bool HandleKey(FKey Key, EInputEvent Event);
+    /** Forget only a cancelled press when CommonUI receives its physical release. */
+    bool ReleaseCancelledKey(FKey Key) { return SuppressedKeys.Remove(Key) != 0; }
     void AdvanceInput(float DeltaSeconds);
     void CancelHeldInput();
     bool IsGameplayWheelOpen() const;

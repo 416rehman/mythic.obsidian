@@ -58,6 +58,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Settings")
     static FText GetDisplayText(const FMythicSettingDefinition &Def);
 
+    /** The same units for the track preview, saved value and optional suffix on keyboard input. */
+    static FText FormatNumber(const FMythicSettingDefinition &Def, float Raw);
+    static TOptional<float> ParseNumber(const FMythicSettingDefinition &Def, FString Input);
+
     /** True when the value is its authored default, so a row can mark itself as changed. */
     UFUNCTION(BlueprintPure, Category = "Settings")
     static bool IsAtDefault(const FMythicSettingDefinition &Def);
@@ -117,6 +121,8 @@ public:
     static bool HasStagedChanges();
 
     static bool OnlyCameraAndScaleChanged();
+    static bool HasLocalChanges();
+    static bool IsPartySuspended(const FMythicSettingDefinition &Def);
 
     /** Keep everything currently previewing. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")

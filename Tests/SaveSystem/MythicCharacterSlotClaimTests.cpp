@@ -731,6 +731,19 @@ bool FMythicCharacterSlotSchemaReplacementTest::RunTest(const FString &Parameter
         return false;
     }
 
+    const auto *OldSave = FMythicSlotFrameFixture::Read(Older);
+    const auto *NewSave = FMythicSlotFrameFixture::Read(Newer);
+    TestTrue(TEXT("The roster recognises an older character before loading"),
+        UMythicSaveGameSubsystem::InspectCharacter(Older, OldSave) == EMythicRosterState::Older);
+    TestTrue(TEXT("The roster recognises a newer character before loading"),
+        UMythicSaveGameSubsystem::InspectCharacter(Newer, NewSave) == EMythicRosterState::Newer);
+    TestTrue(TEXT("A copied character cannot be chosen"),
+        UMythicSaveGameSubsystem::InspectCharacter(Older, NewSave) == EMythicRosterState::Unavailable);
+    TestTrue(TEXT("An unreadable character cannot be chosen"),
+        UMythicSaveGameSubsystem::InspectCharacter(Older, nullptr) == EMythicRosterState::Unavailable);
+    TestEqual(TEXT("Browsing leaves the older frame alone"), ReadSchemaVersion(Older), CurrentCharacterSaveVersion - 1);
+    TestEqual(TEXT("Browsing leaves the newer frame alone"), ReadSchemaVersion(Newer), CurrentCharacterSaveVersion + 1);
+
     AddExpectedMessagePlain(TEXT("replacing it with a new character"), ELogVerbosity::Error,
                             EAutomationExpectedMessageFlags::Contains, 1);
     AddExpectedMessagePlain(TEXT("was written by a newer build"), ELogVerbosity::Error,
@@ -746,6 +759,8 @@ bool FMythicCharacterSlotSchemaReplacementTest::RunTest(const FString &Parameter
                                                                                     Older, Newer, OlderLoad, NewerLoad]() {
         TestTrue(TEXT("an older save is replaced and the new character loads"),
                  LoadEnded(OlderLoad, EMythicCharacterLoadResult::Loaded));
+        TestTrue(TEXT("The roster accepts the current schema and identity"),
+            UMythicSaveGameSubsystem::InspectCharacter(Older, FMythicSlotFrameFixture::Read(Older)) == EMythicRosterState::Ready);
         TestTrue(TEXT("the replacement gives the player an identity"), Returning->GetPersistentEntityId().IsValid());
         TestEqual(TEXT("the replacement keeps the unnamed player name"), Returning->GetPlayerName(),
                   GetDefault<UMythicSessionSettings>()->UnnamedPlayerName.ToString());

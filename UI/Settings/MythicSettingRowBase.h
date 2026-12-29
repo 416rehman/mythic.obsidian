@@ -8,19 +8,11 @@
 
 class UCommonTextBlock;
 class UButton;
-class USlider;
 class UEditableTextBox;
 class UImage;
 class UMythicSettingsScreenBase;
 
-/**
- * Behaviour for one settings row. It constructs NOTHING: the Widget Blueprint that derives from it owns
- * the entire widget tree, the layout, the materials and the animations. This class only holds the
- * definition, reads and writes the value through the catalog, and tells the Blueprint when to redraw.
- *
- * That split is the point. Rows used to be assembled in C++ out of boxes and text, which is why the
- * screen looked like raw Slate and why a setting could exist with no row at all.
- */
+/** One focus target for a setting. Its Widget Blueprint owns the layout, art and pointer controls. */
 UCLASS(Abstract, Blueprintable)
 class MYTHIC_API UMythicSettingRowBase : public UCommonUserWidget {
     GENERATED_BODY()
@@ -29,6 +21,10 @@ public:
     /** Re-reads the live value and tells the Blueprint to redraw. Used after Restore Defaults. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void Redraw();
+
+    /** Cancel the current numeric edit while preserving the other staged settings. */
+    bool CancelNumberEdit();
+    UWidget *FocusedNumber() const;
 
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void ApplyFocusVisuals(bool bFocused);
@@ -54,15 +50,9 @@ public:
     void HandleChevronUnhovered();
 
     UFUNCTION()
-    void HandleSliderValue(float NewValue);
-
-    UFUNCTION()
     void HandleValueTyped(const FText &Text, ETextCommit::Type CommitType);
 
     bool bHovered = false;
-
-    /** True while PushToWidgets is writing, so a widget callback cannot write straight back. */
-    bool bPushingToWidgets = false;
 
     /** A compact row can apply a local preference as soon as its input is committed. */
     FSimpleDelegate OnAdjustment;
@@ -121,7 +111,6 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void ResetToDefault();
 
-    /** Redraw. The Blueprint does the drawing; this class never touches a widget. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|Settings")
     void OnDefinitionSet();
 
@@ -138,8 +127,11 @@ public:
 
 protected:
     virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
+    virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent &Event) override;
     virtual FReply NativeOnFocusReceived(const FGeometry &Geo, const FFocusEvent &Event) override;
     virtual void NativeOnFocusLost(const FFocusEvent &Event) override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual FReply NativeOnKeyDown(const FGeometry &Geo, const FKeyEvent &Event) override;
     virtual FReply NativeOnMouseButtonDown(const FGeometry &Geo, const FPointerEvent &Event) override;
     virtual void NativeOnMouseEnter(const FGeometry &Geo, const FPointerEvent &Event) override;
@@ -199,59 +191,25 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UButton> Btn_Switch;
 
-    /**
-     * Drag is handled against the track's own geometry rather than by a USlider.
-     *
-     * A USlider reserved its space and painted nothing here - correct style, correct textures, correct
-     * size, no pixels - while plain Images in the same slot drew fine. Rather than keep guessing at it,
-     * the track is three Images and the drag is fifteen lines against Img_Track's cached geometry.
-     */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<USlider> Slider_Value;
+    /** TrackBox includes the comfortable grab area above and below the line. */
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class USizeBox> TrackBox;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> BeforeKnob;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> AfterKnob;
 
-    bool bDraggingTrack = false;
-
-    /** Where the drag currently is, 0..1, or -1 when not dragging. Committed once on release. */
-    float DragAlpha = -1.0f;
-
-    /** Move the handle and the number without touching the setting. */
-    void PreviewNormalised(float Normalised);
-
-    /** 0..1 for a cursor position along the track, or -1 when the cursor is not over it. */
-    float TrackAlphaAt(const FPointerEvent &Event) const;
+    FUIActionBindingHandle Accept;
+    TOptional<uint32> DragPointer;
+    void ReleaseAccept();
+    void PositionKnob(float Alpha);
+    void PreviewNormalised(float Alpha);
+    TOptional<float> TrackAlphaAt(const FPointerEvent &Event) const;
 
     /** Reads as plain text until clicked, then accepts a typed number. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UEditableTextBox> Edit_Value;
 
-    /**
-     * Colour comes from the shared UI style, not from here.
-     *
-     * These were eight literals that duplicated tokens the project already had and then drifted from
-     * them. A row asks FMythicUIStyle for a ROLE - label, accent, trough - so a retune lands on every
-     * screen at once instead of on whichever ones remembered to copy the new value.
-     */
-
     /** Opacity of the wash on an idle row. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Palette", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float RestingGroundOpacity = 0.f;
-
-    /** How far the switch knob slides, in pixels. 46 wide, 16 knob, 4 inset each side. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    float SwitchTravel = 22.0f;
-
-    /**
-     * Slider track and handle size, in pixels.
-     *
-     * The handle travels TrackWidth MINUS its own width, because it is aligned to the track's left edge:
-     * translating by the full width puts it entirely past the end, which is why it drifted off the track
-     * as the value rose. Authored rather than measured, so it does not depend on when layout last ran.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    float TrackWidth = 150.0f;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    float KnobSize = 12.0f;
 
     /** Dimmed when a requirement is unmet, so an unavailable row still reads but looks inert. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")

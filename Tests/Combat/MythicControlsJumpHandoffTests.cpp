@@ -114,6 +114,18 @@ bool FMythicControlsJumpHandoff::RunTest(const FString&) {
         TestFalse(TEXT("real release clears the jump"),Character->bPressedJump);
         TestEqual(TEXT("real release clears movement"),Controls->GetMovementIntent().SizeSquared(),0.);
 
+        Send(EKeys::W, IE_Pressed);
+        TestFalse(TEXT("a menu release cannot take a live press"), Controls->ReleaseCancelledKey(EKeys::W));
+        PC->ReleaseHeldGameplayInput();
+        Send(EKeys::W, IE_Pressed);
+        TestTrue(TEXT("a cancelled key waits for its own release"), Controls->GetMovementIntent().IsZero());
+        TestFalse(TEXT("a different key stays independent"), Controls->ReleaseCancelledKey(EKeys::S));
+        TestTrue(TEXT("the up over Pause clears the cancelled key"), Controls->ReleaseCancelledKey(EKeys::W));
+        TestFalse(TEXT("a second up has nothing to clear"), Controls->ReleaseCancelledKey(EKeys::W));
+        Send(EKeys::W, IE_Pressed);
+        TestFalse(TEXT("the first fresh press moves"), Controls->GetMovementIntent().IsZero());
+        Send(EKeys::W, IE_Released);
+
         // The console flushes the player input directly, without the controller.
         Hold(EKeys::W);
         PC->PlayerInput->FlushPressedKeys();

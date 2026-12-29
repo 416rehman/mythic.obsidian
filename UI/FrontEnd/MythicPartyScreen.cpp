@@ -79,6 +79,7 @@ void UMythicPartyScreen::NativeOnInitialized() {
 
 void UMythicPartyScreen::NativeOnActivated() {
     Super::NativeOnActivated();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     Focus.Reset();
     bShowCode = false;
     ResultText->SetVisibility(ESlateVisibility::Collapsed);
@@ -98,6 +99,7 @@ void UMythicPartyScreen::NativeOnDeactivated() {
     SessionCode.Reset();
     ResultText->SetText(FText());
     Roster->ClearListItems();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
 }
 
@@ -133,6 +135,8 @@ void UMythicPartyScreen::RebuildRoster() {
         Entry->Name = Name.IsEmpty() ? GetDefault<UMythicSessionSettings>()->UnnamedPlayerName : FText::FromString(Name);
         const bool bHost = Lobby && Lobby->OwningUserId.IsValid() && Player->GetUniqueId().IsValid()
             && *Lobby->OwningUserId == *Player->GetUniqueId();
+        Entry->Record = bHost ? EMythicJourneyRecord::Host
+            : Player == Local ? EMythicJourneyRecord::Local : EMythicJourneyRecord::Friend;
         Entry->Detail = PartyDetail(*Player, Player == Local, bHost);
         Roster->AddItem(Entry);
         if (!Selected || Entry->Id == Keep) Selected = Entry;

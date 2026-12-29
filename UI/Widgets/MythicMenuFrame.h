@@ -16,6 +16,10 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout")
     bool bExtendBackdrop = false;
 
+    /** Extend a left menu's shade to the screen edge but keep its fade beside the commands on wide displays. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout", meta = (EditCondition = "bExtendBackdrop"))
+    bool bAnchorLeft = false;
+
     virtual void SynchronizeProperties() override;
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 

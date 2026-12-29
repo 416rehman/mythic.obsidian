@@ -4,6 +4,8 @@
 
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
+#include "Engine/LocalPlayer.h"
+#include "Framework/Application/SlateUser.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "UI/Controls/MythicUIActionRouter.h"
 #include "GameFramework/PlayerController.h"
@@ -64,7 +66,14 @@ void UMythicButtonFeedback::FocusChanged(bool bInFocus) {
         bDown = false;
     }
     RefreshFeedback();
-    if (const auto *Button = OwnerButton.Get(); bFocused && Button && Button->IsInteractionEnabled()) {
+    const auto *Button = OwnerButton.Get();
+    if (!bFocused || !Button || !Button->IsInteractionEnabled()) return;
+
+    // Returning to a covered layer can restore focus well after its close sound.
+    const auto *Local = GetOwningLocalPlayer();
+    const auto User = Local ? Local->GetSlateUser() : nullptr;
+    const auto Target = User ? User->GetFocusedWidget() : nullptr;
+    if (bPointerOver || (Target && Target->HasUserFocus(User->GetUserIndex()) == EFocusCause::Navigation)) {
         UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
     }
 }
@@ -83,7 +92,6 @@ void UMythicButtonFeedback::HoverChanged(bool bInHover) {
 
 void UMythicButtonFeedback::PressureChanged(bool bInPress) {
     bDown = bInPress;
-    if (bDown) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
     RefreshFeedback();
 }
 

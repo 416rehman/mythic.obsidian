@@ -55,4 +55,5 @@ private:
     void ShowSelection(bool bSelected);
     void ShowHover();
     FName BoundSource;
+    bool bShowingSelection = false;
 };

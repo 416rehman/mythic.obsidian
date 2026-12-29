@@ -570,7 +570,8 @@ struct MYTHIC_API FMythicUIStyle {
     static UWidget *MakeButton(UWidget *Owner, EMythicTextRole LabelRole, UCommonTextBlock *&OutLabel,
                                UCommonTextBlock **OutValue = nullptr);
 
-    static void SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled = true);
+    static void SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled = true,
+                           FName LabelName = NAME_None);
     static void SetOptionalText(UCommonTextBlock *Text, const FText &Value, FLinearColor Colour);
 
     static void ShowEmptyState(UUserWidget *Page, FName BlockName, bool bEmpty);

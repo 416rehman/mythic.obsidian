@@ -151,6 +151,8 @@ void UMythicListEntry::NativeOnListItemObjectSet(UObject *Object) {
 
 void UMythicListEntry::NativeOnItemSelectionChanged(bool bSelected) {
     IUserObjectListEntry::NativeOnItemSelectionChanged(bSelected);
+    // Slate reports the initial selection again after attaching a recycled row.
+    if (bSelected == bShowingSelection) return;
     ShowSelection(bSelected);
     auto *List = GetOwningListView();
     if (bSelected && List && (List->HasAnyUserFocus() || List->HasFocusedDescendants())) {
@@ -210,6 +212,7 @@ void UMythicListEntry::PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, F
 }
 
 void UMythicListEntry::ShowSelection(bool bSelected) {
+    bShowingSelection = bSelected;
     UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::Collapsed);
     const auto MarkVisibility = bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     UMythicUIManagerSubsystem::Transition(SelectionMark, MarkVisibility);

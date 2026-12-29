@@ -3,17 +3,15 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GAS/MythicCombatComponent.h"
-#include "Misc/ScopeExit.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/Proficiency/ProficiencyComponent.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Rewards/AttributeReward.h"
 #include "Stats/MythicStatDefinition.h"
 #include "Subsystem/SaveSystem/Character/SavedProficiency.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 #include <limits>
 
@@ -51,19 +49,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTypedProficiencySaveTest::RunTest(const FString &Parameters) {
-    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    ON_SCOPE_EXIT { GameInstance->Shutdown(); };
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-
-    AMythicPlayerState *PlayerState = World->SpawnActor<AMythicPlayerState>();
+    AMythicPlayerState *PlayerState = Fixture.World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("authoritative player state spawned"), PlayerState)) {
         return false;
     }

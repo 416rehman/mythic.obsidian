@@ -8,6 +8,7 @@
 #include "CommonTextBlock.h"
 #include "Kismet/GameplayStatics.h"
 #include "System/MythicGameInstance.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
@@ -40,6 +41,7 @@ void UMythicEscapeMenuWidget::NativeOnInitialized() {
 
 void UMythicEscapeMenuWidget::NativeOnActivated() {
     Super::NativeOnActivated();
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     if (GetWorld()->GetNetMode() == NM_Standalone && !UGameplayStatics::IsGamePaused(this)) {
         bPausedHere = UGameplayStatics::SetGamePaused(this, true);
     }
@@ -49,10 +51,12 @@ void UMythicEscapeMenuWidget::NativeOnActivated() {
 }
 
 void UMythicEscapeMenuWidget::NativeOnDeactivated() {
+    UMythicUIManagerSubsystem::CancelTransition(PausePlate);
     if (bPausedHere) {
         bPausedHere = false;
         UGameplayStatics::SetGamePaused(this, false);
     }
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
     Super::NativeOnDeactivated();
 }
 
@@ -63,7 +67,16 @@ void UMythicEscapeMenuWidget::OpenSettings() {
 
 void UMythicEscapeMenuWidget::Reveal() {
     const auto *Settings = UMythicUserSettings::Get();
-    if (Unfold && (!Settings || !Settings->GetReducedInterfaceMotion())) PlayAnimation(Unfold);
+    if (!Unfold || (Settings && Settings->GetReducedInterfaceMotion())) {
+        UMythicUIManagerSubsystem::Transition(PausePlate, ESlateVisibility::SelfHitTestInvisible);
+        return;
+    }
+
+    // The authored track restores the opacity it found before the first key.
+    UMythicUIManagerSubsystem::CancelTransition(PausePlate);
+    PausePlate->SetRenderOpacity(1.f);
+    PausePlate->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    PlayAnimation(Unfold);
 }
 
 UWidget *UMythicEscapeMenuWidget::NativeGetDesiredFocusTarget() const {
@@ -83,8 +96,10 @@ void UMythicEscapeMenuWidget::OpenPage(TSubclassOf<UCommonActivatableWidget> Pag
 void UMythicEscapeMenuWidget::HandleStackTransition() {
     const bool bHasPage = ContentStack->GetNumWidgets() > 0;
     ContentStack->SetVisibility(bHasPage ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-    PausePlate->SetVisibility(bHasPage ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-    if (!bHasPage && IsActivated()) {
+    if (bHasPage) {
+        if (Unfold && IsAnimationPlaying(Unfold)) StopAnimation(Unfold);
+        UMythicUIManagerSubsystem::Transition(PausePlate, ESlateVisibility::Collapsed);
+    } else if (IsActivated()) {
         Reveal();
         RequestRefreshFocus();
     }

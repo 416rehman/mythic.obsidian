@@ -45,6 +45,11 @@ EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext
             Context.AddError(LOCTEXT("CategoryNoId", "A category has no Id, so nothing can belong to it."));
             Result = EDataValidationResult::Invalid;
         }
+        if (!Category.Print || Category.Label.IsEmpty() || DeclaredCategories.Contains(Category.Id)) {
+            Context.AddError(FText::Format(LOCTEXT("CategoryPrint",
+                "Give category '{0}' a distinct identity, a label and a print."), FText::FromName(Category.Id.GetTagName())));
+            Result = EDataValidationResult::Invalid;
+        }
         DeclaredCategories.Add(Category.Id);
     }
 
@@ -179,9 +184,9 @@ EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext
             }
         }
 
-        if (Def.Control == EMythicSettingControl::Slider && Def.MaxValue <= Def.MinValue) {
+        if (Def.Control == EMythicSettingControl::Slider && (Def.MaxValue <= Def.MinValue || Def.StepSize <= 0.f)) {
             Context.AddError(FText::Format(
-                LOCTEXT("SliderRange", "'{0}' is a Slider whose Max is not above its Min."), Named));
+                LOCTEXT("SliderRange", "Set a positive step and a maximum above the minimum for '{0}'."), Named));
             Result = EDataValidationResult::Invalid;
         }
 

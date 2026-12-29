@@ -72,10 +72,10 @@ void UMythicInterfaceAudioSubsystem::Respond(const UWidget *Source, EGesture Ges
 
 void UMythicInterfaceAudioSubsystem::Play(EGesture Gesture) {
     if (!Kit || Gesture == EGesture::Silent || !GetWorld()) return;
-    if (Gesture == EGesture::Focus && FSlateApplication::IsInitialized()) {
+    if (FSlateApplication::IsInitialized()) {
         const double Interaction = FSlateApplication::Get().GetLastUserInteractionTime();
-        // Setting focus twice after a layout change is still the same gesture.
-        if (Interaction <= LastInteraction) return;
+        // A new page can focus its first row several frames after its opening sound.
+        if (Gesture == EGesture::Focus && Interaction <= LastInteraction) return;
         LastInteraction = Interaction;
     }
     if (IsMovement(Gesture) && FPlatformTime::Seconds() < NextMovementTime) return;

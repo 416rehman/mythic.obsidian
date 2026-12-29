@@ -156,11 +156,12 @@ UWidget *FMythicUIStyle::MakeButton(UWidget *Owner, EMythicTextRole LabelRole, U
     return Plain;
 }
 
-void FMythicUIStyle::SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled) {
+void FMythicUIStyle::SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled, FName LabelName) {
     if (!Button) return;
     Button->SetVisibility(Caption.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
     Button->SetIsEnabled(bEnabled && !Caption.IsEmpty());
-    if (auto *Label = Cast<UCommonTextBlock>(Button->GetWidgetFromName(FMythicUIStyle::Get().MenuButtonLabelName))) {
+    if (LabelName.IsNone()) LabelName = Get().MenuButtonLabelName;
+    if (auto *Label = Cast<UCommonTextBlock>(Button->GetWidgetFromName(LabelName))) {
         Label->SetText(Caption);
     }
 }

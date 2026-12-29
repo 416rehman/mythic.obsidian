@@ -1,6 +1,10 @@
 
 #include "UI/Settings/MythicSettingAccess.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/FastDecimalFormat.h"
+#include "Internationalization/Internationalization.h"
 
+#include "AI/Party/PartySubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -341,9 +345,25 @@ bool UMythicSettingAccess::HasStagedChanges() {
     return PendingChanges.Num() > 0;
 }
 
+bool UMythicSettingAccess::IsPartySuspended(const FMythicSettingDefinition &Def) {
+    if (GetSessionRuleTag(Def) != SESSION_RULE_SHAREDPARTY) return false;
+    const auto *Controller = GetSessionContext();
+    const bool bLive = AMythicGameState::ResolveSessionRuleBool(Controller ? Controller->GetWorld() : nullptr, SESSION_RULE_PVP);
+    const bool bPvP = ReadPreview(SESSION_RULE_PVP.GetTag().GetTagName(), bLive) >= .5f;
+    return !UMythicPartySubsystem::ShouldFormCoopParty(true, bPvP);
+}
+
+bool UMythicSettingAccess::HasLocalChanges() {
+    for (const auto &Change : PendingChanges) {
+        if (Change.Value.Def.Source != EMythicSettingSource::SessionRule) return true;
+    }
+    return false;
+}
+
 bool UMythicSettingAccess::OnlyCameraAndScaleChanged() {
     for (const auto &Change : PendingChanges) {
         const auto &Def = Change.Value.Def;
+        if (Def.Source == EMythicSettingSource::SessionRule) continue;
         if (Def.Category != SETTINGS_CATEGORY_CAMERA &&
             (Def.Source != EMythicSettingSource::Property || Def.SourceName != UMythicUserSettings::UIScaleKey())) return false;
     }
@@ -515,21 +535,15 @@ FText UMythicSettingAccess::GetDisplayText(const FMythicSettingDefinition &Def) 
         return Options.IsValidIndex(Index) ? Options[Index].Label : FText::GetEmpty();
     }
 
-    const float Scale = Def.DisplayScale != 0.0f ? Def.DisplayScale : 1.0f;
+    return FormatNumber(Def, ReadValue(Def));
+}
 
-    /**
-     * Clamped to the authored range before it is shown.
-     *
-     * A cvar can sit outside the range a designer exposed - r.Tonemapper.Sharpen reads 2.0 against an
-     * authored 0..1 - and the row then draws its handle pinned at the far end while printing 2.00 beside
-     * it. The number and the handle disagreeing is worse than either being slightly wrong, because the
-     * player cannot tell which one the game believes.
-     */
-    const float Raw = ReadValue(Def);
+FText UMythicSettingAccess::FormatNumber(const FMythicSettingDefinition &Def, float Raw) {
     const float Clamped = Def.MaxValue > Def.MinValue ? FMath::Clamp(Raw, Def.MinValue, Def.MaxValue) : Raw;
-    const float Shown = (Clamped + Def.DisplayBias) * Scale;
+    const float Shown = (Clamped + Def.DisplayBias) * Def.EffectiveDisplayScale();
 
     FNumberFormattingOptions Format;
+    Format.UseGrouping = false;
     Format.MinimumFractionalDigits = Def.DisplayDecimals;
     Format.MaximumFractionalDigits = Def.DisplayDecimals;
     const FText Number = FText::AsNumber(Shown, &Format);
@@ -537,6 +551,20 @@ FText UMythicSettingAccess::GetDisplayText(const FMythicSettingDefinition &Def) 
     return Def.DisplaySuffix.IsEmpty()
                ? Number
                : FText::Format(INVTEXT("{0}{1}"), Number, FText::FromString(Def.DisplaySuffix));
+}
+
+TOptional<float> UMythicSettingAccess::ParseNumber(const FMythicSettingDefinition &Def, FString Input) {
+    Input.TrimStartAndEndInline();
+    if (!Def.DisplaySuffix.IsEmpty()) {
+        Input.RemoveFromEnd(Def.DisplaySuffix.TrimStartAndEnd(), ESearchCase::IgnoreCase);
+        Input.TrimEndInline();
+    }
+    const auto &Rules = FInternationalization::Get().GetCurrentLocale()->GetDecimalNumberFormattingRules();
+    float Shown = 0.f;
+    int32 Read = 0;
+    if (Input.IsEmpty() || !FastDecimalFormat::StringToNumber(*Input, Rules, FNumberParsingOptions::DefaultNoGrouping(), Shown, &Read)
+        || Read != Input.Len() || !FMath::IsFinite(Shown)) return {};
+    return FMath::Clamp(Shown / Def.EffectiveDisplayScale() - Def.DisplayBias, Def.MinValue, Def.MaxValue);
 }
 
 bool UMythicSettingAccess::IsAtDefault(const FMythicSettingDefinition &Def) {

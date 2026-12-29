@@ -223,7 +223,7 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
         return true;
     }
     if (Event==IE_Released) {
-        if (SuppressedKeys.Remove(Key)) return true;
+        if (ReleaseCancelledKey(Key)) return true;
         FMythicControlPress Press; if (!Presses.RemoveAndCopyValue(Key,Press)) return false;
         int32& Count=HeldActions.FindOrAdd(Press.Control); Count=FMath::Max(0,Count-1);
         if (Count==0) {

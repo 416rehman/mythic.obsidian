@@ -34,6 +34,16 @@ enum class EMythicJourneyPage : uint8 {
     Title, Comfort, Characters, Create, Host, Join, Credits
 };
 
+UENUM()
+enum class EMythicJourneyRecord : uint8 {
+    Character, Current, Fallen, World, Server, Invitation, Friend, Host, Local
+};
+
+UENUM()
+enum class EMythicJourneyCommand : uint8 {
+    Welcome, Settings, Create, Play, Host, SignIn, Join, Find, Refresh
+};
+
 UCLASS(Abstract)
 class MYTHIC_API UMythicJourneyButton : public UCommonButtonBase {
     GENERATED_BODY()
@@ -43,8 +53,11 @@ public:
     UPROPERTY(EditAnywhere, Category = "Journey")
     TObjectPtr<UMaterialInterface> Print;
 
+    void SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled = true);
+
 protected:
     virtual void NativePreConstruct() override;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
 };
 
@@ -68,7 +81,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
 };
 
-/** Immutable list snapshot. A recycled entry receives its new identity and text together. */
+/** One record for the lifetime of the list, including the result of its asynchronous file check. */
 UCLASS(BlueprintType)
 class MYTHIC_API UMythicJourneyVM : public UMVVMViewModelBase {
     GENERATED_BODY()
@@ -79,9 +92,11 @@ public:
     UPROPERTY(BlueprintReadOnly, FieldNotify, Category = "Journey")
     FText Detail;
 
+    EMythicJourneyRecord Record = EMythicJourneyRecord::Character;
     FString Id;
     FUniqueNetIdPtr FriendId;
     bool bAvailable = true;
+    void SetDetail(const FText &Value) { UE_MVVM_SET_PROPERTY_VALUE(Detail, Value); }
 
     UPROPERTY(Transient)
     TObjectPtr<UCommonSession_SearchResult> Result;
@@ -91,8 +106,17 @@ UCLASS(Abstract)
 class MYTHIC_API UMythicJourneyRow : public UMythicListEntry {
     GENERATED_BODY()
 
+public:
+    void ShowRecord(const UMythicJourneyVM &Entry);
+
 protected:
     virtual void NativeOnListItemObjectSet(UObject *Object) override;
+
+    /** Printed identities shared by saved journeys, online worlds and the party roster. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey")
+    TMap<EMythicJourneyRecord, TObjectPtr<UMaterialInterface>> Marks;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> NameText;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> DetailText;
@@ -108,6 +132,8 @@ protected:
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
+    virtual void NativeOnFocusChanging(const FWeakWidgetPath &Previous, const FWidgetPath &Next, const FFocusEvent &Event) override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> ContinueBtn;
@@ -141,11 +167,12 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyNote;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UEditableTextBox> CharacterName;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Records;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> Forward;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> Alternate;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Forward;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Alternate;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> Erase;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ReturnBtn;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Message;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TitleNotice;
 
     /** The first visit uses the same definitions, options and input as the full settings screen. */
     UPROPERTY(meta = (BindWidget))
@@ -159,9 +186,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
     TSubclassOf<class UMythicSettingRowBase> ComfortControl;
 
-    /** Optional shared chapter change. Set to a subtle reveal that leaves input geometry unchanged. */
-    UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
-    TObjectPtr<UWidgetAnimation> Turn;
+    /** A print for each action whose meaning changes as the player turns a page. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey")
+    TMap<EMythicJourneyCommand, TObjectPtr<UMaterialInterface>> CommandPrints;
 
     /** Settings used by both first launch and the title. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
@@ -169,17 +196,25 @@ protected:
 
 
 private:
-    void Show(EMythicJourneyPage Target);
+    void Show(EMythicJourneyPage Target, FText Reason = FText());
+    void Present(EMythicJourneyPage Target, FText Reason);
+    UWidget *ChapterBody() const;
     void UpdateTitle();
     void PrepareComfort();
     void ApplyComfort();
+    UCommonTextBlock *Notice() const;
     void Remember(UWidget *Widget);
+    void ReleaseRecordAction();
+    void OpenRecord(UObject *Object);
     void OpenSettings();
     void Continue();
     void Choose();
     void Other();
     void ConfirmErase();
+    void CheckRecord(UMythicJourneyVM &Entry);
+    void OpenCharacter(const FString &Id);
     void StartHost();
+    void OpenWorld();
     void StartSearch();
     void StopSearch();
     void ResolveCode();
@@ -188,6 +223,7 @@ private:
     void BeginWait();
     void Timeout();
     UFUNCTION() void NameChanged(const FText &Text);
+    UFUNCTION() void NameCommitted(const FText &Text, ETextCommit::Type Method);
     bool IsCodePage() const;
     FTimerHandle Wait;
     FDelegateHandle FriendSearch;
@@ -195,14 +231,16 @@ private:
     uint32 SearchGeneration = 0;
     EMythicBrowse Browse = EMythicBrowse::Open;
     void StartJoin();
-    void SearchFinished(bool bSuccess, const FText &Error);
+    void RequestListings(uint32 Revision);
+    void ListingsReady(bool bSuccess, const FText &Error, uint32 Revision);
+    void SearchFinished(bool bSuccess, const FText &Error, const UCommonSession_SearchSessionRequest *Listing = nullptr);
     void SessionFinished(const FOnlineResultInformation &Result);
     void RefreshButtons();
     void SetPending(bool bPending, const FText &Progress = FText());
     void Explain(const FText &Reason);
     void OnSelection(UObject *Object);
     void OnItemChosen(UObject *Object);
-    UMythicJourneyVM *Add(const FString &Id, const FText &Name, const FText &Detail);
+    UMythicJourneyVM *Add(EMythicJourneyRecord Record, const FString &Id, const FText &Name, const FText &Detail);
     UMythicJourneyVM *Selected() const;
     void Select(const FString &Id);
     UMythicSaveGameSubsystem *Saves() const;
@@ -213,16 +251,22 @@ private:
     FDelegateHandle IdentityChange;
 
     UPROPERTY(Transient)
-    TObjectPtr<UCommonSession_SearchSessionRequest> Search;
+    TObjectPtr<UCommonSession_SearchSessionRequest> ActiveListing;
 
     EMythicJourneyPage Page = EMythicJourneyPage::Title;
     EMythicJourneyPage AfterCreation = EMythicJourneyPage::Characters;
     TWeakObjectPtr<UWidget> TitleFocus;
     TWeakObjectPtr<UWidget> PageFocus;
+    FUIActionBindingHandle RecordAction;
+    FString BeforeCreation;
+    bool bChoosingHost = false;
+    uint32 TitleRevision = 0;
+    uint32 OpenRevision = 0;
     FString LastSession;
     bool bWaiting = false;
     bool bSearching = false;
     bool bChangingPage = false;
+    TOptional<EMythicJourneyPage> TurningTo;
     bool bFirstActivation = true;
     EMythicHostAccess Hosting = EMythicHostAccess::Private;
 };

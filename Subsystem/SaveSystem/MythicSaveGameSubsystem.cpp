@@ -635,6 +635,13 @@ bool UMythicSaveGameSubsystem::ReplaceUnusableCharacter(const FString &SlotName,
     }
 
     const UMythicSaveGameManifest *Manifest = GetManifest();
+    // A selected file could change between the title check and travel. Never silently replace that player's choice.
+    const auto *State = Cast<APlayerState>(Pending.TargetActor.Get());
+    const auto *Controller = State ? State->GetPlayerController() : nullptr;
+    if (Controller && Controller->GetLocalPlayer() && Manifest && Manifest->SelectedCharacters.FindKey(SlotName)) {
+        UE_LOG(MythSaveLoad, Warning, TEXT("Local character changed before travel. Keeping %s (%s)"), *SlotName, *Reason);
+        return false;
+    }
     const FMythicCharacterMetadata *Kept = Manifest ? Manifest->CharacterSlots.Find(SlotName) : nullptr;
     FMythicCharacterMetadata Character;
     UMythicSaveGame *Replacement = MakeNewCharacter(SlotName, Kept ? Kept->DisplayName : FString(),
@@ -913,6 +920,37 @@ FString UMythicSaveGameSubsystem::GetLocalSelection(const APlayerController &Con
     const FString Selected = Manifest->SelectedCharacters.FindRef(Profile);
     if (CanLiveInRoster(*Manifest, Profile, Selected)) return Selected;
     return CanLiveInRoster(*Manifest, Profile, Profile) ? Profile : FString();
+}
+
+EMythicRosterState UMythicSaveGameSubsystem::InspectCharacter(const FString &Slot, const UMythicSaveGame *Save) {
+    if (!Save || Slot.IsEmpty() || Save->SaveSlotName != Slot || Save->CharacterData.CharacterID != Slot) {
+        return EMythicRosterState::Unavailable;
+    }
+    if (Save->CharacterData.DataVersion < CurrentCharacterSaveVersion) return EMythicRosterState::Older;
+    if (Save->CharacterData.DataVersion > CurrentCharacterSaveVersion) return EMythicRosterState::Newer;
+    FString Reason;
+    return ValidateCharacterSchema(Save->CharacterData, Reason) ? EMythicRosterState::Ready : EMythicRosterState::Unavailable;
+}
+
+void UMythicSaveGameSubsystem::CheckLocalCharacter(const APlayerController &Controller, const FString &CharacterId,
+                                                   FMythicRosterChecked Complete) {
+    const auto *Manifest = GetManifest();
+    if (!Manifest || !CanLiveInRoster(*Manifest, LocalCharacterProfile(Controller), CharacterId)
+        || Manifest->CharacterSlots.FindChecked(CharacterId).bIsDead || SanitizeSlotName(CharacterId) != CharacterId) {
+        Complete.ExecuteIfBound(EMythicRosterState::Unavailable);
+        return;
+    }
+
+    ReadSlotAsync(CharacterId, FAsyncLoadGameFromSlotDelegate::CreateWeakLambda(this,
+        [this, Complete = MoveTemp(Complete)](const FString &Slot, int32, USaveGame *Object) {
+            if (bShuttingDown || !Complete.IsBound()) return;
+            const auto *Save = Cast<UMythicSaveGame>(Object);
+            auto State = InspectCharacter(Slot, Save);
+            if (State == EMythicRosterState::Ready && IsRetiredHarvestLineage(Slot, Save->CharacterData.HarvestReceiptLedger.LedgerEpoch)) {
+                State = EMythicRosterState::Unavailable;
+            }
+            Complete.Execute(State);
+        }));
 }
 
 bool UMythicSaveGameSubsystem::SelectLocalCharacter(const APlayerController &Controller, const FString &CharacterId) {

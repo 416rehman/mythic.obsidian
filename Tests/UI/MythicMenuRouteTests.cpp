@@ -871,6 +871,12 @@ bool FMythicMenuLayersTest::RunTest(const FString &) {
                 const auto *Frame = Cast<UMythicMenuFrame>(Tree->FindWidget(TEXT("PlayerBackdrop")));
                 TestTrue(Name + TEXT(" extends the blur beyond the controls"), Frame && Frame->bExtendBackdrop && Frame->GetContent());
             }
+            if (Screen->IsA<UMythicEscapeMenuWidget>() || Screen->IsA<UMythicPartyScreen>()
+                || Screen->IsA<UMythicConfirmPromptWidget>()) {
+                const auto *Wash = Cast<UMythicMenuFrame>(Tree->FindWidget(TEXT("MenuWash")));
+                TestTrue(Name + TEXT(" shades the screen edge while the commands stay put"),
+                         Wash && Wash->bExtendBackdrop && Wash->bAnchorLeft && Wash->GetContent());
+            }
             if (!bOwnFooter) continue;
             TestTrue(Name + TEXT(" handles Back locally"), IsAuthoredBackHandler(Screen));
             for (const FName Symbol : {FName(TEXT("ChooseSymbol")), FName(TEXT("DismissSymbol"))}) {

@@ -83,6 +83,8 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetActiveCategoryIndex(int32 Index);
 
+    bool IsTurningPage() const { return PendingCategory != INDEX_NONE; }
+
     /** Step to the next or previous tab, wrapping. The shoulder buttons land here. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void CycleCategory(int32 Delta);
@@ -170,20 +172,9 @@ protected:
     TSubclassOf<UMythicSettingRowBase> GroupHeadingClass;
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
-    TSubclassOf<UCommonButtonBase> TabButtonClass;
+    TSubclassOf<class UMythicJourneyButton> TabButtonClass;
 
-    /** Name of the text widget inside the tab button that carries its label, as the menu shell does it. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
-    FName TabLabelWidgetName = TEXT("Text_ActionName");
-
-    /** Names the tab you are on. The shell header names the screen; this names the section. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Text_Title;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Text_Breadcrumb;
-
-    /** The detail panel: what the focused row is, what it does, and what it is set to. */
+    /** Explain the focused control next to its value. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_DetailTitle;
 
@@ -191,14 +182,7 @@ protected:
     TObjectPtr<UCommonTextBlock> Text_DetailBody;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Text_DetailValue;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Status;
-
-    /** The "CURRENTLY" label. Bound so it can be hidden with the value it introduces. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Text_DetailNow;
 
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
     FText ApplyLabel = NSLOCTEXT("Mythic", "SettingsApply", "Apply");
@@ -219,7 +203,7 @@ protected:
     FText EmptyDetailHint = NSLOCTEXT("Mythic", "SettingsHint", "Choose a setting to read what it does.");
 
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    FText PendingApplyHint = NSLOCTEXT("Mythic", "SettingsPending", "Some changes need Apply.");
+    FText PendingApplyHint = NSLOCTEXT("Mythic", "SettingsPending", "Unapplied changes");
 
     /** Status line while a session row the player cannot write has focus. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
@@ -275,7 +259,8 @@ private:
 
     UMythicBoundActionButton *CreateActionButton(TSubclassOf<UCommonButtonStyle> StyleClass);
 
-    void LabelButton(UCommonButtonBase *Button, const FText &Label) const;
+    int32 PendingCategory = INDEX_NONE;
+    void EnterCategory(int32 Index);
 
     void HandleTabClicked(int32 CategoryIndex);
 
@@ -350,7 +335,6 @@ private:
     void BindCategoryActions();
     void HandleCategoryInput(int32 Delta);
     bool CanCycleCategoryFromInput() const;
-    void BuildCategoryHints();
     void RefreshCategoryHints();
     FUIActionBindingHandle PreviousCategoryBinding;
     FUIActionBindingHandle NextCategoryBinding;
@@ -358,8 +342,8 @@ private:
     TObjectPtr<UInputAction> PreviousCategoryAction;
     UPROPERTY()
     TObjectPtr<UInputAction> NextCategoryAction;
-    UPROPERTY() TObjectPtr<UVerticalBox> CategoryHints;
-    UPROPERTY() TObjectPtr<UCommonActionWidget> PreviousCategoryGlyph;
-    UPROPERTY() TObjectPtr<UCommonActionWidget> NextCategoryGlyph;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> TabCues;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousTabCue;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextTabCue;
     bool bScreenBuilt = false;
 };

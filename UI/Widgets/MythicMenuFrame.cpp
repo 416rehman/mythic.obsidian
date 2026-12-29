@@ -61,6 +61,7 @@ void UMythicMenuFrame::FitLocalPlayer() {
     if (!bExtendBackdrop) {
         SetWidthOverride(ReadingWidth / Scale);
     } else if (auto *Overlay = Cast<UOverlaySlot>(Slot)) {
-        Overlay->SetPadding(FMargin((ReadingWidth - Width) / (2. * Scale), 0.f));
+        const float Edge = (ReadingWidth - Width) / (2. * Scale);
+        Overlay->SetPadding(FMargin(Edge, 0.f, bAnchorLeft ? 0.f : Edge, 0.f));
     }
 }

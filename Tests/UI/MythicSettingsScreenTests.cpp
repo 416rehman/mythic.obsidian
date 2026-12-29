@@ -3,6 +3,7 @@
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "CommonButtonBase.h"
+#include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingRowBase.h"
@@ -79,6 +80,10 @@ bool FMythicSettingsCatalogDrawableTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("the catalog is not empty"), Catalog->Settings.Num() > 0);
     TestTrue(TEXT("the catalog declares tabs"), Catalog->Categories.Num() > 0);
 
+    for (const auto &Category : Catalog->Categories) {
+        TestNotNull(Category.Label.ToString(), Category.Print.Get());
+    }
+
     // A control kind with no row Blueprint draws nothing: the setting exists in data, the page looks
     // fine, and the row is simply absent. That is exactly how Ambient Occlusion went missing before.
     TestNotNull(TEXT("group headings have a row Blueprint"), Screen->GetGroupHeadingClass().Get());
@@ -101,6 +106,36 @@ bool FMythicSettingsCatalogDrawableTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("every catalog setting appears under some tab"), Reachable, Catalog->Settings.Num());
 
     return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsEntryTest, "Mythic.Arch.UI.Settings.NumericInput",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsEntryTest::RunTest(const FString &) {
+    const auto *Screen = ResolveSettingsScreen();
+    const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
+    if (!TestNotNull(TEXT("Settings catalogue"), Catalog)) return false;
+    bool bCheckedUnit = false;
+    for (const auto &Row : Catalog->Settings) {
+        if (Row.Control != EMythicSettingControl::Slider) continue;
+        const FString Label = Row.Label.ToString();
+        TestTrue(Label + TEXT(" responds to each step"), Row.StepSize > 0.f);
+        for (const float Raw : {Row.MinValue, Row.DefaultValue, Row.MaxValue}) {
+            const FText Shown = UMythicSettingAccess::FormatNumber(Row, Raw);
+            FString Number = Shown.ToString();
+            const auto WithUnit = UMythicSettingAccess::ParseNumber(Row, Number);
+            if (!TestTrue(Label + TEXT(" accepts its own units"), WithUnit.IsSet())) continue;
+            TestTrue(Label + TEXT(" round trips its displayed precision"),
+                Shown.EqualTo(UMythicSettingAccess::FormatNumber(Row, *WithUnit)));
+            if (!Row.DisplaySuffix.IsEmpty() && Number.RemoveFromEnd(Row.DisplaySuffix)) {
+                bCheckedUnit = true;
+                TestTrue(Label + TEXT(" accepts a bare value"), UMythicSettingAccess::ParseNumber(Row, Number) == WithUnit);
+            }
+            TestFalse(Label + TEXT(" rejects trailing text"),
+                UMythicSettingAccess::ParseNumber(Row, Number + TEXT("other")).IsSet());
+        }
+    }
+    return TestTrue(TEXT("Exercised the units used on sliders"), bCheckedUnit);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(

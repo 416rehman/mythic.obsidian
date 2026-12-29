@@ -408,7 +408,7 @@ void AMythicGameState::NotifySessionRuleChanged(const FGameplayTag &Rule, float 
 
     const FMythicSessionRuleDefinition *Def = FMythicSessionRules::FindDefinition(GetDefault<UMythicSessionSettings>()->Rules, Rule);
     FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Warning;
+    Notice.Kind = EMythicNoticeKind::Receipt;
     Notice.StackKey = FName(*FString::Printf(TEXT("SessionRule.%s"), *Rule.ToString()));
     const FText Label = Def ? Def->Label : FText::FromName(Rule.GetTagName());
     if (!Def || Def->Kind == EMythicSessionRuleKind::Toggle) {

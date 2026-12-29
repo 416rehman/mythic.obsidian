@@ -10,7 +10,9 @@
 #include "Components/Image.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
-#include "Components/Slider.h"
+#include "Framework/Application/SlateApplication.h"
+#include "ICommonInputModule.h"
+#include "Input/CommonUIInputTypes.h"
 #include "UI/Kit/MythicKitInputs.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIManagerSubsystem.h"
@@ -20,15 +22,6 @@
 
 void UMythicSettingRowBase::NativeConstruct() {
     Super::NativeConstruct();
-
-    // The label owns the leftover width and truncates with an ellipsis; the value cell hugs its content. Enforced
-    // here because a style reapply or a WBP slot left at Auto lets a long label paint into the value.
-    if (Text_Label) {
-        if (UHorizontalBoxSlot *LabelSlot = Cast<UHorizontalBoxSlot>(Text_Label->Slot)) {
-            LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-        }
-        Text_Label->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
-    }
 
     if (Img_Ground) {
         Img_Ground->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -59,9 +52,6 @@ void UMythicSettingRowBase::NativeConstruct() {
         Btn_Right->OnHovered.AddDynamic(this, &UMythicSettingRowBase::HandleRightHovered);
         Btn_Right->OnUnhovered.AddDynamic(this, &UMythicSettingRowBase::HandleChevronUnhovered);
     }
-    if (Slider_Value && !Slider_Value->OnValueChanged.IsBound()) {
-        Slider_Value->OnValueChanged.AddDynamic(this, &UMythicSettingRowBase::HandleSliderValue);
-    }
     if (Edit_Value && !Edit_Value->OnTextCommitted.IsBound()) {
         Edit_Value->OnTextCommitted.AddDynamic(this, &UMythicSettingRowBase::HandleValueTyped);
     }
@@ -70,6 +60,13 @@ void UMythicSettingRowBase::NativeConstruct() {
 }
 
 FReply UMythicSettingRowBase::NativeOnFocusReceived(const FGeometry &Geo, const FFocusEvent &Event) {
+    // CommonUI otherwise sends a synthetic click at the centre of the row, outside its switch.
+    if (const auto *Click = ICommonInputModule::GetSettings().GetEnhancedInputClickAction(); Click && !Accept.IsValid()) {
+        FBindUIActionArgs Args(Click, false, FSimpleDelegate::CreateUObject(this, &ThisClass::ActivateRow));
+        Args.InputMode = ECommonInputMode::Menu;
+        Args.bConsumeInput = true;
+        Accept = RegisterUIActionBinding(Args);
+    }
     ApplyFocusVisuals(true);
     if (Event.GetCause() == EFocusCause::Navigation) {
         UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
@@ -82,64 +79,52 @@ FReply UMythicSettingRowBase::NativeOnFocusReceived(const FGeometry &Geo, const 
 }
 
 void UMythicSettingRowBase::NativeOnFocusLost(const FFocusEvent &Event) {
+    ReleaseAccept();
     ApplyFocusVisuals(false);
     OnFocusChanged(false);
     Super::NativeOnFocusLost(Event);
 }
 
-float UMythicSettingRowBase::TrackAlphaAt(const FPointerEvent &Event) const {
-    if (!Img_Track) {
-        return -1.0f;
+void UMythicSettingRowBase::ReleaseAccept() {
+    if (Accept.IsValid()) {
+        RemoveActionBinding(Accept);
+        Accept.Unregister();
     }
-    const FGeometry &Track = Img_Track->GetCachedGeometry();
-    const FVector2D Local = Track.AbsoluteToLocal(Event.GetScreenSpacePosition());
-    const float Width = Track.GetLocalSize().X;
-    if (Width <= KINDA_SMALL_NUMBER) {
-        return -1.0f;
-    }
-    // Generous vertically: a 3 px track is impossible to hit, so the whole row height counts as the grab
-    // area once the cursor is within the track's horizontal span.
-    if (Local.X < -8.0f || Local.X > Width + 8.0f) {
-        return -1.0f;
-    }
-    return FMath::Clamp(Local.X / Width, 0.0f, 1.0f);
+}
+
+void UMythicSettingRowBase::NativeDestruct() {
+    ReleaseAccept();
+    DragPointer.Reset();
+    Super::NativeDestruct();
+}
+
+TOptional<float> UMythicSettingRowBase::TrackAlphaAt(const FPointerEvent &Event) const {
+    if (!TrackBox || !Img_Knob) return {};
+    const auto &Track = TrackBox->GetCachedGeometry();
+    const FVector2D PointerPosition = Event.GetScreenSpacePosition();
+    if (!DragPointer && !Track.IsUnderLocation(PointerPosition)) return {};
+    const float Thumb = Img_Knob->GetCachedGeometry().GetLocalSize().X;
+    const float Travel = Track.GetLocalSize().X - Thumb;
+    if (Travel <= KINDA_SMALL_NUMBER) return {};
+    const float Centre = Track.AbsoluteToLocal(PointerPosition).X;
+    return FMath::Clamp((Centre - Thumb * .5f) / Travel, 0.f, 1.f);
 }
 
 FReply UMythicSettingRowBase::NativeOnMouseButtonDown(const FGeometry &Geo, const FPointerEvent &Event) {
-    if (!IsAvailable()) {
+    if (!IsAvailable() || DragPointer || (!Event.IsTouchEvent() && Event.GetEffectingButton() != EKeys::LeftMouseButton)) {
         return Super::NativeOnMouseButtonDown(Geo, Event);
     }
-
-    if (Definition.Control == EMythicSettingControl::Slider) {
-        const float Alpha = TrackAlphaAt(Event);
-        if (Alpha >= 0.0f) {
-            bDraggingTrack = true;
-            DragAlpha = Alpha;
-            PreviewNormalised(Alpha);
-            return FReply::Handled()
-                   .SetUserFocus(TakeWidget(), EFocusCause::Mouse)
-                   .CaptureMouse(TakeWidget());
-        }
+    if (const auto Alpha = TrackAlphaAt(Event)) {
+        DragPointer = Event.GetPointerIndex();
+        PreviewNormalised(*Alpha);
+        return FReply::Handled().SetUserFocus(TakeWidget(), EFocusCause::Mouse).CaptureMouse(TakeWidget());
     }
-    // Select only. Changing a value from anywhere on the row means you cannot rest the cursor on a
-    // setting to read what it does, and it reduces the chevrons to decoration.
     return FReply::Handled().SetUserFocus(TakeWidget(), EFocusCause::Mouse);
 }
 
 FReply UMythicSettingRowBase::NativeOnMouseMove(const FGeometry &Geo, const FPointerEvent &Event) {
-    if (bDraggingTrack && IsAvailable()) {
-        const float Alpha = TrackAlphaAt(Event);
-        if (Alpha >= 0.0f) {
-            /**
-             * Move the handle, do not touch the renderer.
-             *
-             * Writing on every drag tick pushes a scalability or cvar change dozens of times a second, and
-             * the whole screen hitches under the cursor - which is what "it lags on value change" was.
-             * The value lands once, on release.
-             */
-            DragAlpha = Alpha;
-            PreviewNormalised(Alpha);
-        }
+    if (DragPointer && *DragPointer == Event.GetPointerIndex()) {
+        if (const auto Alpha = TrackAlphaAt(Event)) PreviewNormalised(*Alpha);
         return FReply::Handled();
     }
     FollowPointer(Event);
@@ -147,46 +132,51 @@ FReply UMythicSettingRowBase::NativeOnMouseMove(const FGeometry &Geo, const FPoi
 }
 
 FReply UMythicSettingRowBase::NativeOnMouseButtonUp(const FGeometry &Geo, const FPointerEvent &Event) {
-    if (bDraggingTrack) {
-        bDraggingTrack = false;
-        if (DragAlpha >= 0.0f) {
-            SetNormalisedValue(DragAlpha);   // the one real write of the whole drag
-            DragAlpha = -1.0f;
-        }
+    if (DragPointer && *DragPointer == Event.GetPointerIndex() &&
+        (Event.IsTouchEvent() || Event.GetEffectingButton() == EKeys::LeftMouseButton)) {
+        const auto Alpha = TrackAlphaAt(Event);
+        DragPointer.Reset();
+        if (Alpha && IsAvailable()) SetNormalisedValue(*Alpha);
+        else PushToWidgets();
         return FReply::Handled().ReleaseMouseCapture();
     }
     return Super::NativeOnMouseButtonUp(Geo, Event);
 }
 
-void UMythicSettingRowBase::PreviewNormalised(float Normalised) {
-    const float Alpha = FMath::Clamp(Normalised, 0.0f, 1.0f);
-    // Audition the current thumb position without staging any change until release.
+void UMythicSettingRowBase::NativeOnMouseCaptureLost(const FCaptureLostEvent &Event) {
+    if (DragPointer) {
+        DragPointer.Reset();
+        PushToWidgets();
+    }
+    Super::NativeOnMouseCaptureLost(Event);
+}
+
+void UMythicSettingRowBase::PositionKnob(float Alpha) {
+    if (!BeforeKnob || !AfterKnob) return;
+    // Let UMG split the space left after the thumb is measured, even during live resize.
+    const auto Stretch = [](UWidget &Space, float Fraction) {
+        FSlateChildSize Size(ESlateSizeRule::Fill);
+        Size.Value = Fraction;
+        CastChecked<UHorizontalBoxSlot>(Space.Slot)->SetSize(Size);
+    };
+    Stretch(*BeforeKnob, Alpha);
+    Stretch(*AfterKnob, 1.f - Alpha);
+    if (Img_Fill) {
+        Img_Fill->SetRenderTransformPivot(FVector2D(0.f, .5f));
+        Img_Fill->SetRenderScale(FVector2D(Alpha, 1.f));
+    }
+}
+
+void UMythicSettingRowBase::PreviewNormalised(float Alpha) {
     if (Definition.SourceName == UMythicUserSettings::InterfaceVolumeKey()) {
         if (auto *Player = GetOwningLocalPlayer()) {
             if (auto *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) Audio->PreviewVolume(Alpha);
         }
     }
-
-    if (Img_Knob) {
-        Img_Knob->SetRenderTransformPivot(FVector2D(0.0f, 0.5f));
-        FWidgetTransform T;
-        T.Translation = FVector2D(Alpha * FMath::Max(0.0f, TrackWidth - KnobSize), 0.0f);
-        Img_Knob->SetRenderTransform(T);
-    }
-    if (Img_Fill) {
-        Img_Fill->SetRenderTransformPivot(FVector2D(0.0f, 0.5f));
-        FWidgetTransform T;
-        T.Scale = FVector2D(Alpha, 1.0f);
-        Img_Fill->SetRenderTransform(T);
-    }
+    PositionKnob(Alpha);
     if (Edit_Value) {
-        const float Scale = Definition.DisplayScale != 0.0f ? Definition.DisplayScale : 1.0f;
-        const float Shown = (FMath::Lerp(Definition.MinValue, Definition.MaxValue, Alpha) + Definition.DisplayBias) * Scale;
-        FNumberFormattingOptions Fmt;
-        Fmt.MinimumFractionalDigits = Definition.DisplayDecimals;
-        Fmt.MaximumFractionalDigits = Definition.DisplayDecimals;
-        Edit_Value->SetText(FText::Format(INVTEXT("{0}{1}"), FText::AsNumber(Shown, &Fmt),
-                                          FText::FromString(Definition.DisplaySuffix)));
+        const float Raw = FMath::Lerp(Definition.MinValue, Definition.MaxValue, Alpha);
+        Edit_Value->SetText(UMythicSettingAccess::FormatNumber(Definition, Raw));
     }
 }
 
@@ -248,33 +238,40 @@ void UMythicSettingRowBase::HandleChevronUnhovered() {
     ApplyFocusVisuals(HasAnyUserFocus() || HasUserFocusedDescendants(GetOwningPlayer()));
 }
 
-void UMythicSettingRowBase::HandleSliderValue(float NewValue) {
-    if (!IsAvailable() || bPushingToWidgets) {
-        return;
-    }
-    // The slider reports 0..1; the setting lives in its own authored range.
-    SetNormalisedValue(NewValue);
+UWidget *UMythicSettingRowBase::FocusedNumber() const {
+    auto *Player = GetOwningPlayer();
+    return Edit_Value && Player && (Edit_Value->HasUserFocus(Player) || Edit_Value->HasUserFocusedDescendants(Player))
+        ? Edit_Value.Get() : nullptr;
+}
+
+bool UMythicSettingRowBase::CancelNumberEdit() {
+    if (!FocusedNumber()) return false;
+    Edit_Value->SetText(GetValueText());
+    SetUserFocus(GetOwningPlayer());
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
+    return true;
 }
 
 void UMythicSettingRowBase::HandleValueTyped(const FText &Text, ETextCommit::Type CommitType) {
-    if (CommitType == ETextCommit::OnCleared || !IsAvailable()) {
-        PushToWidgets();
-        return;
+    // CommonUI passes focus through the enclosing text box when the input method changes.
+    // That programmatic move must leave the typed number available for either Enter or Back.
+    if (CommitType == ETextCommit::Default) return;
+    if (CommitType != ETextCommit::OnCleared && IsAvailable() && !Text.EqualTo(GetValueText())) {
+        if (const auto Raw = UMythicSettingAccess::ParseNumber(Definition, Text.ToString())) {
+            UMythicSettingAccess::WriteValue(Definition, *Raw);
+            NotifyChanged();
+        } else {
+            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
+        }
     }
-    // What the player typed is in DISPLAY units, which are not the stored units whenever a row carries a
-    // DisplayScale. Sharpness reads 0-100% and stores 0-4, so typing 50 must write 2, not 50.
-    FString Cleaned = Text.ToString().Replace(TEXT("%"), TEXT("")).TrimStartAndEnd();
-    float Typed = 0.0f;
-    if (LexTryParseString(Typed, *Cleaned)) {
-        const float Scale = Definition.DisplayScale != 0.0f ? Definition.DisplayScale : 1.0f;
-        UMythicSettingAccess::WriteValue(
-            Definition, FMath::Clamp(Typed / Scale - Definition.DisplayBias, Definition.MinValue, Definition.MaxValue));
-        NotifyChanged();
-    }
-    else {
-        // Reject silently by restoring the real value: a settings field should never keep nonsense.
-        PushToWidgets();
-    }
+    PushToWidgets();
+    if (CommitType == ETextCommit::OnEnter && GetOwningPlayer()) SetUserFocus(GetOwningPlayer());
+}
+
+FReply UMythicSettingRowBase::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (Edit_Value && FSlateApplication::Get().GetNavigationActionFromKey(Event) == EUINavigationAction::Back
+        && CancelNumberEdit()) return FReply::Handled();
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
 }
 
 FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEvent &Event) {
@@ -283,7 +280,7 @@ FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEv
         return Super::NativeOnKeyDown(Geo, Event);
     }
     if (Input.bAccept) {
-        ActivateRow();
+        if (!Event.IsRepeat()) ActivateRow();
     }
     else {
         Nudge(Input.Delta);
@@ -299,73 +296,26 @@ void UMythicSettingRowBase::Redraw() {
 }
 
 void UMythicSettingRowBase::PushToWidgets() {
-    // Writing the slider fires OnValueChanged, which would write straight back and fight the source.
-    TGuardValue<bool> Guard(bPushingToWidgets, true);
-
-    const bool bHeading = UMythicSettingsScreenBase::IsGroupHeading(Definition);
-
-    if (Text_Label) {
-        Text_Label->SetText(Definition.Label);
-        // After the CommonUI style applies: a long label truncates with an ellipsis instead of painting into
-        // the value cell ("Global Illumination Met|Hardware RT" was the 10-foot type ramp's first casualty).
-        Text_Label->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
+    if (Text_Label) Text_Label->SetText(Definition.Label);
+    if (Btn_Switch) {
+        const bool bPaused = UMythicSettingAccess::IsPartySuspended(Definition);
+        UMythicUIManagerSubsystem::Transition(Btn_Switch, bPaused ? ESlateVisibility::HitTestInvisible
+            : ESlateVisibility::Visible, {}, bPaused ? 0.f : 1.f);
     }
-
-    if (Text_Value) {
-        // A heading has no value; collapsing rather than blanking keeps the cell from reserving width.
-        Text_Value->SetVisibility(bHeading ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-        if (!bHeading) {
-            Text_Value->SetText(GetValueText());
-        }
-    }
-
+    if (Text_Value) Text_Value->SetText(GetValueText());
+    if (Edit_Value) Edit_Value->SetText(GetValueText());
     if (Img_Track) {
-        Img_Track->SetColorAndOpacity(GetOptionIndex() > 0 ? FMythicUIStyle::Get().Trough : FMythicUIStyle::Get().Hairline);
-    }
-
-    if (Img_Fill) {
-        // Scale from the left edge so the bar grows rightward instead of from its centre.
-        Img_Fill->SetRenderTransformPivot(FVector2D(0.0f, 0.5f));
-        FWidgetTransform Transform;
-        Transform.Scale = FVector2D(GetNormalisedValue(), 1.0f);
-        Img_Fill->SetRenderTransform(Transform);
-    }
-
-    if (Slider_Value) {
-        Slider_Value->SetValue(GetNormalisedValue());
-    }
-
-    if (Img_Track && Definition.Control == EMythicSettingControl::Slider) {
-        const float Width = Img_Track->GetCachedGeometry().GetLocalSize().X;
-        if (Img_Knob && Width > KINDA_SMALL_NUMBER) {
-            Img_Knob->SetRenderTransformPivot(FVector2D(0.5f, 0.5f));
-            FWidgetTransform T;
-            T.Translation = FVector2D(GetNormalisedValue() * Width, 0.0f);
-            Img_Knob->SetRenderTransform(T);
+        const auto &Style = FMythicUIStyle::Get();
+        const bool bToggle = Definition.Control == EMythicSettingControl::Toggle;
+        const bool bOn = bToggle && GetOptionIndex() > 0;
+        Img_Track->SetColorAndOpacity(bOn ? Style.Accent : Style.InkSubtle);
+        if (bToggle) {
+            PositionKnob(bOn ? 1.f : 0.f);
+            if (Img_Knob) Img_Knob->SetColorAndOpacity(bOn ? Style.AccentBright : Style.InkSubtle);
+        } else {
+            PositionKnob(GetNormalisedValue());
         }
     }
-
-    if (Edit_Value) {
-        Edit_Value->SetText(GetValueText());
-    }
-
-    if (Img_Knob) {
-        // One dot serves both controls: a switch snaps it between two ends, a slider rides it along the
-        // track. Travel excludes the knob's own width so it stays ON the track at 100%.
-        const bool bSwitch = Definition.Control == EMythicSettingControl::Toggle;
-        const float Travel = bSwitch ? SwitchTravel : FMath::Max(0.0f, TrackWidth - KnobSize);
-        const float Alpha = bSwitch ? (GetOptionIndex() > 0 ? 1.0f : 0.0f) : GetNormalisedValue();
-
-        Img_Knob->SetRenderTransformPivot(FVector2D(0.0f, 0.5f));
-        FWidgetTransform Transform;
-        Transform.Translation = FVector2D(Alpha * Travel, 0.0f);
-        Img_Knob->SetRenderTransform(Transform);
-
-        if (bSwitch) {
-            Img_Knob->SetColorAndOpacity(GetOptionIndex() > 0 ? FMythicUIStyle::Get().AccentBright : FMythicUIStyle::Get().InkSubtle);
-        }
-    }
-
     SetRenderOpacity(IsAvailable() ? 1.0f : UnavailableTint.A);
 }
 
@@ -394,9 +344,10 @@ void UMythicSettingRowBase::ApplyFocusVisuals(bool bFocused) {
 }
 
 void UMythicSettingRowBase::Nudge(int32 Delta) {
+    if (!IsAvailable() || (Screen.IsValid() && Screen->IsTurningPage())) return;
     switch (Definition.Control) {
         case EMythicSettingControl::Slider: {
-            const float Step = Definition.StepSize > KINDA_SMALL_NUMBER ? Definition.StepSize : 0.05f;
+            const float Step = Definition.StepSize;
             const float Current = UMythicSettingAccess::ReadValue(Definition);
             const float Next = FMath::Clamp(Current + Step * static_cast<float>(Delta), Definition.MinValue, Definition.MaxValue);
             if (!FMath::IsNearlyEqual(Next, Current)) {
@@ -415,19 +366,20 @@ void UMythicSettingRowBase::Nudge(int32 Delta) {
 }
 
 void UMythicSettingRowBase::ActivateRow() {
+    if (!IsAvailable() || (Screen.IsValid() && Screen->IsTurningPage())) return;
     switch (Definition.Control) {
-        case EMythicSettingControl::Toggle: {
-            // Accept flips, so a toggle answers the same button as everything else on the page. Wraps,
-            // because with two options there is no far end to run into.
-            const int32 Count = UMythicSettingAccess::GetAvailableOptions(Definition).Num();
-            if (Count > 0) {
-                SetOptionIndex((GetOptionIndex() + 1) % Count);
+        case EMythicSettingControl::Slider:
+            if (Edit_Value && GetOwningPlayer()) {
+                Edit_Value->SetUserFocus(GetOwningPlayer());
+                UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
             }
             break;
-        }
-        case EMythicSettingControl::Select:
-            StepOption(1);
+        case EMythicSettingControl::Toggle:
+        case EMythicSettingControl::Select: {
+            const int32 Count = UMythicSettingAccess::GetAvailableOptions(Definition).Num();
+            if (Count > 0) SetOptionIndex((GetOptionIndex() + 1) % Count);
             break;
+        }
         case EMythicSettingControl::Action:
         case EMythicSettingControl::Keybind:
             OnActionTriggered();
@@ -446,6 +398,7 @@ void UMythicSettingRowBase::SetDefinition(const FMythicSettingDefinition &InDefi
 }
 
 FText UMythicSettingRowBase::GetValueText() const {
+    if (UMythicSettingAccess::IsPartySuspended(Definition)) return NSLOCTEXT("Mythic", "PartyPaused", "Paused");
     return UMythicSettingAccess::GetDisplayText(Definition);
 }
 
@@ -470,7 +423,7 @@ int32 UMythicSettingRowBase::GetOptionIndex() const {
 }
 
 bool UMythicSettingRowBase::IsAvailable() const {
-    return UMythicSettingAccess::IsSettingAvailable(Definition);
+    return UMythicSettingAccess::IsSettingAvailable(Definition) && !UMythicSettingAccess::IsPartySuspended(Definition);
 }
 
 bool UMythicSettingRowBase::IsChangedFromDefault() const {
@@ -502,7 +455,10 @@ void UMythicSettingRowBase::SetNormalisedValue(float Normalised) {
         return;
     }
     const float Value = FMath::Lerp(Definition.MinValue, Definition.MaxValue, FMath::Clamp(Normalised, 0.0f, 1.0f));
-    if (FMath::IsNearlyEqual(UMythicSettingAccess::ReadValue(Definition), Value)) return;
+    if (FMath::IsNearlyEqual(UMythicSettingAccess::ReadValue(Definition), Value)) {
+        PushToWidgets();
+        return;
+    }
     UMythicSettingAccess::WriteValue(Definition, Value);
     NotifyChanged();
 }
@@ -516,12 +472,7 @@ void UMythicSettingRowBase::NotifyChanged() {
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
     PushToWidgets();
     if (UMythicSettingsScreenBase *Owner = Screen.Get()) {
-        // Unconditional: WriteValue buffers every setting without exception, so every change is one the
-        // player has to confirm. Marking only some of them meant 21 of 33 settings staged silently - you
-        // changed them, saw the new value, were never told to Apply, and lost it on the way out.
         Owner->MarkPendingApply();
-        // Re-publish to the detail panel. It was only told on focus, so the panel kept showing the value
-        // the setting had when you arrived at it while the row beside it showed the new one.
         Owner->SetFocusedRow(Definition);
     } else {
         OnAdjustment.ExecuteIfBound();
