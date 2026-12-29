@@ -154,6 +154,31 @@ protected:
 private:
     void HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId);
     void RefreshAll();
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> VitalsStack;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UWidget> RescueRow;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> DownMark;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UImage> DeathMark;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> LifeWord;
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UCommonTextBlock> RescueTime;
+
+    UFUNCTION()
+    void FollowPawn(APawn *OldBody, APawn *NewBody);
+    void RefreshLife();
+    void ShowLife();
+    void ProjectRescue();
+    TWeakObjectPtr<class UMythicLifeComponent> Life;
+    double NextBeat = 0.;
+    int32 SecondsShown = INDEX_NONE;
+    bool bFallen = false;
+    bool bDowned = false;
+    bool bAssisted = false;
     void RefreshBars();
     int32 PresentedMaxHealth = INDEX_NONE;
     void RetryBind();

@@ -14,10 +14,12 @@ public:
         const FAddCameraShakeParams &Params) override;
 
 protected:
+    virtual void ApplyCameraModifiers(float DeltaTime, FMinimalViewInfo &InOutPOV) override;
     virtual void UpdateViewTargetInternal(FTViewTarget &OutVT, float DeltaTime) override;
 
 private:
     TWeakObjectPtr<const APawn> LastPawn;
+    float ColourLoss = 0.f;
     float FieldAngle = 0.f;
     float Shoulder = 0.f;
     float DistanceScale = 1.f;

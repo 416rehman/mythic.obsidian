@@ -327,6 +327,10 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op")
     bool bCoopDownStateEnabled = false;
 
+    /** Maximum distance in centimetres to a party member capable of rescue when a player falls. Raise for scattered groups. Zero skips the rescue window. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0", Units = "cm"))
+    float RescueRadius;
+
     /** World seconds a downed player survives before bleeding out to full death if unrevived, from zero up. Raise for forgiving rescue windows or lower for tighter urgency; zero skips the countdown. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", Units = "s"))
     float DownedBleedOutSeconds = 30.0f;

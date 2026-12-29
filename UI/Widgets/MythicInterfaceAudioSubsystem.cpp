@@ -43,6 +43,7 @@ void UMythicInterfaceAudioSubsystem::Initialize(FSubsystemCollectionBase &Collec
 
 void UMythicInterfaceAudioSubsystem::Deinitialize() {
     if (Router.IsValid()) Router->OnActiveInputModeChanged().RemoveAll(this);
+    bFallen = false;
     SetInputMode(ECommonInputMode::All);
     StopPlayback();
     Kit = nullptr;
@@ -50,6 +51,7 @@ void UMythicInterfaceAudioSubsystem::Deinitialize() {
 }
 
 void UMythicInterfaceAudioSubsystem::PlayerControllerChanged(APlayerController *NewPlayerController) {
+    bFallen = false;
     SetInputMode(ECommonInputMode::All);
     StopPlayback();
     Super::PlayerControllerChanged(NewPlayerController);
@@ -57,8 +59,30 @@ void UMythicInterfaceAudioSubsystem::PlayerControllerChanged(APlayerController *
 }
 
 void UMythicInterfaceAudioSubsystem::SetInputMode(ECommonInputMode Mode) {
+    bReading = Mode == ECommonInputMode::Menu;
+    UpdateMix();
+}
+
+void UMythicInterfaceAudioSubsystem::SetFallen(bool bActive) {
+    bFallen = bActive;
+    UpdateMix();
+}
+
+double UMythicInterfaceAudioSubsystem::PlayHeartbeat(float ElapsedFraction) {
+    if (!Kit || !Kit->Audio.Heartbeat || !bFallen) return TNumericLimits<double>::Max();
+    const auto &Audio = Kit->Audio;
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto *Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(GetLocalPlayer());
+    if (Settings && Settings->UseRescueHeartbeat(Draft)) {
+        const float Volume = InterfaceLevel(GetLocalPlayer());
+        if (Volume > 0.f) UGameplayStatics::PlaySound2D(GetWorld(), Audio.Heartbeat, Volume);
+    }
+    return FMath::Max(double(Audio.Heartbeat->GetDuration()), FMath::Lerp(Audio.PulseInterval.X, Audio.PulseInterval.Y, ElapsedFraction));
+}
+
+void UMythicInterfaceAudioSubsystem::UpdateMix() {
     if (!Kit || !Kit->Audio.ReadingMix) return;
-    UWorld *Next = Mode == ECommonInputMode::Menu ? GetWorld() : nullptr;
+    UWorld *Next = bReading || bFallen ? GetWorld() : nullptr;
     if (ReadingWorld.Get() == Next) return;
     if (ReadingWorld.IsValid()) UGameplayStatics::PopSoundMixModifier(ReadingWorld.Get(), Kit->Audio.ReadingMix);
     ReadingWorld = Next;

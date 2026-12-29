@@ -44,7 +44,15 @@ USTRUCT(BlueprintType)
 struct FMythicInterfaceAudio {
     GENERATED_BODY()
 
-    /** Menu-only balance for continuous ambience. Keep combat, directional cues and speech at their normal levels. */
+    /** One quiet double beat for the downed player. Use a dry recording shorter than the shortest interval. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rescue")
+    TObjectPtr<USoundBase> Heartbeat;
+
+    /** Seconds between beats at the start and end of rescue. Raise the second value to slow the heart as time runs out. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Rescue", meta = (ClampMin = "0", Units = "s"))
+    FVector2D PulseInterval = FVector2D::ZeroVector;
+
+    /** Balance for continuous ambience while reading or downed. Keep combat, directional cues and speech at their normal levels. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")
     TObjectPtr<USoundMix> ReadingMix;
 

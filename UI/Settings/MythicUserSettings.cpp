@@ -462,6 +462,14 @@ void UMythicUserSettings::ApplyVibration() const {
 }
 
 
+bool UMythicUserSettings::UseRescueHeartbeat(const UMythicSettingAccess *Draft) const {
+    return Draft ? Draft->ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bRescueHeartbeat), bRescueHeartbeat) > .5f : bRescueHeartbeat;
+}
+
+bool UMythicUserSettings::UseFallenColour(const UMythicSettingAccess *Draft) const {
+    return Draft ? Draft->ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bFallenColour), bFallenColour) > .5f : bFallenColour;
+}
+
 float UMythicUserSettings::GetSignedShoulderOffset(const UMythicSettingAccess &Draft) const {
     const bool bLeft = Draft.ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bLeftShoulder), bLeftShoulder) > .5f;
     const float Offset = ShoulderOffsetRange.Clamp(Draft.ReadPreview(
@@ -706,6 +714,8 @@ void UMythicUserSettings::SetToDefaults() {
     bHighContrastNameplates = false;
     bReducedNameplateMotion = false;
     bReducedInterfaceMotion = false;
+    bRescueHeartbeat = true;
+    bFallenColour = true;
     bHighContrastInterface = false;
     FocusColour = 0;
     SignalPalette = 0;

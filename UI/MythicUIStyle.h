@@ -32,6 +32,18 @@ class MYTHIC_API UMythicUIStyleSettings : public UDeveloperSettings {
     GENERATED_BODY()
 
 public:
+    /** Fraction of colour lost to the fallen player's camera at the start of a rescue. Zero keeps full colour. One drains it completely. */
+    UPROPERTY(config, EditAnywhere, Category = "Rescue", meta = (ClampMin = "0", ClampMax = "1"))
+    float RescueColourLoss;
+
+    /** Light left at the end of a rescue. White keeps the brightness. Lower values darken that player's scene only. */
+    UPROPERTY(config, EditAnywhere, Category = "Rescue")
+    FLinearColor FallenLight;
+
+    /** Seconds for the fallen player's camera to lose or regain all colour. Higher values ease the change. Zero applies it immediately. */
+    UPROPERTY(config, EditAnywhere, Category = "Rescue", meta = (ClampMin = "0", Units = "s"))
+    float RescueFadeSeconds;
+
     /** Name of the cloth scalar for seconds since the application started. A newer value restarts the focus wave. */
     UPROPERTY(config, EditAnywhere, Category = "Cloth")
     FName ClothFocusParameter;

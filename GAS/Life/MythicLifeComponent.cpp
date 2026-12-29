@@ -244,9 +244,10 @@ void UMythicLifeComponent::ResolveLethalDamage(AActor *Killer) {
         Justice->TakeIn(GetEntityId(), LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer));
     }
     const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const auto *Origin = Settings ? Settings->DamageOrigins.Find(LethalOrigin) : nullptr;
-    const bool bDownEnabled = Settings && Settings->bCoopDownStateEnabled && (!Origin || Origin->bAllowDown);
-    const bool bRevivableTarget = LifeState.bRevivable || IsOwnerRevivablePlayer();
+    const auto *Origin = Settings->DamageOrigins.Find(LethalOrigin);
+    const bool bDownEnabled = Settings->bCoopDownStateEnabled && Settings->DownedBleedOutSeconds > 0.f
+        && (!Origin || Origin->bAllowDown);
+    const bool bRevivableTarget = bDownEnabled && (LifeState.bRevivable || IsOwnerRevivablePlayer()) && HasNearbyRescuer();
     const EMythicLethalOutcome Outcome =
         UMythicCombatComponent::ResolveLethalOutcome(true, bDownEnabled, IsDowned(), bRevivableTarget);
     if (Outcome == EMythicLethalOutcome::EnterDownState) {
@@ -254,6 +255,22 @@ void UMythicLifeComponent::ResolveLethalDamage(AActor *Killer) {
         return;
     }
     StartDeath(Killer);
+}
+
+bool UMythicLifeComponent::HasNearbyRescuer() const {
+    UWorld *World = GetWorld();
+    const auto *Parties = World ? World->GetSubsystem<UMythicPartySubsystem>() : nullptr;
+    const double Reach = GetDefault<UMythicCombatSettings>()->RescueRadius;
+    if (!Parties || !GetOwner() || Reach <= 0.) return false;
+    const FVector Fallen = GetOwner()->GetActorLocation();
+    bool bFound = false;
+    Parties->VisitPartners(GetEntityId(), [&](const FMythicEntityId &Other) {
+        const auto Partner = FMythicParticipant::Find(*World, Other);
+        // The action participant already excludes fallen bodies. An active NPC may have no sampled health yet.
+        bFound = Partner && Partner->HasHands() && FVector::DistSquared(Fallen, Partner->GetLocation()) <= FMath::Square(Reach);
+        return !bFound;
+    });
+    return bFound;
 }
 
 bool UMythicLifeComponent::IsOwnerRevivablePlayer() const {
@@ -292,6 +309,7 @@ void UMythicLifeComponent::RestoreLifeState(const FMythicEntityLifeState &InStat
     }
     UMythicClockSubsystem::CancelHandle(GetWorld(), CombatTagDeadlineHandle);
     if (AbilitySystemComponent && AbilitySystemComponent->IsOwnerActorAuthoritative()) {
+        ScheduleBleedOut();
         UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DOWNED, LifeState.IsDowned());
         UMythicTagComponent::Set(*AbilitySystemComponent, GAS_STATE_DEAD, LifeState.IsDead());
         if (LifeState.InCombatUntil > WorldTime) {
@@ -312,7 +330,11 @@ void UMythicLifeComponent::SyncLifeState() {
     if (!World || !Owner || !Owner->HasAuthority()) {
         return;
     }
-    LifePhase = LifeState.Phase;
+    RescueDeadline = LifeState.BleedOutAt;
+    if (LifePhase != LifeState.Phase) {
+        LifePhase = LifeState.Phase;
+        OnLifePhaseChanged.Broadcast();
+    }
     const FMythicEntityId EntityId = GetEntityId();
     if (!EntityId.IsValid()) {
         return;
@@ -325,6 +347,11 @@ void UMythicLifeComponent::SyncLifeState() {
 
 void UMythicLifeComponent::OnRep_LifePhase() {
     LifeState.Phase = LifePhase;
+    OnLifePhaseChanged.Broadcast();
+}
+
+void UMythicLifeComponent::OnRep_RescueDeadline() {
+    LifeState.BleedOutAt = RescueDeadline;
 }
 
 AActor *UMythicLifeComponent::ResolveDownedKiller() const {
@@ -342,6 +369,8 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
     }
     AActor *Owner = GetOwner();
     LifeState.Phase = EMythicLifePhase::Downed;
+    LifeState.BleedOutAt = UMythicClockSubsystem::Now(*GetWorld()) + GetDefault<UMythicCombatSettings>()->DownedBleedOutSeconds;
+    ScheduleBleedOut();
     CancelVitalEffects(false);
     LifeState.DownedBy = LethalSource.IsValid() ? LethalSource : MythicCurrency::ResolveEntityId(Killer);
     DownedKillerActor = Killer;
@@ -362,20 +391,26 @@ void UMythicLifeComponent::EnterDownedState(AActor *Killer) {
         LifeState.DownedBy.IsValid() ? *LifeState.DownedBy.ToDebugString() : *GetNameSafe(Killer));
     OnDownedNative.Broadcast(Owner);
     OnDowned.Broadcast(Owner);
-
-    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float BleedOut = Settings ? Settings->DownedBleedOutSeconds : 30.0f;
-    if (UMythicClockSubsystem *Clock = GetWorld() ? GetWorld()->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-        Clock && BleedOut > 0.0f) {
-        LifeState.BleedOutAt = Clock->GetWorldTime() + static_cast<double>(BleedOut);
-        BleedOutDeadlineHandle = Clock->ScheduleAt(
-            LifeState.BleedOutAt,
-            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleBleedOutDeadline));
-    } else {
-        LifeState.BleedOutAt = 0.0;
-    }
     SyncLifeState();
+}
+
+float UMythicLifeComponent::GetBleedOutRemaining(double WorldTime) const {
+    return IsDowned() ? FMath::Max(0., LifeState.BleedOutAt - WorldTime) : 0.f;
+}
+
+float UMythicLifeComponent::GetBleedOutFraction(double WorldTime) const {
+    const float Span = GetDefault<UMythicCombatSettings>()->DownedBleedOutSeconds;
+    if (!IsDowned() || Span <= 0.f || LifeState.BleedOutAt <= 0.) return 0.f;
+    return 1.f - FMath::Min(GetBleedOutRemaining(WorldTime) / Span, 1.f);
+}
+
+void UMythicLifeComponent::ScheduleBleedOut() {
+    UMythicClockSubsystem::CancelHandle(GetWorld(), BleedOutDeadlineHandle);
+    if (!IsDowned()) return;
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
+        BleedOutDeadlineHandle = Clock->ScheduleAt(LifeState.BleedOutAt,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::HandleBleedOutDeadline));
+    }
 }
 
 void UMythicLifeComponent::HandleBleedOutDeadline() {
@@ -599,6 +634,7 @@ void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> 
     DOREPLIFETIME(UMythicLifeComponent, ReviveProgressSeconds);
     DOREPLIFETIME(UMythicLifeComponent, HealthSample);
     DOREPLIFETIME(UMythicLifeComponent, LifePhase);
+    DOREPLIFETIME_CONDITION(UMythicLifeComponent, RescueDeadline, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Stamina, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Shield, COND_OwnerOnly);
     DOREPLIFETIME_CONDITION(UMythicLifeComponent, Meters, COND_OwnerOnly);

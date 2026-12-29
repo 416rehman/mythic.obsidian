@@ -25,11 +25,16 @@ public:
     static void Respond(const UWidget *Source, EMythicInterfaceSound Gesture);
 
     void Play(EMythicInterfaceSound Gesture);
+    void SetFallen(bool bActive);
+    double PlayHeartbeat(float ElapsedFraction);
     void PreviewVolume(float Level);
     void SetProgress(const UWidget &Source, float Progress, float FillDurationSeconds);
 
 private:
     void SetInputMode(ECommonInputMode Mode);
+    void UpdateMix();
+    bool bReading = false;
+    bool bFallen = false;
     void PlayPending();
     void StartPlayback(const UWidget &Source, float Progress, float FillSeconds);
     void StopPlayback();

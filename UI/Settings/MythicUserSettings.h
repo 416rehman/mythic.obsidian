@@ -480,6 +480,9 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
     bool GetReducedInterfaceMotion() const { return bReducedInterfaceMotion; }
 
+    bool UseRescueHeartbeat(const class UMythicSettingAccess *Draft) const;
+    bool UseFallenColour(const class UMythicSettingAccess *Draft) const;
+
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
     bool GetHighContrastInterface() const { return bHighContrastInterface; }
 
@@ -720,6 +723,14 @@ private:
     /** Enable to settle cloth, suppress animated hit text and limit plate movement. Timed holds still show progress. */
     UPROPERTY(Config)
     bool bReducedInterfaceMotion = false;
+
+    /** Enable a slowing beat while waiting for rescue. UI volume controls the level. */
+    UPROPERTY(Config)
+    bool bRescueHeartbeat = true;
+
+    /** Disable to preserve world colour and brightness while downed or dead. The rescue clock stays visible. */
+    UPROPERTY(Config)
+    bool bFallenColour = true;
 
     /** Enable stronger backing for names and interface text in bright light. Off preserves the normal weave. */
     UPROPERTY(Config)

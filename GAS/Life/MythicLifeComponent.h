@@ -158,6 +158,11 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
     bool IsDowned() const { return LifeState.IsDowned(); }
 
+    bool HasNearbyRescuer() const;
+    float GetBleedOutRemaining(double WorldTime) const;
+    float GetBleedOutFraction(double WorldTime) const;
+    FSimpleMulticastDelegate OnLifePhaseChanged;
+
     // True once the owner has latched the dead state (GAS.State.Dead). Distinct from downed: a dead pawn is NOT revivable.
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
     bool IsDead() const;
@@ -372,6 +377,7 @@ protected:
     UFUNCTION()
     void OnRep_OwnerVitals();
 
+    void ScheduleBleedOut();
     void HandleBleedOutDeadline();
     void HandleMovementSampleDeadline();
     void SyncLifeState();
@@ -412,6 +418,13 @@ protected:
 
     UFUNCTION()
     void OnRep_LifePhase();
+
+    /** Only the fallen player needs their exact deadline. */
+    UPROPERTY(ReplicatedUsing=OnRep_RescueDeadline)
+    double RescueDeadline = 0.;
+
+    UFUNCTION()
+    void OnRep_RescueDeadline();
 
     TWeakObjectPtr<AActor> DownedKillerActor;
 

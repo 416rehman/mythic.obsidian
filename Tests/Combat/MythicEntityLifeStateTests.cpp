@@ -4,6 +4,7 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AI/Party/PartySubsystem.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GAS/MythicCombatComponent.h"
@@ -135,6 +136,32 @@ bool ExerciseBodyImpact(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         && Heavy->ContactHeight == 50 && Heavy->ContactSide == 0);
 }
 
+bool ExerciseSoloDeath(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
+    auto &World = *Fixture.World;
+    auto *Parties = World.GetSubsystem<UMythicPartySubsystem>();
+    auto *Player = World.SpawnActor<AMythicPlayerState>();
+    if (!Player || !Parties) return false;
+    InitializeAbilityTestPlayer(Player, false);
+    auto *Body = InitializeAbilityTestAvatar<AMythicPlayerController>(Player);
+    auto *Life = UMythicLifeComponent::FindHealthComponent(Body);
+    if (!Life) return false;
+    Parties->RegisterController(CastChecked<AMythicPlayerController>(Body->GetController()));
+    const auto Near = Body->GetActorLocation() + FVector::ForwardVector * 100.;
+    const auto Friend = Fixture.Place(MythicTestIdentity::CivilianRole(), EMythicEntityIdentityProvenance::Runtime, Near);
+    const auto Id = Fixture.Read(Friend).Subject;
+    const auto &Leader = Player->GetPersistentEntityId();
+    Test.TestFalse(TEXT("a nearby stranger does not promise a rescue"), Life->HasNearbyRescuer());
+    Test.TestTrue(TEXT("the party accepts the active companion"), Parties->AddCompanion(Leader, Id));
+    const auto Companion = FMythicParticipant::Find(World, Id);
+    Test.TestTrue(TEXT("the companion can act and use their hands"), Companion && Companion->HasHands());
+    Test.TestTrue(TEXT("a companion can help a solo player"), Life->HasNearbyRescuer());
+    Test.TestTrue(TEXT("a dismissed companion leaves the rescue roster"), Parties->RemoveCompanion(Leader, Id) && !Life->HasNearbyRescuer());
+    const TGuardValue<float> NoDodge(GetMutableDefault<UMythicCombatSettings>()->MaxDodgeChance, 0.f);
+    const auto Attacker = Fixture.Place(MythicTestIdentity::GuardRole(), EMythicEntityIdentityProvenance::Runtime, Near);
+    MythicMassHit::NpcHitsPlayer(*Fixture.Living, Attacker, *Body, Life->GetMaxHealth() * 5.f, GAS_HIT_NATURALATTACK);
+    return Test.TestTrue(TEXT("death goes straight to the return when nobody can help"), Life->IsDead() && Life->GetLifeState().BleedOutAt == 0.);
+}
+
 bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     auto *CombatSettings = GetMutableDefault<UMythicCombatSettings>();
     const TGuardValue<bool> CoopDown(CombatSettings->bCoopDownStateEnabled, true);
@@ -157,7 +184,7 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     }
     InitializeAbilityTestPlayer(VictimPS, false);
     InitializeAbilityTestPlayer(ReviverPS, false);
-    AMythicCharacter_Player *VictimPawn = InitializeAbilityTestAvatar(VictimPS);
+    AMythicCharacter_Player *VictimPawn = InitializeAbilityTestAvatar<AMythicPlayerController>(VictimPS);
     AMythicCharacter_Player *ReviverPawn = InitializeAbilityTestAvatar<AMythicPlayerController>(ReviverPS);
     if (!Test.TestTrue(TEXT("player avatars possessed"), VictimPawn != nullptr && ReviverPawn != nullptr)) {
         return false;
@@ -168,7 +195,18 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         return false;
     }
     VictimPawn->SetActorLocation(FVector(500.0f, 0.0f, 0.0f));
+    auto *Parties = World->GetSubsystem<UMythicPartySubsystem>();
+    if (!Test.TestNotNull(TEXT("party membership is available"), Parties)) return false;
+    auto *Second = CastChecked<AMythicPlayerController>(ReviverPawn->GetController());
+    Parties->RegisterController(CastChecked<AMythicPlayerController>(VictimPawn->GetController()));
+    Parties->RegisterController(Second);
+    ReviverPawn->SetActorLocation(VictimPawn->GetActorLocation() + FVector::ForwardVector * (CombatSettings->RescueRadius + 1.f));
+    Test.TestFalse(TEXT("a distant partner cannot open a rescue window"), VictimLife->HasNearbyRescuer());
     ReviverPawn->SetActorLocation(FVector(620.0f, 0.0f, 0.0f));
+    Test.TestTrue(TEXT("a partner within reach can rescue"), VictimLife->HasNearbyRescuer());
+    Parties->UnregisterController(Second);
+    Test.TestFalse(TEXT("a departing partner no longer counts"), VictimLife->HasNearbyRescuer());
+    Parties->RegisterController(Second);
 
     const auto Attacker = Fixture.Place(MythicTestIdentity::GuardRole(), EMythicEntityIdentityProvenance::Runtime, FVector(400., 0., 0.));
     const auto Strike = [&](float Damage) {
@@ -196,8 +234,12 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     Strike(HeavyBlow);
     Test.TestTrue(TEXT("heavy hit staggers player"), UMythicTagComponent::Has(VictimASC, GAS_DEBUFF_STAGGER));
 
-    // Down -> Clock-channeled revive -> bleed-out -> Death on player.
+    int32 PhaseChanges = 0;
+    const FDelegateHandle Observer = VictimLife->OnLifePhaseChanged.AddLambda([&PhaseChanges] { ++PhaseChanges; });
     Strike(MaxHealth * 5.0f);
+    Test.TestEqual(TEXT("the owner sees one fall"), PhaseChanges, 1);
+    Test.TestEqual(TEXT("the rescue deadline starts on the world clock"), VictimLife->GetLifeState().BleedOutAt,
+        UMythicClockSubsystem::Now(*World) + CombatSettings->DownedBleedOutSeconds);
     Test.TestTrue(TEXT("player enters co-op downed state"), VictimLife->IsDowned());
     const auto Bystander = Fixture.Place(MythicTestIdentity::CivilianRole(), EMythicEntityIdentityProvenance::Runtime, FVector(600., 100., 0.));
     // The Blueprint of the player character names this action.
@@ -213,6 +255,9 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     Test.TestTrue(TEXT("an ally starts to help"), Reviver && VictimLife->ServerBeginReviveChannel(*Reviver));
     Fixture.Step(CombatSettings->ReviveChannelSeconds + 0.5);
     Test.TestFalse(TEXT("player revived cleanly from downed state"), VictimLife->IsDowned());
+    Test.TestEqual(TEXT("getting up clears the old deadline"), VictimLife->GetLifeState().BleedOutAt, 0.);
+    Test.TestEqual(TEXT("revive progress does not replay the fall"), PhaseChanges, 2);
+    VictimLife->OnLifePhaseChanged.Remove(Observer);
     Test.TestTrue(TEXT("revived player has authored revive health"),
              VictimLife->GetHealth() >= MaxHealth * CombatSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
              && VictimLife->GetHealth() <= MaxHealth);
@@ -225,7 +270,12 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     });
     Strike(MaxHealth * 5.0f);
     Test.TestTrue(TEXT("player re-enters downed state"), VictimLife->IsDowned());
-    Fixture.Step(CombatSettings->DownedBleedOutSeconds + 1.0);
+    const auto Saved = VictimLife->GetLifeState();
+    Fixture.Step(CombatSettings->DownedBleedOutSeconds * .5f);
+    VictimLife->ServerReviveFromDowned();
+    VictimLife->RestoreLifeState(Saved, UMythicClockSubsystem::Now(*World));
+    Test.TestEqual(TEXT("restoring a rescue does not grant a fresh window"), VictimLife->GetLifeState().BleedOutAt, Saved.BleedOutAt);
+    Fixture.Step(CombatSettings->DownedBleedOutSeconds * .5f + 1.);
     Test.TestTrue(TEXT("player dies after Clock bleed-out"), VictimLife->IsDead());
     Test.TestTrue(TEXT("player has GAS.State.Dead"), UMythicTagComponent::Has(VictimASC, GAS_STATE_DEAD));
     Test.TestEqual(TEXT("player bleed-out emits one DeathRecord"), PlayerDeaths, 1);
@@ -236,6 +286,13 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     Test.TestTrue(TEXT("entity life store retains Dead phase for player"), PlayerStored && PlayerStored->IsDead());
     return true;
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSoloDeathTest, "Mythic.Combat.Life.SoloAndCompanion",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSoloDeathTest::RunTest(const FString &) {
+    return RunNpcTest(*this, ExerciseSoloDeath);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicNpcDeathTest, "Mythic.Combat.Life.NpcDeath",

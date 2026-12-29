@@ -5,6 +5,12 @@
 #include "CommonTextBlock.h"
 
 #include "GAS/MythicCombatComponent.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "Engine/LocalPlayer.h"
+#include "GameFramework/Pawn.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Blueprint/WidgetTree.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
@@ -177,6 +183,13 @@ void UMythicPlayerStatusWidget::NativeConstruct() {
 }
 
 void UMythicPlayerStatusWidget::NativeDestruct() {
+    if (auto *Owner = GetOwningPlayer()) Owner->OnPossessedPawnChanged.RemoveDynamic(this, &ThisClass::FollowPawn);
+    if (Life.IsValid()) Life->OnLifePhaseChanged.RemoveAll(this);
+    Life.Reset();
+    UMythicUIManagerSubsystem::CancelTransition(RescueRow);
+    UMythicUIManagerSubsystem::CancelTransition(VitalsStack);
+    UMythicUIManagerSubsystem::CancelTransition(RescueTime);
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) Audio->SetFallen(false);
     if (const UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(BindRetryTimer);
         World->GetTimerManager().ClearTimer(ChipTimer);
@@ -305,6 +318,8 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     }
 
     ViewModel->InitializeForASC(ASC);
+    PC->OnPossessedPawnChanged.AddUniqueDynamic(this, &ThisClass::FollowPawn);
+    FollowPawn(nullptr, PC->GetPawn());
     PrepareStatusBadges();
 
     const INotifyFieldValueChanged::FFieldValueChangedDelegate Delegate =
@@ -326,6 +341,74 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     RefreshAll();
     RefreshRuneBadges();
     return true;
+}
+
+void UMythicPlayerStatusWidget::FollowPawn(APawn *OldBody, APawn *NewBody) {
+    auto *Next = UMythicLifeComponent::FindHealthComponent(NewBody);
+    if (Next && Life.Get() == Next) return;
+    if (Life.IsValid()) Life->OnLifePhaseChanged.RemoveAll(this);
+    Life = Next;
+    if (Life.IsValid()) Life->OnLifePhaseChanged.AddUObject(this, &ThisClass::RefreshLife);
+    RefreshLife();
+}
+
+void UMythicPlayerStatusWidget::RefreshLife() {
+    bDowned = Life.IsValid() && Life->IsDowned();
+    bFallen = bDowned || (Life.IsValid() && Life->GetLifeState().IsDead());
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) Audio->SetFallen(bFallen);
+    if (bFallen) {
+        UWidget *Outgoing = RescueRow->IsVisible() ? RescueRow.Get() : VitalsStack.Get();
+        UMythicUIManagerSubsystem::Transition(Outgoing, ESlateVisibility::Collapsed, FSimpleDelegate::CreateUObject(this, &ThisClass::ShowLife));
+    }
+    else {
+        UMythicUIManagerSubsystem::Transition(RescueRow, ESlateVisibility::Collapsed, FSimpleDelegate::CreateWeakLambda(this, [this] {
+            if (!bFallen) UMythicUIManagerSubsystem::Transition(VitalsStack, ESlateVisibility::HitTestInvisible);
+        }));
+    }
+    UpdateProjectionTimer();
+    RefreshSalience();
+}
+
+void UMythicPlayerStatusWidget::ShowLife() {
+    if (!bFallen) return;
+    const auto &Style = FMythicUIStyle::Get();
+    DownMark->SetColorAndOpacity(Style.Negative);
+    DeathMark->SetColorAndOpacity(Style.InkSubtle);
+    LifeWord->SetColorAndOpacity(FSlateColor(Style.Ink));
+    RescueTime->SetColorAndOpacity(FSlateColor(Style.InkSubtle));
+    DownMark->SetVisibility(bDowned ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    DeathMark->SetVisibility(bDowned ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::CancelTransition(RescueTime);
+    RescueTime->SetVisibility(ESlateVisibility::Collapsed);
+    SecondsShown = INDEX_NONE;
+    NextBeat = 0.;
+    if (bDowned) ProjectRescue();
+    else LifeWord->SetText(NSLOCTEXT("Mythic", "FallenPlayer", "Fallen"));
+    UMythicUIManagerSubsystem::Transition(RescueRow, ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicPlayerStatusWidget::ProjectRescue() {
+    if (!Life.IsValid()) return;
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    const int32 Seconds = FMath::CeilToInt(Life->GetBleedOutRemaining(Now));
+    const bool bFirst = SecondsShown == INDEX_NONE;
+    if (Seconds != SecondsShown) {
+        SecondsShown = Seconds;
+        if (Seconds > 0) {
+            RescueTime->SetText(FText::Format(NSLOCTEXT("Mythic", "RescueSeconds", "{0} s"), FText::AsNumber(Seconds)));
+        }
+        UMythicUIManagerSubsystem::Transition(RescueTime, Seconds > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    }
+    const bool bHelping = Life->GetReviveProgress01() > 0.f;
+    if (bFirst || bAssisted != bHelping) {
+        bAssisted = bHelping;
+        LifeWord->SetText(bHelping ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped") : NSLOCTEXT("Mythic", "DownedPlayer", "Downed"));
+    }
+    if (Seconds > 0 && Now >= NextBeat) {
+        if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {
+            NextBeat = Now + Audio->PlayHeartbeat(Life->GetBleedOutFraction(Now));
+        }
+    }
 }
 
 void UMythicPlayerStatusWidget::HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId) {
@@ -424,7 +507,7 @@ void UMythicPlayerStatusWidget::UpdateProjectionTimer() {
     UWorld *World = GetWorld();
     if (!World) return;
     auto &Timers = World->GetTimerManager();
-    if (!bAnimatingBars && !(ViewModel && ViewModel->IsProjectingBuildup())) {
+    if (!bDowned && !bAnimatingBars && !(ViewModel && ViewModel->IsProjectingBuildup())) {
         Timers.ClearTimer(ChipTimer);
     }
     else if (!Timers.IsTimerActive(ChipTimer)) {
@@ -433,12 +516,13 @@ void UMythicPlayerStatusWidget::UpdateProjectionTimer() {
 }
 
 void UMythicPlayerStatusWidget::TickChip(float DeltaSeconds) {
+    if (bDowned && RescueRow->IsVisible()) ProjectRescue();
     bool bStatesAlive = false;
     if (ViewModel) {
         TGuardValue<bool> Guard(bUpdatingProjection, true);
         const bool bProjecting = ViewModel->ProjectBuildups();
         if (!bAnimatingBars) {
-            if (!bProjecting) UpdateProjectionTimer();
+            if (!bDowned && !bProjecting) UpdateProjectionTimer();
             return;
         }
         bStatesAlive |= ViewModel->ProjectVitals();
@@ -733,7 +817,7 @@ void UMythicPlayerStatusWidget::RefreshSalience() {
     const bool bAfflicted = ViewModel->GetExhausted() || bStatusesShown;
 
     EMythicHUDSalience Want = EMythicHUDSalience::Hidden;
-    if (ViewModel->GetInCombat() || LowestVital < UrgentVitalFraction || bAfflicted) {
+    if (bFallen || ViewModel->GetInCombat() || LowestVital < UrgentVitalFraction || bAfflicted) {
         Want = EMythicHUDSalience::Lit;
     }
     else if (ViewModel->GetStaminaPercent() < 0.999f || (GetWorld() && GetWorld()->GetTimerManager().GetTimerRemaining(RecoveryTimer) > 0.f)) {

@@ -227,6 +227,10 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
             TestTrue(TEXT("sound rises before its tail"), Sound->GetDuration() > Bank.Tail);
         }
     }
+    TestTrue(TEXT("the heartbeat belongs to the interface mix"), Bank.Heartbeat && Bank.Heartbeat->SoundClassObject == Channel
+        && !Bank.Heartbeat->ConcurrencySet.IsEmpty() && !Recordings.Contains(Bank.Heartbeat));
+    TestTrue(TEXT("the beat slows and the tails never overlap"), Bank.Heartbeat && Bank.PulseInterval.X >= Bank.Heartbeat->GetDuration()
+        && Bank.PulseInterval.Y > Bank.PulseInterval.X);
     const auto *Turn = Cast<USoundCue>(Bank.Cues.FindRef(EMythicInterfaceSound::LeafBack));
     const auto *Takes = Turn ? Cast<USoundNodeRandom>(Turn->FirstNode) : nullptr;
     TestTrue(TEXT("Page turns use different takes before repeating"),

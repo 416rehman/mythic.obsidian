@@ -6,6 +6,9 @@
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
+#include "GAS/Life/MythicLifeComponent.h"
+#include "UI/MythicUIStyle.h"
+#include "World/Clock/MythicClockSubsystem.h"
 #include "Player/MythicAbilityIntentComponent.h"
 #include "Core/CameraRigAsset.h"
 #include "Core/CameraSystemEvaluator.h"
@@ -20,6 +23,35 @@
 #include "UObject/Package.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicPlayerCameraManager)
+
+void AMythicPlayerCameraManager::ApplyCameraModifiers(float DeltaTime, FMinimalViewInfo &InOutPOV) {
+    // The base call clears the previous frame's post-process blends.
+    Super::ApplyCameraModifiers(DeltaTime, InOutPOV);
+    if (!PCOwner || !PCOwner->IsLocalController()) return;
+    const APawn *Pawn = PCOwner->GetPawn();
+    if (!Pawn || GetViewTarget() != Pawn) return;
+    const auto *Life = UMythicLifeComponent::FindHealthComponent(Pawn);
+    const bool bDown = Life && Life->IsDowned();
+    const bool bDead = Life && Life->GetLifeState().IsDead();
+    if (!bDown && !bDead && ColourLoss == 0.f) return;
+    const auto &Style = FMythicUIStyle::Get();
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto *Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(PCOwner->GetLocalPlayer());
+    float Target = 0.f;
+    if (Settings && Settings->UseFallenColour(Draft)) {
+        if (bDead) Target = 1.f;
+        else if (bDown) Target = FMath::Lerp(Style.RescueColourLoss, 1.f, Life->GetBleedOutFraction(UMythicClockSubsystem::Now(*GetWorld())));
+    }
+    if (Target == 0.f && ColourLoss == 0.f) return;
+    ColourLoss = Style.RescueFadeSeconds > 0.f
+        ? FMath::FInterpConstantTo(ColourLoss, Target, DeltaTime, 1.f / Style.RescueFadeSeconds) : Target;
+    FPostProcessSettings Grade;
+    Grade.bOverride_ColorSaturation = true;
+    Grade.ColorSaturation.W = 0.f;
+    Grade.bOverride_SceneColorTint = true;
+    Grade.SceneColorTint = Style.FallenLight;
+    AddCachedPPBlend(Grade, ColourLoss, VTBlendOrder_Override);
+}
 
 void AMythicPlayerCameraManager::RefreshPausedPreview() {
     if (PreviewFrame == GFrameCounter || !PCOwner) return;
