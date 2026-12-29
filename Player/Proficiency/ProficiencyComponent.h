@@ -12,6 +12,24 @@
 struct FMilestone;
 class AMythicPlayerController;
 class UProficiencyDefinition;
+class URewardBase;
+
+USTRUCT(BlueprintType)
+struct FProficiencyGrantPreview {
+    GENERATED_BODY()
+
+    /** What the reward grants, in the reward's own units. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    FText Description;
+
+    /** Selects the kind of mark used for a grant without its own artwork. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    TSubclassOf<URewardBase> Kind;
+
+    /** The item, skill or trade, if it has its own illustration. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    TSoftObjectPtr<UTexture2D> Icon;
+};
 
 USTRUCT(BlueprintType)
 struct FProficiencyMilestonePreview {
@@ -31,15 +49,29 @@ struct FProficiencyMilestonePreview {
 
     /** Whole XP to reach the title, rounded up. Zero once earned. */
     UPROPERTY(BlueprintReadOnly, Category = "Progression")
-    int32 RemainingXP = 0;
+    double RemainingXP = 0;
+
+    /** XP threshold for refreshing a reading while play continues. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    float RequiredXP = 0;
+
+    void UpdateDistance(float CurrentXP);
+
+    /** True for a title or special grant. Ordinary levels still have their own reading. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    bool bMilestone = false;
 
     /** Benefits in addition to the regular level gain. Empty for a title alone. */
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
     FText Benefits;
 
-    /** Picture of the skill taught here, if the milestone teaches one. */
+    /** Optional illustration for the title itself, independent of any grants. */
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
-    TSoftObjectPtr<UTexture2D> LearnedSkillIcon;
+    TSoftObjectPtr<UTexture2D> Icon;
+
+    /** One entry for each special reward in grant order. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    TArray<FProficiencyGrantPreview> Grants;
 };
 
 /** Replication-safe, presentation-ready snapshot of one player's proficiency progress. */
@@ -66,6 +98,10 @@ struct FProficiencySummary {
     /** Last level on this track, used to place milestones along its full length. */
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
     int32 MaxLevel = 0;
+
+    /** Number of authored stops across the full journey, even when only one page is open. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency Summary")
+    int32 MilestoneCount = 0;
 
     /** Current lifetime XP accumulated on this track. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Summary")
@@ -146,6 +182,8 @@ public:
     TArray<FProficiency> Proficiencies;
 
     FSimpleMulticastDelegate OnRosterChanged;
+    DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTradeRead, FGameplayTag, int32);
+    FOnTradeRead OnTradeRead;
 
     UPROPERTY()
     TObjectPtr<UMythicCombatComponent> ASC;
@@ -205,6 +243,12 @@ public:
     static float ComputeXpOverflow(float CurrentXP, float Amount, float MaxXP);
 
     bool IsRestoring() const { return bIsRestoring; }
+
+    /** The list and XP changes need the next gain, without walking every past or future grant. */
+    FProficiencySummary GetStanding(int32 Index) const;
+
+    /** Read the actual ordinary and special grants on a visible interval, starting at level one or later. */
+    void ReadLevels(int32 Index, int32 First, int32 Count, float CurrentXP, TArray<FProficiencyMilestonePreview> &Out) const;
 
     /** Returns display-ready progress and milestone data for one roster index, or an empty summary if invalid. */
     UFUNCTION(BlueprintCallable, Category = "Proficiency")

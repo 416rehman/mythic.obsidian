@@ -66,5 +66,9 @@ FText UXPReward::GetPreviewText() const {
     if (!ProficiencyDef) {
         return FText::GetEmpty();
     }
-    return FText::FromString(FString::Printf(TEXT("%s XP"), *ProficiencyDef->Name.ToString()));
+    return FText::Format(NSLOCTEXT("Mythic", "ProficiencyXPReward", "{0} XP"), ProficiencyDef->Name);
+}
+
+TSoftObjectPtr<UTexture2D> UXPReward::GetPreviewIcon() const {
+    return ProficiencyDef ? ProficiencyDef->Icon : nullptr;
 }

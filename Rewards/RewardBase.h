@@ -44,6 +44,9 @@ public:
 
     virtual FText GetPreviewText() const { return FText::GetEmpty(); }
 
+    /** The picture on the reward itself. Leave empty for a grant described by its value alone. */
+    virtual TSoftObjectPtr<UTexture2D> GetPreviewIcon() const { return {}; }
+
     virtual bool CanReapplyOnLoad() const { return false; }
 };
 
@@ -78,6 +81,9 @@ struct FRewardsToGive {
 
     /** Items go into the player's pack. What does not fit drops beside the player. */
     FMythicRewardReceipt GiveToPack(AMythicPlayerController &Player) const;
+
+    /** Preserve the authored order of a list of single grants, including repeated types. */
+    static FMythicRewardReceipt GiveSingleToPack(URewardBase &Reward, AMythicPlayerController &Player);
 
     FText GetPreviewText() const;
 

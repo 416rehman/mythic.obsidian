@@ -257,6 +257,10 @@ void UMythicMenuShell::OpenPage(FName PageId) {
             ? EMythicInterfaceSound::Leaf : EMythicInterfaceSound::Page);
     }
     ActivePageId = PageId;
+    // CommonUI has separate outgoing and incoming fades. An empty table between them reads as a flash.
+    if (IsActivated() && Target->IsA<UMythicCharacterPageWidget>()) {
+        UMythicUIManagerSubsystem::Transition(Table, ESlateVisibility::Collapsed);
+    }
     const bool bAlreadyHere = ContentSwitcher->GetActiveWidget() == Target;
     ContentSwitcher->SetActiveWidget(Target);
     if (bAlreadyHere && !ContentSwitcher->IsTransitionPlaying()) ShowPage(Target, ContentSwitcher->GetActiveWidgetIndex());
@@ -313,14 +317,16 @@ void UMythicMenuShell::ShowPage(UWidget *Target, int32) {
         ActionSpace = Source;
         PageActions = Dock;
         Dock->SetContent(Source->GetContent());
+        Dock->SetRenderOpacity(0.f);
+        UMythicUIManagerSubsystem::Transition(Dock, ESlateVisibility::SelfHitTestInvisible);
     }
-    const auto *Book = Cast<UMythicProficiencyPageWidget>(Target);
-    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
-        if (Book || Target->IsA<UMythicCharacterPageWidget>()) {
+    // Keeping the gear view under the table prevents a camera jump on a quick return.
+    const bool bGear = Target->IsA<UMythicCharacterPageWidget>();
+    UMythicUIManagerSubsystem::Transition(Table, bGear ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (bGear) {
+        if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
             Local->FrameCharacter(*this);
-            Local->AlignMenuView(*this, Book ? Book->ReaderCentre() : FMythicUIStyle::Get().PackSubjectX, Target, PageActions.Get());
-        } else {
-            Local->ReleaseMenuView(*this, true);
+            Local->AlignMenuView(*this, FMythicUIStyle::Get().PackSubjectX, Target, PageActions.Get());
         }
     }
 }

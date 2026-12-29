@@ -5,8 +5,6 @@
 #include "Mythic.h"
 #include "ProficiencyDefinition.h"
 #include "Net/UnrealNetwork.h"
-#include "Progression/Skills/MythicSkillDefinition.h"
-#include "Rewards/AbilityReward.h"
 #include "Rewards/AttributeReward.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
@@ -81,8 +79,10 @@ URewardBase *MaterializeProficiencyReward(const UProficiencyDefinition &Definiti
 
 const FAttributeGoal &LevelGain(const UProficiencyDefinition &Definition, int32 Index, float &Amount) {
     const int32 Count = Definition.AttributeGoals.Num();
-    const auto &Goal = Definition.AttributeGoals[Index % Count];
-    Amount = Goal.Goal / FMath::Max(1, Definition.MaxLevel / Count);
+    const int32 Slot = Index % Count;
+    const auto &Goal = Definition.AttributeGoals[Slot];
+    const int32 Occurrences = 1 + (Definition.MaxLevel - 1 - Slot) / Count;
+    Amount = Goal.Goal / Occurrences;
     return Goal;
 }
 
@@ -134,8 +134,9 @@ void FProficiency::GenerateTrack() {
     const int NumGoals = this->Definition->AttributeGoals.Num();
     const int MaxLevel = this->Definition->MaxLevel;
 
-    if (NumGoals <= 0 || NumKeyMilestones <= 0 || MaxLevel <= 0) {
-        UE_LOG(Myth, Error, TEXT("Proficiency: Missing required data"));
+    if (NumGoals <= 0 || NumGoals > MaxLevel || !Definition->HasOrderedMilestones()
+        || !Definition->HasReachableMastery()) {
+        UE_LOG(Myth, Error, TEXT("Proficiency: Missing required data or invalid goal or milestone levels in %s"), *GetNameSafe(Definition));
         return;
     }
 
@@ -161,6 +162,7 @@ void FProficiency::GenerateTrack() {
             }
         }
 
+        Track[i].Level = i + 1;
         constexpr int32 GeneratedRewardOrdinal = 0;
         UAttributeReward *AttributeReward = NewObject<UAttributeReward>(
             GetTransientPackageAsObject(), NAME_None, RF_Transient);
@@ -218,26 +220,18 @@ void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttrib
 
     if (NewLevel <= OldLevel) return;
 
-    APlayerController *Owner = Cast<APlayerController>(this->GetOwner());
-    if (!Owner) {
-        UE_LOG(Myth, Error, TEXT("Proficiency: Missing Owner"));
-        return;
-    }
+    auto *Player = Cast<AMythicPlayerController>(GetOwner());
+    if (!Player || !Player->HasAuthority()) return;
 
-    auto Context = FRewardContext(Owner);
-
-    FText MilestoneName;
     for (int32 Level = OldLevel; Level < NewLevel && Level < Proficiency->Track.Num(); ++Level) {
         auto &Milestone = Proficiency->Track[Level];
         UE_LOG(Myth, Log, TEXT("%s Proficiency Reward: Level %d: %s"),
                *Proficiency->Definition->Name.ToString(), Level + 1, *Milestone.Name.ToString());
 
-        if (!Milestone.Name.IsEmpty()) {
-            MilestoneName = Milestone.Name;
-        }
         for (auto Reward : Milestone.Rewards) {
-            if (Reward) {
-                Reward->Give(Context);
+            if (Reward && !FRewardsToGive::GiveSingleToPack(*Reward, *Player).bSucceeded) {
+                UE_LOG(Myth, Warning, TEXT("Unable to deliver %s at %s level %d"),
+                    *GetNameSafe(Reward), *GetNameSafe(Proficiency->Definition), Level + 1);
             }
         }
     }
@@ -245,11 +239,7 @@ void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttrib
     UE_LOG(Myth, Log, TEXT("%s Proficiency: XP: %.0f -> %.0f (Level %d -> %d)"),
            *Proficiency->Definition->Name.ToString(), OldValue, NewValue, OldLevel, NewLevel);
 
-    if (Owner->HasAuthority()) {
-        if (AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(Owner)) {
-            MythicPC->ClientNotifyProficiencyLevel(Proficiency->Definition->Name, NewLevel, MilestoneName);
-        }
-    }
+    Player->ClientNotifyProficiencyLevel(Proficiency->Definition, OldLevel, NewLevel);
 }
 
 bool UProficiencyComponent::ConfigureProgressionAttribute(FProficiency &Proficiency) {
@@ -384,6 +374,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
         const FMythicStat CapacityAttribute = CapacityStat
             ? FMythicStat(CapacityStat->StatTag) : FMythicStat();
         if (!Definition || SeenDefinitions.Contains(Definition)
+            || !Definition->HasReachableMastery() || !Definition->HasOrderedMilestones()
             || !Definition->TrackTag.IsValid() || SeenTrackTags.Contains(Definition->TrackTag)
             || !ProgressStat || SeenProgressStats.Contains(ProgressStat) || !CapacityStat
             || Registry->FindStat(ProgressStat->GetPrimaryAssetId()) != ProgressStat
@@ -421,7 +412,7 @@ void UProficiencyComponent::ApplyLoadedProficiencies() {
             return;
         }
 
-        if (Proficiency.MaxXP > 0.0f && Proficiency.SavedXP > Proficiency.MaxXP) {
+        if (Proficiency.SavedXP > Proficiency.MaxXP) {
             UE_LOG(Myth, Warning, TEXT("Proficiency %s: SavedXP %.1f exceeds MaxXP %.1f. Clamping."),
                    *Proficiency.Definition->Name.ToString(), Proficiency.SavedXP, Proficiency.MaxXP);
             Proficiency.SavedXP = Proficiency.MaxXP;
@@ -604,7 +595,47 @@ float UProficiencyComponent::ReadXP(const FProficiency &Proficiency) const {
     return UMythicStatComponent::Read(System, Proficiency.GetProgressAttribute(), Proficiency.SavedXP);
 }
 
-FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
+void FProficiencyMilestonePreview::UpdateDistance(float CurrentXP) {
+    RemainingXP = FMath::CeilToDouble(FMath::Max(0., double(RequiredXP) - CurrentXP));
+}
+
+namespace {
+FText DescribeLevel(const UProficiencyDefinition &Definition, int32 Level) {
+    if (Level <= 1 || Definition.AttributeGoals.IsEmpty()) return FText::GetEmpty();
+    float Amount;
+    const auto &Gain = LevelGain(Definition, Level - 1, Amount);
+    return UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
+}
+
+FProficiencyMilestonePreview DescribeStep(const UProficiencyDefinition &Definition, int32 Level, float CurrentXP,
+                                          const FMilestone *Mark) {
+    FProficiencyMilestonePreview Preview;
+    Preview.Level = Level;
+    Preview.RequiredXP = UProficiencyDefinition::CalcCumulativeXPForLevel(Level, &Definition);
+    Preview.UpdateDistance(CurrentXP);
+    if (Mark) {
+        Preview.Name = Mark->Name;
+        Preview.Icon = Mark->Icon;
+        TArray<FText> Spoken;
+        for (const URewardBase *Reward : Mark->Rewards) {
+            if (!Reward) continue;
+            const FText Grant = Reward->GetPreviewText();
+            if (Grant.IsEmpty()) continue;
+            auto &Entry = Preview.Grants.AddDefaulted_GetRef();
+            Entry.Description = Grant;
+            Entry.Kind = Reward->GetClass();
+            Entry.Icon = Reward->GetPreviewIcon();
+            Spoken.Add(Grant);
+        }
+        Preview.Benefits = FText::Join(FText::FromString(TEXT("\n")), Spoken);
+        Preview.bMilestone = !Preview.Name.IsEmpty() || !Preview.Grants.IsEmpty();
+    }
+    Preview.RegularGain = DescribeLevel(Definition, Level);
+    return Preview;
+}
+}
+
+FProficiencySummary UProficiencyComponent::GetStanding(int32 Index) const {
     FProficiencySummary Summary;
     if (!Proficiencies.IsValidIndex(Index)) {
         return Summary;
@@ -625,56 +656,55 @@ FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
     Summary.Level = UProficiencyDefinition::CalcLevelAtXP(Summary.CurrentXP, Prof.Definition);
 
     Summary.LevelXPStart = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level, Prof.Definition);
-    Summary.LevelXPEnd = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level + 1, Prof.Definition);
-
-    // The server builds the reward objects. The client can read the same goal from the definition.
-    const auto DescribeLevel = [&](int32 Level) {
-        if (Prof.Definition->AttributeGoals.IsEmpty()) return FText::GetEmpty();
-        float Amount;
-        const auto &Gain = LevelGain(*Prof.Definition, Level - 1, Amount);
-        return UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
-    };
     Summary.MaxLevel = Prof.Definition->MaxLevel;
+    Summary.MilestoneCount = Prof.Definition->KeyMilestones.Num();
     Summary.bMastered = Summary.Level >= Summary.MaxLevel;
     if (Summary.bMastered) {
         Summary.ProgressFraction = 1.0f;
+        Summary.LevelXPEnd = Summary.LevelXPStart;
     } else {
+        Summary.LevelXPEnd = UProficiencyDefinition::CalcCumulativeXPForLevel(Summary.Level + 1, Prof.Definition);
         const float Cost = Summary.LevelXPEnd - Summary.LevelXPStart;
         if (Cost > 0.0f) {
             Summary.ProgressFraction = FMath::Clamp((Summary.CurrentXP - Summary.LevelXPStart) / Cost, 0.0f, 1.0f);
         }
-        Summary.NextLevelGain = DescribeLevel(Summary.Level + 1);
-    }
-
-    const auto &Milestones = Prof.Definition->KeyMilestones;
-    Summary.Milestones.Reserve(Milestones.Num());
-    for (int32 i = 0; i < Milestones.Num(); ++i) {
-        const auto &Milestone = Milestones[i];
-        TArray<FText> Grants;
-        TSoftObjectPtr<UTexture2D> SkillIcon;
-        for (const URewardBase *Reward : Milestone.Rewards) {
-            if (!Reward) continue;
-            const FText Grant = Reward->GetPreviewText();
-            if (Grant.IsEmpty()) continue;
-            Grants.Add(Grant);
-            const auto *Skill = Cast<UAbilityReward>(Reward);
-            if (SkillIcon.IsNull() && Skill && Skill->SkillDefinition) SkillIcon = Skill->SkillDefinition->Icon;
-        }
-        if (Milestone.Name.IsEmpty() && Grants.IsEmpty()) continue;
-        auto &Preview = Summary.Milestones.AddDefaulted_GetRef();
-        Preview.Level = Prof.Definition->GetMilestoneLevel(i);
-        Preview.Name = Milestone.Name;
-        Preview.LearnedSkillIcon = SkillIcon;
-        Preview.Benefits = FText::Join(FText::FromString(TEXT("\n")), Grants);
-        if (Grants.IsEmpty()) Preview.RegularGain = DescribeLevel(Preview.Level);
-        const float Threshold = UProficiencyDefinition::CalcCumulativeXPForLevel(Preview.Level, Prof.Definition);
-        Preview.RemainingXP = FMath::Max(0, FMath::CeilToInt(Threshold - Summary.CurrentXP));
-        if (Preview.Level > Summary.Level && Summary.NextMilestoneName.IsEmpty() && !Preview.Name.IsEmpty()) {
-            Summary.NextMilestoneName = Preview.Name;
-            Summary.NextMilestoneLevel = Preview.Level;
+        Summary.NextLevelGain = DescribeLevel(*Prof.Definition, Summary.Level + 1);
+        const auto &Marks = Prof.Definition->KeyMilestones;
+        for (int32 Key = Prof.Definition->FirstMarkAt(Summary.Level + 1); Key < Marks.Num(); ++Key) {
+            if (Marks[Key].Name.IsEmpty() && Marks[Key].Rewards.IsEmpty()) continue;
+            Summary.NextMilestoneName = Marks[Key].Name;
+            Summary.NextMilestoneLevel = Prof.Definition->GetMilestoneLevel(Key);
+            break;
         }
     }
+    return Summary;
+}
 
+void UProficiencyComponent::ReadLevels(int32 Index, int32 First, int32 Count, float CurrentXP,
+                                        TArray<FProficiencyMilestonePreview> &Out) const {
+    Out.Reset();
+    if (!Proficiencies.IsValidIndex(Index) || First < 1 || Count <= 0) return;
+    const auto *Definition = Proficiencies[Index].Definition.Get();
+    if (!Definition || First > Definition->MaxLevel) return;
+    Count = FMath::Min(Count, Definition->MaxLevel - First + 1);
+    Out.Reserve(Count);
+    int32 Key = Definition->FirstMarkAt(First);
+    for (int32 Offset = 0; Offset < Count; ++Offset) {
+        const int32 Level = First + Offset;
+        const auto *Mark = Definition->GetMilestoneLevel(Key) == Level ? &Definition->KeyMilestones[Key++] : nullptr;
+        Out.Add(DescribeStep(*Definition, Level, CurrentXP, Mark));
+    }
+}
+
+FProficiencySummary UProficiencyComponent::GetSummary(int32 Index) const {
+    FProficiencySummary Summary = GetStanding(Index);
+    if (Summary.MaxLevel < 1) return Summary;
+    const auto &Definition = *Proficiencies[Index].Definition;
+    Summary.Milestones.Reserve(Definition.KeyMilestones.Num());
+    for (int32 Key = 0; Key < Definition.KeyMilestones.Num(); ++Key) {
+        auto Preview = DescribeStep(Definition, Definition.GetMilestoneLevel(Key), Summary.CurrentXP, &Definition.KeyMilestones[Key]);
+        if (Preview.bMilestone) Summary.Milestones.Add(MoveTemp(Preview));
+    }
     return Summary;
 }
 

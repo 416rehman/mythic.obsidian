@@ -42,6 +42,11 @@ FLootTierBonus ULootReward::PrepareLootRoll(UMythicLootManagerSubsystem *LootMan
     return Bonus;
 }
 
+FText ULootReward::GetPreviewText() const {
+    if (OverridenLootSource.bSkipGlobal && OverridenLootSource.LootTables.IsEmpty()) return FText::GetEmpty();
+    return NSLOCTEXT("Mythic", "RandomLoot", "Chance of extra loot");
+}
+
 bool ULootReward::Give(FRewardContext &Context) const {
     FLootRewardContext *LootContext = static_cast<FLootRewardContext *>(&Context);
     LootContext->bDropped = false;

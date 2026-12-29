@@ -2710,13 +2710,10 @@ void AMythicPlayerController::ClientReceiveHarvestFeedback_Implementation(
     RaiseHudNotice(Notice);
 }
 
-void AMythicPlayerController::ClientNotifyProficiencyLevel_Implementation(const FText &ProfName, int32 NewLevel, const FText &MilestoneName) {
+void AMythicPlayerController::ClientNotifyProficiencyLevel_Implementation(UProficiencyDefinition *Trade, int32 OldLevel, int32 NewLevel) {
+    if (!Trade || NewLevel <= OldLevel) return;
     FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Progression;
-    Notice.Text = FText::Format(NSLOCTEXT("Mythic", "ProfLevelUp", "{0}  Lv {1}"), ProfName, FText::AsNumber(NewLevel));
-    Notice.Detail = MilestoneName.IsEmpty()
-                        ? FText::GetEmpty()
-                        : FText::Format(NSLOCTEXT("Mythic", "MilestoneUnlocked", "{0} unlocked"), MilestoneName);
+    Notice.SetLevels(*Trade, OldLevel, NewLevel);
     RaiseHudNotice(Notice);
 }
 

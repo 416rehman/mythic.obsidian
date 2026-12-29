@@ -268,6 +268,19 @@ bool FMythicProficiencyTrackRebuildTest::RunTest(const FString &Parameters) {
     }
 
     Definition->KeyMilestones.Reset();
+    Definition->MaxLevel++;
+    Proficiency.GenerateTrack();
+    TestEqual(TEXT("Ordinary levels do not require a special grant"), Proficiency.Track.Num(), Definition->MaxLevel);
+    TMap<const UMythicStatDefinition *, float> Totals;
+    for (const auto &Row : Proficiency.Track) {
+        if (!TestEqual(TEXT("Only ordinary rewards remain"), Row.Rewards.Num(), 1)) return false;
+        const auto *Reward = CastChecked<UAttributeReward>(Row.Rewards[0]);
+        Totals.FindOrAdd(Reward->TargetStat.GetAsset()) += Reward->Magnitude;
+    }
+    for (const auto &Goal : Definition->AttributeGoals) {
+        TestEqual(TEXT("An uneven cap retains each whole goal"), Totals.FindRef(Goal.TargetStat.GetAsset()), Goal.Goal);
+    }
+    Definition->AttributeGoals.Reset();
     AddExpectedErrorPlain(
         TEXT("Proficiency: Missing required data"),
         EAutomationExpectedErrorFlags::Contains, 1);

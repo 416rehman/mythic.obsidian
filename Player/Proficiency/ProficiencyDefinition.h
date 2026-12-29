@@ -44,6 +44,11 @@ USTRUCT(BlueprintType, Blueprintable)
 struct FMilestone {
     GENERATED_BODY()
 
+    /** Level that earns this mark. Zero places it automatically. Higher levels delay both the seal and the grant.
+     * Keep the levels in rising order through Max Level. Level one is a starting title only. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Milestone", meta = (ClampMin = "0"))
+    int32 Level = 0;
+
     /** Player-facing milestone icon shown in track previews and reward callouts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Milestone")
     TSoftObjectPtr<UTexture2D> Icon;
@@ -89,11 +94,8 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track")
     TSoftObjectPtr<UTexture2D> Icon;
 
-    /**
-     * Identifies this track to gameplay rules, e.g. Proficiency.Woodcutting. Carried on the GAS.Event.Proficiency.Gained
-     * event this track fires, which is what lets a talent or a woven spell say "when you fell a tree" instead of only
-     * "when you do anything productive". UNSET = the event still fires, it just cannot be gated by track.
-     */
+    /** Unique gameplay tag for this trade. Use it to group the road and match its painting and announcements.
+     * Talents use this same tag to recognise the work that paid XP. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track")
     FGameplayTag TrackTag;
 
@@ -104,19 +106,20 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Rewards")
     FMythicStatDefinitionHandle ProgressStat;
 
-    /** Hand-authored milestone rewards distributed across the generated progression track. */
+    /** Optional marks in level order. Leave empty for ordinary gains only. Assign at most one mark per level. A mark can have several rewards. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Rewards")
     TArray<FMilestone> KeyMilestones;
 
-    /** Permanent stat gains distributed across milestones so each target reaches its authored goal at maximum level. */
+    /** Permanent stat shares in repeating order. Each goal is divided among its levels. The opening level never pays a reward. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Rewards")
     TArray<FAttributeGoal> AttributeGoals;
 
-    /** Highest attainable track level and the endpoint used to distribute generated milestone rewards. */
+    /** Highest attainable level, at least one. Raising this spreads the same goals and automatic milestones over more levels. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Balancing")
     int32 MaxLevel = 30;
 
-    /** Multiplier applied to each successive level-up cost; 1.2 makes every next level cost 20% more XP. */
+    /** Positive multiplier for successive XP costs. One keeps costs flat. Higher rates make later levels
+     * more expensive. For long tracks check the last XP threshold before publishing. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Proficiency Track | Balancing")
     float GrowthRate = 1.2f;
 
@@ -143,8 +146,15 @@ public:
     /** The stat that holds the most XP this track can have. */
     FMythicStat GetProgressCapacityAttribute() const;
 
-    /** Returns the level that earns a key milestone. They are spread evenly and the last one lands on the maximum level. */
+    /** Returns the chosen level or the automatic position counted back from mastery. Zero for an invalid index. */
     int32 GetMilestoneLevel(int32 KeyMilestone) const;
+
+    /** Both the editor and the grant path check the same sequence before using its levels. */
+    bool HasOrderedMilestones() const;
+    bool HasReachableMastery() const;
+
+    /** First milestone at or after a level. Returns the array length beyond the final mark. */
+    int32 FirstMarkAt(int32 Level) const;
 
     /** Returns the XP cost to advance from Level to Level + 1 using the definition's progression curve. */
     UFUNCTION(BlueprintCallable, Category = "Proficiency Track")

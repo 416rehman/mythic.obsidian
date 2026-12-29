@@ -88,7 +88,7 @@ FText UAttributeReward::DescribeChange(const FMythicStatDefinitionHandle &Stat, 
             return FText::Format(NSLOCTEXT("Mythic", "AttrRewardSet", "{0} set to {1}"), Label,
                                  MythicStatDisplay::FormatValue(Amount, Presentation));
         default: {
-            const FText Bonus = MythicStatDisplay::FormatBonus(Amount, Presentation);
+            const FText Bonus = MythicStatDisplay::FormatAward(Amount, Presentation);
             return Bonus.IsEmpty()
                        ? FText::GetEmpty()
                        : FText::Format(NSLOCTEXT("Mythic", "AttrRewardAdd", "{0} {1}"), Label, Bonus);

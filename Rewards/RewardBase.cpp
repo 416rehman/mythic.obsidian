@@ -40,6 +40,20 @@ FMythicRewardReceipt FRewardsToGive::GiveToPack(AMythicPlayerController &Player)
     return {bSucceeded, Items.bDropped || Loot.bDropped};
 }
 
+FMythicRewardReceipt FRewardsToGive::GiveSingleToPack(URewardBase &Reward, AMythicPlayerController &Player) {
+    if (!Player.HasAuthority()) return {};
+    // Item, loot and XP rewards each read fields beyond the base context.
+    FRewardsToGive Grant;
+    if (auto *Item = Cast<UItemReward>(&Reward)) Grant.ItemReward = Item;
+    else if (auto *Loot = Cast<ULootReward>(&Reward)) Grant.LootReward = Loot;
+    else if (auto *XP = Cast<UXPReward>(&Reward)) Grant.XPReward = XP;
+    else {
+        FRewardContext Context(&Player);
+        return {Reward.Give(Context), Context.bDropped};
+    }
+    return Grant.GiveToPack(Player);
+}
+
 bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot) const {
     auto* PlayerController = Items.PlayerController;
     if (!IsValid(PlayerController) || !PlayerController->HasAuthority()) {

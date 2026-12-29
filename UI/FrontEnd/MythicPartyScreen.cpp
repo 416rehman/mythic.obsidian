@@ -184,6 +184,8 @@ void UMythicPartyScreen::RefreshSession() {
     if (bAdmin) {
         const auto AccessPolicy = UCommonSessionSubsystem::GetVisibility(Lobby->SessionSettings);
         AccessChoice->SetSelectedItem(static_cast<int32>(AccessPolicy));
+        AccessChoice->ShowAccess(AccessPolicy == ECommonSessionVisibility::Invitation ? EMythicHostAccess::Invitation
+            : AccessPolicy == ECommonSessionVisibility::Friends ? EMythicHostAccess::Friends : EMythicHostAccess::Public);
     }
     PartyNote->SetText(bAdmin ? LOCTEXT("Access", "Who can join?") :
         bActive ? LOCTEXT("InSession", "Online") :

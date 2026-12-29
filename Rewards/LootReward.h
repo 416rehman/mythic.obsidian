@@ -103,6 +103,7 @@ class MYTHIC_API ULootReward : public URewardBase {
 
 public:
     virtual bool Give(FRewardContext &Context) const override;
+    virtual FText GetPreviewText() const override;
 
     static bool ResolveEntryDropChance(float OverrideDropChance, int32 RarityIndex, TConstArrayView<float> RarityWeights, float &OutChance);
 

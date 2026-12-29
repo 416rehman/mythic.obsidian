@@ -18,6 +18,7 @@
 #include "Components/VerticalBox.h"
 #include "Engine/LocalPlayer.h"
 #include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Interfaces/OnlineIdentityInterface.h"
 #include "Interfaces/OnlineFriendsInterface.h"
 #include "Interfaces/OnlinePresenceInterface.h"
@@ -38,6 +39,7 @@
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicClothImage.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
@@ -56,11 +58,33 @@ bool HasFocus(const UWidget *Widget, APlayerController *Player) {
     return Widget && Player && (Widget->HasUserFocus(Player) || Widget->HasUserFocusedDescendants(Player));
 }
 
+void ShowPrint(UMythicClothImage &Image, UMaterialInterface *Print) {
+    if (!Print) return Image.SetVisibility(ESlateVisibility::Collapsed);
+    Image.SetVisibility(ESlateVisibility::HitTestInvisible);
+    const auto *Ink = Cast<UMaterialInstanceDynamic>(Image.GetBrush().GetResourceObject());
+    if (Ink && Ink->Parent == Print) return;
+    Image.SetBrushFromMaterial(Print);
+    Image.SynchronizeProperties();
+}
+
 FText Summary(const FMythicCharacterMetadata &Entry) {
     if (Entry.bIsDead) return LOCTEXT("Fallen", "Fallen");
     return FText::Format(LOCTEXT("CharacterSummary", "Level {0}  ·  {1}"),
         FText::AsNumber(Entry.Level), FText::AsDate(Entry.LastPlayed, EDateTimeStyle::Short));
 }
+}
+
+void UMythicJourneyButton::NativePreConstruct() {
+    Super::NativePreConstruct();
+    ShowPrint(*Pictogram, Print);
+}
+
+void UMythicJourneySelector::ShowAccess(EMythicHostAccess Policy) {
+    ShowPrint(*Pictogram, Policies.FindRef(Policy));
+}
+
+void UMythicJourneySelector::ShowBrowse(EMythicBrowse Source) {
+    ShowPrint(*Pictogram, Sources.FindRef(Source));
 }
 
 void UMythicJourneyRow::NativeOnListItemObjectSet(UObject *Object) {
@@ -269,14 +293,18 @@ void UMythicTitleScreen::UpdateTitle() {
     const auto Characters = Saves()->GetLocalCharacters(*GetOwningPlayer());
     const FString Id = Saves()->GetLocalSelection(*GetOwningPlayer());
     const auto *Chosen = Characters.FindByPredicate([&Id](const auto &Row) { return Row.CharacterID == Id; });
-    Note(LastCharacter, Chosen ? FText::FromString(Chosen->DisplayName) : FText());
+    Note(LastCharacter, Chosen ? FText::Format(LOCTEXT("ReturnTo", "{0}  ·  {1}"),
+        FText::FromString(Chosen->DisplayName), Chosen->bIsDead ? LOCTEXT("Fallen", "Fallen")
+            : FText::Format(LOCTEXT("CharacterLevel", "Level {0}"), FText::AsNumber(Chosen->Level))) : FText());
     if (Page != EPage::Title) return;
     const auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
-    if (Player && Player->IsSigningIn()) {
-        Note(Connection, LOCTEXT("SigningIn", "Signing in…"));
-        return;
+    const bool bSigningIn = Player && Player->IsSigningIn();
+    const bool bOnline = !bSigningIn && CanUseOnlinePlay();
+    Note(Connection, bSigningIn ? LOCTEXT("SigningIn", "Signing in…")
+        : bOnline ? LOCTEXT("Online", "Online") : LOCTEXT("Offline", "Offline"));
+    if (auto *Glass = Lamp->GetDynamicMaterial()) {
+        Glass->SetVectorParameterValue(ServiceParameter, FLinearColor(bOnline, bSigningIn, 0.f));
     }
-    Note(Connection, CanUseOnlinePlay() ? LOCTEXT("Online", "Online") : LOCTEXT("Offline", "Offline"));
 }
 
 void UMythicTitleScreen::OpenSettings() {
@@ -390,16 +418,19 @@ void UMythicTitleScreen::Show(EPage Target) {
     Note(JourneyNote, FText());
 
     const auto *Session = GetDefault<UMythicSessionSettings>();
+    const UMythicJourneyButton *Chapter = nullptr;
     switch (Page) {
         case EPage::Title:
             UpdateTitle();
             break;
         case EPage::Comfort:
+            Chapter = OptionsBtn;
             JourneyTitle->SetText(LOCTEXT("Welcome", "Welcome"));
             Note(JourneyNote, LOCTEXT("ComfortNote", "Adjust now or later in Settings."));
             PrepareComfort();
             break;
         case EPage::Characters: {
+            Chapter = CharactersBtn;
             JourneyTitle->SetText(LOCTEXT("Characters", "Characters"));
             for (const auto &Entry : Saves()->GetLocalCharacters(*GetOwningPlayer())) {
                 Add(Entry.CharacterID, FText::FromString(Entry.DisplayName), Summary(Entry))->bAvailable = !Entry.bIsDead;
@@ -409,12 +440,14 @@ void UMythicTitleScreen::Show(EPage Target) {
             break;
         }
         case EPage::Create:
+            Chapter = CharactersBtn;
             JourneyTitle->SetText(LOCTEXT("Create", "New character"));
             CharacterName->SetHintText(LOCTEXT("Name", "Your name"));
             Note(JourneyNote, LOCTEXT("CreateNote", "Choose a name. You can change your appearance from Character in the world."));
             if (bEntered) CharacterName->SetText(FText());
             break;
         case EPage::Host: {
+            Chapter = HostBtn;
             JourneyTitle->SetText(LOCTEXT("Host", "Host"));
             Note(JourneyNote, Session->StartingWorldName);
             AccessChoice->PopulateTextLabels({
@@ -425,6 +458,7 @@ void UMythicTitleScreen::Show(EPage Target) {
             break;
         }
         case EPage::Join:
+            Chapter = JoinBtn;
             JourneyTitle->SetText(LOCTEXT("Join", "Join"));
             AccessChoice->PopulateTextLabels({LOCTEXT("Open", "Open games"), LOCTEXT("Friends", "Friends"),
                 LOCTEXT("Servers", "Servers"), LOCTEXT("Code", "By code")});
@@ -438,10 +472,12 @@ void UMythicTitleScreen::Show(EPage Target) {
             }
             break;
         case EPage::Credits:
+            Chapter = CreditsBtn;
             JourneyTitle->SetText(LOCTEXT("Credits", "Credits"));
             Note(JourneyNote, LOCTEXT("CreditsNote", "Mythic\nStellar Games\n\nMade with Unreal Engine\nEpic Games"));
             break;
     }
+    if (Chapter) ShowPrint(*ChapterPrint, Chapter->Print);
     RefreshButtons();
     ClearFocusRestorationTarget();
     if (bEntered) {
@@ -477,6 +513,7 @@ void UMythicTitleScreen::RefreshButtons() {
             Main = LOCTEXT("CreateButton", "Create character");
             break;
         case EPage::Host:
+            AccessChoice->ShowAccess(Hosting);
             switch (Hosting) {
                 case EMythicHostAccess::Private:
                     Note(AccessNote, LOCTEXT("PrivateNote", "Only you. No online session."));
@@ -499,6 +536,7 @@ void UMythicTitleScreen::RefreshButtons() {
             }
             break;
         case EPage::Join:
+            AccessChoice->ShowBrowse(Browse);
             if (Item && (Item->Result || Item->FriendId)) {
                 Main = LOCTEXT("JoinButton", "Join game");
                 bEnabled = Item->bAvailable && CanUseOnlinePlay();

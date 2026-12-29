@@ -261,6 +261,9 @@ namespace MythicStatDisplay {
     /** Formats a signed current-minus-base delta. */
     MYTHIC_API FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation);
 
+/** A real award smaller than a comparison increment still has a value. */
+MYTHIC_API FText FormatAward(float Delta, const FMythicStatNumberPresentation& Presentation);
+
     /** Format-only overloads for summary calculations that do not represent a canonical stat. */
     MYTHIC_API FText FormatValue(float Value, EMythicStatFormat Format);
     MYTHIC_API FText FormatBonus(float Delta, EMythicStatFormat Format);

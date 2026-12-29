@@ -46,8 +46,38 @@ FMythicStat UProficiencyDefinition::GetProgressCapacityAttribute() const {
 }
 
 int32 UProficiencyDefinition::GetMilestoneLevel(int32 KeyMilestone) const {
+    if (!KeyMilestones.IsValidIndex(KeyMilestone)) return 0;
+    if (KeyMilestones[KeyMilestone].Level) return KeyMilestones[KeyMilestone].Level;
     const int32 Later = KeyMilestones.Num() - 1 - KeyMilestone;
-    return MaxLevel - Later * (MaxLevel / KeyMilestones.Num());
+    return MaxLevel - int32(int64(Later) * MaxLevel / KeyMilestones.Num());
+}
+
+int32 UProficiencyDefinition::FirstMarkAt(int32 Level) const {
+    int32 Lower = 0;
+    int32 Upper = KeyMilestones.Num();
+    while (Lower < Upper) {
+        const int32 Index = Lower + (Upper - Lower) / 2;
+        if (GetMilestoneLevel(Index) < Level) Lower = Index + 1;
+        else Upper = Index;
+    }
+    return Lower;
+}
+
+bool UProficiencyDefinition::HasReachableMastery() const {
+    if (MaxLevel < 1 || !FMath::IsFinite(GrowthRate) || GrowthRate <= 0.f) return false;
+    if (MaxLevel == 1) return true;
+    const float Last = CalcCumulativeXPForLevel(MaxLevel, this);
+    return FMath::IsFinite(Last) && Last > CalcCumulativeXPForLevel(MaxLevel - 1, this);
+}
+
+bool UProficiencyDefinition::HasOrderedMilestones() const {
+    int32 Previous = 0;
+    for (int32 Index = 0; Index < KeyMilestones.Num(); ++Index) {
+        const int32 Level = GetMilestoneLevel(Index);
+        if (Level <= Previous || Level > MaxLevel || (Level == 1 && !KeyMilestones[Index].Rewards.IsEmpty())) return false;
+        Previous = Level;
+    }
+    return true;
 }
 
 float UProficiencyDefinition::CalcXPCostForLevelUp(int32 Level, const UProficiencyDefinition *Def) {
@@ -85,8 +115,11 @@ int32 UProficiencyDefinition::CalcLevelAtXP(float XP, const UProficiencyDefiniti
     }
     const int32 MaxLvl = FMath::Max(1, Def->MaxLevel);
     int32 Level = 1;
-    while (Level < MaxLvl && CalcCumulativeXPForLevel(Level + 1, Def) <= XP) {
-        ++Level;
+    int32 Upper = MaxLvl;
+    while (Level < Upper) {
+        const int32 Candidate = Level + (Upper - Level + 1) / 2;
+        if (CalcCumulativeXPForLevel(Candidate, Def) <= XP) Level = Candidate;
+        else Upper = Candidate - 1;
     }
     return Level;
 }
@@ -140,6 +173,9 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
     if (!FMath::IsFinite(GrowthRate) || GrowthRate <= 0.0f) {
         Error(NSLOCTEXT("MythicProficiencyDefinition", "InvalidGrowthRate",
                         "Growth Rate must be finite and greater than zero."));
+    } else if (MaxLevel > 1 && !HasReachableMastery()) {
+        Error(NSLOCTEXT("MythicProficiencyDefinition", "UnreachableMastery",
+                        "Max Level and Growth Rate leave no distinct final XP threshold. Bring Growth Rate closer to one or reduce Max Level."));
     }
     if (!FMath::IsFinite(BaseXPPerAction) || BaseXPPerAction <= 0.0f) {
         Error(NSLOCTEXT("MythicProficiencyDefinition", "InvalidBaseXP",
@@ -153,18 +189,13 @@ EDataValidationResult UProficiencyDefinition::IsDataValid(FDataValidationContext
         Error(NSLOCTEXT("MythicProficiencyDefinition", "MissingAttributeGoals",
                         "At least one typed Attribute Goal is required."));
     }
-    if (KeyMilestones.IsEmpty()) {
-        Error(NSLOCTEXT("MythicProficiencyDefinition", "MissingMilestones",
-                        "At least one Key Milestone is required."));
+    if (!HasOrderedMilestones()) {
+        Error(NSLOCTEXT("MythicProficiencyDefinition", "MilestoneOrder",
+                        "Give each milestone a distinct rising level through Max Level. Zero uses the automatic level. The starting level can only have a title."));
     }
-    else if (KeyMilestones.Num() > MaxLevel) {
-        Error(NSLOCTEXT("MythicProficiencyDefinition", "TooManyMilestones",
-                        "Key Milestone count cannot exceed Max Level."));
-    }
-    if (!AttributeGoals.IsEmpty()
-        && (AttributeGoals.Num() > MaxLevel || MaxLevel % AttributeGoals.Num() != 0)) {
-        Error(NSLOCTEXT("MythicProficiencyDefinition", "UnevenAttributeGoalDistribution",
-                        "Max Level must divide evenly by Attribute Goal count so each authored goal is granted exactly."));
+    if (AttributeGoals.Num() > MaxLevel) {
+        Error(NSLOCTEXT("MythicProficiencyDefinition", "TooManyGoals",
+                        "Each Attribute Goal needs a place on the track. Increase Max Level or remove a goal."));
     }
 
     TSet<FSoftObjectPath> SeenStatDefinitions;
@@ -241,9 +272,9 @@ FString UProficiencyDefinition::GetProgressionBreakdown() const {
         return Breakdown + FString::Printf(
                    TEXT("\n[no track] This definition cannot generate a progression track yet.\n")
                    TEXT("  AttributeGoals : %d  (must be >= 1)\n")
-                   TEXT("  KeyMilestones  : %d  (must be >= 1)\n")
+                   TEXT("  KeyMilestones  : %d  (check resolved levels and starting rewards)\n")
                    TEXT("  MaxLevel       : %d  (must be >= 1)\n")
-                   TEXT("Fill all three, then re-edit any property to see the breakdown.\n"),
+                   TEXT("Check the goals and milestone order, then edit a property to see the breakdown.\n"),
                    AttributeGoals.Num(), KeyMilestones.Num(), MaxLevel);
     }
 

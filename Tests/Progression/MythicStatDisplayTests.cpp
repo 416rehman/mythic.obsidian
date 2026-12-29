@@ -36,6 +36,11 @@ bool FMythicStatDisplayFormatsTest::RunTest(const FString& Parameters) {
               MythicStatDisplay::FormatBonus(0.05f, Recovery).ToString(), FString(TEXT("+0.05/s")));
     TestEqual(TEXT("a small penalty keeps its sign"),
               MythicStatDisplay::FormatBonus(-0.05f, Recovery).ToString(), FString(TEXT("-0.05/s")));
+    TestTrue(TEXT("noise is quiet during comparison"), MythicStatDisplay::FormatBonus(.002f, Recovery).IsEmpty());
+    TestEqual(TEXT("a small real grant keeps its sign, first significant digit and rate"),
+              MythicStatDisplay::FormatAward(.002f, Recovery).ToString(), FString(TEXT("+0.002/s")));
+    TestEqual(TEXT("a small real penalty keeps its display units"),
+              MythicStatDisplay::FormatAward(-.00004f, Percent).ToString(), FString(TEXT("-0.004%")));
     TestTrue(TEXT("no change adds no rate"), MythicStatDisplay::FormatBonus(0.f, Recovery).IsEmpty());
 
     FMythicStatNumberPresentation Integer;

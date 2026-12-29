@@ -34,6 +34,10 @@ public:
     UPROPERTY(EditAnywhere, Category = "Button")
     FName ChoiceLabel;
 
+    /** Optional companion print in this button. Its ink responds to the same focus, hover and press as the type. */
+    UPROPERTY(EditAnywhere, Category = "Button")
+    FName ChoicePicture;
+
     /** Reapply the visible state when a designer replaces the button style or its availability changes. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Button")
     void RefreshFeedback();
@@ -48,6 +52,7 @@ private:
     TWeakObjectPtr<UCommonButtonBase> OwnerButton;
     TWeakObjectPtr<UWidget> Mark;
     TWeakObjectPtr<UCommonTextBlock> Label;
+    TWeakObjectPtr<UMythicClothImage> Picture;
     bool bFocused = false;
     bool bPointerOver = false;
     bool bDown = false;

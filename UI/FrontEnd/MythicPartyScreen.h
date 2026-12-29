@@ -41,7 +41,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> ChooseSymbol;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ChooseHint;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> AccessControls;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonRotator> AccessChoice;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicJourneySelector> AccessChoice;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessLeft;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessRight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> AccessNote;

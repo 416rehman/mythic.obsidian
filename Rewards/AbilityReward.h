@@ -19,6 +19,7 @@ public:
     virtual bool Give(FRewardContext &Context) const override;
 
     virtual FText GetPreviewText() const override;
+    virtual TSoftObjectPtr<UTexture2D> GetPreviewIcon() const override;
 
     virtual bool CanReapplyOnLoad() const override { return true; }
 

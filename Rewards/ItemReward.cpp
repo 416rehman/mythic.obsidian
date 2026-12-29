@@ -1,4 +1,5 @@
 #include "ItemReward.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Engine/World.h"
 
 #include "Mythic.h"
@@ -64,11 +65,11 @@ bool UItemReward::GiveItemReward(UItemReward *Reward, FItemRewardContext Context
 }
 
 FText UItemReward::GetPreviewText() const {
-    if (!Item) {
-        return FText::GetEmpty();
-    }
-    if (Quantity <= 1) {
-        return FText::FromString(Item->GetName());
-    }
-    return FText::FromString(FString::Printf(TEXT("%dx %s"), Quantity, *Item->GetName()));
+    if (!Item || Quantity <= 0) return FText::GetEmpty();
+    if (Quantity == 1) return Item->Name;
+    return FText::Format(NSLOCTEXT("Mythic", "ItemRewardQuantity", "{0} × {1}"), FText::AsNumber(Quantity), Item->Name);
+}
+
+TSoftObjectPtr<UTexture2D> UItemReward::GetPreviewIcon() const {
+    return Item ? Item->Icon2d : nullptr;
 }

@@ -3,13 +3,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CommonRotator.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "OnlineSubsystemTypes.h"
 #include "MVVMViewModelBase.h"
 #include "UI/MythicActivatableWidget.h"
 #include "MythicTitleScreen.generated.h"
 
-class UCommonButtonBase;
+class UMaterialInterface;
+class UMythicClothImage;
 class UCommonSession_SearchResult;
 class UCommonSession_SearchSessionRequest;
 class UCommonTextBlock;
@@ -30,6 +32,40 @@ enum class EMythicBrowse : uint8 {
 UENUM()
 enum class EMythicJourneyPage : uint8 {
     Title, Comfort, Characters, Create, Host, Join, Credits
+};
+
+UCLASS(Abstract)
+class MYTHIC_API UMythicJourneyButton : public UCommonButtonBase {
+    GENERATED_BODY()
+
+public:
+    /** Picture beside this choice. Its destination repeats this exact print. */
+    UPROPERTY(EditAnywhere, Category = "Journey")
+    TObjectPtr<UMaterialInterface> Print;
+
+protected:
+    virtual void NativePreConstruct() override;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
+};
+
+UCLASS(Abstract)
+class MYTHIC_API UMythicJourneySelector : public UCommonRotator {
+    GENERATED_BODY()
+
+public:
+    void ShowAccess(EMythicHostAccess Policy);
+    void ShowBrowse(EMythicBrowse Source);
+
+protected:
+    /** One print for each way of opening a world. Party uses the same prints as Host. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey")
+    TMap<EMythicHostAccess, TObjectPtr<UMaterialInterface>> Policies;
+
+    /** One print for each way to find a world, in the same style as the access choices. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey")
+    TMap<EMythicBrowse, TObjectPtr<UMaterialInterface>> Sources;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
 };
 
 /** Immutable list snapshot. A recycled entry receives its new identity and text together. */
@@ -74,15 +110,15 @@ protected:
     virtual bool NativeOnHandleBackAction() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ContinueBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> CharactersBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> HostBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> JoinBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> OptionsBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> CreditsBtn;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> QuitBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> ContinueBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> CharactersBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> HostBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> JoinBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> OptionsBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> CreditsBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> QuitBtn;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> AccessControls;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonRotator> AccessChoice;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneySelector> AccessChoice;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessLeft;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessRight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> AccessNote;
@@ -94,6 +130,12 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Choices;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LastCharacter;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Connection;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Lamp;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> ChapterPrint;
+
+    /** Lamp material input. Red lights the glass online. Green shows the flame catching during sign-in. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey")
+    FName ServiceParameter;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Journey;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyTitle;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyNote;

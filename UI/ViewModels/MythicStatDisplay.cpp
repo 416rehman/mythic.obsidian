@@ -250,18 +250,31 @@ FText FormatRollRange(float Lower, float Upper, bool bBonus, const FMythicStatNu
         Endpoint(Lower), JoinNumberAndSuffix(Endpoint(Upper), Presentation));
 }
 
+static FText FormatSigned(float Delta, const FMythicStatNumberPresentation& Presentation, int32 Precision) {
+    const FText Magnitude = FormatNumber(FMath::Abs(ToDisplayDelta(Delta, Presentation.Format)), Precision);
+    const FText Signed = FText::Format(
+        NSLOCTEXT("MythicStats", "SignedNumber", "{0}{1}"),
+        Delta > 0.0f ? FText::FromString(TEXT("+")) : FText::FromString(TEXT("-")), Magnitude);
+    return JoinNumberAndSuffix(Signed, Presentation);
+}
+
 FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation) {
     if (!FMath::IsFinite(Delta)
         || FMath::Abs(Delta) <= MythicStatPresentation::GetComparisonEpsilon(Presentation)) {
         return FText::GetEmpty();
     }
 
-    const FText Magnitude = FormatNumber(
-        FMath::Abs(ToDisplayDelta(Delta, Presentation.Format)), EffectiveDecimalPlaces(Presentation));
-    const FText Signed = FText::Format(
-        NSLOCTEXT("MythicStats", "SignedNumber", "{0}{1}"),
-        Delta > 0.0f ? FText::FromString(TEXT("+")) : FText::FromString(TEXT("-")), Magnitude);
-    return JoinNumberAndSuffix(Signed, Presentation);
+    return FormatSigned(Delta, Presentation, EffectiveDecimalPlaces(Presentation));
+}
+
+FText FormatAward(float Delta, const FMythicStatNumberPresentation& Presentation) {
+    if (!FMath::IsFinite(Delta) || Delta == 0.f) return FText::GetEmpty();
+
+    // Dividing a goal across a long track can make one grant smaller than a displayed stat increment.
+    const double Value = FMath::Abs(ToDisplayDelta(Delta, Presentation.Format));
+    const int32 Places = EffectiveDecimalPlaces(Presentation);
+    const int32 Precision = Value < 1. ? FMath::Max(Places, -FMath::FloorToInt(FMath::LogX(10., Value))) : Places;
+    return FormatSigned(Delta, Presentation, Precision);
 }
 
 FText FormatValue(float Value, EMythicStatFormat Format) {

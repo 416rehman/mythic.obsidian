@@ -46,4 +46,5 @@ public:
                              float PercentageOfActionXPtoGive);
 
     virtual FText GetPreviewText() const override;
+    virtual TSoftObjectPtr<UTexture2D> GetPreviewIcon() const override;
 };

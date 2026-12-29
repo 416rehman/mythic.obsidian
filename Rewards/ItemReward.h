@@ -40,6 +40,7 @@ public:
     virtual bool Give(FRewardContext &Context) const override;
 
     virtual FText GetPreviewText() const override;
+    virtual TSoftObjectPtr<UTexture2D> GetPreviewIcon() const override;
 
     /** Number of copies or stack units granted by this reward. */
     UPROPERTY(BlueprintReadWrite, EditAnywhere)

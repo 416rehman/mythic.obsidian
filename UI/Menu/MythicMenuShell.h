@@ -115,6 +115,9 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTabListWidgetBase> TabList;
 
+    /** The table covers the world between reading chapters, even beyond the safe area. */
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Table;
+
     /** Played once when the menu opens - a fade + subtle scale-up so the shell arrives rather than pops in. */
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional))
     TObjectPtr<class UWidgetAnimation> IntroAnim;

@@ -13,6 +13,8 @@
 #include "UI/MythicUIKit.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundClass.h"
+#include "Sound/SoundCue.h"
+#include "Sound/SoundNodeRandom.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
 #include "UObject/SoftObjectPath.h"
@@ -164,6 +166,10 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
             TestTrue(TEXT("sound rises before its tail"), Sound->GetDuration() > Bank.Tail);
         }
     }
+    const auto *Turn = Cast<USoundCue>(Bank.Cues.FindRef(EMythicInterfaceSound::LeafBack));
+    const auto *Takes = Turn ? Cast<USoundNodeRandom>(Turn->FirstNode) : nullptr;
+    TestTrue(TEXT("Page turns use different takes before repeating"),
+        Takes && Takes->bRandomizeWithoutReplacement && Takes->ChildNodes.Num() > 1);
     TestTrue(TEXT("interface survives pause without world reverb"),
         Channel && Channel->Properties.bIsUISound && !Channel->Properties.bReverb);
     TestTrue(TEXT("movement and restoration have quiet intervals"),

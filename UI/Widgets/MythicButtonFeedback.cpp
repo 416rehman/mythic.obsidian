@@ -21,6 +21,7 @@ void UMythicButtonFeedback::SynchronizeProperties() {
     OwnerButton = Button;
     Mark = FocusMark.IsNone() ? nullptr : Button->GetWidgetFromName(FocusMark);
     Label = ChoiceLabel.IsNone() ? nullptr : Cast<UCommonTextBlock>(Button->GetWidgetFromName(ChoiceLabel));
+    Picture = ChoicePicture.IsNone() ? nullptr : Cast<UMythicClothImage>(Button->GetWidgetFromName(ChoicePicture));
     if (!Button->OnFocusReceived().IsBoundToObject(this)) {
         Button->OnFocusReceived().AddUObject(this, &ThisClass::FocusChanged, true);
         Button->OnFocusLost().AddUObject(this, &ThisClass::FocusChanged, false);
@@ -51,6 +52,7 @@ void UMythicButtonFeedback::ReleaseSlateResources(bool bReleaseChildren) {
     OwnerButton.Reset();
     Mark.Reset();
     Label.Reset();
+    Picture.Reset();
     Super::ReleaseSlateResources(bReleaseChildren);
 }
 
@@ -125,11 +127,18 @@ void UMythicButtonFeedback::RefreshFeedback() {
         if (!Style) Style = Skin->GetNormalTextStyle();
         if (Style) Text->SetStyle(Style->GetClass());
     }
+    const FLinearColor State(bCurrent, bHover, bSelected, bEnabled);
+    if (auto *Print = Picture.Get()) {
+        if (bLit && !bPress) Print->Reveal();
+        Print->SetPressed(bPress);
+        if (auto *Ink = Print->GetDynamicMaterial()) {
+            Ink->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter, State);
+        }
+    }
     if (bLit) {
         SetPressed(bPress);
         if (UMaterialInstanceDynamic *Light = GetDynamicMaterial()) {
-            Light->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter,
-                FLinearColor(bCurrent, bHover, bSelected, bEnabled));
+            Light->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter, State);
         }
     }
 }

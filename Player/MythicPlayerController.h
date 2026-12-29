@@ -599,7 +599,7 @@ public:
     void ClientNotifyExhausted(bool bExhausted);
 
     UFUNCTION(Client, Reliable, Category = "Progression")
-    void ClientNotifyProficiencyLevel(const FText &ProfName, int32 NewLevel, const FText &MilestoneName);
+    void ClientNotifyProficiencyLevel(UProficiencyDefinition *Trade, int32 OldLevel, int32 NewLevel);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
     void ClientNotifyLootPickup(const FText &ItemName, int32 Quantity, FLinearColor RarityColor, bool bGold);

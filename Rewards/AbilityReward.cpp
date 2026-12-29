@@ -13,3 +13,7 @@ bool UAbilityReward::Give(FRewardContext& Context) const {
 FText UAbilityReward::GetPreviewText() const {
     return SkillDefinition ? FText::Format(NSLOCTEXT("Mythic","LearnAbilityReward","Learn {0}"),SkillDefinition->Name) : FText::GetEmpty();
 }
+
+TSoftObjectPtr<UTexture2D> UAbilityReward::GetPreviewIcon() const {
+    return SkillDefinition ? SkillDefinition->Icon : nullptr;
+}

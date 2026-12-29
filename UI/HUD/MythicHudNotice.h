@@ -6,6 +6,9 @@
 #include "Engine/NetSerialization.h"
 #include "MythicHudNotice.generated.h"
 
+class UProficiencyDefinition;
+struct FGameplayTag;
+
 UENUM(BlueprintType)
 enum class EMythicNoticeKind : uint8 {
     Loot,
@@ -35,6 +38,22 @@ struct MYTHIC_API FMythicHudNotice {
     /** Second line, used where a beat has a payoff worth naming (the milestone behind a level-up). */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FText Detail;
+
+    // Only the owner needs the levels. They arrive together in the proficiency message.
+    UPROPERTY(NotReplicated)
+    TObjectPtr<UProficiencyDefinition> Proficiency;
+
+    UPROPERTY(NotReplicated)
+    int32 PreviousLevel = 0;
+
+    UPROPERTY(NotReplicated)
+    int32 NewLevel = 0;
+
+    UPROPERTY(Transient, NotReplicated)
+    FText LatestTitle;
+
+    UPROPERTY(Transient, NotReplicated)
+    int32 TitleCount = 0;
 
     /** A receipt or till balance, or a signed change on a pickup or spend. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
@@ -83,6 +102,12 @@ struct MYTHIC_API FMythicHudNotice {
     UPROPERTY()
     FVector_NetQuantize10 VisitPoint = FVector::ZeroVector;
 
+    void SetLevels(UProficiencyDefinition &Trade, int32 Before, int32 After);
+    /** Use the most recent title and a count when the full list would obscure play. */
+    FText BannerDetail(int32 TitleLimit) const;
+    bool CombineLevels(const FMythicHudNotice &Other);
+    bool RetireReadLevels(FGameplayTag Track, int32 Through);
+
     bool EndsAt(const FVector &Place) const { return bUntilVisit && VisitPoint == Place; }
 };
 
@@ -118,9 +143,10 @@ struct MYTHIC_API FMythicHudNoticeRules {
     }
 
     static void QueueBanner(TArray<FMythicHudNotice> &Waiting, const FMythicHudNotice &Notice, int32 Capacity) {
-        if (Notice.bUntilVisit) {
+        if (Notice.bUntilVisit || Notice.Proficiency) {
             for (auto &Earlier : Waiting) {
-                if (Earlier.EndsAt(Notice.VisitPoint)) {
+                if (Earlier.CombineLevels(Notice)) return;
+                if (Notice.bUntilVisit && Earlier.EndsAt(Notice.VisitPoint)) {
                     Earlier = Notice;
                     return;
                 }
