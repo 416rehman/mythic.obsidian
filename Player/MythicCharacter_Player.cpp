@@ -156,12 +156,17 @@ void AMythicCharacter_Player::NotifyAvatarSet(UMythicCombatComponent *InASC) {
     InitializeASC();
 }
 
+void AMythicCharacter_Player::PlaceIdentity() {
+    if (!EntityPresentationComponent) return;
+    const auto *Capsule = GetCapsuleComponent();
+    const float Crown = Capsule->GetUnscaledCapsuleHalfHeight();
+    const float Clearance = FMath::Max(0.f, Crown - BaseEyeHeight);
+    EntityPresentationComponent->SetPresentationAnchor(GetRootComponent(), FVector::UpVector * (Crown + Clearance));
+}
+
 void AMythicCharacter_Player::BeginPlay() {
     Super::BeginPlay();
-    if (EntityPresentationComponent) {
-        EntityPresentationComponent->SetPresentationAnchor(
-            GetRootComponent(), FVector(0.0f, 0.0f, 125.0f));
-    }
+    PlaceIdentity();
     if (HasAuthority() && LifeComponent && !bBoundLifePresentation) {
         LifeComponent->OnDowned.AddDynamic(
             this, &ThisClass::HandlePlayerDowned);
@@ -215,10 +220,7 @@ void AMythicCharacter_Player::UnPossessed() {
 
 void AMythicCharacter_Player::OnRep_PlayerState() {
     Super::OnRep_PlayerState();
-    if (EntityPresentationComponent) {
-        EntityPresentationComponent->SetPresentationAnchor(
-            GetRootComponent(), FVector(0.0f, 0.0f, 125.0f));
-    }
+    PlaceIdentity();
 }
 
 UMythicCombatComponent *AMythicCharacter_Player::GetCombatComponent() const {
@@ -245,7 +247,7 @@ void AMythicCharacter_Player::GatherActions(const FMythicParticipant &User, cons
 
 bool AMythicCharacter_Player::Perform(FMythicParticipant &User, const FMythicEntityId &Subject, const FMythicWorldActionOffer &Offer,
     FGameplayTag &Failure) {
-    return LifeComponent->ServerBeginReviveChannel(User);
+    return LifeComponent->ServerPerformRevive(User);
 }
 
 void AMythicCharacter_Player::BindPersistentEntityIdentity() {

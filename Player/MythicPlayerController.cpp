@@ -200,6 +200,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
     FVector ViewLocation;
     FRotator ViewRotation;
     Controller->GetPlayerViewPoint(ViewLocation, ViewRotation);
+    const FVector Focus = FMythicEntityPresentationView::LookPoint(SubjectBody, SubjectLocation, ViewLocation, ViewRotation.Vector());
 
     if (Definition.FocusPolicy == EMythicContextActionFocusPolicy::LockedSubject) {
         // A remote client's local lock state is never trusted; wire a server-owned combat lock before enabling this policy.
@@ -208,7 +209,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
     }
     if (bCheckFocus && (Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedSubject
         || Definition.FocusPolicy == EMythicContextActionFocusPolicy::FocusedOrLockedSubject)) {
-        const FVector DirectionToSubject = (SubjectLocation - ViewLocation).GetSafeNormal();
+        const FVector DirectionToSubject = (Focus - ViewLocation).GetSafeNormal();
         const float MinimumFocusDot =
             FMath::Cos(FMath::DegreesToRadians(Definition.MaximumFocusAngleDegrees));
         if (DirectionToSubject.IsNearlyZero()
@@ -235,7 +236,7 @@ bool MythicValidateContextActionSpatialRules(AMythicPlayerController *Controller
                 ? ViewerPawn->GetPawnViewLocation()
                 : ViewLocation;
         if (UMythicMovingPartSubsystem::BlocksSight(
-                *World, TraceStart, SubjectLocation,
+                *World, TraceStart, Focus,
                 Policy.DiscoveryTraceChannel, QueryParams)) {
             OutFailureReason = CONTEXT_ACTION_REASON_OBSTRUCTED;
             return false;
@@ -288,8 +289,9 @@ bool MythicValidateContextActionDiscovery(
     QueryParams.AddIgnoredActor(ViewerPawn);
     QueryParams.AddIgnoredActor(Controller);
     if (SubjectBody) QueryParams.AddIgnoredActor(SubjectBody);
+    const FVector Focus = FMythicEntityPresentationView::LookPoint(SubjectBody, SubjectLocation, OutViewLocation, OutViewForward);
     if (UMythicMovingPartSubsystem::BlocksSight(
-            *World, OutViewLocation, SubjectLocation,
+            *World, OutViewLocation, Focus,
             Policy.DiscoveryTraceChannel, QueryParams)) {
         OutFailureReason = CONTEXT_ACTION_REASON_OBSTRUCTED;
         return false;
@@ -315,7 +317,8 @@ bool MythicValidateFocusedCombatPresentation(
     if (ViewLocation.ContainsNaN() || ViewRotation.ContainsNaN()) {
         return false;
     }
-    const FVector ToSubject = SubjectAnchor - ViewLocation;
+    const FVector Focus = FMythicEntityPresentationView::LookPoint(Owner, SubjectAnchor, ViewLocation, ViewRotation.Vector());
+    const FVector ToSubject = Focus - ViewLocation;
     const FVector DirectionToSubject = ToSubject.GetSafeNormal();
     const float ViewDot = DirectionToSubject.IsNearlyZero()
         ? 1.0f : FVector::DotProduct(ViewRotation.Vector(), DirectionToSubject);
@@ -329,7 +332,7 @@ bool MythicValidateFocusedCombatPresentation(
         const auto CanSee = [&](const FVector &Point) {
             return !Point.ContainsNaN() && !World->LineTraceTestByChannel(ViewLocation, Point, Policy.LineOfSightTraceChannel, Params);
         };
-        if (CanSee(SubjectAnchor)) return true;
+        if (CanSee(Focus)) return true;
         if (!Owner) return CanSee(Subject.GetPresentationAnchorWorldLocation());
         FVector Center, Extent;
         Owner->GetActorBounds(false, Center, Extent);
@@ -2328,7 +2331,23 @@ void AMythicPlayerController::ServerCloseContainer_Implementation(uint8 VisitNum
     if (VisitNumber == ContainerVisit.Number) CloseContainer();
 }
 
+void AMythicPlayerController::InterruptReviveHold() {
+    const auto Held = PendingContextActionHold;
+    ResetPendingContextActionHold();
+    ClientInterruptContextHold(Held.Subject, Held.ActionTag, Held.OfferRevision);
+}
+
+void AMythicPlayerController::ClientInterruptContextHold_Implementation(
+    FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag, uint32 OfferRevision) {
+    if (ControlsComponent && ControlsComponent->InterruptInteraction(Subject, ActionTag, OfferRevision)) {
+        if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetLocalPlayer())) {
+            Audio->Play(EMythicInterfaceSound::Denied);
+        }
+    }
+}
+
 void AMythicPlayerController::ResetPendingContextActionHold() {
+    if (auto *Life = PendingContextActionHold.Rescue.Get()) Life->CancelReviveHold(this);
     PendingContextActionHold.Reset();
 }
 
@@ -2472,6 +2491,16 @@ void AMythicPlayerController::ServerBeginContextActionHold_Implementation(
         return;
     }
 
+    const auto *Body = Cast<AMythicCharacter_Player>(FMythicEntityPresentationView(GetWorld(), Subject).GetOwner());
+    if (Body && Body->GetReviveAction() == Definition) {
+        auto *Life = UMythicLifeComponent::FindHealthComponent(Body);
+        const auto Helper = FMythicParticipant::Find(*GetWorld(), MythicCurrency::ResolveEntityId(this));
+        if (!Life || !Helper || !Life->ServerBeginReviveHold(*Helper, FSimpleDelegate::CreateUObject(this, &ThisClass::InterruptReviveHold))) {
+            ClientInterruptContextHold(Subject, ActionTag, CompactRevision);
+            return;
+        }
+        PendingContextActionHold.Rescue = Life;
+    }
     PendingContextActionHold.Subject = Subject;
     PendingContextActionHold.ActionTag = ActionTag;
     PendingContextActionHold.OfferRevision = CompactRevision;
@@ -2531,6 +2560,11 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
         return;
     }
 
+    // The rescue survives only if the captured world action consumes it.
+    TWeakObjectPtr<UMythicLifeComponent> Rescue;
+    ON_SCOPE_EXIT {
+        if (auto *Life = Rescue.Get()) Life->CancelReviveHold(this);
+    };
     if (Definition->HoldDurationSeconds > 0.0f) {
         const bool bMatchingHold = PendingContextActionHold.Matches(
             Subject, ActionTag, CompactRevision);
@@ -2544,7 +2578,10 @@ void AMythicPlayerController::ServerExecuteContextAction_Implementation(
                     PendingContextActionHold.AuthorityStartSeconds,
                     GetContextActionRequestClockSeconds(),
                     Definition->HoldDurationSeconds);
-        // A completion attempt consumes the timed handshake whether it was early, stale, or valid.
+        if (bTimingValid) {
+            Rescue = PendingContextActionHold.Rescue;
+            PendingContextActionHold.Rescue.Reset();
+        }
         ResetPendingContextActionHold();
         if (!bTimingValid) {
             Reject(CONTEXT_ACTION_REASON_STALE);

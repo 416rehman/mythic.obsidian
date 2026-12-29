@@ -66,12 +66,17 @@ bool FMythicPromptPlacement::RunTest(const FString &) {
             const FBox2D Prompt(Center - Size * 0.5, Center + Size * 0.5);
             TestTrue(TEXT("Both lines stay inside the view"), View.IsInsideOrOn(Prompt.Min) && View.IsInsideOrOn(Prompt.Max));
             TestFalse(TEXT("The subject stays visible"), Prompt.IsInside(Anchor));
-            TestTrue(TEXT("Prefer the right, mirror near the edge"), Anchor.X < 900 ? Prompt.Min.X > Anchor.X : Prompt.Max.X < Anchor.X);
+            if (Anchor.Y >= View.Min.Y + Size.Y) {
+                TestTrue(TEXT("A person owns the name above their head"),
+                    Prompt.Min.X <= Anchor.X && Prompt.Max.X >= Anchor.X && Prompt.Max.Y == Anchor.Y);
+            } else {
+                TestTrue(TEXT("A high subject near the right edge uses the open side"), Prompt.Max.X < Anchor.X);
+            }
         }
     }
     const FBox2D Narrow(FVector2D::ZeroVector, FVector2D(400, 720));
     const FVector2D Above = FMythicNameplateRules::PromptCenter(FVector2D(200, 400), FVector2D(300, 150), Narrow, 72);
-    TestTrue(TEXT("A narrow view stacks the prompt above the anchor"), Above.Y + 75 < 400 && Above.X == 200);
+    TestTrue(TEXT("A narrow view stacks the prompt above the anchor"), Above.Y + 75 <= 400 && Above.X == 200);
     return true;
 }
 

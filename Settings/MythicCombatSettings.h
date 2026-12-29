@@ -339,15 +339,7 @@ public:
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float ReviveHealthFraction = 0.5f;
 
-    /** Seconds an ally must hold a revive channel within range to raise a downed player, from zero up. Zero revives immediately on interact; positive values require uninterrupted proximity channel duration. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "0.0", Units = "s"))
-    float ReviveChannelSeconds = 0.0f;
-
-    /** Maximum distance in centimetres between reviver and downed ally during an active revive channel, at least one cm. Raise to allow wider positioning or lower to require close cover. */
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op", meta = (ClampMin = "1.0", Units = "cm"))
-    float ReviveChannelRange = 250.0f;
-
-    /** Interrupts an in-progress revive channel whenever the reviver takes damage when ReviveChannelSeconds exceeds zero. Disable to let revivers complete channels under enemy fire. */
+    /** Enable to break a rescue when the helper takes damage. Disable for uninterrupted rescues under fire. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Player Death|Co-op")
     bool bReviveInterruptOnReviverDamage = true;
 

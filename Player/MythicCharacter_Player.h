@@ -86,6 +86,8 @@ public:
 
     virtual void GetLifetimeReplicatedProps(TArray<class FLifetimeProperty> &OutLifetimeProps) const override;
 
+    const UMythicContextActionDefinition *GetReviveAction() const { return ReviveContextActionDefinition; }
+
     /** Returns this player's one shared presentation adapter for attention, targeting, actions, and nameplates. */
     virtual UMythicEntityPresentationComponent *
         GetEntityPresentationComponent_Implementation() const override;
@@ -99,6 +101,7 @@ protected:
 private:
     void BindPersistentEntityIdentity();
     void UnbindPersistentEntityIdentity();
+    void PlaceIdentity();
     void TryActivateEntityPresentation();
     void AdvanceContextActionRevision();
 

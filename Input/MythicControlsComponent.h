@@ -89,6 +89,7 @@ public:
     FMythicControlsChanged OnControlsChanged;
     FMythicCameraAdjustmentChanged OnCameraAdjustmentChanged;
     FMythicInteractionHoldProgress OnInteractionHoldProgress;
+    bool InterruptInteraction(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, uint32 Revision);
     static bool IsSkill(EMythicControl Control);
     static bool IsMovement(EMythicControl Control);
     static bool IsWheel(EMythicControl Control);

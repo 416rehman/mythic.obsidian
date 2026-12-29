@@ -532,6 +532,9 @@ public:
     UFUNCTION(Server, Reliable, Category = "World Presentation|Context Actions")
     void ServerRequestContextActionOfferRefresh(FMythicEntityPresentationInstance Subject);
 
+    UFUNCTION(Client, Reliable)
+    void ClientInterruptContextHold(FMythicEntityPresentationInstance Subject, FGameplayTag ActionTag, uint32 OfferRevision);
+
     /** Delivers a safe rejection reason for the exact contextual action attempted by this client. */
     UFUNCTION(Client, Reliable, Category = "World Presentation|Context Actions")
     void ClientNotifyContextActionRejected(
@@ -696,6 +699,7 @@ private:
     TWeakObjectPtr<AMythicRiddenPawn> RetiringSeat;
 
     struct FPendingContextActionHold {
+        TWeakObjectPtr<class UMythicLifeComponent> Rescue;
         FMythicEntityPresentationInstance Subject;
         FGameplayTag ActionTag;
         uint32 OfferRevision = 0;
@@ -741,6 +745,7 @@ private:
         FMythicEntityId &OutTarget,
         uint32 &OutSourceRevision,
         FGameplayTag &OutFailureReason);
+    void InterruptReviveHold();
     void ResetPendingContextActionHold();
     void EnterContextActionAuthorityBarrier();
     void AuthoritySetCombatPresentationFocus(

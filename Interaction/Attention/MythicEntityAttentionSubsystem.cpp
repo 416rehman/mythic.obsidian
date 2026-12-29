@@ -11,6 +11,8 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformTime.h"
 #include "Interaction/Attention/MythicEntityAttentionRules.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Player/MythicCharacter_Player.h"
 #include "World/Entity/MythicEntityPresentationComponent.h"
 #include "World/Entity/MythicEntityPresentationView.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -902,7 +904,8 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
         if (!Pawn || FVector::DistSquared(Pawn->GetActorLocation(), Subject.GetPresentationAnchorWorldLocation())
             > FMath::Square(Config.GroundFocusRangeCentimeters + Subject.GetContactRadius())) return false;
     }
-    const FVector AnchorLocation = Subject.GetInteractionWorldLocation();
+    const FVector AnchorLocation = FMythicEntityPresentationView::LookPoint(
+        Subject.GetOwner(), Subject.GetInteractionWorldLocation(), ViewLocation, ViewForward);
     if (AnchorLocation.ContainsNaN()) {
         return false;
     }
@@ -979,8 +982,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
         }
     }
 
-    // Public facts are already executed, redacted, embodiment-stamped state. Reading them here only protects relevant
-    // candidates from the bounded crowd cut; final nameplate policy still decides disclosure and headline precedence.
+    // Old facts can refer to the previous occupant of this handle.
     for (const FMythicObservableFactItem &Fact :
          Subject.GetObservableFactsView()) {
         const bool bCurrentRow = Fact.Subject == Instance.Handle
@@ -995,6 +997,7 @@ bool UMythicEntityAttentionSubsystem::BuildCandidate(
             || Fact.ValueTag
                 == MythicEntityPresentationTags::ObservableLifeDying) {
             OutCandidate.bPublicSafetyEvidence = true;
+            OutCandidate.bDowned |= Fact.ValueTag == MythicEntityPresentationTags::ObservableLifeDowned;
         } else if (
             Fact.ValueTag
                 == MythicEntityPresentationTags::ObservableBehaviorFighting
@@ -1391,7 +1394,9 @@ void UMythicEntityAttentionSubsystem::UpdateStableFocus(
         return;
     }
 
-    // Protection buys a visibility sample. It must not decide which visible subject wins.
+    // Inside reach, a fallen partner must beat a grave or another action at their feet.
+    bool bBestRescue = false;
+    bool bCurrentRescue = false;
     FMythicEntityPresentationInstance Best;
     bool bHasIncumbent = false;
     TOptional<float> IncumbentScore;
@@ -1400,15 +1405,26 @@ void UMythicEntityAttentionSubsystem::UpdateStableFocus(
         const bool bCurrent = Candidate.Instance == FocusedInstance;
         bHasIncumbent |= bCurrent;
         if (!Candidate.bOnScreen || !Candidate.bHasLineOfSight || Candidate.ViewAlignment < Config.FocusMinimumViewDot) continue;
-        const float Score = FMythicEntityAttentionRules::FocusScore(Candidate.ViewAlignment,
-            FVector::Distance(ViewerLocation, Candidate.AnchorWorldLocation), Config);
-        if (bCurrent) IncumbentScore = Score;
-        if (!Best.IsValid() || Score > BestScore) {
+        const auto *Body = Candidate.bDowned ? Cast<AMythicCharacter_Player>(Candidate.Actor.Get()) : nullptr;
+        const auto *Action = Body ? Body->GetReviveAction() : nullptr;
+        const double DistanceSq = FVector::DistSquared(ViewerLocation, Body ? Body->GetActorLocation() : Candidate.AnchorWorldLocation);
+        const bool bRescue = Action && Action->IsInRange(DistanceSq);
+        const float Score = FMythicEntityAttentionRules::FocusScore(Candidate.ViewAlignment, FMath::Sqrt(DistanceSq), Config);
+        if (bCurrent) {
+            IncumbentScore = Score;
+            bCurrentRescue = bRescue;
+        }
+        if (!Best.IsValid() || (bRescue != bBestRescue ? bRescue : Score > BestScore)) {
+            bBestRescue = bRescue;
             Best = Candidate.Instance;
             BestScore = Score;
         }
     }
 
+    if (bBestRescue && !bCurrentRescue) {
+        SetFocusedInstance(Best, NowSeconds);
+        return;
+    }
     if (IncumbentScore) {
         LastFocusedEligibleSeconds = NowSeconds;
         if (Best == FocusedInstance || BestScore < *IncumbentScore * Config.ReplacementScoreMultiplier) {

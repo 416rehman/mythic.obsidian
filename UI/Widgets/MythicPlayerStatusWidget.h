@@ -172,6 +172,7 @@ private:
     void FollowPawn(APawn *OldBody, APawn *NewBody);
     void RefreshLife();
     void ShowLife();
+    void ShowRescueWord();
     void ProjectRescue();
     TWeakObjectPtr<class UMythicLifeComponent> Life;
     double NextBeat = 0.;

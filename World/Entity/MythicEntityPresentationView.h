@@ -26,6 +26,7 @@ public:
     FMythicEntityPresentationInstance GetPresentationInstance() const;
     FVector GetPresentationAnchorWorldLocation() const;
     FVector GetInteractionWorldLocation() const;
+    static FVector LookPoint(const AActor* Body, const FVector& Contact, const FVector& Eye, const FVector& Forward);
     /** How far it spreads around that point, in centimeters. */
     float GetContactRadius() const;
     FMythicPublicIdentitySnapshot GetPublicIdentitySnapshot() const;

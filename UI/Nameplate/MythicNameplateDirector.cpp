@@ -1066,7 +1066,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
             CombatRead->bHasExactCombatLevel;
         LevelContext.bCombatCapable = CombatRead->bCombatCapable;
         LevelContext.bCurrentCombatTarget = Observation.bHardTarget;
-        Projection.bShowExactLevel =
+        Projection.bShowExactLevel = !bDownedOrDying &&
             FMythicNameplateRules::ShouldShowExactLevel(
                 Projection.DisclosureTier, LevelContext);
         Projection.CombatLevel = Projection.bShowExactLevel
@@ -1082,7 +1082,7 @@ bool UMythicNameplateDirector::BuildProjectionEntry(
     ResolveHealth(Subject, Projection.DisclosureTier, Observation,
                   bDownedOrDying, bCombatRelevant, bCanAssist,
                   Projection.PresentedCombatRank, Projection);
-    Projection.bHealthPercentEligible = Projection.bShowHealth
+    Projection.bHealthPercentEligible = !bDownedOrDying && Projection.bShowHealth
         && (bDeliberateSurface || Observation.bHardTarget);
 
     const bool bUrgentProtectedAlly = bCanAssist && bDownedOrDying;
@@ -1799,6 +1799,20 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         const bool bHasActionRail = Entry.ActionRailProjection.IsPresentable();
         const bool bSite = Subject.IsSite();
         const bool bVerbOnly = bSite && !bShowDetails;
+        FVector FocusPoint = FVector::ZeroVector;
+        const bool bAnchorPrompt = bHasActionRail || Entry.Projection.PrimaryCue == EMythicNameplatePrimaryCue::Downed;
+        bool bHeadAboveView = false;
+        if (bAnchorPrompt) {
+            FocusPoint = FMythicEntityPresentationView::LookPoint(
+                Subject.GetOwner(), Subject.GetInteractionWorldLocation(), CameraLocation, CameraForward);
+            if (!ScreenBounds.IsInside(ScreenPosition) && !bSite) {
+                FVector2D VisiblePart;
+                if (Controller->ProjectWorldLocationToScreen(FocusPoint, VisiblePart, true) && ScreenBounds.IsInside(VisiblePart)) {
+                    bHeadAboveView = ScreenPosition.Y < ScreenBounds.Min.Y;
+                    ScreenPosition = VisiblePart;
+                }
+            }
+        }
         const float PlateHeight = bVerbOnly ? 0.f : FMath::Max(1.0f, Geometry.MaximumSize.Y);
         const float ActionRailHeight = bHasActionRail
             ? VisualStyle->ActionRowSize.Y * Entry.ActionRailProjection.PromptRows() : 0.0f;
@@ -1818,9 +1832,10 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
         const float Clearance = FMath::Max(Declutter.CollisionPaddingPixels, Declutter.VerticalStepPixels);
         FVector2D DesiredCenter = ScreenPosition - FVector2D(
             0.0, (0.5 * LogicalFootprint.Y + Clearance) * EffectiveScreenPixelsPerLogicalPixel);
-        if (bHasActionRail && ScreenBounds.IsInside(ScreenPosition)) {
+        if (bAnchorPrompt && ScreenBounds.IsInside(ScreenPosition)) {
             const float Edge = Clearance * EffectiveScreenPixelsPerLogicalPixel;
             if (!Viewer && Pawn) Viewer = ViewerBounds(*Pawn, *LocalPlayer);
+            if (bHeadAboveView) ScreenPosition.Y = ScreenBounds.Min.Y;
             DesiredCenter = FMythicNameplateRules::PromptCenter(ScreenPosition,
                 LogicalFootprint * EffectiveScreenPixelsPerLogicalPixel, ScreenBounds.ExpandBy(-Edge),
                 (bSite ? Clearance : VisualStyle->SubjectClearance) * EffectiveScreenPixelsPerLogicalPixel, bSite,
@@ -1871,9 +1886,14 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
                 continue;
             }
             const float ContextRank = bInteractionRail && PresentationAlpha > 0.0f
-                ? RankInteraction(Subject.GetInteractionWorldLocation(), ExpandingActionRailInstance == Entry.Projection.Instance)
+                ? RankInteraction(FocusPoint, ExpandingActionRailInstance == Entry.Projection.Instance)
                 : -1.0f;
-            const bool bContextPreferred = ContextRank > SelectedRank;
+            const bool bRescue = ContextRank >= 0.f && SelectedPrompt == EInteractionPrompt::Harvest
+                && Rail.Actions.ContainsByPredicate([this](const auto &Action) {
+                    const auto *Definition = ResolveActionDefinition(Action.ActionTag);
+                    return Action.bAvailable && Definition && Definition->PresentationSemantic == EMythicContextActionPresentationSemantic::Assist;
+                });
+            const bool bContextPreferred = bRescue || ContextRank > SelectedRank;
             const float RailAlpha = !bMenu && (!bInteractionRail || bContextPreferred) ? PresentationAlpha : 0.0f;
             float RailExpansion = 1.0f;
             if (!Rail.Actions.IsEmpty() && RailAlpha > 0.0f) {

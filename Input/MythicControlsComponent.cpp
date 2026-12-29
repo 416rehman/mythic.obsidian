@@ -841,6 +841,12 @@ void UMythicControlsComponent::TriggerInteraction(const FInputActionInstance &In
     }
 }
 
+bool UMythicControlsComponent::InterruptInteraction(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, uint32 Revision) {
+    if (InteractionSubject != Subject || HoldInteractionAction != Action || HoldInteractionRevision != Revision) return false;
+    CancelInteraction();
+    return true;
+}
+
 void UMythicControlsComponent::CancelInteraction() {
     const float FillDurationSeconds = GetContextInteractionFillDuration(InteractionHoldSeconds, TapInteractionAction);
     const FMythicEntityPresentationInstance Subject = InteractionSubject;

@@ -13,6 +13,8 @@
 #include "GAS/Executions/MythicDeathRecord.h"
 #include "GAS/MythicTagComponent.h"
 #include "GAS/MythicTags_GAS.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "World/Entity/MythicEntityPresentationView.h"
 #include "Itemization/Inventory/Fragments/Actionable/AttackFragment.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -166,8 +168,6 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     auto *CombatSettings = GetMutableDefault<UMythicCombatSettings>();
     const TGuardValue<bool> CoopDown(CombatSettings->bCoopDownStateEnabled, true);
     const TGuardValue<float> BleedOut(CombatSettings->DownedBleedOutSeconds, 10.f);
-    const TGuardValue<float> ReviveChannel(CombatSettings->ReviveChannelSeconds, 1.f);
-    const TGuardValue<float> ReviveRange(CombatSettings->ReviveChannelRange, 300.f);
     const TGuardValue<float> ReviveFraction(CombatSettings->ReviveHealthFraction, .5f);
     const TGuardValue<float> NoDodge(CombatSettings->MaxDodgeChance, 0.f);
     const float Interval = CombatSettings->MovementSampleIntervalSeconds;
@@ -249,11 +249,63 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
         const auto Offers = FMythicActionStudy(*Fixture.Living, Id).Gather(VictimPS->GetPersistentEntityId());
         return Offers.Num() == 1 && Offers[0].IsAvailable() && Offers[0].Effect.Helps == VictimPS->GetPersistentEntityId();
     };
-    Test.TestTrue(TEXT("a player and an NPC are offered the same help"), CanHelp(ReviverPS->GetPersistentEntityId())
-        && CanHelp(Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Bystander).GetEntityId()));
+    const auto *Action = VictimPawn->GetReviveAction();
+    if (!Test.TestTrue(TEXT("the rescue has an authored hold and reach"),
+            Action && Action->HoldDurationSeconds > 0.f && Action->MaximumRangeCentimeters > 0.f)) return false;
+    const FVector Contact = VictimPawn->GetActorLocation();
+    const FVector Eyes = VictimPawn->GetPawnViewLocation();
+    const FVector From = Eyes - FVector::ForwardVector * Action->MaximumRangeCentimeters;
+    Test.TestEqual(TEXT("aiming at the face sees a player in first person"),
+        FMythicEntityPresentationView::LookPoint(VictimPawn, Contact, From, FVector::ForwardVector), Eyes);
+    const FVector Crown = Contact + FVector::UpVector * VictimPawn->GetSimpleCollisionCylinderExtent().Z;
+    const FVector NearFace = Crown - FVector::ForwardVector * VictimPawn->GetSimpleCollisionRadius();
+    Test.TestEqual(TEXT("the very top of the head is in focus up close"),
+        FMythicEntityPresentationView::LookPoint(VictimPawn, Contact, NearFace, FVector::ForwardVector), Crown);
+    Test.TestEqual(TEXT("looking at the waist still works"),
+        FMythicEntityPresentationView::LookPoint(VictimPawn, Contact, From, (Contact - From).GetSafeNormal()), Contact);
+    Test.TestEqual(TEXT("a prop keeps its own point"),
+        FMythicEntityPresentationView::LookPoint(nullptr, Contact, From, FVector::ForwardVector), Contact);
+    const auto HelperId = Fixture.Manager->GetFragmentDataChecked<FMythicIdentityFragment>(Bystander).GetEntityId();
     const auto Reviver = FMythicParticipant::Find(*World, ReviverPS->GetPersistentEntityId());
-    Test.TestTrue(TEXT("an ally starts to help"), Reviver && VictimLife->ServerBeginReviveChannel(*Reviver));
-    Fixture.Step(CombatSettings->ReviveChannelSeconds + 0.5);
+    const auto Neighbour = FMythicParticipant::Find(*World, HelperId);
+    if (!Test.TestTrue(TEXT("a player and an NPC are offered the same help"), Reviver && Neighbour
+        && CanHelp(ReviverPS->GetPersistentEntityId()) && CanHelp(HelperId))) return false;
+
+    int32 Interruptions = 0;
+    const auto Begin = [&] {
+        return VictimLife->ServerBeginReviveHold(*Reviver, FSimpleDelegate::CreateWeakLambda(Second, [&] { ++Interruptions; }));
+    };
+    const double Sample = Action->HoldDurationSeconds * .25;
+    Test.TestFalse(TEXT("a tap cannot rescue"), VictimLife->ServerPerformRevive(*Reviver));
+    Test.TestTrue(TEXT("an ally starts to help"), Begin());
+    Fixture.Step(Sample);
+    Test.TestTrue(TEXT("the fallen player sees progress during the press"), VictimLife->GetReviveProgress01() > 0.f);
+    Test.TestFalse(TEXT("an early completion cannot turn a press into automatic help"), VictimLife->ServerPerformRevive(*Reviver));
+    Test.TestFalse(TEXT("a second helper cannot steal the rescue"), VictimLife->ServerPerformRevive(*Neighbour));
+    VictimLife->CancelReviveHold(VictimPawn);
+    Test.TestTrue(TEXT("only the original helper can release"), VictimLife->GetReviveProgress01() > 0.f);
+    VictimLife->CancelReviveHold(Second);
+    Test.TestEqual(TEXT("releasing clears progress"), VictimLife->GetReviveProgress01(), 0.f);
+    Test.TestEqual(TEXT("releasing is quiet"), Interruptions, 0);
+
+    Test.TestTrue(TEXT("a released action can start over"), Begin());
+    const auto Near = ReviverPawn->GetActorLocation();
+    ReviverPawn->SetActorLocation(VictimPawn->GetActorLocation() + FVector::ForwardVector * (Action->MaximumRangeCentimeters + 1.f));
+    Fixture.Step(Sample);
+    Test.TestEqual(TEXT("moving out interrupts the helper once"), Interruptions, 1);
+    Test.TestFalse(TEXT("starting outside reach fails"), Begin());
+    ReviverPawn->SetActorLocation(Near);
+    Test.TestTrue(TEXT("returning allows another hold"), Begin());
+    MythicMassHit::NpcHitsPlayer(*Fixture.Living, Attacker, *ReviverPawn, 12.f, GAS_HIT_NATURALATTACK);
+    UMythicLifeComponent::FindHealthComponent(ReviverPawn)->ServerSetHealthFraction(1.f);
+    Fixture.Step(Sample);
+    Test.TestEqual(TEXT("a hit breaks the press even when healed before the next sample"), Interruptions, 2);
+    Test.TestFalse(TEXT("late completion cannot revive after damage"), VictimLife->ServerPerformRevive(*Reviver));
+    Test.TestTrue(TEXT("a new press starts at zero"), Begin() && VictimLife->GetReviveProgress01() == 0.f);
+    Fixture.Step(Action->HoldDurationSeconds + Sample);
+    Test.TestTrue(TEXT("a full bar still needs the same player's completion"),
+        VictimLife->GetReviveProgress01() == 1.f && VictimLife->IsDowned());
+    Test.TestTrue(TEXT("one completed press stands the player up"), VictimLife->ServerPerformRevive(*Reviver));
     Test.TestFalse(TEXT("player revived cleanly from downed state"), VictimLife->IsDowned());
     Test.TestEqual(TEXT("getting up clears the old deadline"), VictimLife->GetLifeState().BleedOutAt, 0.);
     Test.TestEqual(TEXT("revive progress does not replay the fall"), PhaseChanges, 2);
@@ -261,6 +313,13 @@ bool ExercisePlayerLife(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture)
     Test.TestTrue(TEXT("revived player has authored revive health"),
              VictimLife->GetHealth() >= MaxHealth * CombatSettings->ReviveHealthFraction - KINDA_SMALL_NUMBER
              && VictimLife->GetHealth() <= MaxHealth);
+
+    Strike(MaxHealth * 5.0f);
+    Test.TestTrue(TEXT("the NPC uses the same reach and time"), VictimLife->ServerPerformRevive(*Neighbour));
+    Fixture.Step(Sample);
+    Test.TestTrue(TEXT("NPC help is visible while underway"), VictimLife->IsDowned() && VictimLife->GetReviveProgress01() > 0.f);
+    Fixture.Step(Action->HoldDurationSeconds);
+    Test.TestFalse(TEXT("an NPC can complete the rescue"), VictimLife->IsDowned());
 
     int32 PlayerDeaths = 0;
     FMythicDeathRecord PlayerDeathRecord;

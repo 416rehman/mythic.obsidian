@@ -208,13 +208,12 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mythic|Health")
     TObjectPtr<class UProficiencyDefinition> ReviveRewardProficiency = nullptr;
 
-    /** Starts the timed revive. It stops when the reviver is hurt, falls or walks away. */
-    bool ServerBeginReviveChannel(const FMythicParticipant &Reviver);
+    bool ServerBeginReviveHold(const FMythicParticipant &Reviver, FSimpleDelegate OnInterrupted);
+    bool ServerPerformRevive(const FMythicParticipant &Reviver);
+    void CancelReviveHold(const UObject *Holder);
 
     static float ComputeReviveReward(bool bReviverIsEligiblePlayer, float ConfiguredReward);
 
-    // Normalized revive-channel progress [0,1] for the UI bar (0 when no channel / ReviveChannelSeconds<=0). Reads the
-    // replicated progress so both the downed player and the reviver can show it.
     UFUNCTION(BlueprintPure, Category = "Mythic|Health")
     float GetReviveProgress01() const;
 
@@ -407,6 +406,10 @@ protected:
     uint64 CombatTagDeadlineHandle = 0;
     uint64 BleedOutDeadlineHandle = 0;
     uint64 ReviveChannelCadenceHandle = 0;
+    FSimpleDelegate InterruptHold;
+    TOptional<double> HoldStartedAt;
+    TWeakObjectPtr<UMythicLifeComponent> ReviverLife;
+    int32 StrikesAtStart = 0;
 
     FMythicEntityId BoundEntityId;
     FMassEntityHandle BoundMassEntity;
@@ -445,6 +448,10 @@ protected:
 
     UPROPERTY(Replicated)
     float ReviveProgressSeconds = 0.0f;
+    void ClearReviveChannel();
+    const class UMythicContextActionDefinition *GetReviveAction() const;
+    bool BeginRescue(const FMythicParticipant &Reviver);
+    bool InReviveRange(const FMythicParticipant &Reviver) const;
     void ReviveChannelTick();
     void ThankReviver(const FMythicEntityId &ReviverId);
     void CancelReviveChannel();

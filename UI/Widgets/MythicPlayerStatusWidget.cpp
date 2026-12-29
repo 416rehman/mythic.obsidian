@@ -188,6 +188,7 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
     Life.Reset();
     UMythicUIManagerSubsystem::CancelTransition(RescueRow);
     UMythicUIManagerSubsystem::CancelTransition(VitalsStack);
+    UMythicUIManagerSubsystem::CancelTransition(LifeWord);
     UMythicUIManagerSubsystem::CancelTransition(RescueTime);
     if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) Audio->SetFallen(false);
     if (const UWorld *World = GetWorld()) {
@@ -378,13 +379,23 @@ void UMythicPlayerStatusWidget::ShowLife() {
     RescueTime->SetColorAndOpacity(FSlateColor(Style.InkSubtle));
     DownMark->SetVisibility(bDowned ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     DeathMark->SetVisibility(bDowned ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::CancelTransition(LifeWord);
     UMythicUIManagerSubsystem::CancelTransition(RescueTime);
+    LifeWord->SetRenderOpacity(1.f);
     RescueTime->SetVisibility(ESlateVisibility::Collapsed);
     SecondsShown = INDEX_NONE;
     NextBeat = 0.;
     if (bDowned) ProjectRescue();
     else LifeWord->SetText(NSLOCTEXT("Mythic", "FallenPlayer", "Fallen"));
     UMythicUIManagerSubsystem::Transition(RescueRow, ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicPlayerStatusWidget::ShowRescueWord() {
+    if (!bDowned) return;
+    const auto &Style = FMythicUIStyle::Get();
+    DownMark->SetColorAndOpacity(bAssisted ? Style.Positive : Style.Negative);
+    LifeWord->SetText(bAssisted ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped") : NSLOCTEXT("Mythic", "DownedPlayer", "Downed"));
+    UMythicUIManagerSubsystem::Transition(LifeWord, ESlateVisibility::HitTestInvisible);
 }
 
 void UMythicPlayerStatusWidget::ProjectRescue() {
@@ -402,7 +413,9 @@ void UMythicPlayerStatusWidget::ProjectRescue() {
     const bool bHelping = Life->GetReviveProgress01() > 0.f;
     if (bFirst || bAssisted != bHelping) {
         bAssisted = bHelping;
-        LifeWord->SetText(bHelping ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped") : NSLOCTEXT("Mythic", "DownedPlayer", "Downed"));
+        if (bFirst) ShowRescueWord();
+        else UMythicUIManagerSubsystem::Transition(LifeWord, ESlateVisibility::HitTestInvisible,
+            FSimpleDelegate::CreateUObject(this, &ThisClass::ShowRescueWord), 0.f);
     }
     if (Seconds > 0 && Now >= NextBeat) {
         if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {

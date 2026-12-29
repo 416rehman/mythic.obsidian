@@ -402,6 +402,7 @@ FVector2D FMythicNameplateRules::PromptCenter(FVector2D Anchor, FVector2D Size, 
     const double Offset = Gap + Half.X;
     FVector2D Center(Fit(Anchor.X, Min.X, Max.X), Fit(Anchor.Y, Min.Y, Max.Y));
     if (bSite) Center.Y = Fit(Anchor.Y + Half.Y, Min.Y, Max.Y);
+    else if (Anchor.Y - Half.Y >= Min.Y) Center.Y = Fit(Anchor.Y - Half.Y, Min.Y, Max.Y);
     else if (Anchor.X + Offset <= Max.X) Center.X = Anchor.X + Offset;
     else if (Anchor.X - Offset >= Min.X) Center.X = Anchor.X - Offset;
     else Center.Y = Fit(Anchor.Y - Half.Y - Gap, Min.Y, Max.Y);

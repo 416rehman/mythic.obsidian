@@ -36,6 +36,8 @@
 #include "Player/MythicPlayerState.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "GAS/Executions/MythicCombatIncident.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicContextActionProjectionPolicy.h"
 #include "Interaction/WorldActions/MythicParticipant.h"
 #include "World/LivingWorld/Crime/MythicJusticeSubsystem.h"
 #include "World/LivingWorld/Events/ActionEventSubsystem.h"
@@ -304,6 +306,8 @@ FMassEntityHandle UMythicLifeComponent::GetMassEntity() const {
 
 void UMythicLifeComponent::RestoreLifeState(const FMythicEntityLifeState &InState, const double WorldTime) {
     LifeState = InState;
+    // A saved deadline survives a reconnect. A helper's button press cannot.
+    ClearReviveChannel();
     if (IsOwnerRevivablePlayer()) {
         LifeState.bRevivable = true;
     }
@@ -545,33 +549,58 @@ bool UMythicLifeComponent::IsDead() const {
     return LifeState.IsDead() || UMythicTagComponent::Has(AbilitySystemComponent, GAS_STATE_DEAD);
 }
 
-float UMythicLifeComponent::GetReviveProgress01() const {
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
-    if (ChannelSeconds <= 0.0f) {
-        return 0.0f;
-    }
-    return FMath::Clamp(ReviveProgressSeconds / ChannelSeconds, 0.0f, 1.0f);
+const UMythicContextActionDefinition *UMythicLifeComponent::GetReviveAction() const {
+    const auto *Body = Cast<AMythicCharacter_Player>(GetOwner());
+    return Body ? Body->GetReviveAction() : nullptr;
 }
 
-bool UMythicLifeComponent::ServerBeginReviveChannel(const FMythicParticipant &Reviver) {
-    if (!AbilitySystemComponent || !IsDowned() || !GetOwner() || !GetOwner()->HasAuthority()
-        || Reviver.GetId() == MythicCurrency::ResolveEntityId(GetOwner())) {
-        return false;
+float UMythicLifeComponent::GetReviveProgress01() const {
+    const auto *Action = GetReviveAction();
+    return Action && Action->HoldDurationSeconds > 0.f ? FMath::Clamp(ReviveProgressSeconds / Action->HoldDurationSeconds, 0.f, 1.f) : 0.f;
+}
+
+bool UMythicLifeComponent::InReviveRange(const FMythicParticipant &Reviver) const {
+    const auto *Action = GetReviveAction();
+    FVector Location;
+    return Action && Reviver.HasHands() && FMythicLifeRules::ResolveEntityLocation(GetWorld(), GetMassEntity(), GetOwner(), Location)
+        && Action->IsInRange(FVector::DistSquared(Location, Reviver.GetLocation()));
+}
+
+bool UMythicLifeComponent::ServerBeginReviveHold(const FMythicParticipant &Reviver, FSimpleDelegate OnInterrupted) {
+    if (!OnInterrupted.IsBound() || Reviver.GetId().GetDomain() != EMythicEntityDomain::PlayerCharacter || !BeginRescue(Reviver)) return false;
+    ReviverLife = FindHealthComponent(MythicCurrency::ResolveActorForEntity(GetWorld(), Reviver.GetId()));
+    StrikesAtStart = ReviverLife.IsValid() ? ReviverLife->GetStrikeCount() : 0;
+    InterruptHold = MoveTemp(OnInterrupted);
+    HoldStartedAt = LifeState.ReviveLastSampleAt;
+    return true;
+}
+
+void UMythicLifeComponent::CancelReviveHold(const UObject *Holder) {
+    if (InterruptHold.IsBoundToObject(Holder)) {
+        InterruptHold.Unbind();
+        CancelReviveChannel();
     }
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
-    if (ChannelSeconds <= 0.0f) {
-        LifeState.ReviverId = Reviver.GetId();
-        LifeState.bPayReviverOnNextRevive = true;
-        ServerReviveFromDowned();
-        return true;
-    }
-    UWorld *W = GetWorld();
-    UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-    if (!W || !Clock || ReviveChannelCadenceHandle != 0) {
-        return false;
-    }
+}
+
+bool UMythicLifeComponent::ServerPerformRevive(const FMythicParticipant &Reviver) {
+    if (Reviver.GetId().GetDomain() != EMythicEntityDomain::PlayerCharacter) return BeginRescue(Reviver);
+    if (!InterruptHold.IsBound() || LifeState.ReviverId != Reviver.GetId() || !IsDowned()) return false;
+    const auto *Action = GetReviveAction();
+    if (!Action || !HoldStartedAt || !FMythicContextActionProjectionRules::IsHoldCompletionTimingValid(
+            *HoldStartedAt, UMythicClockSubsystem::Now(*GetWorld()), Action->HoldDurationSeconds)) return false;
+    InterruptHold.Unbind();
+    HoldStartedAt.Reset();
+    ReviveChannelTick();
+    return !IsDowned() || ReviveChannelCadenceHandle != 0;
+}
+
+bool UMythicLifeComponent::BeginRescue(const FMythicParticipant &Reviver) {
+    const auto *Action = GetReviveAction();
+    if (!Action || !AbilitySystemComponent || !IsDowned() || !GetOwner()->HasAuthority()
+        || Reviver.GetId() == GetEntityId() || ReviveChannelCadenceHandle != 0 || !InReviveRange(Reviver)
+        || Action->HoldDurationSeconds <= 0.f || !FMythicContextActionProjectionRules::IsHoldDurationValid(Action->HoldDurationSeconds)) return false;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) return false;
     LifeState.ReviverId = Reviver.GetId();
     LifeState.ReviveLastSampleAt = Clock->GetWorldTime();
     LifeState.ReviveProgressSeconds = 0.0f;
@@ -580,53 +609,63 @@ bool UMythicLifeComponent::ServerBeginReviveChannel(const FMythicParticipant &Re
     const FName CadenceId = GetDefault<UMythicClockSettings>()->ReviveChannelCadenceId;
     ReviveChannelCadenceHandle = Clock->RegisterCadence(
         CadenceId, TOptional<uint32>(), FSimpleDelegate::CreateUObject(this, &ThisClass::ReviveChannelTick));
+    if (!ReviveChannelCadenceHandle) {
+        ClearReviveChannel();
+        return false;
+    }
     SyncLifeState();
     return true;
 }
 
 void UMythicLifeComponent::ReviveChannelTick() {
-    const UMythicCombatSettings *Settings = GetDefault<UMythicCombatSettings>();
-    const float ChannelSeconds = Settings ? Settings->ReviveChannelSeconds : 0.0f;
-    const float RangeSq = FMath::Square(Settings ? FMath::Max(1.0f, Settings->ReviveChannelRange) : 250.0f);
-    UWorld *W = GetWorld();
-    const UMythicClockSubsystem *Clock = W ? W->GetSubsystem<UMythicClockSubsystem>() : nullptr;
-
-    // Nobody is found for a reviver who died, went down or left.
-    const auto Reviver = W ? FMythicParticipant::Find(*W, LifeState.ReviverId) : nullptr;
-    const float ReviverHealthNow = Reviver ? Reviver->GetHealth() : 0.0f;
-    FVector Place = FVector::ZeroVector;
-    const bool bReviverInRange = Reviver && FMythicLifeRules::ResolveEntityLocation(W, GetMassEntity(), GetOwner(), Place)
-        && FVector::DistSquared(Place, Reviver->GetLocation()) <= RangeSq;
-
-    const bool bDamageInterrupt = Settings && Settings->bReviveInterruptOnReviverDamage
-        && ShouldInterruptReviveOnDamage(ReviverHealthNow, LifeState.ReviverHealthAtLastTick);
-
-    if (bDamageInterrupt || !ShouldContinueReviveChannel(IsDowned(), Reviver.IsValid(), false, bReviverInRange)) {
+    const auto *Settings = GetDefault<UMythicCombatSettings>();
+    const auto Reviver = FMythicParticipant::Find(*GetWorld(), LifeState.ReviverId);
+    const double Now = UMythicClockSubsystem::Now(*GetWorld());
+    const float ReviverHealthNow = Reviver ? Reviver->GetHealth() : 0.f;
+    // A heal can hide a hit between two health samples.
+    const bool bHit = Settings->bReviveInterruptOnReviverDamage && (
+        (ReviverLife.IsValid() && ReviverLife->GetStrikeCount() != StrikesAtStart)
+        || ShouldInterruptReviveOnDamage(ReviverHealthNow, LifeState.ReviverHealthAtLastTick));
+    const auto *Action = GetReviveAction();
+    const bool bAbandoned = HoldStartedAt && (!InterruptHold.IsBound() || !Action
+        || Now - *HoldStartedAt > Action->HoldDurationSeconds + FMythicContextActionProjectionRules::HoldCompletionGraceSeconds);
+    if (!Action || bHit || bAbandoned
+        || !ShouldContinueReviveChannel(IsDowned(), Reviver.IsValid(), false, Reviver && InReviveRange(*Reviver))) {
         CancelReviveChannel();
         return;
     }
 
-    const double Now = Clock ? Clock->GetWorldTime() : LifeState.ReviveLastSampleAt;
+    const float ChannelSeconds = Action->HoldDurationSeconds;
     const float DeltaSeconds = static_cast<float>(FMath::Max(0.0, Now - LifeState.ReviveLastSampleAt));
     LifeState.ReviveLastSampleAt = Now;
     LifeState.ReviverHealthAtLastTick = ReviverHealthNow;
     LifeState.ReviveProgressSeconds = ComputeReviveProgressAfterTick(LifeState.ReviveProgressSeconds, DeltaSeconds, ChannelSeconds);
     ReviveProgressSeconds = LifeState.ReviveProgressSeconds;
     SyncLifeState();
-    if (IsReviveComplete(LifeState.ReviveProgressSeconds, ChannelSeconds)) {
+    if (!InterruptHold.IsBound() && IsReviveComplete(LifeState.ReviveProgressSeconds, ChannelSeconds)) {
         LifeState.bPayReviverOnNextRevive = true;
         ServerReviveFromDowned();
     }
 }
 
 void UMythicLifeComponent::CancelReviveChannel() {
+    auto Interrupt = MoveTemp(InterruptHold);
+    ClearReviveChannel();
+    SyncLifeState();
+    Interrupt.ExecuteIfBound();
+}
+
+void UMythicLifeComponent::ClearReviveChannel() {
+    InterruptHold.Unbind();
+    HoldStartedAt.Reset();
+    ReviverLife.Reset();
+    LifeState.bPayReviverOnNextRevive = false;
     UMythicClockSubsystem::CancelHandle(GetWorld(), ReviveChannelCadenceHandle);
     LifeState.ReviverId.Reset();
     LifeState.ReviveLastSampleAt = 0.0;
     LifeState.ReviveProgressSeconds = 0.0f;
     LifeState.ReviverHealthAtLastTick = 0.0f;
     ReviveProgressSeconds = 0.0f;
-    SyncLifeState();
 }
 
 void UMythicLifeComponent::GetLifetimeReplicatedProps(TArray<FLifetimeProperty> &OutLifetimeProps) const {

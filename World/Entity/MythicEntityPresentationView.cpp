@@ -2,6 +2,7 @@
 #include "World/Entity/MythicEntityPresentationRegistry.h"
 
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "Mass/MythicNpcPresentation.h"
@@ -78,7 +79,20 @@ FVector FMythicEntityPresentationView::GetPresentationAnchorWorldLocation() cons
 }
 
 FVector FMythicEntityPresentationView::GetInteractionWorldLocation() const {
-    return Npc ? Npc->ContactAt(UMythicClockSubsystem::Now(*World)).Center : GetPresentationAnchorWorldLocation();
+    if (Npc) return Npc->ContactAt(UMythicClockSubsystem::Now(*World)).Center;
+    // A label above the head must not shorten the reach of a rescue.
+    if (const auto *Pawn = Cast<APawn>(GetOwner())) return Pawn->GetActorLocation();
+    return GetPresentationAnchorWorldLocation();
+}
+
+FVector FMythicEntityPresentationView::LookPoint(const AActor* Body, const FVector& Contact, const FVector& Eye, const FVector& Forward) {
+    const auto* Pawn = Cast<APawn>(Body);
+    if (!Pawn) return Contact;
+
+    // In first person the face can fill the view while the waist is off screen.
+    const double Depth = FMath::Max(0., FVector::DotProduct(Contact - Eye, Forward));
+    const FVector Crown = Contact + FVector::UpVector * Pawn->GetSimpleCollisionCylinderExtent().Z;
+    return FMath::ClosestPointOnSegment(Eye + Forward * Depth, Contact, Crown);
 }
 
 float FMythicEntityPresentationView::GetContactRadius() const {

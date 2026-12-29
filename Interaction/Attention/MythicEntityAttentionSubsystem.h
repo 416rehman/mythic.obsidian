@@ -146,6 +146,7 @@ private:
         bool bRecentActionSignal = false;
         bool bPublicAwarenessEvidence = false;
         bool bPublicSafetyEvidence = false;
+        bool bDowned = false;
         bool bSafetyCriticalStatus = false;
         bool bProtectedCandidate = false;
     };

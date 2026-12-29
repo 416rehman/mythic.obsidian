@@ -254,8 +254,11 @@ bool FMythicNameplateSemanticIconParityTest::RunTest(
     const auto &UI = FMythicUIStyle::Get();
     TestTrue(TEXT("Each verb has room for its ring"), Style->ActionRowSize.Y >= UI.ActionRimSize + 2.f * UI.SpaceXS);
     TestTrue(TEXT("Each verb has a readable font"), Style->ActionFont.HasValidFont() && Style->ActionFont.Size >= Style->SecondaryFont.Size);
-    TestTrue(TEXT("Verbs remain legible across bright scenery"),
-        Style->ActionFont.OutlineSettings.OutlineSize > 0 && Style->ActionFont.OutlineSettings.OutlineColor.A > 0.f);
+    for (const auto *Font : {&Style->IdentityFont, &Style->SecondaryFont, &Style->ActionFont}) {
+        const auto &Edge = Font->OutlineSettings;
+        TestTrue(TEXT("Names and verbs keep a dark edge against the sky"), Edge.OutlineSize > 0
+            && Edge.OutlineColor.A > 0.f && Edge.OutlineColor.GetLuminance() < Style->SecondaryTextColor.GetLuminance());
+    }
 
     TArray<TPair<FString, const FMythicNameplateIconToken *>> Tokens;
     TestEqual(TEXT("default style has all live player-facing contextual cue slots"),

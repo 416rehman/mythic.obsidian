@@ -133,7 +133,6 @@ struct MYTHIC_API FMythicNameplateRules {
     static int32 GetStatusIconCap(EMythicNameplateDisclosureTier Tier,
                                   const FMythicNameplateStatusPolicy &Statuses);
 
-    /** Place verbs over their counter. Keep them beside a speaker, clear of their face. */
     static FVector2D PromptCenter(FVector2D Anchor, FVector2D Size, const FBox2D &Viewport, float Gap,
                                   bool bSite = false, const FBox2D &Viewer = FBox2D(ForceInit));
 
