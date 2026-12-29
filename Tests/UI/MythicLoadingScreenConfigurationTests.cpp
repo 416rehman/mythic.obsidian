@@ -8,7 +8,16 @@
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
+#include "Components/HorizontalBoxSlot.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Materials/MaterialInterface.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Player/MythicPlayerController.h"
+#include "Player/MythicPlayerState.h"
+#include "Settings/MythicIdentitySettings.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
+#include "UI/FrontEnd/MythicArrivalScreen.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIKit.h"
 #include "Sound/SoundBase.h"
@@ -114,15 +123,27 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
     FString Path;
     if (!GConfig->GetString(TEXT("/Script/CommonLoadingScreen.CommonLoadingScreenSettings"),
         TEXT("LoadingScreenWidget"), Path, GGameIni)) return false;
-    const UWidgetTree *Travel = TreeOf(FSoftClassPath(Path).TryLoadClass<UUserWidget>());
+    auto *Type = FSoftClassPath(Path).TryLoadClass<UMythicTravelScreen>();
+    if (!TestNotNull(TEXT("the travel layer receives changes from the loader"), Type)) return false;
+    const UWidgetTree *Travel = TreeOf(Type);
     if (!TestNotNull(TEXT("travel has a widget tree"), Travel)) return false;
-    int32 StatusCount = 0;
+    const auto *Status = Cast<UCommonTextBlock>(Travel->FindWidget(TEXT("TravelState")));
+    const auto *Destination = Cast<UCommonTextBlock>(Travel->FindWidget(TEXT("TravelDestination")));
+    TestTrue(TEXT("travel has a fallback before a phase is known"), Status && !Status->GetText().IsEmpty());
+    if (!Status || !TestNotNull(TEXT("the destination has its own line"), Destination)) return false;
+    const auto *Block = Status->GetParent();
+    const auto *Column = Block ? Cast<UHorizontalBoxSlot>(Block->Slot) : nullptr;
+    TestTrue(TEXT("the label keeps its width across stage changes"), Column
+        && Column->GetSize().SizeRule == ESlateSizeRule::Fill && Column->GetHorizontalAlignment() == HAlign_Fill);
+    for (const UCommonTextBlock *Line : {Status, Destination}) {
+        const auto *Slot = Cast<UVerticalBoxSlot>(Line->Slot);
+        TestTrue(TEXT("a short stage cannot squeeze the next one"), Slot && Slot->GetHorizontalAlignment() == HAlign_Fill);
+    }
     int32 Lights = 0;
     Travel->ForEachWidget([&](UWidget *Child) {
         TestFalse(TEXT("loading offers no commands"), Child->IsA<UCommonButtonBase>() || Child->IsA<UButton>());
         if (const auto *Text = Cast<UTextBlock>(Child)) {
-            ++StatusCount;
-            TestFalse(TEXT("status has a fallback"), Text->GetText().IsEmpty());
+            TestTrue(TEXT("only a destination and a phase"), Text == Status || Text == Destination);
         }
         const auto *Image = Cast<UImage>(Child);
         if (!Image) return;
@@ -134,8 +155,48 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
         float Motion;
         if (Material->GetScalarParameterValue(Style.ClothMotionParameter, Motion)) ++Lights;
     });
-    TestEqual(TEXT("a single status"), StatusCount, 1);
     TestEqual(TEXT("a single motion-aware loading mark"), Lights, 1);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicArrivalScreenTest,
+    "Mythic.Arch.UI.Arrival", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicArrivalScreenTest::RunTest(const FString &) {
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
+    UWorld *World = Fixture.World;
+    if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
+    auto *Player = World->SpawnActor<AMythicPlayerController>();
+    auto *State = World->SpawnActor<AMythicPlayerState>();
+    auto *Body = World->SpawnActor<AMythicCharacter_Player>();
+    if (!TestNotNull(TEXT("local controller"), Player) || !TestNotNull(TEXT("player state"), State)
+        || !TestNotNull(TEXT("character"), Body)) return false;
+    State->SetOwner(Player);
+    Player->PlayerState = State;
+    auto *Arrival = NewObject<UMythicArrivalScreen>(Player);
+    Arrival->RegisterComponent();
+    FString Reason;
+    FText Status;
+    const auto Waiting = [&] { return ILoadingProcessInterface::ShouldShowLoadingScreen(Arrival, Reason, Status); };
+    TestTrue(TEXT("restoring the character"), Waiting());
+    TestTrue(TEXT("a public status is separate from diagnostics"), !Status.IsEmpty() && Status.ToString() != Reason);
+    const FText Restoring = Status;
+    const double Allowance = GetDefault<UMythicAppearanceSettings>()->ArrivalOutfitSeconds;
+    World->RealTimeSeconds += UMythicIdentitySettings::Get().ArrivalWarningSeconds + Allowance;
+    TestTrue(TEXT("a slow join warning cannot admit a player without a body"), Waiting());
+    Player->SetPawn(Body);
+    TestEqual(TEXT("the outfit still has its own allowance"), Waiting(), Allowance > 0);
+    if (Allowance > 0) TestFalse(TEXT("gear uses its own status"), Restoring.EqualTo(Status));
+    World->RealTimeSeconds += Allowance;
+    TestFalse(TEXT("missing clothes eventually let the player through"), Waiting());
+    Player->SetPawn(nullptr);
+    TestFalse(TEXT("later unpossession cannot reopen first arrival"), Waiting());
+
+    State->SetIsOnlyASpectator(true);
+    Arrival = NewObject<UMythicArrivalScreen>(Player);
+    Arrival->RegisterComponent();
+    TestFalse(TEXT("a refused login can show the reason without a pawn"), Waiting());
     return true;
 }
 

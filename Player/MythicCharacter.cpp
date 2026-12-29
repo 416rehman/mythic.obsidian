@@ -354,6 +354,9 @@ EMythicArrivalProbe AMythicCharacter::CheckGrounding(double Now) {
     }
     if (PC->IsLocalController() && !SpawnGroundingLoadingTask) {
         SpawnGroundingLoadingTask = ULoadingProcessTask::CreateLoadingScreenProcessTask(this, TEXT("Loading the player's spawn area"));
+        if (SpawnGroundingLoadingTask) {
+            SpawnGroundingLoadingTask->Status = NSLOCTEXT("MythicArrival", "Floor", "Checking the ground");
+        }
     }
     if (HasAuthority() && !GetActorLocation().Equals(SpawnGrounding.Anchor)) {
         // Only an external authority move, such as restoring a character, can reset the search origin.

@@ -4,7 +4,12 @@
 
 #include "Components/ActorComponent.h"
 #include "LoadingProcessInterface.h"
+#include "UI/MythicActivatableWidget.h"
 #include "MythicArrivalScreen.generated.h"
+
+class UCommonTextBlock;
+class ULoadingScreenManager;
+class UVerticalBox;
 
 /** Keeps CommonLoadingScreen up between travel, possession and the local player's first outfit. */
 UCLASS()
@@ -13,8 +18,28 @@ class UMythicArrivalScreen : public UActorComponent, public ILoadingProcessInter
 
 public:
     virtual bool ShouldShowLoadingScreen(FString &Reason) const override;
+    virtual FText GetLoadingScreenStatus() const override;
 
 private:
     mutable bool bRevealed = false;
-    mutable TOptional<double> ArrivalDeadline;
+    mutable TOptional<double> OutfitDeadline;
+};
+
+UCLASS(Abstract)
+class MYTHIC_API UMythicTravelScreen : public UMythicActivatableWidget {
+    GENERATED_BODY()
+
+protected:
+    virtual void NativeConstruct() override;
+    virtual void NativeDestruct() override;
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> StatusBlock;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TravelDestination;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TravelState;
+    TWeakObjectPtr<ULoadingScreenManager> Loader;
+    FText DefaultStatus;
+
+    void ChangeStatus();
+    void PresentStatus();
 };

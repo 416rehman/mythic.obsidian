@@ -42,6 +42,11 @@ public:
     void ApplyPreview(const FMythicAppearancePublicState& State, USkeletalMeshComponent* Driver);
     UFUNCTION(BlueprintPure) bool IsVisualReady() const { return !bLoading && !CurrentParts.IsEmpty(); }
     UFUNCTION(BlueprintPure) bool IsUsingFallback() const { return bFallback; }
+
+    // A failed first pose can leave the complete authored body in use without any streamed parts.
+    bool IsReadyForArrival() const {
+        return IsVisualReady() || (bFallback && !bLoading && !AuthoredBaseline.IsEmpty());
+    }
 private:
     friend class FMythicFittedPoseDriverTest;
     UFUNCTION() void OnRep_PublicState();

@@ -151,6 +151,10 @@ public:
     UPROPERTY(Config, EditAnywhere, Category="Appearance", meta=(ClampMin="0.1", Units="s"))
     float FirstPoseTimeout = 5.f;
 
+    /** Maximum real seconds to wait for clothes after landing safely. Zero reveals the player at once. Raise this to keep slow outfit changes behind the travel screen. */
+    UPROPERTY(Config, EditAnywhere, Category="Appearance", meta=(ClampMin="0", Units="s"))
+    float ArrivalOutfitSeconds;
+
     /** Component tag shared by authored body parts and their streamed replacements. */
     UPROPERTY(Config, EditAnywhere, Category="Appearance") FName BodyTag;
 
