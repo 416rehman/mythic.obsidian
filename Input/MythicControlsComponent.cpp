@@ -7,7 +7,6 @@
 #include "MythicTags_Input.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
-#include "EnhancedPlayerInput.h"
 #include "InputMappingContext.h"
 #include "InputAction.h"
 #include "InputTriggers.h"
@@ -150,6 +149,7 @@ void UMythicControlsComponent::RefreshMappings() {
     Resolved.RemoveAll([](const auto& Binding) { return !UMythicControlsSettings::IsAvailable(Binding.Control); });
     const auto* Profile=UserSettings.IsValid() ? UserSettings->GetActiveKeyProfile():nullptr;
     if (Profile) for (auto& Binding:Resolved) for (bool bGamepad:{false,true}) {
+        if (!(bGamepad ? Binding.Gamepad : Binding.Keyboard).IsValid()) continue;
         const auto* Row=Profile->FindKeyMappingRow(UMythicControlsSettings::MappingName(Binding.Control,bGamepad));
         if (Row) for (const auto& Mapping:Row->Mappings) if (Mapping.GetSlot()==EPlayerMappableKeySlot::First) { (bGamepad ? Binding.Gamepad:Binding.Keyboard)=Mapping.GetCurrentKey(); break; }
     }
@@ -159,7 +159,7 @@ void UMythicControlsComponent::RefreshMappings() {
     for (int32 Index=0;!bPhysicalBindingsChanged && Index<Resolved.Num();++Index) {
         const auto& Before=EffectiveBindings[Index]; const auto& After=Resolved[Index];
         bPhysicalBindingsChanged=Before.Control!=After.Control || Before.Keyboard!=After.Keyboard
-            || Before.Gamepad!=After.Gamepad || Before.bGamepadAbilityLayer!=After.bGamepadAbilityLayer;
+            || Before.Gamepad!=After.Gamepad;
     }
     // Cancellation finishes before publishing the new mapping to observers.
     if (bPhysicalBindingsChanged) CancelHeldInput();
@@ -168,13 +168,19 @@ void UMythicControlsComponent::RefreshMappings() {
 }
 bool UMythicControlsComponent::IsSkill(EMythicControl C) { return C>=EMythicControl::SkillQ && C<=EMythicControl::SkillT; }
 bool UMythicControlsComponent::IsMovement(EMythicControl C) { return C>=EMythicControl::MoveForward && C<=EMythicControl::MoveRight; }
-bool UMythicControlsComponent::IsWheel(EMythicControl C) { return C==EMythicControl::Heal || C==EMythicControl::Ping; }
-EMythicControl UMythicControlsComponent::ResolvePress(const TArray<FMythicControlBinding>& Bindings,FKey Key,bool bLayerHeld) {
+bool UMythicControlsComponent::IsWheel(EMythicControl C) {
+    return C == EMythicControl::Heal || C == EMythicControl::Ping || C == EMythicControl::Inspect;
+}
+
+EMythicControl UMythicControlsComponent::ResolvePress(const TArray<FMythicControlBinding> &Bindings, FKey Key) {
     if (!Key.IsValid()) return EMythicControl::Count;
-    if (Key.IsGamepadKey() && bLayerHeld) for (const auto& Binding:Bindings) if (UMythicControlsSettings::IsAvailable(Binding.Control) && Binding.bGamepadAbilityLayer && Binding.Gamepad==Key) return Binding.Control;
-    for (const auto& Binding:Bindings) if (UMythicControlsSettings::IsAvailable(Binding.Control) && (Key.IsGamepadKey() ? (!Binding.bGamepadAbilityLayer && Binding.Gamepad==Key) : Binding.Keyboard==Key)) return Binding.Control;
+    const bool bGamepad = Key.IsGamepadKey();
+    for (const auto &Binding : Bindings) {
+        if ((bGamepad ? Binding.Gamepad : Binding.Keyboard) == Key) return Binding.Control;
+    }
     return EMythicControl::Count;
 }
+
 FKey UMythicControlsComponent::GetEffectiveKey(EMythicControl C,bool bGamepad) const { const auto* B=EffectiveBindings.FindByPredicate([C](const auto& B){return B.Control==C;}); return B ? (bGamepad ? B->Gamepad:B->Keyboard):EKeys::Invalid; }
 FText UMythicControllerData::DescribeKey(FKey Key, FName Gamepad) {
     if (!Key.IsValid()) return FText::GetEmpty();
@@ -196,20 +202,12 @@ FText UMythicControlsComponent::DescribeKey(FKey Key) const {
 }
 
 FText UMythicControlsComponent::GetBindingLabel(EMythicControl Control, bool bGamepad) const {
-    return DescribeBinding(Control, GetEffectiveKey(Control, bGamepad));
-}
-
-FText UMythicControlsComponent::DescribeBinding(EMythicControl Control, FKey Key) const {
-    if (!Key.IsValid()) return FText::GetEmpty();
-    if (!Key.IsGamepadKey() || !UMythicControlsSettings::UsesModifier(Control)) return DescribeKey(Key);
-    const FKey Layer = GetEffectiveKey(EMythicControl::AbilityLayer, true);
-    if (!Layer.IsValid()) return FText::GetEmpty();
-    return FText::Format(NSLOCTEXT("Controls", "Chord", "{0} + {1}"), DescribeKey(Layer), DescribeKey(Key));
+    return DescribeKey(GetEffectiveKey(Control, bGamepad));
 }
 
 const UInputAction* UMythicControlsComponent::GetInputAction(EMythicControl C) const { const auto* Found=Actions.Find(C); return Found ? Found->Get():nullptr; }
 bool UMythicControlsComponent::KeepsKeyOnWheel(FKey Key) const {
-    const auto Action = ResolvePress(EffectiveBindings, Key, false);
+    const auto Action = ResolvePress(EffectiveBindings, Key);
     return IsMovement(Action) || Action == EMythicControl::SystemMenu || Action == EMythicControl::CharacterMenu
         || Action == EMythicControl::Jump || Action == EMythicControl::Dash;
 }
@@ -223,7 +221,6 @@ FGameplayTag UMythicControlsComponent::GetAbilityInputTag(EMythicControl C) cons
     default:return FGameplayTag();
     }
 }
-bool UMythicControlsComponent::IsAbilityLayerHeld() const { return HeldActions.FindRef(EMythicControl::AbilityLayer)>0; }
 bool UMythicControlsComponent::IsGameplayWheelOpen() const { return bOpeningWheel || (Wheel && Wheel->IsActivated()); }
 bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     if (!bInitialized) InitializeLocalInput();
@@ -246,13 +243,13 @@ bool UMythicControlsComponent::HandleKey(FKey Key,EInputEvent Event) {
     // New presses cannot replace owners while their old releases are pending.
     // Real releases above still drain quarantine, including reentrant releases.
     if (bCancelingInput) {
-        const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld());
+        const auto Control=ResolvePress(EffectiveBindings, Key);
         if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
         SuppressedKeys.Add(Key); return true;
     }
     if (Event!=IE_Pressed || Presses.Contains(Key) || SuppressedKeys.Contains(Key)) return Presses.Contains(Key) || SuppressedKeys.Contains(Key);
     if (Wheel && Wheel->HandlePageKey(Key)) { SuppressedKeys.Add(Key); return true; }
-    const auto Control=ResolvePress(EffectiveBindings,Key,IsAbilityLayerHeld()); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
+    const auto Control=ResolvePress(EffectiveBindings, Key); if (Control==EMythicControl::Count || Control==EMythicControl::Interact) return false;
     auto* PC=Player(); if (!PC) return false;
     if (Control == EMythicControl::Ping && DownedOwner()) {
         SuppressedKeys.Add(Key);
@@ -301,11 +298,6 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
         PC->ServerCallMount();
         return;
     }
-    if (C == EMythicControl::AbilityLayer) {
-        if (PC->AbilityIntentComponent) PC->AbilityIntentComponent->PresentAimPoint();
-        if (auto *Layout = PC->FindLocalHUDLayout()) Layout->SetAbilityLayerHeld(true);
-        return;
-    }
     if (IsSkill(C)) {
         if (PC->AbilityIntentComponent) PC->AbilityIntentComponent->PresentAimPoint();
         if (auto *Layout = PC->FindLocalHUDLayout()) Layout->PokeElementByName(TEXT("AbilityRow"));
@@ -338,7 +330,6 @@ void UMythicControlsComponent::DispatchPress(EMythicControl C) {
             else if (Character->bIsCrouched) Character->UnCrouch(); else Character->Crouch();
         }
         break;
-    case EMythicControl::Inspect: if (auto* LP=PC->GetLocalPlayer()) if (auto* Director=LP->GetSubsystem<UMythicNameplateDirector>()) Director->ToggleFocusedEntityInspect(); break;
     case EMythicControl::CameraMode: if (auto* Intent=PC->FindComponentByClass<UMythicAbilityIntentComponent>()) Intent->CycleCameraMode(); break;
     case EMythicControl::LockTarget: if (auto* Utility=PC->FindComponentByClass<UMythicCombatUtilityComponent>()) Utility->ToggleTargetLock(); break;
     case EMythicControl::ShowHUD:
@@ -472,11 +463,6 @@ void UMythicControlsComponent::DispatchPrimaryAttack(UMythicCombatComponent &ASC
     BeginWeaponInput(false);
 }
 void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) {
-    if (C == EMythicControl::AbilityLayer) {
-        auto *OwnerPC = Player();
-        if (auto *Layout = OwnerPC ? OwnerPC->FindLocalHUDLayout() : nullptr) Layout->SetAbilityLayerHeld(false);
-        return;
-    }
     if (C == EMythicControl::Primary) HeldPrimary.Invalidate();
     if (C == EMythicControl::Secondary) {
         HeldHeavy.Invalidate();
@@ -510,6 +496,10 @@ void UMythicControlsComponent::DispatchRelease(EMythicControl C,bool bCanceled) 
     }
     if (!PC) return;
     if (bCanceled) return;
+    if (C == EMythicControl::Inspect) {
+        if (auto *Director = GetNameplateDirector()) Director->ToggleFocusedEntityInspect();
+        return;
+    }
     if (C == EMythicControl::Heal) {
         if (auto *Layout = PC->FindLocalHUDLayout()) Layout->PokeElementByName(TEXT("AbilityRow"));
         if (auto *Quick = PC->FindComponentByClass<UMythicQuickUseComponent>()) Quick->UseSelected(true);
@@ -648,6 +638,17 @@ void UMythicControlsComponent::StartWheel(FKey OpenerKey) {
         Wheel->OpenFor(this,Token);
     }
 }
+bool UMythicControlsComponent::CanUseRoadAction(EMythicControl Control) const {
+    const auto *PC = Player();
+    if (!PC || !PC->IsLocalController() || DownedOwner()) return false;
+    return Control == EMythicControl::CameraMode || Control == EMythicControl::ShowHUD
+        || (Control == EMythicControl::Whistle && !PC->GetPawn<AMythicRiddenPawn>());
+}
+
+void UMythicControlsComponent::UseRoadAction(EMythicControl Control) {
+    if (CanUseRoadAction(Control) && !Player()->IsGameplayAbilityInputBlocked()) DispatchPress(Control);
+}
+
 void UMythicControlsComponent::CloseWheel(bool bCommit) {
     if (!bCommit) ++InputEpoch; // Explicit cancellation cannot be undone by an in-flight OpenFor.
     if (!Wheel || bClosingWheel) return;
@@ -713,7 +714,7 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
     const float FirstFrameHoldSeconds = ElapsedAtStart - InteractionTapReleaseElapsedTime.Get(0.0f);
     CancelInteraction();
     AMythicPlayerController *PC = Player();
-    if (!PC || bCancelingInput) return;
+    if (!PC || bCancelingInput || IsGameplayWheelOpen() || bCameraAdjustment) return;
     if (auto *Life = DownedOwner()) {
         GivingIn = Life;
         FallDeadline = Life->GetLifeState().BleedOutAt;
@@ -726,13 +727,6 @@ void UMythicControlsComponent::BeginInteraction(const FInputActionInstance &Inst
 
     if (Placement.IsActive()) {
         Placement.Update(*PC, true);
-        return;
-    }
-
-    // On gamepad the ability modifier gives the same physical button to the skill layer.
-    const UEnhancedPlayerInput *Input = InputSubsystem.IsValid() ? InputSubsystem->GetPlayerInput() : nullptr;
-    if (IsAbilityLayerHeld() && Input && Input->IsPressed(GetEffectiveKey(EMythicControl::Interact, true))
-        && !Input->IsPressed(GetEffectiveKey(EMythicControl::Interact, false))) {
         return;
     }
 
@@ -942,30 +936,19 @@ FText UMythicControlsComponent::ReviewBinding(EMythicControl Control, bool bGame
         return NSLOCTEXT("Controls", "InvalidKey", "Choose a button on the same input device.");
     }
     if (!Key.IsValid()) {
-        if (Control == EMythicControl::AbilityLayer) {
-            return NSLOCTEXT("Controls", "KeepModifier", "Choose a replacement so you can still use your abilities.");
+        if (bGamepad && Control == EMythicControl::Inspect) {
+            return NSLOCTEXT("Controls", "KeepRoad", "Choose a replacement so you can open Road.");
         }
         return Control == EMythicControl::SystemMenu
             ? NSLOCTEXT("Controls", "KeepSystemMenu", "Choose a replacement so you can open Settings again.")
             : FText::GetEmpty();
     }
-    if (bGamepad && UMythicControlsSettings::UsesModifier(Control)
-        && !GetEffectiveKey(EMythicControl::AbilityLayer, true).IsValid()) {
-        return NSLOCTEXT("Controls", "SetModifier", "Choose an ability modifier first.");
-    }
     const FKey Previous = GetEffectiveKey(Control, bGamepad);
     if (Previous == Key) return FText::GetEmpty();
 
-    // Jump, dash and secondary still work under the ability modifier. A matching key on either layer counts.
-    const auto Shared = [](EMythicControl C) {
-        return C == EMythicControl::AbilityLayer || C == EMythicControl::Jump
-            || C == EMythicControl::Dash || C == EMythicControl::Secondary;
-    };
-    const auto Conflict = [this, bGamepad, Shared](EMythicControl C, FKey Proposed, EMythicControl Except) {
-        const bool bLayer = bGamepad && UMythicControlsSettings::UsesModifier(C);
+    const auto Conflict = [this, bGamepad](EMythicControl C, FKey Proposed, EMythicControl Except) {
         return EffectiveBindings.FindByPredicate([&](const FMythicControlBinding &Other) {
-            if (Other.Control == C || Other.Control == Except || (bGamepad ? Other.Gamepad : Other.Keyboard) != Proposed) return false;
-            return !bGamepad || Other.bGamepadAbilityLayer == bLayer || Shared(C) || Shared(Other.Control);
+            return Other.Control != C && Other.Control != Except && (bGamepad ? Other.Gamepad : Other.Keyboard) == Proposed;
         });
     };
     const auto *Other = Conflict(Control, Key, EMythicControl::Count);

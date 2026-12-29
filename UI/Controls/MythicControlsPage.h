@@ -10,6 +10,8 @@
 class UMythicControlsComponent;
 class UMythicControlGlyph;
 class UImage;
+class UMythicIllustration;
+class UMythicSkillComponent;
 class UMythicControlUserSettings;
 class UCommonTextBlock;
 class UVerticalBox;
@@ -24,6 +26,7 @@ class MYTHIC_API UMythicBindingKey : public UCommonButtonBase {
     GENERATED_BODY()
 public:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> KeyMark;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> Turn;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> FixedMark;
 };
 
@@ -32,6 +35,7 @@ class MYTHIC_API UMythicBindingRow : public UUserWidget {
     GENERATED_BODY()
 public:
     EMythicControl Control = EMythicControl::Count;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicIllustration> ActionPrint;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> ActionName;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> GroupName;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> KeyboardPrint;
@@ -40,7 +44,7 @@ public:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicBindingKey> Gamepad;
     UMythicBindingKey *Cell(bool bPad) const { return bPad ? Gamepad.Get() : Keyboard.Get(); }
     void SetHeading(const FText &Name);
-    void SetAction(const FMythicControlBinding &Binding);
+    void SetAction(const FMythicControlBinding &Binding, const FSlateBrush *Art);
 };
 
 /** Embedded under the existing Settings Controls category; never a new shell page. */
@@ -115,6 +119,12 @@ private:
     /** Shared row for each group heading and its actions. The two device marks stay in the same columns. */
     UPROPERTY(EditDefaultsOnly, Category="Controls")
     TSubclassOf<UMythicBindingRow> RowClass;
+
+    /** Set the empty slot mark here. Preparing an ability replaces it with the same painting as Gear. */
+    UPROPERTY(EditDefaultsOnly, Category="Controls")
+    TMap<EMythicControl, FSlateBrush> ActionPrints;
+    TWeakObjectPtr<UMythicSkillComponent> Skills;
+    UFUNCTION() void RefreshAbilities();
 
     TWeakObjectPtr<UMythicBindingKey> LastKey;
     TWeakObjectPtr<UCommonButtonBase> LastCommand;

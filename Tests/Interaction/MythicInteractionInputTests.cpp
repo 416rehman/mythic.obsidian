@@ -169,7 +169,7 @@ bool ExerciseInput(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     if (!Test.TestTrue(TEXT("A lever stands in reach"), Tap.IsValid() && Used.IsEmpty())) return false;
     Prompt.Show(Tap);
     Test.TestFalse(TEXT("The Interact key belongs to Enhanced Input"), Prompt.Controls.HandleKey(EKeys::F, IE_Pressed));
-    Test.TestFalse(TEXT("So does its gamepad button"), Prompt.Controls.HandleKey(EKeys::Gamepad_FaceButton_Left, IE_Pressed));
+    Test.TestFalse(TEXT("So does its gamepad button"), Prompt.Controls.HandleKey(EKeys::Gamepad_DPad_Left, IE_Pressed));
     Test.TestFalse(TEXT("A raw key changes nothing"), IsOn(*Tapped, Tap));
     Frame(true);
     Test.TestTrue(TEXT("A press pulls the lever at once"), IsOn(*Tapped, Tap));

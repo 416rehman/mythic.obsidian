@@ -41,6 +41,7 @@ constexpr int32 SleepHoursPerDay = ETimespan::TicksPerDay / ETimespan::TicksPerH
 
 constexpr int32 Directions = static_cast<int32>(EMythicPingIntent::Acknowledge) + 1;
 constexpr double SectorDegrees = 360. / Directions;
+constexpr int32 CardinalStep = Directions / 4;
 
 void PaintRemedy(UMythicIllustration *Image, const FMythicQuickUseEntry &Entry) {
     if (!UMythicIllustration::Paint(Image, Entry.Key.Definition)) Image->SetIcon(Entry.Icon);
@@ -62,7 +63,7 @@ void UMythicWheelChoice::Clear() {
     SetRenderOpacity(1.f);
 }
 
-void UMythicWheelChoice::ShowSignal(const FSlateBrush &Mark) {
+void UMythicWheelChoice::ShowMark(const FSlateBrush &Mark) {
     Icon->SetBrush(Mark);
     Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
@@ -178,7 +179,7 @@ void UMythicGameplayWheel::PlaceCursor() {
 void UMythicGameplayWheel::OpenFor(UMythicControlsComponent* Owner,const FMythicWheelOpenToken& Token) {
     CloseWithoutCommit();
     if (!IsValid(Owner) || !Owner->IsWheelOpenCurrent(Token)
-        || (Token.Control!=EMythicControl::Heal && Token.Control!=EMythicControl::Ping)) return;
+        || !UMythicControlsComponent::IsWheel(Token.Control)) return;
     Controls=Owner; Opener=Token.Control;
     const uint64 OpeningSerial=++OpenSerial;
     const TWeakObjectPtr<UMythicControlsComponent> ExpectedOwner=Owner;
@@ -307,7 +308,7 @@ int32 UMythicGameplayWheel::HealingPages() const {
 }
 
 int32 UMythicGameplayWheel::PageCount() const {
-    if (Opener==EMythicControl::Ping || Cells.IsEmpty()) return 1;
+    if (Opener != EMythicControl::Heal || Cells.IsEmpty()) return 1;
     if (FirstWakeHour==INDEX_NONE) return HealingPages();
     return HealingPages() + (bGetUp ? 1 : FMath::DivideAndRoundUp(SleepHoursPerDay,Cells.Num()));
 }
@@ -324,7 +325,7 @@ int32 UMythicGameplayWheel::SleepHour(int32 Sector) const {
 }
 
 void UMythicGameplayWheel::RefreshCounts() {
-    if (!bOpen || !QuickUse.IsValid() || Opener==EMythicControl::Ping) return;
+    if (!bOpen || !QuickUse.IsValid()) return;
     TMap<FMythicQuickUseKey, const FMythicQuickUseEntry *> Stock;
     for (const auto &Entry : QuickUse->GetEntries(true)) Stock.Add(Entry.Key, &Entry);
     for (auto &Entry : Entries) {
@@ -344,8 +345,33 @@ bool UMythicGameplayWheel::IsRestPage() const {
     return FirstWakeHour != INDEX_NONE && Page >= HealingPages();
 }
 
+const FSlateBrush *UMythicGameplayWheel::RoadMark(EMythicControl Control, FKey *Direction) {
+    if (Direction) *Direction = EKeys::Invalid;
+    const auto *Kit = UMythicUIKit::Get();
+    const auto *Wheel = Kit ? Kit->GameplayWheelClass.GetDefaultObject() : nullptr;
+    if (!Wheel) return nullptr;
+    for (const auto &Pair : Wheel->Road) {
+        if (Pair.Value.Control != Control) continue;
+        if (Direction) {
+            switch (Pair.Key) {
+            case 0: *Direction = EKeys::Gamepad_RightStick_Up; break;
+            case CardinalStep: *Direction = EKeys::Gamepad_RightStick_Right; break;
+            case 2 * CardinalStep: *Direction = EKeys::Gamepad_RightStick_Down; break;
+            case 3 * CardinalStep: *Direction = EKeys::Gamepad_RightStick_Left; break;
+            }
+        }
+        return &Pair.Value.Symbol;
+    }
+    return nullptr;
+}
+
 bool UMythicGameplayWheel::HasChoice(int32 Index) const {
     if (!Cells.IsValidIndex(Index)) return false;
+    if (Opener == EMythicControl::Inspect) {
+        const auto *Choice = Road.Find(Index);
+        return Choice && Controls.IsValid() && Controls->CanUseRoadAction(Choice->Control)
+            && GetDefault<UMythicControlsSettings>()->Find(Choice->Control);
+    }
     if (Opener == EMythicControl::Ping) {
         const auto *Kit = UMythicUIKit::Get();
         return Kit && Kit->Signals.Contains(static_cast<EMythicPingIntent>(Index));
@@ -357,7 +383,7 @@ bool UMythicGameplayWheel::HasChoice(int32 Index) const {
 bool UMythicGameplayWheel::CanChoose(int32 Index) const {
     if (!HasChoice(Index)) return false;
     if (Opener == EMythicControl::Ping) return Aim.IsSet();
-    if (IsRestPage()) return true;
+    if (Opener == EMythicControl::Inspect || IsRestPage()) return true;
     return Entries[ItemIndex(Index)].Quantity > 0;
 }
 
@@ -411,10 +437,12 @@ void UMythicGameplayWheel::RefreshPage() {
         Cell.Clear();
         if (!HasChoice(Index)) continue;
         if (bSignals) {
-            Cell.ShowSignal(Kit->Signals.FindChecked(static_cast<EMythicPingIntent>(Index)).Symbol);
+            Cell.ShowMark(Kit->Signals.FindChecked(static_cast<EMythicPingIntent>(Index)).Symbol);
             Cell.SetPinned(Index == LastSignal);
+        } else if (Opener == EMythicControl::Inspect) {
+            Cell.ShowMark(Road.FindChecked(Index).Symbol);
         } else if (bRest) {
-            if (bGetUp) Cell.ShowSignal(Dawn);
+            if (bGetUp) Cell.ShowMark(Dawn);
             else Cell.ShowHour(SleepHour(Index));
         } else {
             const auto &Entry = Entries[ItemIndex(Index)];
@@ -464,6 +492,10 @@ FText UMythicGameplayWheel::CaptionFor(int32 Index, bool bReady) const {
         if (!Aim.IsSet()) return NSLOCTEXT("Mythic", "WheelOutOfSight", "No clear target");
         if (bReady) return UMythicUIKit::Get()->Signals.FindChecked(static_cast<EMythicPingIntent>(Index)).Command;
         return NSLOCTEXT("Mythic", "WheelSignals", "Signals");
+    }
+    if (Opener == EMythicControl::Inspect) {
+        return bReady ? GetDefault<UMythicControlsSettings>()->Find(Road.FindChecked(Index).Control)->Label
+            : NSLOCTEXT("Mythic", "WheelRoad", "Road");
     }
     if (IsRestPage()) {
         if (bGetUp) return NSLOCTEXT("Mythic", "WheelSleeping", "Sleeping");
@@ -558,9 +590,12 @@ void UMythicGameplayWheel::SelectDirection(FVector2D Direction, bool bStick) {
                    (bAwaitFreshDirection && Direction.Equals(PageDirection, Rules.WheelFreshTravel)))) return;
     bAwaitFreshDirection = false;
     const double Degrees = FMath::RadiansToDegrees(FMath::Atan2(Direction.X, -Direction.Y));
+    // Road has cardinal actions only. Leave the downward sector clear for cancellation.
+    const int32 StepSize = Opener == EMythicControl::Inspect ? CardinalStep : 1;
+    const double Arc = SectorDegrees * StepSize;
     const double Offset = FMath::Abs(FMath::FindDeltaAngleDegrees(Selected * SectorDegrees, Degrees));
-    if (Selected != INDEX_NONE && Offset < SectorDegrees * .5 + (bStick ? Rules.WheelStickMargin : 0.)) return;
-    const int32 Index = (FMath::RoundToInt(Degrees / SectorDegrees) + Directions) % Directions;
+    if (Selected != INDEX_NONE && Offset < Arc * .5 + (bStick ? Rules.WheelStickMargin : 0.)) return;
+    const int32 Index = (FMath::RoundToInt(Degrees / Arc) * StepSize + Directions) % Directions;
     if (Selected != Index && (Selected != INDEX_NONE || HasChoice(Index))) Highlight(Index);
 }
 
@@ -640,6 +675,11 @@ void UMythicGameplayWheel::CommitHighlighted() {
         auto *PC = GetOwningPlayer();
         auto *Utility = PC ? PC->FindComponentByClass<UMythicCombatUtilityComponent>() : nullptr;
         if (Utility && Utility->SubmitPing(static_cast<EMythicPingIntent>(Sector), Subject, Point)) LastSignal = Sector;
+    } else if (Opener == EMythicControl::Inspect) {
+        const auto Choice = Road.FindChecked(Selected).Control;
+        const auto OwnerControls = Controls;
+        CloseWithoutCommit();
+        if (OwnerControls.IsValid()) OwnerControls->UseRoadAction(Choice);
     } else if (IsRestPage()) {
         const int32 Hour = SleepHour(Selected);
         const bool bWake = bGetUp;

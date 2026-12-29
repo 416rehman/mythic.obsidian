@@ -47,12 +47,8 @@ private:
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;
     FDelegateHandle DeviceHandle;
-    UPROPERTY() TObjectPtr<UCommonActionWidget> Modifier;
     UPROPERTY() TObjectPtr<UCommonActionWidget> Button;
-    UPROPERTY() TObjectPtr<USizeBox> ModifierBox;
     UPROPERTY() TObjectPtr<USizeBox> ButtonBox;
-    UPROPERTY() TObjectPtr<UImage> ModifierPreview;
     UPROPERTY() TObjectPtr<UImage> ButtonPreview;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Plus;
     UPROPERTY() TObjectPtr<UCommonTextBlock> Unbound;
 };

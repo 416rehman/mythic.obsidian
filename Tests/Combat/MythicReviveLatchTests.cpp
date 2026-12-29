@@ -1,13 +1,7 @@
+#if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
-
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
-#include "Engine/World.h"
-#include "GameFramework/Actor.h"
-
-#include "GAS/MythicCombatComponent.h"
-#include "Tests/Combat/MythicTestBody.h"
+#include "Tests/Combat/MythicAbilityCombatFixture.h"
 #include "Stats/MythicTags_Stats.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -20,18 +14,9 @@ bool FMythicReviveLatchTest::RunTest(const FString &Parameters) {
         return false;
     }
 
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-    ON_SCOPE_EXIT {
-        GameInstance->Shutdown();
-    };
-
-    AActor *Target = World->SpawnActor<AActor>();
-    auto *ASC = FMythicTestBody::Give(*Target);
+    FAbilityCombatFixture Fixture;
+    if (!TestNotNull(TEXT("standalone world exists"), Fixture.World)) return false;
+    auto *ASC = Fixture.Combatant();
 
     ASC->SetStatBase(STAT_MAX_HEALTH, 100.0f);
     UMythicCombatComponent::SeedHealth(*ASC, 100.0f);
@@ -56,3 +41,5 @@ bool FMythicReviveLatchTest::RunTest(const FString &Parameters) {
 
     return true;
 }
+
+#endif

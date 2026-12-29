@@ -7,7 +7,11 @@
 #include "UI/MythicHUDLayout.h"
 #include "Input/CommonUIActionRouterBase.h"
 #include "CommonInputSubsystem.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Core/CameraRigAsset.h"
+#include "Core/CameraSystemEvaluator.h"
+#include "GameFramework/IGameplayCameraSystemHost.h"
+#include "Services/OrientationInitializationService.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputActionValue.h"
@@ -93,6 +97,23 @@ bool UMythicAbilityIntentComponent::SelectCameraMode(int32 Index) {
     if (!Definition || !PC || !PC->IsLocalController() || PC->IsGameplayAbilityInputBlocked()) return false;
     const auto& CameraModes=Definition->CameraModes;
     if (!CameraModes.IsValidIndex(Index) || !CameraModes[Index].CameraRig || CameraModes.Num()>16) return false;
+    const bool bOverhead = GetSelectedCameraMode().AbilityAimPolicy == EMythicAbilityAimPolicy::WorldCursor;
+    const bool bWantOverhead = CameraModes[Index].AbilityAimPolicy == EMythicAbilityAimPolicy::WorldCursor;
+    if (PC->PlayerCameraManager && bOverhead != bWantOverhead) {
+        // Carry the player's bearing through the overhead view without bringing its fixed pitch back down.
+        FRotator View = PC->PlayerCameraManager->GetCameraRotation();
+        if (bWantOverhead) {
+            EyePitch = View.Pitch;
+        } else if (EyePitch.IsSet()) {
+            using namespace UE::Cameras;
+            auto *Host = IGameplayCameraSystemHost::FindActiveHost(PC);
+            const auto System = Host ? Host->GetCameraSystemEvaluator() : nullptr;
+            const auto Orientation = System ? System->FindEvaluationService<FOrientationInitializationService>() : nullptr;
+            View.Pitch = EyePitch.GetValue();
+            if (Orientation) Orientation->SetYawPitchPreservationOverride(View);
+            EyePitch.Reset();
+        }
+    }
     SelectedMode=Index; ResetPointer(); ApplyModeContext();
     RefreshGameplayInputConfig();
     return true;

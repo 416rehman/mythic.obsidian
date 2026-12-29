@@ -1677,8 +1677,10 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     // CommonUI returns input before the camera settles. Projecting prompts early makes them jump.
     const auto *Local = Cast<UMythicLocalPlayer>(LocalPlayer);
     const bool bMenu = (Router && !Router->CanProcessNormalGameInput()) || (Pawn && Local && Local->IsFramingPlayer(*Pawn));
-    const bool bWorldInteract = !bMenu && Pawn && !Pawn->IsA<AMythicRiddenPawn>();
     auto *Owner = Cast<AMythicPlayerController>(Controller);
+    // A wheel keeps game input for aim. The harvest widget lives outside the nameplate layer.
+    const bool bWorldInteract = !bMenu && Pawn && !Pawn->IsA<AMythicRiddenPawn>()
+        && (!Owner || !Owner->IsGameplayAbilityInputBlocked());
     const auto *Layout = bWorldInteract && Owner ? Owner->FindLocalHUDLayout() : nullptr;
     const bool bShowDetails = Layout && Layout->IsHUDRevealed();
     if (bShowingDetails != bShowDetails) {

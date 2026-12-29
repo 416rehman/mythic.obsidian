@@ -94,6 +94,7 @@ private:
     void RefreshGameplayInputConfig();
     void RefreshCursorPresentation();
     int32 SelectedMode = 0;
+    TOptional<double> EyePitch;
     FVector2D HeldAxes = FVector2D::ZeroVector;
     FVector2D VirtualPosition = FVector2D::ZeroVector;
     FIntRect PreviousView;

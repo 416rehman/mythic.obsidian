@@ -17,31 +17,50 @@
 #include "GameFramework/PlayerController.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Controls/MythicControlGlyph.h"
+#include "UI/Controls/MythicGameplayWheel.h"
+#include "UI/Widgets/MythicIllustration.h"
+#include "Player/MythicPlayerState.h"
+#include "Progression/Skills/MythicSkillComponent.h"
+#include "Progression/Skills/MythicSkillDefinition.h"
 
 namespace {
 FText ControlGroup(EMythicControl C) {
     if (C<=EMythicControl::MoveRight || C==EMythicControl::Jump || C==EMythicControl::Dash || C==EMythicControl::Crouch) return NSLOCTEXT("Mythic","ControlsMovement","Movement");
     if (C == EMythicControl::Heal || C == EMythicControl::Ping || C == EMythicControl::Interact ||
-        C == EMythicControl::Whistle) return NSLOCTEXT("Mythic", "FieldActions", "Field actions");
-    if (C<=EMythicControl::AbilityLayer || C==EMythicControl::LockTarget) return NSLOCTEXT("Mythic","ControlsCombat","Combat");
-    if (C==EMythicControl::Inspect || C==EMythicControl::CameraMode) return NSLOCTEXT("Mythic","ControlsCamera","Camera");
+        C == EMythicControl::Whistle) return NSLOCTEXT("Mythic", "FieldActions", "Field");
+    if (C<=EMythicControl::SkillT || C==EMythicControl::LockTarget) return NSLOCTEXT("Mythic","ControlsCombat","Combat");
+    if (C == EMythicControl::Inspect || C == EMythicControl::CameraMode || C == EMythicControl::ShowHUD) return NSLOCTEXT("Mythic","ControlsCamera","Camera");
     return NSLOCTEXT("Mythic","ControlsMenus","Menus");
 }
 }
 
 void UMythicBindingRow::SetHeading(const FText &Name) {
     GroupName->SetText(Name);
+    ActionPrint->SetVisibility(ESlateVisibility::Collapsed);
     ActionName->SetVisibility(ESlateVisibility::Collapsed);
     Keyboard->SetVisibility(ESlateVisibility::Collapsed);
     Gamepad->SetVisibility(ESlateVisibility::Collapsed);
 }
 
-void UMythicBindingRow::SetAction(const FMythicControlBinding &Binding) {
+void UMythicBindingRow::SetAction(const FMythicControlBinding &Binding, const FSlateBrush *Art) {
     Control = Binding.Control;
     ActionName->SetText(Binding.Label);
     GroupName->SetVisibility(ESlateVisibility::Collapsed);
     KeyboardPrint->SetVisibility(ESlateVisibility::Collapsed);
     GamepadPrint->SetVisibility(ESlateVisibility::Collapsed);
+    if (!Art) {
+        ActionPrint->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    auto Print = *Art;
+    Print.SetImageSize(ActionPrint->GetBrush().GetImageSize());
+    ActionPrint->SetBrush(Print);
+    switch (Control) {
+    case EMythicControl::MoveForward: ActionPrint->SetRenderTransformAngle(-90.f); break;
+    case EMythicControl::MoveBackward: ActionPrint->SetRenderTransformAngle(90.f); break;
+    case EMythicControl::MoveLeft: ActionPrint->SetRenderTransformAngle(180.f); break;
+    default: break;
+    }
 }
 
 UMythicControlsPage::UMythicControlsPage(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(true); InputConfig=EMythicWidgetInputMode::Menu; GameMouseCaptureMode=EMouseCaptureMode::NoCapture; }
@@ -50,7 +69,14 @@ void UMythicControlsPage::InitializeControls(UMythicControlsComponent* Owner) {
     if (Controls.IsValid()) Controls->OnControlsChanged.Remove(Changed);
     Controls=Owner; Changed.Reset();
     if (Owner) Changed=Owner->OnControlsChanged.AddUObject(this,&ThisClass::Refresh);
-    Build(); BindSaveState(); Refresh();
+    if (Skills.IsValid()) Skills->OnSkillsChanged.RemoveDynamic(this, &ThisClass::RefreshAbilities);
+    const auto *Player = GetOwningPlayerState<AMythicPlayerState>();
+    Skills = Player ? Player->GetSkillComponent() : nullptr;
+    if (Skills.IsValid()) Skills->OnSkillsChanged.AddUniqueDynamic(this, &ThisClass::RefreshAbilities);
+    Build();
+    RefreshAbilities();
+    BindSaveState();
+    Refresh();
 }
 void UMythicControlsPage::NativeOnDeactivated() {
     CancelCaptureInternal(false);
@@ -67,7 +93,17 @@ FReply UMythicControlsPage::NativeOnFocusReceived(const FGeometry &Geometry, con
     }
     return Super::NativeOnFocusReceived(Geometry, Event);
 }
-void UMythicControlsPage::NativeDestruct() { CancelCaptureInternal(false); if (Controls.IsValid()) Controls->OnControlsChanged.Remove(Changed); Changed.Reset(); if (ControlUserSettings.IsValid()) ControlUserSettings->OnSaveState.Remove(SaveStateChanged); SaveStateChanged.Reset(); ControlUserSettings.Reset(); Super::NativeDestruct(); }
+void UMythicControlsPage::NativeDestruct() {
+    CancelCaptureInternal(false);
+    if (Skills.IsValid()) Skills->OnSkillsChanged.RemoveDynamic(this, &ThisClass::RefreshAbilities);
+    Skills.Reset();
+    if (Controls.IsValid()) Controls->OnControlsChanged.Remove(Changed);
+    Changed.Reset();
+    if (ControlUserSettings.IsValid()) ControlUserSettings->OnSaveState.Remove(SaveStateChanged);
+    SaveStateChanged.Reset();
+    ControlUserSettings.Reset();
+    Super::NativeDestruct();
+}
 
 void UMythicControlsPage::ReleaseSlateResources(bool bReleaseChildren) {
     Super::ReleaseSlateResources(bReleaseChildren);
@@ -98,7 +134,8 @@ void UMythicControlsPage::Build() {
         for (const auto &Binding : Bindings) {
             if (!UMythicControlsSettings::IsAvailable(Binding.Control) || !ControlGroup(Binding.Control).EqualTo(Group)) continue;
             auto *Row = AddRow();
-            Row->SetAction(Binding);
+            const auto *Road = UMythicGameplayWheel::RoadMark(Binding.Control);
+            Row->SetAction(Binding, Road ? Road : ActionPrints.Find(Binding.Control));
             for (bool bPad : {false, true}) {
                 UCommonButtonBase *Cell = Row->Cell(bPad);
                 Cell->OnClicked().AddUObject(this, &ThisClass::BeginCapture, Binding.Control, bPad);
@@ -206,9 +243,13 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
         LastKey = Row->Cell(bLastPad);
         bKeySelected = true;
         RefreshFooterNavigation();
-        const auto Title = Row->ActionName->GetText();
+        const auto *Binding = Settings->Find(Row->Control);
+        const auto Title = Binding ? Binding->Label : Row->ActionName->GetText();
         if (!Settings->CanAssign(Row->Control, bLastPad)) {
-            OnFocusHelp.Broadcast(Title, NSLOCTEXT("Mythic", "StickBinding", "Movement follows the stick. Its directions are fixed."));
+            const auto Help = UMythicGameplayWheel::RoadMark(Row->Control)
+                ? NSLOCTEXT("Mythic", "RoadBinding", "Aim the right stick on Road. Change the button under Inspect.")
+                : NSLOCTEXT("Mythic", "StickBinding", "Movement follows the stick. Its directions are fixed.");
+            OnFocusHelp.Broadcast(Title, Help);
             return;
         }
         FText Current = Controls.IsValid() ? Controls->GetBindingLabel(Row->Control, bLastPad) : FText::GetEmpty();
@@ -236,7 +277,7 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
         if (Other) {
             OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "ReviewSwap", "Swap"),
                 FText::Format(NSLOCTEXT("Mythic", "SwapResult", "{0} will use\u00a0{1}."), Other->Label,
-                    Controls->DescribeBinding(Other->Control, Original)));
+                    Controls->DescribeKey(Original)));
         } else {
             OnFocusHelp.Broadcast(NSLOCTEXT("Mythic", "ReviewApply", "Apply"),
                                   NSLOCTEXT("Mythic", "BindingTakesEffect", "This change takes effect immediately."));
@@ -295,6 +336,22 @@ void UMythicControlsPage::RetrySave() {
     ControlUserSettings->AsyncSaveSettings();
 }
 
+void UMythicControlsPage::RefreshAbilities() {
+    const auto *Settings = GetDefault<UMythicControlsSettings>();
+    for (const auto &Row : Rows) {
+        const int32 AbilityIndex = static_cast<int32>(Row->Control) - static_cast<int32>(EMythicControl::SkillQ);
+        if (AbilityIndex < 0 || AbilityIndex >= UMythicSkillComponent::SlotCount) continue;
+        const auto *Ability = Skills.IsValid() ? Skills->GetSkillInSlot(AbilityIndex) : nullptr;
+        if (Ability) {
+            Row->ActionName->SetText(Ability->Name);
+        } else if (const auto *Binding = Settings->Find(Row->Control)) {
+            Row->ActionName->SetText(Binding->Label);
+        }
+        if (Ability && !Ability->Icon.IsNull()) Row->ActionPrint->SetIcon(Ability->Icon);
+        else if (const auto *Empty = ActionPrints.Find(Row->Control)) Row->ActionPrint->SetBrush(*Empty);
+    }
+}
+
 void UMythicControlsPage::Refresh() {
     const auto *Settings = GetDefault<UMythicControlsSettings>();
     const auto *Owner = Controls.Get();
@@ -302,15 +359,22 @@ void UMythicControlsPage::Refresh() {
     for (const auto &Row : Rows) {
         for (bool bPad : {false, true}) {
             const bool bAssignable = Settings->CanAssign(Row->Control, bPad);
-            const FKey Stick = !bAssignable && bPad && Profile
-                ? Settings->GetStickDirection(Row->Control, Profile->GetActiveKeyProfileId()) : EKeys::Invalid;
+            FKey Direction;
+            const bool bRoad = !bAssignable && bPad && UMythicGameplayWheel::RoadMark(Row->Control, &Direction);
+            FKey Key;
+            if (bAssignable && Owner) Key = Owner->GetEffectiveKey(Row->Control, bPad);
+            else if (bRoad && Owner) Key = Owner->GetEffectiveKey(EMythicControl::Inspect, true);
+            else if (bPad && Profile) Key = Settings->GetStickDirection(Row->Control, Profile->GetActiveKeyProfileId());
+
             auto *Cell = Row->Cell(bPad);
-            // The empty column keeps the other device aligned.
-            Cell->SetVisibility(bAssignable || Stick.IsValid() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-            Cell->FixedMark->SetVisibility(Stick.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+            if (Direction.IsValid()) Cell->Turn->ShowKey(Row->Control, true, Direction);
+            Cell->Turn->SetVisibility(Direction.IsValid() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+            Cell->SetVisibility(bAssignable || Key.IsValid() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+            Cell->FixedMark->SetVisibility(!bAssignable && !bRoad ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
             Cell->SetIsEnabled(Owner != nullptr);
             Cell->SetIsLocked(!bAssignable);
-            Cell->KeyMark->ShowKey(Row->Control, bPad, bAssignable && Owner ? Owner->GetEffectiveKey(Row->Control, bPad) : Stick);
+            Cell->KeyMark->ShowKey(Row->Control, bPad, Key);
+            Cell->KeyMark->SetGesture(bRoad, false);
         }
     }
     FMythicUIStyle::SetCommand(Reset, NSLOCTEXT("Mythic", "BindReset", "Reset mappings"), Owner && !IsCapturing());
@@ -513,7 +577,7 @@ void UMythicControlsPage::AskToClear() {
     }
     Prompt->Ask(FText::Format(NSLOCTEXT("Mythic", "ClearKeyFor", "Clear {0}?"), Binding->Label),
         FText::Format(NSLOCTEXT("Mythic", "ClearKeyDetail", "Remove {0} from this action. Your other bindings will stay as they are."),
-            Controls->DescribeBinding(C, Key)),
+            Controls->DescribeKey(Key)),
         NSLOCTEXT("Mythic", "BindClear", "Clear"), NSLOCTEXT("Mythic", "KeepKey", "Keep"),
         FMythicPromptAnswered::CreateWeakLambda(this, [this, C, bPad, Key](EMythicPromptAnswer Answer) {
             if (!IsActivated() || !Controls.IsValid() || IsCapturing()) return;

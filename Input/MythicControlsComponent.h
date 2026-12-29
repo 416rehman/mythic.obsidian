@@ -63,7 +63,6 @@ public:
     void CancelHeldInput();
     bool IsGameplayWheelOpen() const;
     bool IsWheelOpenCurrent(const FMythicWheelOpenToken& Token) const;
-    bool IsAbilityLayerHeld() const;
     bool IsCameraAdjustmentOpen() const { return bCameraAdjustment; }
     UFUNCTION(BlueprintPure, Category = "Controls")
     FName GetLastPrimaryInputRoute() const { return LastPrimaryInputRoute; }
@@ -72,7 +71,6 @@ public:
     FKey GetEffectiveKey(EMythicControl Control, bool bGamepad) const;
     FText DescribeKey(FKey Key) const;
     FText GetBindingLabel(EMythicControl Control, bool bGamepad) const;
-    FText DescribeBinding(EMythicControl Control, FKey Key) const;
     const UInputAction* GetInputAction(EMythicControl Control) const;
     FGameplayTag GetAbilityInputTag(EMythicControl Control) const;
     /** Empty on success. Swap names the other action only when both replacement keys are legal. */
@@ -84,6 +82,8 @@ public:
     void BeginCameraAdjustment();
     void EndCameraAdjustment();
     void CloseWheel(bool bCommit);
+    bool CanUseRoadAction(EMythicControl Control) const;
+    void UseRoadAction(EMythicControl Control);
     /** Only the synchronous overlay-close flush may preserve a pending physical traversal press. */
     bool IsClosingForTraversalInput() const { return bTraversalCloseHandoff; }
     bool KeepsKeyOnWheel(FKey Key) const;
@@ -97,7 +97,7 @@ public:
     static bool IsSkill(EMythicControl Control);
     static bool IsMovement(EMythicControl Control);
     static bool IsWheel(EMythicControl Control);
-    static EMythicControl ResolvePress(const TArray<FMythicControlBinding>& Bindings, FKey Key, bool bLayerHeld);
+    static EMythicControl ResolvePress(const TArray<FMythicControlBinding>& Bindings, FKey Key);
 
 protected:
     virtual void BeginPlay() override;

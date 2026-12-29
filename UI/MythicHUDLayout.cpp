@@ -41,6 +41,10 @@
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicAbilityIntentComponent.h"
 
+namespace {
+const FNativeGameplayTag *const HudCombatStates[] = {&GAS_STATE_INCOMBAT, &GAS_STATE_DOWNED, &GAS_STATE_DEAD};
+}
+
 UMythicHUDLayout::UMythicHUDLayout(const FObjectInitializer &ObjectInitializer) : Super(ObjectInitializer) {}
 
 void UMythicHUDLayout::NativeOnInitialized() {
@@ -137,7 +141,9 @@ void UMythicHUDLayout::NativeDestruct() {
     if (const APlayerController *PC = GetOwningPlayer()) {
         if (APlayerState *PS = PC->PlayerState) {
             if (UMythicCombatComponent *ASC = UMythicCombatComponent::Find(PS)) {
-                UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT).RemoveAll(this);
+                for (const auto *State : HudCombatStates) {
+                    UMythicTagComponent::OnHeld(*ASC, *State).RemoveAll(this);
+                }
                 ASC->OnHealthSampleChanged.RemoveAll(this);
             }
         }
@@ -219,19 +225,21 @@ void UMythicHUDLayout::BindCombatState() {
         if (After < Before && (bInCombat || After <= 0.f)) InterruptReading();
     });
     bInCombat = UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT);
-    UMythicTagComponent::OnHeld(*ASC, GAS_STATE_INCOMBAT)
-       .AddUObject(this, &UMythicHUDLayout::HandleCombatTagChanged);
-    ApplyRules();
+    bDowned = UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED);
+    bDead = UMythicTagComponent::Has(ASC, GAS_STATE_DEAD);
+    for (const auto *State : HudCombatStates) {
+        UMythicTagComponent::OnHeld(*ASC, *State).AddUObject(this, &UMythicHUDLayout::HandleCombatTagChanged);
+    }
+    SetSalienceTicking(true);
 }
 
 void UMythicHUDLayout::HandleCombatTagChanged(const FGameplayTag Tag, int32 NewCount) {
-    const bool bNow = NewCount > 0;
-    if (bNow == bInCombat) {
-        return;
-    }
-    bInCombat = bNow;
-    if (bInCombat) InterruptReading();
-    ApplyRules();
+    const bool bHeld = NewCount > 0;
+    if (Tag == GAS_STATE_DOWNED) bDowned = bHeld;
+    else if (Tag == GAS_STATE_DEAD) bDead = bHeld;
+    else bInCombat = bHeld;
+    if (bHeld) InterruptReading();
+    SetSalienceTicking(true);
 }
 
 void UMythicHUDLayout::InterruptReading() {
@@ -255,9 +263,9 @@ bool UMythicHUDLayout::ApplyRules() {
             continue;
         }
         EMythicHUDSalience Want;
-        if (State.bHeld || Now < State.ActivityUntil) {
+        if (Now < State.ActivityUntil) {
             Want = EMythicHUDSalience::Lit;
-            bAnyActive |= !State.bHeld;
+            bAnyActive = true;
         }
         else {
             Want = bInCombat ? State.Rule.InCombat : State.Rule.Resting;
@@ -288,18 +296,6 @@ void UMythicHUDLayout::PokeElementByName(FName WidgetName) {
             return;
         }
     }
-}
-
-void UMythicHUDLayout::SetAbilityLayerHeld(bool bHeld) {
-    for (auto &State : HUDElements) {
-        if (const auto *Widget = State.Widget.Get()) {
-            const FName Name = Widget->GetFName();
-            if (Name == TEXT("AbilityRow") || Name == TEXT("AbilityReticle")) {
-                State.bHeld = bHeld;
-            }
-        }
-    }
-    ApplyRules();
 }
 
 UWidget *UMythicHUDLayout::FindNamedWidgetDeep(FName WidgetName) const {
@@ -438,9 +434,15 @@ void UMythicHUDLayout::SetElementDimTint(UWidget *Element, float DimTint) {
     }
 }
 
+bool UMythicHUDLayout::YieldContextualElements() const {
+    // Activity timers keep running. Vitals and rescue prompts remain independent.
+    return bDowned || bDead || (GameplayWheel && GameplayWheel->IsActivated());
+}
+
 EMythicHUDSalience UMythicHUDLayout::GetElementSalience(const UWidget *Element) const {
     for (const FMythicHUDElementState &State : HUDElements) {
         if (State.Widget.Get() == Element) {
+            if (State.bHasRule && YieldContextualElements()) return EMythicHUDSalience::Hidden;
             return IsHUDRevealed() && State.Rule.bShowOnRequest ? EMythicHUDSalience::Lit : State.Want;
         }
     }
@@ -474,7 +476,7 @@ void UMythicHUDLayout::SetSalienceTicking(bool bEnabled) {
 void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
     // Expiry can change a target on the very tick that would otherwise stop the timer.
     const bool bWindowOpen = ApplyRules();
-    const bool bChoosing = GameplayWheel && GameplayWheel->IsActivated();
+    const bool bSuppressContext = YieldContextualElements();
     bool bAnyMoving = false;
     const bool bRevealAll = ShouldRevealEverything();
 
@@ -487,8 +489,7 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
 
         const EMythicHUDSalience Want = HUDElements[Index].Want;
         const bool bReveal = bRevealAll && HUDElements[Index].Rule.bShowOnRequest;
-        // Let activity expire under the wheel. Vitals manage their own salience and stay live.
-        const bool bYield = bChoosing && HUDElements[Index].bHasRule;
+        const bool bYield = bSuppressContext && HUDElements[Index].bHasRule;
         const float TargetAlpha = bYield ? 0.f : SalienceTargetAlpha(Want, bReveal) * AccessibilityHUDOpacity();
         const float DimTint = HUDElements[Index].DimTintOverride >= 0.0f ? HUDElements[Index].DimTintOverride : DimOpacity;
         const float TargetTint = SalienceTargetTint(Want, bReveal, DimTint);

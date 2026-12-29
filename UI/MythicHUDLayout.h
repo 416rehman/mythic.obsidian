@@ -182,9 +182,6 @@ public:
     UFUNCTION(BlueprintCallable, Category = "HUD")
     void PokeElementByName(FName WidgetName);
 
-    /** A held modifier keeps the mapped abilities visible until release or cancellation. */
-    void SetAbilityLayerHeld(bool bHeld);
-
     /** Name lookup that descends into child user widgets, which GetWidgetFromName does not. */
     UWidget *FindNamedWidgetDeep(FName WidgetName) const;
 
@@ -241,7 +238,6 @@ private:
         bool bHasRule = false;
         FMythicHUDElementRule Rule;
 
-        bool bHeld = false;
         double ActivityUntil = 0.0;
 
         float DimTintOverride = -1.0f;
@@ -255,6 +251,8 @@ private:
 
     bool bHUDRevealed = false;
     bool bInCombat = false;
+    bool bDowned = false;
+    bool bDead = false;
     int32 CombatBindAttempts = 0;
 
     void SetSalienceTicking(bool bEnabled);
@@ -273,6 +271,7 @@ private:
     bool ApplyRules();
 
     bool ShouldRevealEverything() const;
+    bool YieldContextualElements() const;
 
     float TargetOpacityFor(EMythicHUDSalience Want) const;
 

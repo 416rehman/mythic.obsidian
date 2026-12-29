@@ -21,39 +21,27 @@ void UMythicControlGlyph::NativeOnInitialized() {
     UHorizontalBox *Row = WidgetTree->ConstructWidget<UHorizontalBox>();
     WidgetTree->RootWidget = Row;
 
-    const auto AddGlyph = [this, Row](TObjectPtr<UCommonActionWidget> &Action,
-                                      TObjectPtr<UImage> &Preview,
-                                      TObjectPtr<USizeBox> &Size) {
-        Size = WidgetTree->ConstructWidget<USizeBox>();
-        UOverlay *Layers = WidgetTree->ConstructWidget<UOverlay>();
-        Action = WidgetTree->ConstructWidget<UCommonActionWidget>();
-        Preview = WidgetTree->ConstructWidget<UImage>();
-        Preview->SetVisibility(ESlateVisibility::Collapsed);
-        Layers->AddChildToOverlay(Action)->SetVerticalAlignment(VAlign_Center);
-        FMythicActionRim::Attach(*Action);
-        // A key under review has no action binding yet. Share the action's tap ground, sized by the key art.
-        auto *Sample = WidgetTree->ConstructWidget<UOverlay>();
-        auto *Ground = WidgetTree->ConstructWidget<UImage>();
-        FSlateBrush Ink = Action->ProgressMaterialBrush;
-        Ink.DrawAs = ESlateBrushDrawType::Image;
-        Ink.SetImageSize(FVector2D::ZeroVector);
-        Ground->SetBrush(Ink);
-        auto *Bed = Sample->AddChildToOverlay(Ground);
-        Bed->SetHorizontalAlignment(HAlign_Fill);
-        Bed->SetVerticalAlignment(VAlign_Fill);
-        Sample->AddChildToOverlay(Preview);
-        Layers->AddChildToOverlay(Sample)->SetVerticalAlignment(VAlign_Center);
-        Size->SetContent(Layers);
-        Row->AddChildToHorizontalBox(Size)->SetVerticalAlignment(VAlign_Center);
-    };
-
-    AddGlyph(Modifier, ModifierPreview, ModifierBox);
-    Plus = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    Plus->SetText(FText::FromString(TEXT("+")));
-    auto *Join = Row->AddChildToHorizontalBox(Plus);
-    Join->SetVerticalAlignment(VAlign_Center);
-    Join->SetPadding(FMargin(2, 0, 2, 0));
-    AddGlyph(Button, ButtonPreview, ButtonBox);
+    ButtonBox = WidgetTree->ConstructWidget<USizeBox>();
+    UOverlay *Layers = WidgetTree->ConstructWidget<UOverlay>();
+    Button = WidgetTree->ConstructWidget<UCommonActionWidget>();
+    ButtonPreview = WidgetTree->ConstructWidget<UImage>();
+    ButtonPreview->SetVisibility(ESlateVisibility::Collapsed);
+    Layers->AddChildToOverlay(Button)->SetVerticalAlignment(VAlign_Center);
+    FMythicActionRim::Attach(*Button);
+    // An unassigned key needs the same background as a bound action.
+    auto *Sample = WidgetTree->ConstructWidget<UOverlay>();
+    auto *Ground = WidgetTree->ConstructWidget<UImage>();
+    FSlateBrush Ink = Button->ProgressMaterialBrush;
+    Ink.DrawAs = ESlateBrushDrawType::Image;
+    Ink.SetImageSize(FVector2D::ZeroVector);
+    Ground->SetBrush(Ink);
+    auto *Bed = Sample->AddChildToOverlay(Ground);
+    Bed->SetHorizontalAlignment(HAlign_Fill);
+    Bed->SetVerticalAlignment(VAlign_Fill);
+    Sample->AddChildToOverlay(ButtonPreview);
+    Layers->AddChildToOverlay(Sample)->SetVerticalAlignment(VAlign_Center);
+    ButtonBox->SetContent(Layers);
+    Row->AddChildToHorizontalBox(ButtonBox)->SetVerticalAlignment(VAlign_Center);
     Unbound = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
     Row->AddChildToHorizontalBox(Unbound)->SetVerticalAlignment(VAlign_Center);
     SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -158,44 +146,28 @@ void UMythicControlGlyph::Refresh() {
     const UCommonInputSubsystem *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
     const ECommonInputType Type = DisplayInputType.Get(Input ? Input->GetCurrentInputType() : ECommonInputType::MouseAndKeyboard);
     const bool bGamepad = Type == ECommonInputType::Gamepad;
-    const bool bChord = bGamepad && UMythicControlsSettings::UsesModifier(Control);
     const FKey Key = PreviewKey.IsSet() ? *PreviewKey
         : Controls.IsValid() ? Controls->GetEffectiveKey(Control, bGamepad) : EKeys::Invalid;
-    const FKey Layer = Controls.IsValid() ? Controls->GetEffectiveKey(EMythicControl::AbilityLayer, true) : EKeys::Invalid;
-    const bool bBound = Key.IsValid() && (!bChord || Layer.IsValid());
+    const bool bBound = Key.IsValid();
     const bool bPreview = DisplayInputType.IsSet() || bBindingHint;
 
     const auto Sample = bPreview ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     ButtonPreview->GetParent()->SetVisibility(Sample);
-    ModifierPreview->GetParent()->SetVisibility(Sample);
     bool bShowGlyph = bBound;
     if (bPreview) {
-        const bool bButtonArt = SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
-        const bool bModifierArt = SetKeyPreview(ModifierPreview, Input,
-                                                bChord ? Layer : EKeys::Invalid, Type, GlyphHeight);
-        bShowGlyph &= bButtonArt && (!bChord || bModifierArt);
-    }
-    else {
+        bShowGlyph = SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
+    } else {
         Button->SetEnhancedInputAction(Controls.IsValid() ? const_cast<UInputAction *>(Controls->GetInputAction(Control)) : nullptr);
-        Modifier->SetEnhancedInputAction(Controls.IsValid() && bChord
-            ? const_cast<UInputAction *>(Controls->GetInputAction(EMythicControl::AbilityLayer)) : nullptr);
     }
 
     Button->SetVisibility(bPreview ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    Modifier->SetVisibility(bPreview ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     const float DisplayHeight = bPreview ? GlyphHeight : FMythicUIStyle::Get().ActionRimSize;
     ButtonBox->SetMaxDesiredHeight(DisplayHeight);
-    ModifierBox->SetMaxDesiredHeight(DisplayHeight);
     RefreshGesture();
     ButtonBox->SetVisibility(bShowGlyph ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    const ESlateVisibility ModifierVisibility = bShowGlyph && bChord
-        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-    ModifierBox->SetVisibility(ModifierVisibility);
-    Plus->SetVisibility(ModifierVisibility);
-
-    FText Label = Controls.IsValid() ? Controls->DescribeBinding(Control, Key) : Key.GetDisplayName();
+    FText Label = Controls.IsValid() ? Controls->DescribeKey(Key) : Key.GetDisplayName();
     if (!bBound) {
-        Label = PreviewKey.IsSet() && !Key.IsValid() ? NSLOCTEXT("Mythic", "EmptyBinding", "Assign")
+        Label = PreviewKey.IsSet() ? NSLOCTEXT("Mythic", "EmptyBinding", "Assign")
                                    : NSLOCTEXT("Mythic", "GlyphUnbound", "Unbound");
     }
     Unbound->SetText(Label);

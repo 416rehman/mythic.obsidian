@@ -23,6 +23,16 @@ class UMythicIllustration;
 class FViewport;
 class FMythicModalInputProcessor;
 
+USTRUCT(BlueprintType)
+struct FMythicRoadChoice {
+    GENERATED_BODY()
+
+    /** Choose which action fires on release. Call mount, Change view and HUD details are available. */
+    UPROPERTY(EditAnywhere, Category="Wheel") EMythicControl Control = EMythicControl::Count;
+
+    /** Road and Controls share this mark. The action supplies its caption. */
+    UPROPERTY(EditAnywhere, Category="Wheel") FSlateBrush Symbol;
+};
 
 UCLASS(meta=(DisableNativeTick))
 class MYTHIC_API UMythicWheelChoice : public UUserWidget {
@@ -30,7 +40,7 @@ class MYTHIC_API UMythicWheelChoice : public UUserWidget {
 
 public:
     void Clear();
-    void ShowSignal(const FSlateBrush &Mark);
+    void ShowMark(const FSlateBrush &Mark);
     void ShowHour(int32 Value);
     void ShowEntry(const FMythicQuickUseEntry &Entry);
     void SetStock(int32 Quantity);
@@ -58,6 +68,7 @@ public:
     void CommitHighlighted();
     void CloseWithoutCommit();
     bool HandlePageKey(FKey Key);
+    static const FSlateBrush *RoadMark(EMythicControl Control, FKey *Direction = nullptr);
 
 protected:
     virtual TOptional<FUIInputConfig> GetDesiredInputConfig() const override;
@@ -136,6 +147,9 @@ private:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Verb;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> CancelGlyph;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UHorizontalBox> Offer;
+
+    /** Cardinal directions on the Road wheel. North 0, east 2, west 6. South cancels. */
+    UPROPERTY(EditDefaultsOnly, Category="Wheel") TMap<int32, FMythicRoadChoice> Road;
 
     /** The sunrise that marks getting up immediately on the sleep page. */
     UPROPERTY(EditDefaultsOnly, Category="Wheel") FSlateBrush Dawn;

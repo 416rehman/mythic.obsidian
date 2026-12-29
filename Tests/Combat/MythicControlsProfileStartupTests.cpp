@@ -109,14 +109,16 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
     for (bool Pad : {true, false}) {
         TestFalse(TEXT("The settings route cannot be cleared"), Controls->ReviewBinding(C::SystemMenu, Pad, EKeys::Invalid, Swap).IsEmpty());
     }
-    TestFalse(TEXT("The ability modifier cannot be cleared"), Controls->ReviewBinding(C::AbilityLayer, true, EKeys::Invalid, Swap).IsEmpty());
-    TestFalse(TEXT("The keyboard has no separate modifier"), Catalog->CanAssign(C::AbilityLayer, false));
+    TestFalse(TEXT("Keep Road reachable even with no keyboard"),
+        Controls->ReviewBinding(C::Inspect, true, EKeys::Invalid, Swap).IsEmpty());
+    TestTrue(TEXT("A keyboard player can clear Inspect without losing travel controls"),
+        Controls->ReviewBinding(C::Inspect, false, EKeys::Invalid, Swap).IsEmpty());
     TestTrue(TEXT("Two distinct keyboard actions can be traded"), Controls->ReviewBinding(C::Interact, false,
         Controls->GetEffectiveKey(C::MoveForward, false), Swap).IsEmpty() && Swap == C::MoveForward);
-    for (C Always : {C::Jump, C::Dash, C::Secondary, C::AbilityLayer}) {
-        TestFalse(TEXT("A key used by both Interact and an ability cannot move to an always available action"),
-            Controls->ReviewBinding(Always, true, Controls->GetEffectiveKey(C::Interact, true), Swap).IsEmpty());
-        TestTrue(TEXT("No impossible swap is offered"), Swap == C::Count);
+    for (C Action : {C::Jump, C::Dash, C::Secondary, C::SkillQ, C::SkillE, C::SkillR, C::SkillT}) {
+        TestTrue(TEXT("Interact can trade places with any direct action"),
+            Controls->ReviewBinding(Action, true, Controls->GetEffectiveKey(C::Interact, true), Swap).IsEmpty()
+            && Swap == C::Interact);
     }
     const int32 RowCount=Profile->GetPlayerMappingRows().Num();
     FMapPlayerKeyArgs Args; Args.MappingName=UMythicControlsSettings::MappingName(EMythicControl::MoveForward,false);
@@ -149,7 +151,7 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
     TestTrue(TEXT("the stock action resolves the remapped keyboard key"),
              InteractKeys.Contains(EKeys::F11) && !InteractKeys.Contains(EKeys::F));
     TestTrue(TEXT("remapping the keyboard preserves the gamepad binding"),
-             InteractKeys.Contains(EKeys::Gamepad_FaceButton_Left));
+             InteractKeys.Contains(EKeys::Gamepad_DPad_Left));
 
     const UInputAction *Back = ICommonInputModule::GetSettings().GetEnhancedInputBackAction();
     const UInputMappingContext *Navigation = LoadObject<UInputMappingContext>(nullptr,
@@ -174,12 +176,16 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
         Controls->ReviewBinding(C::Interact, false, Controls->GetEffectiveKey(C::MoveForward, false), Swap).IsEmpty());
     TestTrue(TEXT("The cleared slot accepts a free key"),
         Controls->ReviewBinding(C::Interact, false, EKeys::F11, Swap).IsEmpty() && Swap == C::Count);
-    Args.MappingName = UMythicControlsSettings::MappingName(C::AbilityLayer, true);
+    Args.MappingName = UMythicControlsSettings::MappingName(C::SkillQ, true);
     Settings->MapPlayerKey(Args, Errors);
     Subsystem->ControlMappingsRebuiltThisFrame();
-    TestTrue(TEXT("A profile can arrive without a modifier"), Errors.IsEmpty() && !Controls->GetEffectiveKey(C::AbilityLayer, true).IsValid());
-    TestFalse(TEXT("Do not offer an unusable chord without its modifier"),
-        Controls->ReviewBinding(C::SkillQ, true, EKeys::Gamepad_RightShoulder, Swap).IsEmpty());
+    TestTrue(TEXT("Clearing LB leaves the other three skills independent"),
+        Errors.IsEmpty() && !Controls->GetEffectiveKey(C::SkillQ, true).IsValid()
+        && Controls->GetEffectiveKey(C::SkillE, true) == EKeys::Gamepad_RightShoulder
+        && Controls->GetEffectiveKey(C::SkillR, true) == EKeys::Gamepad_FaceButton_Left
+        && Controls->GetEffectiveKey(C::SkillT, true) == EKeys::Gamepad_FaceButton_Top);
+    TestTrue(TEXT("A single free button restores the ability"),
+        Controls->ReviewBinding(C::SkillQ, true, EKeys::Gamepad_LeftShoulder, Swap).IsEmpty() && Swap == C::Count);
     TestFalse(TEXT("no personal or fixture save was issued"),UGameplayStatics::DoesSaveGameExist(FixtureSlot,0));
     return true;
 }

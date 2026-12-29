@@ -15,6 +15,7 @@
 #include "Components/TileView.h"
 #include "Components/WrapBox.h"
 #include "Components/ScaleBox.h"
+#include "Layout/ArrangedChildren.h"
 #include "Components/VerticalBox.h"
 #include "UI/HUD/MythicHudFeedWidget.h"
 #include "UI/HUD/MythicHudBannerWidget.h"
@@ -309,8 +310,8 @@ bool FMythicCombatHudTest::RunTest(const FString &) {
         if (!TestTrue(TEXT("The action row binds"), Bar->Initialize() && Bar->PreparedSpace && Bar->AbilityRow)) return false;
         Bar->BuildCells();
         const auto *Fit = Cast<UScaleBox>(Bar->PreparedSpace->GetContent());
-        TestTrue(TEXT("Long bindings fit inside the reserved space"), Fit && Fit->GetContent() == Bar->AbilityRow
-            && Fit->GetStretch() == EStretch::ScaleToFit && Fit->GetStretchDirection() == EStretchDirection::DownOnly);
+        if (!TestTrue(TEXT("Long bindings shrink to the reserved width"), Fit && Fit->GetContent() == Bar->AbilityRow
+            && Fit->GetStretch() == EStretch::ScaleToFitX && Fit->GetStretchDirection() == EStretchDirection::DownOnly)) return false;
         // A size box ignores its width if its direct child collapses. Measure both states after layout.
         const auto Rail = Bar->PreparedSpace->TakeWidget();
         const auto Measure = [&](ESlateVisibility State) {
@@ -321,6 +322,15 @@ bool FMythicCombatHudTest::RunTest(const FString &) {
         const auto Width = Measure(ESlateVisibility::HitTestInvisible);
         TestTrue(TEXT("The action row keeps its place through a fade"),
             Width > 0 && Measure(ESlateVisibility::Collapsed) == Width && Measure(ESlateVisibility::HitTestInvisible) == Width);
+        // On the first frame back the previous allocation can still have zero height.
+        for (auto *Action : Bar->AbilityRow->GetAllChildren()) Action->SetVisibility(ESlateVisibility::HitTestInvisible);
+        Measure(ESlateVisibility::HitTestInvisible);
+        const auto Narrow = Bar->AbilityRow->GetDesiredSize().X * .5;
+        if (!TestTrue(TEXT("Prepared actions have a width"), Narrow > 0)) return false;
+        FArrangedChildren Children(EVisibility::Visible);
+        Fit->GetCachedWidget()->ArrangeChildren(FGeometry::MakeRoot(FVector2D(Narrow, 0.), FSlateLayoutTransform()), Children);
+        if (!TestEqual(TEXT("The returning row is laid out"), Children.Num(), 1)) return false;
+        TestEqual(TEXT("Long bindings shrink with width alone"), Children[0].Geometry.GetAccumulatedLayoutTransform().GetScale(), .5f);
         const auto *Reserve = Row->GetChildAt(0);
         const auto *Health = Tree->FindWidget(TEXT("PlayerStatus"));
         const auto *Track = Health ? Cast<UOverlaySlot>(Health->Slot) : nullptr;

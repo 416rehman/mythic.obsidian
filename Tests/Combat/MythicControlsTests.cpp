@@ -2,6 +2,7 @@
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicControlUserSettings.h"
 #include "Input/MythicControlsSettings.h"
+#include "UI/Controls/MythicGameplayWheel.h"
 #include "InputAction.h"
 #include "InputMappingContext.h"
 #include "PlayerMappableKeySettings.h"
@@ -12,45 +13,59 @@
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlsDefaultContracts,"Mythic.Controls.DefaultContracts",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
 bool FMythicControlsDefaultContracts::RunTest(const FString&) {
     const auto& Bindings=GetDefault<UMythicControlsSettings>()->Bindings;
-    const auto Resolve=[&](FKey Key,bool Layer){return UMythicControlsComponent::ResolvePress(Bindings,Key,Layer);};
-    TestEqual(TEXT("RT primary without modifier"),Resolve(EKeys::Gamepad_RightTrigger,false),EMythicControl::Primary);
-    TestEqual(TEXT("LB RT ability Q"),Resolve(EKeys::Gamepad_RightTrigger,true),EMythicControl::SkillQ);
-    TestEqual(TEXT("LB X ability R owns interaction key"),Resolve(EKeys::Gamepad_FaceButton_Left,true),EMythicControl::SkillR);
-    TestEqual(TEXT("X interacts without modifier"),Resolve(EKeys::Gamepad_FaceButton_Left,false),EMythicControl::Interact);
-    TestEqual(TEXT("LB A still jumps"),Resolve(EKeys::Gamepad_FaceButton_Bottom,true),EMythicControl::Jump);
-    TestEqual(TEXT("LB B still dashes"),Resolve(EKeys::Gamepad_FaceButton_Right,true),EMythicControl::Dash);
-    TestEqual(TEXT("LB LT still secondary"),Resolve(EKeys::Gamepad_LeftTrigger,true),EMythicControl::Secondary);
-    TestEqual(TEXT("R is slot three, no reload"),Resolve(EKeys::R,false),EMythicControl::SkillR);
-    TestEqual(TEXT("T is slot four"),Resolve(EKeys::T,false),EMythicControl::SkillT);
-    TestEqual(TEXT("Shift only dashes"),Resolve(EKeys::LeftShift,false),EMythicControl::Dash);
-    TestEqual(TEXT("Z selects healing"),Resolve(EKeys::Z,false),EMythicControl::Heal);
-    TestEqual(TEXT("DPad up retains healing"),Resolve(EKeys::Gamepad_DPad_Up,true),EMythicControl::Heal);
-    for (bool Layer : {false,true}) {
-        TestEqual(TEXT("4 has no utility action"),Resolve(EKeys::Four,Layer),EMythicControl::Count);
-        TestEqual(TEXT("H calls the mount"),Resolve(EKeys::H,Layer),EMythicControl::Whistle);
-        TestEqual(TEXT("DPad down calls the mount"),Resolve(EKeys::Gamepad_DPad_Down,Layer),EMythicControl::Whistle);
+    using C = EMythicControl;
+    const auto Resolve = [&](FKey Key) { return UMythicControlsComponent::ResolvePress(Bindings, Key); };
+    TSet<EMythicControl> Actions;
+    TSet<FKey> Keys;
+    for (const auto &Binding : Bindings) {
+        TestFalse(TEXT("Each action appears once"), Actions.Contains(Binding.Control));
+        Actions.Add(Binding.Control);
+        TestFalse(TEXT("Each action has a label"), Binding.Label.IsEmpty());
+        for (const bool Pad : {false, true}) {
+            const FKey Key = Pad ? Binding.Gamepad : Binding.Keyboard;
+            if (!Key.IsValid()) continue;
+            TestEqual(TEXT("Right device"), Key.IsGamepadKey(), Pad);
+            TestFalse(TEXT("A press cannot start two actions"), Keys.Contains(Key));
+            Keys.Add(Key);
+            TestEqual(TEXT("The advertised key reaches the action"), Resolve(Key), Binding.Control);
+        }
     }
-    auto LegacyBindings=Bindings;
-    FMythicControlBinding Retired; Retired.Control=EMythicControl::Utility; Retired.Keyboard=EKeys::H;
-    Retired.Gamepad=EKeys::Gamepad_DPad_Down; LegacyBindings.Insert(Retired,0);
-    TestEqual(TEXT("old configured utility row cannot revive on a remapped key"),
-        UMythicControlsComponent::ResolvePress(LegacyBindings,EKeys::H,false),EMythicControl::Whistle);
-    TestFalse(TEXT("retired utility is not a wheel"),UMythicControlsComponent::IsWheel(EMythicControl::Utility));
-    TestEqual(TEXT("serialized enum slot remains reserved"),static_cast<uint8>(EMythicControl::Utility),uint8(16));
-    TestEqual(TEXT("V has no heavy action"),Resolve(EKeys::V,false),EMythicControl::Count);
-    TestEqual(TEXT("L3 has no sprint or zoom"),Resolve(EKeys::Gamepad_LeftThumbstick,false),EMythicControl::Count);
-    TestEqual(TEXT("Alt inspects"), Resolve(EKeys::LeftAlt, false), EMythicControl::Inspect);
-    TestEqual(TEXT("Y inspects"), Resolve(EKeys::Gamepad_FaceButton_Top, false), EMythicControl::Inspect);
-    TestEqual(TEXT("LB Y is still a skill"), Resolve(EKeys::Gamepad_FaceButton_Top, true), EMythicControl::SkillT);
-    TestEqual(TEXT("RB shows HUD details"), Resolve(EKeys::Gamepad_RightShoulder, false), EMythicControl::ShowHUD);
-    TestEqual(TEXT("LB RB is still a skill"), Resolve(EKeys::Gamepad_RightShoulder, true), EMythicControl::SkillE);
-    TestEqual(TEXT("LB L3 changes perspective"), Resolve(EKeys::Gamepad_LeftThumbstick, true), EMythicControl::CameraMode);
-    TestTrue(TEXT("camera legend includes modifier"), UMythicControlsSettings::UsesModifier(EMythicControl::CameraMode));
-    TestFalse(TEXT("Inspect legend has no modifier"), UMythicControlsSettings::UsesModifier(EMythicControl::Inspect));
-    TestEqual(TEXT("B shows HUD details"), Resolve(EKeys::B, false), EMythicControl::ShowHUD);
-    TestEqual(TEXT("M opens the map"), Resolve(EKeys::M, false), EMythicControl::WorldMap);
-    TestEqual(TEXT("J opens the journal"), Resolve(EKeys::J, false), EMythicControl::Journal);
-    TestEqual(TEXT("invalid key never triggers an unauthored cell"),Resolve(EKeys::Invalid,true),EMythicControl::Count);
+    TestEqual(TEXT("The designer supplies every action"), Actions.Num(), static_cast<int32>(C::Count));
+    TestEqual(TEXT("RT strikes"), Resolve(EKeys::Gamepad_RightTrigger), C::Primary);
+    TestEqual(TEXT("LT uses the other hand"), Resolve(EKeys::Gamepad_LeftTrigger), C::Secondary);
+    TestEqual(TEXT("LB is the first ability"), Resolve(EKeys::Gamepad_LeftShoulder), C::SkillQ);
+    TestEqual(TEXT("RB is the second ability"), Resolve(EKeys::Gamepad_RightShoulder), C::SkillE);
+    TestEqual(TEXT("X is the third ability"), Resolve(EKeys::Gamepad_FaceButton_Left), C::SkillR);
+    TestEqual(TEXT("Y is the fourth ability"), Resolve(EKeys::Gamepad_FaceButton_Top), C::SkillT);
+    TestEqual(TEXT("A jumps"), Resolve(EKeys::Gamepad_FaceButton_Bottom), C::Jump);
+    TestEqual(TEXT("B dashes"), Resolve(EKeys::Gamepad_FaceButton_Right), C::Dash);
+    TestEqual(TEXT("L3 crouches"), Resolve(EKeys::Gamepad_LeftThumbstick), C::Crouch);
+    TestEqual(TEXT("R3 locks"), Resolve(EKeys::Gamepad_RightThumbstick), C::LockTarget);
+    TestEqual(TEXT("Left interacts"), Resolve(EKeys::Gamepad_DPad_Left), C::Interact);
+    TestEqual(TEXT("Up heals"), Resolve(EKeys::Gamepad_DPad_Up), C::Heal);
+    TestEqual(TEXT("Right signals"), Resolve(EKeys::Gamepad_DPad_Right), C::Ping);
+    TestEqual(TEXT("Down inspects"), Resolve(EKeys::Gamepad_DPad_Down), C::Inspect);
+    TestTrue(TEXT("Holding Inspect reaches Road"), UMythicControlsComponent::IsWheel(C::Inspect));
+    for (const C ViaRoad : {C::CameraMode, C::Whistle, C::ShowHUD}) {
+        FKey Direction;
+        const auto *Mark = UMythicGameplayWheel::RoadMark(ViaRoad, &Direction);
+        TestTrue(TEXT("Each Road action shows a stick direction beside the opener"), Direction.IsGamepadKey());
+        TestTrue(TEXT("Road and Controls share each travel mark"), Mark && Mark->GetResourceObject());
+        TestFalse(TEXT("Travel actions leave the combat buttons free"),
+            GetDefault<UMythicControlsSettings>()->CanAssign(ViaRoad, true));
+    }
+    TestNull(TEXT("Road cannot trigger an attack"), UMythicGameplayWheel::RoadMark(C::Primary));
+    TestEqual(TEXT("Alt inspects"), Resolve(EKeys::LeftAlt), C::Inspect);
+    TestEqual(TEXT("H calls the mount"), Resolve(EKeys::H), C::Whistle);
+    TestEqual(TEXT("B shows HUD details"), Resolve(EKeys::B), C::ShowHUD);
+    TestEqual(TEXT("C cycles the camera"), Resolve(EKeys::C), C::CameraMode);
+    TestEqual(TEXT("M opens the map"), Resolve(EKeys::M), C::WorldMap);
+    TestEqual(TEXT("J opens the journal"), Resolve(EKeys::J), C::Journal);
+    TestEqual(TEXT("R is slot three"), Resolve(EKeys::R), C::SkillR);
+    TestEqual(TEXT("T is slot four"), Resolve(EKeys::T), C::SkillT);
+    TestEqual(TEXT("Shift only dashes"), Resolve(EKeys::LeftShift), C::Dash);
+    TestEqual(TEXT("Z selects healing"), Resolve(EKeys::Z), C::Heal);
+    TestEqual(TEXT("Invalid keys cannot trigger an empty binding"), Resolve(EKeys::Invalid), C::Count);
     return true;
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlProfileClear,"Mythic.Controls.ProfileClearAndReset",EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
@@ -61,8 +76,8 @@ bool FMythicControlProfileClear::RunTest(const FString&) {
     if (!TestNotNull(TEXT("configured profile preserves explicit unbinds"),Profile)) return false;
     auto* Context=NewObject<UInputMappingContext>(); auto* Action=NewObject<UInputAction>();
     auto& Mapping=Context->MapKey(Action,EKeys::Gamepad_LeftShoulder);
-    TestTrue(TEXT("mapping metadata configured"),MythicControlMapping::Configure(Mapping,Context,UMythicControlsSettings::MappingName(EMythicControl::AbilityLayer,true),FText::GetEmpty()));
-    TestTrue(TEXT("registered authored modifier"),Settings->RegisterInputMappingContext(Context));
+    TestTrue(TEXT("mapping metadata configured"),MythicControlMapping::Configure(Mapping,Context,UMythicControlsSettings::MappingName(EMythicControl::SkillQ,true),FText::GetEmpty()));
+    TestTrue(TEXT("registered first ability"),Settings->RegisterInputMappingContext(Context));
     FMapPlayerKeyArgs Args; Args.MappingName=Mapping.GetMappingName(); Args.ProfileIdString=Settings->GetActiveKeyProfileId(); Args.Slot=EPlayerMappableKeySlot::First; Args.NewKey=EKeys::Invalid; Args.bCreateMatchingSlotIfNeeded=false;
     FGameplayTagContainer Failures; Settings->MapPlayerKey(Args,Failures);
     TestTrue(TEXT("clear accepted"),Failures.IsEmpty());
@@ -71,11 +86,6 @@ bool FMythicControlProfileClear::RunTest(const FString&) {
     TestTrue(TEXT("cleared gamepad key does not resurrect LB"),Keys.Num()==1 && !Keys[0].IsValid());
     Settings->ResetAllPlayerKeysInRow(Args,Failures); Keys.Reset(); Profile->GetPlayerMappedKeysForRebuildControlMappings(Mapping,Keys);
     TestTrue(TEXT("reset restores authored LB"),Keys.Num()==1 && Keys[0]==EKeys::Gamepad_LeftShoulder);
-    auto& RetiredMapping=Context->MapKey(Action,EKeys::Four);
-    MythicControlMapping::Configure(RetiredMapping,Context,
-        UMythicControlsSettings::MappingName(EMythicControl::Utility,false),FText::GetEmpty());
-    Keys.Reset(); Profile->GetPlayerMappedKeysForRebuildControlMappings(RetiredMapping,Keys);
-    TestTrue(TEXT("retired mapping suppresses even an old context's authored default"),Keys.Num()==1 && !Keys[0].IsValid());
     return true;
 }
 #endif

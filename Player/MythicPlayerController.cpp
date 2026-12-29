@@ -517,9 +517,11 @@ void AMythicPlayerController::UpdateHiddenComponents(const FVector& ViewLocation
     const double Clearance = FMythicPortraitPath::BodyClearance(Shape->GetScaledCapsuleHalfHeight(), Shape->GetScaledCapsuleRadius());
     // A blend into first person still sees the whole figure until the camera reaches the shoulders.
     if (FVector::DistSquared(ViewLocation, Rider->GetActorLocation()) >= FMath::Square(Clearance)) return;
-    const bool bHeadOnly = bFirstPerson && !bFraming;
+    // A hidden head still leaves a hollow collar in front of the lens on the way in.
+    const bool bHeadOnly = bFirstPerson && !bFraming && PlayerCameraManager
+        && FVector::DotProduct(ViewLocation - Rider->GetActorLocation(), PlayerCameraManager->GetCameraRotation().Vector())
+            >= Shape->GetScaledCapsuleRadius();
 
-    // Pulling through the shoulders exposes the inside of the coat, even with the head hidden.
     const FName HeadTag = GetDefault<UMythicAppearanceSettings>()->OwnerHeadTag;
     Rider->ForEachComponent<UMeshComponent>(true, [&Hidden, bHeadOnly, HeadTag](const UMeshComponent* Part) {
         if (!bHeadOnly || Part->ComponentHasTag(HeadTag)) Hidden.Add(Part->GetPrimitiveSceneId());

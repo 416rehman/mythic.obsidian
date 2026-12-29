@@ -14,8 +14,8 @@ UENUM(BlueprintType)
 enum class EMythicControl : uint8 {
     MoveForward, MoveBackward, MoveLeft, MoveRight,
     Primary, Secondary, Jump, Dash, Crouch, Interact,
-    SkillQ, SkillE, SkillR, SkillT, AbilityLayer,
-    Heal, Utility UMETA(Hidden), LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu, Whistle, ShowHUD, WorldMap, Journal,
+    SkillQ, SkillE, SkillR, SkillT,
+    Heal, LockTarget, Ping, Inspect, CameraMode, CharacterMenu, SystemMenu, Whistle, ShowHUD, WorldMap, Journal,
     Count UMETA(Hidden)
 };
 
@@ -26,7 +26,6 @@ struct MYTHIC_API FMythicControlBinding {
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FText Label;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FKey Keyboard;
     UPROPERTY(EditAnywhere, BlueprintReadOnly) FKey Gamepad;
-    UPROPERTY(EditAnywhere, BlueprintReadOnly) bool bGamepadAbilityLayer = false;
 };
 
 USTRUCT()
@@ -62,7 +61,7 @@ UCLASS(Config=Game, DefaultConfig, meta=(DisplayName="Mythic Combat Controls"))
 class MYTHIC_API UMythicControlsSettings : public UDeveloperSettings {
     GENERATED_BODY()
 public:
-    UMythicControlsSettings();
+    /** Give each action one distinct button per device. Leave a device empty for actions reached through a wheel, stick or menu. */
     UPROPERTY(Config, EditAnywhere, Category="Controls") TArray<FMythicControlBinding> Bindings;
     UPROPERTY(Config, EditAnywhere, Category="Controls") TSoftObjectPtr<UInputAction> InteractAction;
     UPROPERTY(Config, EditAnywhere, Category="Wheels", meta=(ClampMin="0.15",ClampMax="0.6")) float WheelHoldSeconds = 0.30f;
@@ -156,11 +155,6 @@ public:
     FKey GetStickDirection(EMythicControl Control, const FString &ProfileId) const;
     void GetStartupAssetPaths(TArray<FSoftObjectPath> &OutPaths) const;
     const FMythicControlBinding* Find(EMythicControl Control) const;
-    // Keep retired enum ordinals and saved mapping names stable, but never register or route them.
-    static bool UsesModifier(EMythicControl Control) {
-        const auto *Binding = GetDefault<UMythicControlsSettings>()->Find(Control);
-        return Binding && Binding->bGamepadAbilityLayer;
-    }
-    static bool IsAvailable(EMythicControl Control) { return Control < EMythicControl::Count && Control != EMythicControl::Utility; }
+    static bool IsAvailable(EMythicControl Control) { return Control < EMythicControl::Count; }
     static FName MappingName(EMythicControl Control, bool bGamepad);
 };
