@@ -456,6 +456,7 @@ bool FMythicDisplayChoicesTest::RunTest(const FString &Parameters) {
              Mode::Resolutions(FIntPoint::ZeroValue, FIntPoint::ZeroValue, {}).IsEmpty());
     TestFalse(TEXT("An editor without a game cannot change the display"), Mode::CanChange(nullptr));
     TestFalse(TEXT("The width uses ungrouped digits"), Mode::Dimensions(Desktop).ToString().Contains(TEXT(",")));
+    TestFalse(TEXT("A large resolution stays together"), Mode::Dimensions({5120, 2880}).ToString().Contains(TEXT(" ")));
 
     auto *Settings = UMythicUserSettings::Get();
     if (!TestNotNull(TEXT("Settings are available"), Settings)) return false;

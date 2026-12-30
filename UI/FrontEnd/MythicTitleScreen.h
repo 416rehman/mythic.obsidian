@@ -54,12 +54,14 @@ public:
     TObjectPtr<UMaterialInterface> Print;
 
     void SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled = true);
+    void ShowShortcut();
 
     /** Optional device hint next to a choice with a direct shortcut. */
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonActionWidget> Shortcut;
 
 protected:
     virtual void NativePreConstruct() override;
+    bool bShowShortcut = false;
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
 };

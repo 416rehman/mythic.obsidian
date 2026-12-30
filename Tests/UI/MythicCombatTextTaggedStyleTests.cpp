@@ -120,6 +120,40 @@ const FMythicDamageNumberData *CombatTextTest_OnlyEntry(FAutomationTestBase &Tes
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicCombatTextMagnitudeTest,
+    "Mythic.UI.CombatText.Magnitude",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicCombatTextMagnitudeTest::RunTest(const FString &Parameters) {
+    FMythicCombatTextFixture Fixture;
+    if (!BuildCombatTextFixture(*this, Fixture)) return false;
+    const auto CheckHit = [&](const TCHAR *Label, float Amount, const FText &Expected) {
+        Fixture.Numbers->AddResolvedCombatText(CombatTextTest_MakeHit(Fixture, Amount, false));
+        if (const auto *Entry = CombatTextTest_OnlyEntry(*this, Fixture, Label)) {
+            TestEqual(Label, Entry->CachedText.ToString(), Expected.ToString());
+        }
+    };
+
+    Fixture.Config->bAbbreviateLargeNumbers = false;
+    CheckHit(TEXT("a fractional hit"), 0.25f, FText::Format(NSLOCTEXT("MythicCombat", "BelowOne", "<{0}"), FText::AsNumber(1)));
+    CheckHit(TEXT("merged fractions round together"), 2.25f, FText::AsNumber(3));
+    Fixture.Numbers->ClearAll();
+    CheckHit(TEXT("a full number"), 12400.5f, FText::AsNumber(12401));
+
+    Fixture.Config->bAbbreviateLargeNumbers = true;
+    Fixture.Config->ThousandThreshold = 10000.f;
+    Fixture.Config->MillionThreshold = 1000000.f;
+    Fixture.Numbers->ClearAll();
+    CheckHit(TEXT("before abbreviation"), 9500.f, FText::AsNumber(9500));
+    CheckHit(TEXT("a merged compact hit"), 2750.f,
+             FText::Format(NSLOCTEXT("MythicCombat", "Thousands", "{0}K"), FText::AsNumber(12.3)));
+    Fixture.Numbers->ClearAll();
+    CheckHit(TEXT("carry into millions"), 999950.f,
+             FText::Format(NSLOCTEXT("MythicCombat", "Millions", "{0}M"), FText::AsNumber(1)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicCombatTextTaggedStyleTest,
     "Mythic.UI.CombatText.TaggedStyle",
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)

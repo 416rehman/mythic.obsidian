@@ -1,15 +1,21 @@
 #include "MythicControlsPage.h"
 #include "UI/Controls/MythicModalInputProcessor.h"
+#include "UI/Controls/MythicUIActionRouter.h"
+#include "UI/FrontEnd/MythicTitleScreen.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
+#include "CommonActionWidget.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicControlUserSettings.h"
 #include "EnhancedInputSubsystems.h"
 #include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
+#include "Components/HorizontalBox.h"
 #include "Components/Image.h"
 #include "Components/ScrollBox.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "Components/VerticalBox.h"
 #include "Engine/LocalPlayer.h"
@@ -47,8 +53,6 @@ void UMythicBindingRow::SetAction(const FMythicControlBinding &Binding, const FS
     Control = Binding.Control;
     ActionName->SetText(Binding.Label);
     GroupName->SetVisibility(ESlateVisibility::Collapsed);
-    KeyboardPrint->SetVisibility(ESlateVisibility::Collapsed);
-    GamepadPrint->SetVisibility(ESlateVisibility::Collapsed);
     if (!Art) {
         ActionPrint->SetVisibility(ESlateVisibility::Collapsed);
         return;
@@ -125,12 +129,19 @@ void UMythicControlsPage::Build() {
         return Row;
     };
     for (const FText &Group : BindingSections) {
-        auto *Header = AddRow();
-        Header->SetHeading(Group);
-        Headings.Add(Header);
+        UMythicBindingRow *Header = nullptr;
+        if (!Rows.IsEmpty()) {
+            Header = AddRow();
+            Header->SetHeading(Group);
+            Headings.Add(Header);
+        }
         for (const auto &Binding : Bindings) {
             if (!UMythicControlsSettings::IsAvailable(Binding.Control) || !ControlGroup(Binding.Control).EqualTo(Group)) continue;
             auto *Row = AddRow();
+            if (Header) {
+                if (auto *Band = Cast<UMythicScrollRow>(Header->GetRootWidget())) Band->KeepWithNext(Row);
+                Header = nullptr;
+            }
             const auto *Road = UMythicGameplayWheel::RoadMark(Binding.Control);
             Row->SetAction(Binding, Road ? Road : ActionPrints.Find(Binding.Control));
             for (bool bPad : {false, true}) {
@@ -142,7 +153,12 @@ void UMythicControlsPage::Build() {
         }
     }
 
-    for (auto *Command : {Confirm.Get(), Cancel.Get(), Reset.Get(), Retry.Get()}) {
+    if (Confirm->Shortcut && Cancel->Shortcut) {
+        FMythicActionRim::BindNavigation(*Confirm->Shortcut, *Cancel->Shortcut);
+        Confirm->ShowShortcut();
+        Cancel->ShowShortcut();
+    }
+    for (UCommonButtonBase *Command : {Confirm.Get(), Cancel.Get(), Reset.Get(), Retry.Get()}) {
         Command->OnFocusReceived().AddUObject(this, &ThisClass::PublishFocusHelp, Command);
     }
     Confirm->OnClicked().AddUObject(this, &ThisClass::ConfirmCapture);
@@ -173,6 +189,11 @@ void UMythicControlsPage::AppendBindingTargets(TArray<UWidget *> &Targets) const
         Targets.Add(Cell->IsVisible() ? Cell : Row->Cell(!bLastPad));
     }
     Targets.Add(Reset);
+}
+
+void UMythicControlsPage::ShowDeviceLegend(bool bReadingBindings) {
+    UMythicUIManagerSubsystem::Transition(DeviceLegend, bReadingBindings && !IsCapturing()
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 FText UMythicControlsPage::CurrentBindingSection() const {
@@ -253,10 +274,7 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
         if (IsCapturing()) {
             const auto Device = bCaptureGamepad ? NSLOCTEXT("Mythic", "PadDevice", "Controller")
                                                : NSLOCTEXT("Mythic", "KeyDevice", "Keyboard and mouse");
-            const auto Help = bCaptureGamepad
-                ? NSLOCTEXT("Mythic", "PadCapture", "Choose a button, then release it to review or cancel. Escape cancels immediately.")
-                : NSLOCTEXT("Mythic", "KeyCapture", "Escape or the controller’s cancel button stops recording.");
-            OnFocusHelp.Broadcast(Device, Help);
+            OnFocusHelp.Broadcast(Device, FText::GetEmpty());
         }
         return;
     }
@@ -273,7 +291,13 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
         for (const auto &Header : Headings) {
             if (!Header.IsValid()) continue;
             auto *Name = Header->GroupName.Get();
-            UMythicUIManagerSubsystem::Transition(Name, Name->GetText().EqualTo(Section)
+            const bool bCurrent = Name->GetText().EqualTo(Section);
+            if (auto *Band = Cast<UMythicScrollRow>(Header->GetRootWidget())) {
+                // Preserve the measured gap while the section rail carries the name.
+                if (bCurrent && Name->IsVisible()) Band->SetMinDesiredHeight(Band->GetDesiredSize().Y);
+                else if (!bCurrent) Band->ClearMinDesiredHeight();
+            }
+            UMythicUIManagerSubsystem::Transition(Name, bCurrent
                 ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
         }
         if (!Settings->CanAssign(Row->Control, bLastPad)) {
@@ -425,6 +449,9 @@ void UMythicControlsPage::UpdateReview() {
     const auto *Other = Settings->Find(Conflict);
     const bool bReady = IsCaptureReviewReady();
     const bool bReleased = CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued;
+    if (Cancel->Shortcut) {
+        FMythicActionRim::SetGesture(*Cancel->Shortcut, bCaptureGamepad && !Candidate.IsValid());
+    }
     if (const auto *Action = Settings->Find(CaptureControl)) ReviewTitle->SetText(Action->Label);
     CurrentKey->ShowKey(CaptureControl, bCaptureGamepad, Original);
     ProposedKey->ShowKey(CaptureControl, bCaptureGamepad, Candidate);
@@ -492,11 +519,28 @@ bool UMythicControlsPage::StartCaptureInput() {
     Routes.Analog=[Weak](const FAnalogInputEvent&) {
         auto* Self=Weak.Get(); return Self && Self->IsCapturing() && !Self->IsCaptureReviewReady();
     };
+    Routes.WhileFocused = [Weak]() {
+        if (auto *Self = Weak.Get()) Self->UpdateCancelGesture();
+    };
     Routes.FocusLost=[Weak]() { if (auto* Self=Weak.Get()) Self->CancelCaptureInternal(false); };
     CaptureProcessor=MakeShared<FMythicModalInputProcessor>(this,MoveTemp(Routes));
     return CaptureProcessor->Start();
 }
+void UMythicControlsPage::UpdateCancelGesture() {
+    if (!PendingBack.IsValid() || bCancelCaptureQueued) return;
+    const float Progress = FMath::Clamp(float(FPlatformTime::Seconds() - BackPressedAt) / CancelSeconds, 0.f, 1.f);
+    if (Cancel->Shortcut) FMythicActionRim::Fill(*Cancel->Shortcut, *Cancel, Progress, CancelSeconds);
+    if (Progress >= 1.f) CancelCapture();
+}
+
+void UMythicControlsPage::ResetCancelGesture() {
+    if (!PendingBack.IsValid()) return;
+    PendingBack = EKeys::Invalid;
+    if (Cancel && Cancel->Shortcut) FMythicActionRim::Fill(*Cancel->Shortcut, *Cancel, 0.f, CancelSeconds);
+}
+
 void UMythicControlsPage::StopCaptureInput() {
+    ResetCancelGesture();
     auto Previous=MoveTemp(CaptureProcessor); CaptureProcessor.Reset();
     if (Previous) Previous->KeepOwnedReleases(MoveTemp(CaptureConsumedDowns));
     PassthroughCaptureMouse.Reset(); CaptureConsumedDowns.Reset();
@@ -696,6 +740,12 @@ FReply UMythicControlsPage::CaptureEvent(FKey Key,EInputEvent Event,bool Repeat)
     // cannot synthesize a mouse release after its A-down was swallowed while a different key was held.
     if (CaptureConsumedDowns.Contains(Key)) {
         if (Event==IE_Released) {
+            if (Key == PendingBack) {
+                // Check wall time again on release in case a slow frame crossed the threshold.
+                UpdateCancelGesture();
+                ResetCancelGesture();
+                if (!bCancelCaptureQueued) CaptureKey(Key);
+            }
             CaptureConsumedDowns.Remove(Key); IgnoreUntilRelease.Remove(Key);
             if (Candidate==Key) bCandidateReleased=true;
             if (bCancelCaptureQueued && CaptureConsumedDowns.IsEmpty()) { CancelCaptureInternal(true); return FReply::Handled(); }
@@ -712,8 +762,20 @@ FReply UMythicControlsPage::CaptureEvent(FKey Key,EInputEvent Event,bool Repeat)
         CancelCapture();
         return FReply::Handled();
     }
-    if (Candidate.IsValid()) return FReply::Handled();
-    CaptureKey(Key); return FReply::Handled();
+    if (Candidate.IsValid() || PendingBack.IsValid()) return FReply::Handled();
+    const auto *Router = ULocalPlayer::GetSubsystem<UMythicUIActionRouter>(GetOwningLocalPlayer());
+    if (Key.IsGamepadKey() && (Router ? Router->IsBackKey(Key) : Key == EKeys::Gamepad_FaceButton_Right)) {
+        if (!bCaptureGamepad) {
+            CancelCapture();
+            return FReply::Handled();
+        }
+        // A tap still binds Back.
+        PendingBack = Key;
+        BackPressedAt = FPlatformTime::Seconds();
+    } else {
+        CaptureKey(Key);
+    }
+    return FReply::Handled();
 }
 FReply UMythicControlsPage::NativeOnPreviewKeyDown(const FGeometry& G,const FKeyEvent& E) { if (CaptureProcessor) return Super::NativeOnPreviewKeyDown(G,E); const auto R=OwnsUser(E.GetUserIndex()) ? CaptureEvent(E.GetKey(),IE_Pressed,E.IsRepeat()):FReply::Unhandled(); return R.IsEventHandled() ? R:Super::NativeOnPreviewKeyDown(G,E); }
 FReply UMythicControlsPage::NativeOnKeyUp(const FGeometry& G,const FKeyEvent& E) { if (CaptureProcessor) return Super::NativeOnKeyUp(G,E); const auto R=OwnsUser(E.GetUserIndex()) ? CaptureEvent(E.GetKey(),IE_Released):FReply::Unhandled(); return R.IsEventHandled() ? R:Super::NativeOnKeyUp(G,E); }

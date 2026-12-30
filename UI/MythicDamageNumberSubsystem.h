@@ -368,7 +368,7 @@ public:
     void OnHUDPostRender(AHUD *HUD, UCanvas *Canvas);
 
 protected:
-    FString FormatMagnitude(float Magnitude) const;
+    FText FormatMagnitude(float Magnitude) const;
 
     /** Exact entry first, then each parent tag; null when nothing in TaggedStyles claims the tag. */
     const FMythicCombatTextStyle *FindTaggedStyle(const FGameplayTag &PresentationTag) const;

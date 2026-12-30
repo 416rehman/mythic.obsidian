@@ -591,6 +591,9 @@ struct MYTHIC_API FMythicUIStyle {
 
     static void ApplyTextStyle(UCommonTextBlock *Text, EMythicTextRole Role);
 
+    /** Name a pictorial control without opening a desktop tooltip over the player. */
+    static void Describe(UWidget &Widget, const FText &Label);
+
     static UObject *WidgetOuterFor(UWidget *Owner);
 
     static UWidget *MakeButton(UWidget *Owner, EMythicTextRole LabelRole, UCommonTextBlock *&OutLabel,

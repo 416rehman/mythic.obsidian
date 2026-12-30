@@ -83,6 +83,7 @@ void FMythicModalInputProcessor::Tick(float,FSlateApplication&,TSharedRef<ICurso
     }
     if (!Widget.IsValid()) { Stop(); return; }
     if (!HasFocus()) LoseFocus();
+    else if (Routes.WhileFocused) Routes.WhileFocused();
 }
 void FMythicModalInputProcessor::HandleActivation(bool bActive) { if (!bActive) LoseFocus(); }
 void FMythicModalInputProcessor::HandleFocusChanging(const FFocusEvent& Event,const FWeakWidgetPath&,

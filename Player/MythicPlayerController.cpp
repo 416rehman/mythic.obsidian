@@ -2682,7 +2682,7 @@ void AMythicPlayerController::ServerSetSessionRule_Implementation(FGameplayTag R
                    *GetNameSafe(this), *Rule.ToString());
             FMythicHudNotice Notice;
             Notice.Kind = EMythicNoticeKind::Warning;
-            Notice.Text = NSLOCTEXT("Mythic", "SessionRuleNotAdmin", "Only the host can change session rules.");
+            Notice.Text = NSLOCTEXT("Mythic", "SessionRuleNotAdmin", "You don’t have permission to change these rules.");
             Notice.Accent = FLinearColor(0.78f, 0.35f, 0.30f);
             Notice.StackKey = FName(TEXT("SessionRule.NotAdmin"));
             ClientRaiseHudNotice(Notice);
@@ -2959,8 +2959,8 @@ void AMythicPlayerController::ClientShowShieldBroken_Implementation() {
     }
     if (UMythicDamageNumberSubsystem *DamageNumbers = World->GetSubsystem<UMythicDamageNumberSubsystem>()) {
         const FVector Location = AvatarPawn->GetActorLocation() + FVector(0.0f, 0.0f, 70.0f);
-        DamageNumbers->AddCombatText(Location + FVector(0.0f, 0.0f, 40.0f), TEXT("Shield Broken!"),
-                                     FLinearColor(0.6f, 0.9f, 1.0f), 1.5f);
+        DamageNumbers->AddCombatText(Location + FVector(0.0f, 0.0f, 40.0f), NSLOCTEXT("MythicCombat", "ShieldBroken", "Shield Broken!"),
+                                     FLinearColor(0.6f, 0.9f, 1.0f), 1.5f, EMythicCombatTextOrigin::DirectDamage);
     }
 }
 
@@ -3087,10 +3087,12 @@ void AMythicPlayerController::ClientNotifyExhausted_Implementation(bool bExhaust
     if (UMythicDamageNumberSubsystem *DamageNumbers = World->GetSubsystem<UMythicDamageNumberSubsystem>()) {
         const FVector Loc = AvatarPawn->GetActorLocation() + FVector(0.0f, 0.0f, 90.0f);
         if (bExhausted) {
-            DamageNumbers->AddCombatText(Loc, TEXT("Winded!"), FLinearColor(1.0f, 0.55f, 0.1f), 1.2f);
+            DamageNumbers->AddCombatText(Loc, NSLOCTEXT("MythicCombat", "Winded", "Winded!"),
+                                         FLinearColor(1.0f, 0.55f, 0.1f), 1.2f, EMythicCombatTextOrigin::DirectDamage);
         }
         else {
-            DamageNumbers->AddCombatText(Loc, TEXT("Recovered"), FLinearColor(0.45f, 0.9f, 0.45f), 1.0f);
+            DamageNumbers->AddCombatText(Loc, NSLOCTEXT("MythicCombat", "Recovered", "Recovered"),
+                                         FLinearColor(0.45f, 0.9f, 0.45f), 1.0f, EMythicCombatTextOrigin::DirectDamage);
         }
     }
 }

@@ -8,6 +8,7 @@
 #include "MythicControlsPage.generated.h"
 
 class UMythicControlsComponent;
+class UMythicJourneyButton;
 class UMythicControlGlyph;
 class UImage;
 class UMythicIllustration;
@@ -38,8 +39,6 @@ public:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicIllustration> ActionPrint;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> ActionName;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> GroupName;
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> KeyboardPrint;
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> GamepadPrint;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicBindingKey> Keyboard;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicBindingKey> Gamepad;
     UMythicBindingKey *Cell(bool bPad) const { return bPad ? Gamepad.Get() : Keyboard.Get(); }
@@ -67,9 +66,7 @@ public:
     void SetRailFocus(UWidget* Rail,UWidget* FollowingSetting=nullptr);
     const TArray<FText> &GetBindingSections() const { return BindingSections; }
     UWidget *FindBindingSection(const FText &Section) const;
-    UWidget *SectionHeading(int32 Index) const {
-        return Headings.IsValidIndex(Index) ? Headings[Index].Get() : nullptr;
-    }
+    void ShowDeviceLegend(bool bReadingBindings);
     FText CurrentBindingSection() const;
     FSimpleDelegate OnSaveNoteChanged;
     const FText &GetSaveNote() const { return SaveStatus; }
@@ -99,6 +96,8 @@ private:
     void BeginCapture(EMythicControl Control,bool bGamepad);
     bool StartCaptureInput();
     void StopCaptureInput();
+    void UpdateCancelGesture();
+    void ResetCancelGesture();
     void CancelCaptureInternal(bool bRestoreFocus);
     FReply CapturePointerEvent(const FPointerEvent& Event,EInputEvent InputEvent);
     TSharedPtr<FMythicModalInputProcessor> CaptureProcessor;
@@ -132,6 +131,11 @@ private:
     UPROPERTY(EditDefaultsOnly, Category="Controls")
     TMap<EMythicControl, FSlateBrush> ActionPrints;
 
+    /** Seconds (0.2 to 2) to cancel controller recording with Back. Increase this for a slower ring
+     * and more time to release Back and use it as a binding instead. */
+    UPROPERTY(EditDefaultsOnly, Category = "Controls", meta = (ClampMin = "0.2", ClampMax = "2.0", Units = "s"))
+    float CancelSeconds = 0.46f;
+
     TWeakObjectPtr<UMythicBindingKey> LastKey;
     TWeakObjectPtr<UCommonButtonBase> LastCommand;
     FText SaveStatus;
@@ -139,6 +143,7 @@ private:
     TArray<FText> BindingSections;
     TArray<TWeakObjectPtr<UMythicBindingRow>> Headings;
     UPROPERTY(Transient) TArray<TObjectPtr<UMythicBindingRow>> Rows;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<class UHorizontalBox> DeviceLegend;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UScrollBox> ReadingScroll;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> OtherSettings;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> BindingList;
@@ -151,11 +156,13 @@ private:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> Waiting;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonTextBlock> Status;
 
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Retry;
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Confirm;
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Cancel;
-    UPROPERTY(meta=(BindWidget)) TObjectPtr<UCommonButtonBase> Reset;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicJourneyButton> Retry;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicJourneyButton> Confirm;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicJourneyButton> Cancel;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicJourneyButton> Reset;
     FKey Original;
+    FKey PendingBack;
+    double BackPressedAt = 0.0;
     bool bLastPad = false;
     FText ReviewIssue;
     EMythicControl CaptureControl=EMythicControl::Count;

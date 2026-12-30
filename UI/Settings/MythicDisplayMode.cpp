@@ -44,7 +44,7 @@ TArray<FIntPoint> FMythicDisplayMode::Resolutions(FIntPoint Desktop, FIntPoint C
 
 FText FMythicDisplayMode::Dimensions(FIntPoint Size) {
     const auto *Digits = &FNumberFormattingOptions::DefaultNoGrouping();
-    return FText::Format(NSLOCTEXT("MythicSettings", "DisplayDimensions", "{0} × {1}"),
+    return FText::Format(NSLOCTEXT("MythicSettings", "DisplayDimensions", "{0} × {1}"),
                          FText::AsNumber(Size.X, Digits), FText::AsNumber(Size.Y, Digits));
 }
 

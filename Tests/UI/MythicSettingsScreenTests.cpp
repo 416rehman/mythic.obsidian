@@ -132,6 +132,20 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
         const auto *Command = Cast<UMythicJourneyButton>(Tree->FindWidget(Name));
         TestTrue(Name, Command && Command->Print && Command->GetIsFocusable());
     }
+    for (const auto *Name : {TEXT("Confirm"), TEXT("Cancel")}) {
+        const auto *Button = Cast<UMythicJourneyButton>(Tree->FindWidget(Name));
+        const auto *CommandType = Button ? Cast<UWidgetBlueprintGeneratedClass>(Button->GetClass()) : nullptr;
+        const auto *CommandTree = CommandType ? CommandType->GetWidgetTreeArchetype() : nullptr;
+        TestTrue(TEXT("Review shows the device controls"), CommandTree &&
+                 Cast<UCommonActionWidget>(CommandTree->FindWidget(TEXT("Shortcut"))));
+    }
+    const auto *Legend = Tree->FindWidget(TEXT("DeviceLegend"));
+    if (!TestTrue(TEXT("The device key stays above the list"), Legend && Legend->GetParent() &&
+        Legend->GetParent()->GetParent() == List->GetParent())) return false;
+    for (const auto *Mark : {TEXT("KeyboardPrint"), TEXT("GamepadPrint")}) {
+        const auto *Symbol = Tree->FindWidget(Mark);
+        TestTrue(Mark, Symbol && Symbol->GetParent() == Legend && !RowTree->FindWidget(Mark));
+    }
     const auto *Reset = Tree->FindWidget(TEXT("Reset"));
     TestTrue(TEXT("Reset fades at the last line"), Reset && Cast<UMythicScrollRow>(Reset->GetParent()));
     using EControl = EMythicSettingControl;

@@ -40,7 +40,7 @@ void UMythicQuickUseHudCell::ClearDefinition() {
     DefinitionLoad.Reset();
     ShownKey = {};
     Illustration->SetIcon(nullptr);
-    SetToolTipText(FText::GetEmpty());
+    FMythicUIStyle::Describe(*Illustration, FText::GetEmpty());
 }
 
 void UMythicQuickUseHudCell::NativeDestruct() {
@@ -79,7 +79,7 @@ void UMythicQuickUseHudCell::Refresh() {
         ShownKey = Key;
         if (!Key.IsValid()) return;
         if (Entry) {
-            SetToolTipText(Entry->Name);
+            FMythicUIStyle::Describe(*Illustration, Entry->Name);
             if (!UMythicIllustration::Paint(Illustration, Key.Definition)) Illustration->SetIcon(Entry->Icon);
         } else if (Key.Definition.ResolveObject()) {
             ResolveSelectedDefinition();
@@ -95,7 +95,7 @@ void UMythicQuickUseHudCell::Refresh() {
 
 void UMythicQuickUseHudCell::ResolveSelectedDefinition() {
     if (const auto *Definition = Cast<UItemDefinition>(ShownKey.Definition.ResolveObject())) {
-        SetToolTipText(Definition->Name);
+        FMythicUIStyle::Describe(*Illustration, Definition->Name);
         Illustration->SetItem(Definition);
     }
 }

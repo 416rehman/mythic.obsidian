@@ -287,6 +287,7 @@ private:
     /** Updates labels, enabled states and explicit focus routes from the current staging transaction. */
     bool IsReadingBindings() const;
     void OnViewportResized(FViewport *Viewport, uint32);
+    void RefreshDisplayOptions(bool bReadMonitor);
     void RequestFocusInView();
     void StopAudition(FName Except = NAME_None);
     void BringFocusIntoView(float DeltaTime);
@@ -296,6 +297,7 @@ private:
     uint64 ResizeFrame = MAX_uint64;
     FDelegateHandle LayoutHandle;
     FDelegateHandle ResizeHandle;
+    FDelegateHandle MonitorHandle;
     FDelegateHandle InterfaceHandle;
     void RefreshActionBar();
     void RefreshActionHelp();

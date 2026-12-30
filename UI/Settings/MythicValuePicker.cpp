@@ -41,7 +41,8 @@ void UMythicValuePicker::RefreshChoices() {
     const auto Labels = OwnerRow->GetOptionLabels();
     const int32 Current = OwnerRow->GetOptionIndex();
     const auto *Previous = Cast<UMythicSettingChoice>(Values->GetSelectedItem());
-    int32 Focus = Current;
+    const bool bBrowsing = Previous && !Previous->bCurrent;
+    int32 Focus = bBrowsing ? INDEX_NONE : Current;
     TArray<FMythicCollectionChoice> Options;
     Options.Reserve(Labels.Num());
     Entries.SetNum(Labels.Num());
@@ -54,12 +55,17 @@ void UMythicValuePicker::RefreshChoices() {
             Item->Label = Labels[Index];
             Item->bCurrent = bCurrent;
         }
-        if (Previous && !Previous->bCurrent && Previous->Label.EqualTo(Item->Label)) Focus = Index;
+        if (bBrowsing && Previous->Label.EqualTo(Item->Label)) Focus = Index;
         Options.Emplace(Item.Get(), Item->Label);
     }
     SearchBar->Present(MoveTemp(Options));
     ApplyFilter();
-    if (Entries.IsValidIndex(Focus)) SearchBar->Reveal(Entries[Focus]);
+    if (Entries.IsValidIndex(Focus) && SearchBar->Matches().Contains(Entries[Focus].Get())) {
+        SearchBar->Reveal(Entries[Focus]);
+    } else if (Previous) {
+        // A resize or monitor removal can take the highlighted mode away between presses.
+        Values->ClearSelection();
+    }
 }
 
 void UMythicValuePicker::ApplyFilter() {

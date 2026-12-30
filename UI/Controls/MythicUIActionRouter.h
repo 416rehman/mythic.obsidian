@@ -11,6 +11,7 @@ class MYTHIC_API UMythicUIActionRouter : public UCommonUIActionRouterBase {
     GENERATED_BODY()
 
 public:
+    bool IsBackKey(const FKey &Key) const;
     virtual void Initialize(FSubsystemCollectionBase &Subsystems) override;
     virtual ERouteUIInputResult ProcessInput(FKey Key, EInputEvent InputEvent) const override;
     static bool IsPointerMoving(ULocalPlayer *Local);
@@ -26,6 +27,5 @@ private:
 #if WITH_EDITOR
     void RestoreViewportInput();
 #endif
-    bool IsBackKey(const FKey &Key) const;
     UCommonActivatableWidget *FindActiveMenu() const;
 };

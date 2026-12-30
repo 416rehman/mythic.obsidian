@@ -2,6 +2,7 @@
 #include "UI/Settings/MythicSettingsScreenBase.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/Controls/MythicInputStep.h"
@@ -32,6 +33,7 @@
 #include "GameModes/MythicTags_Session.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "ICommonInputModule.h"
+#include "GenericPlatform/GenericApplication.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -123,6 +125,10 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
     Draft->RevertStaged();
     Draft->ReadDisplayModes(true);
     ResizeHandle = FViewport::ViewportResizedEvent.AddUObject(this, &ThisClass::OnViewportResized);
+    if (FMythicDisplayMode::CanChange(GetWorld())) {
+        MonitorHandle = FSlateApplication::Get().GetPlatformApplication()->OnDisplayMetricsChanged().AddWeakLambda(
+            this, [this](const FDisplayMetrics &) { RefreshDisplayOptions(true); });
+    }
     if (auto *Settings = UMythicUserSettings::Get()) {
         Settings->OnPreferenceSaveChanged.AddUObject(this, &ThisClass::PushChrome);
         InterfaceHandle = Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RequestFocusInView);
@@ -227,6 +233,7 @@ void UMythicSettingsScreenBase::BuildScreen() {
         CategoryContainers.Add(Container);
         const TArray<FMythicSettingDefinition> CatRows = GetRowsForCategory(CatIndex);
 
+        UMythicScrollRow *Heading = nullptr;
         for (const FMythicSettingDefinition &Def : CatRows) {
             if (CatIndex == ControlsCategory && Def.Control == EMythicSettingControl::Keybind) continue;
             if (CatIndex != ControlsCategory && IsGroupHeading(Def)) continue;
@@ -243,11 +250,17 @@ void UMythicSettingsScreenBase::BuildScreen() {
             }
             UPanelSlot *Added = Column->AddChild(Row);
             if (UVerticalBoxSlot *VSlot = Cast<UVerticalBoxSlot>(Added)) {
+                const auto &Style = FMythicUIStyle::Get();
                 const bool bHeading = IsGroupHeading(Def);
+                if (bHeading) {
+                    Heading = Cast<UMythicScrollRow>(Row->GetRootWidget());
+                } else if (Heading) {
+                    Heading->KeepWithNext(Row, Style.SectionHeadingGap);
+                    Heading = nullptr;
+                }
                 const bool bFirst = Column->GetChildrenCount() <= 1;
-                const UMythicUIStyleSettings &S = FMythicUIStyle::Get();
-                VSlot->SetPadding(FMargin(0.0f, (bHeading && !bFirst) ? S.SectionGap : 0.0f,
-                                          0.0f, bHeading ? S.SectionHeadingGap : 0.0f));
+                VSlot->SetPadding(FMargin(0.0f, (bHeading && !bFirst) ? Style.SectionGap : 0.0f,
+                                          0.0f, bHeading ? Style.SectionHeadingGap : 0.0f));
             }
         }
     }
@@ -265,6 +278,7 @@ void UMythicSettingsScreenBase::PushChrome() {
     if (LensHelp && ActiveCategory == PreviewCategory) {
         LensHelp->SetText(ActionHelp.IsEmpty() ? FocusedRow.Description : ActionHelp);
     }
+    if (ActiveCategory == ControlsCategory) ControlsPage->ShowDeviceLegend(bControlHelp);
     if (bControlHelp) HighlightSection(ControlsPage->CurrentBindingSection());
     else if (bHasFocus && SectionGroup) {
         HighlightSection(ActiveCategory == ControlsCategory ? SectionTitles.Last() : FocusedRow.Group);
@@ -694,8 +708,7 @@ void UMythicSettingsScreenBase::GoToSection(int32 Index) {
         && SectionReturn->IsVisible()) {
         Target = SectionReturn.Get();
     } else if (ActiveCategory == ControlsCategory) {
-        SectionStart = ControlsPage->SectionHeading(Index);
-        if (!SectionStart.IsValid() && !ActiveRows.IsEmpty()) SectionStart = ActiveRows[0].Get();
+        SectionStart = ControlsPage->GetBindingSections().IsValidIndex(Index) ? Target : ActiveRows[0].Get();
     }
     SectionReturn.Reset();
     RefreshSectionShortcut();
@@ -1019,17 +1032,20 @@ void UMythicSettingsScreenBase::UpdateCompactTitle() {
     if (Loaded && Loaded->Categories.IsValidIndex(Index)) CompactTitle->SetText(Loaded->Categories[Index].Label);
 }
 
+void UMythicSettingsScreenBase::RefreshDisplayOptions(bool bReadMonitor) {
+    if (!Draft || Draft->IsTestingDisplay()) return;
+    Draft->ReadDisplayModes(bReadMonitor);
+    for (const auto &Row : ActiveRows) {
+        if (Row && Row->GetDefinition().Source == EMythicSettingSource::Special) Row->Redraw();
+    }
+    PushChrome();
+}
+
 void UMythicSettingsScreenBase::OnViewportResized(FViewport *Viewport, uint32) {
     const auto *World = GetWorld();
     const auto *Client = World ? World->GetGameViewport() : nullptr;
     if (Client && Client->Viewport == Viewport) {
-        if (Draft && !Draft->IsTestingDisplay()) {
-            Draft->ReadDisplayModes(false);
-            for (auto &Row : ActiveRows) {
-                if (Row && Row->GetDefinition().Source == EMythicSettingSource::Special) Row->Redraw();
-            }
-            PushChrome();
-        }
+        RefreshDisplayOptions(false);
         ResizeFrame = GFrameCounter;
         if (LayoutHandle.IsValid()) {
             FSlateApplication::Get().OnPostTick().Remove(LayoutHandle);
@@ -1057,7 +1073,7 @@ void UMythicSettingsScreenBase::BringFocusIntoView(float) {
     LayoutHandle.Reset();
     if (!IsActivated() || bLeavingSettings) return;
     FitCategoryStrip();
-    // Direct jumps reveal the new heading. Ordinary movement and return visits keep the current scroll.
+    // Direct jumps reveal the first control. Ordinary movement and return visits keep the current scroll.
     const bool bJump = ActiveCategory == ControlsCategory && SectionStart.IsValid();
     UWidget *Target = bJump ? SectionStart.Get() : NativeGetDesiredFocusTarget();
     SectionStart.Reset();
@@ -1146,6 +1162,10 @@ void UMythicSettingsScreenBase::FollowVisibleRows(float) {
 void UMythicSettingsScreenBase::NativeOnDeactivated() {
     StopAudition();
     FViewport::ViewportResizedEvent.Remove(ResizeHandle);
+    if (MonitorHandle.IsValid() && FSlateApplication::IsInitialized()) {
+        FSlateApplication::Get().GetPlatformApplication()->OnDisplayMetricsChanged().Remove(MonitorHandle);
+        MonitorHandle.Reset();
+    }
     if (LayoutHandle.IsValid() && FSlateApplication::IsInitialized()) {
         FSlateApplication::Get().OnPostTick().Remove(LayoutHandle);
         LayoutHandle.Reset();

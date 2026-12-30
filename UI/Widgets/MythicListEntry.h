@@ -33,8 +33,16 @@ UCLASS()
 class MYTHIC_API UMythicScrollRow : public USizeBox {
     GENERATED_BODY()
 
+public:
+    /** Do not bring a heading into view until its first row is readable. */
+    void KeepWithNext(UWidget *FirstRow, float Spacing = 0.f);
+
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;
+
+private:
+    TWeakObjectPtr<UWidget> FollowingRow;
+    float RowGap = 0.f;
 };
 
 /** Recycled rows share pointer and selection states. The containing list owns navigation and activation. */

@@ -180,7 +180,7 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
         auto Painting = *GemArt;
         Painting.ImageSize = Size;
         StoneGlyph->SetBrush(Painting);
-        StoneGlyph->SetToolTipText(bEquipped ? Fact.EquippedGem : Fact.InspectedGem);
+        FMythicUIStyle::Describe(*StoneGlyph, bEquipped ? Fact.EquippedGem : Fact.InspectedGem);
     }
     Strike->SetVisibility(bMeasure ? Shown : Hidden);
     OptionalValue(Measure, bMeasure ? Amount : FText());
@@ -232,7 +232,8 @@ void UMythicItemValue::Present(const FMythicItemFact &Fact, bool bEquipped, bool
         const bool bBetter = Fact.Verdict == EMythicComparisonVerdict::Better;
         Direction->SetRenderTransformAngle(bBetter ? -90.f : 90.f);
         Direction->SetColorAndOpacity(Colour);
-        Direction->SetToolTipText(bBetter ? LOCTEXT("Better", "Improves when equipped") : LOCTEXT("Worse", "Decreases in benefit when equipped"));
+        FMythicUIStyle::Describe(*Direction, bBetter ? LOCTEXT("Better", "Improves when equipped")
+            : LOCTEXT("Worse", "Decreases in benefit when equipped"));
     }
 
     const bool bDelta = !bSingle && !bEquipped && !Fact.Difference.IsEmpty();

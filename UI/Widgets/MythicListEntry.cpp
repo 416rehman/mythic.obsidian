@@ -31,14 +31,22 @@ int32 TileColumns(const UTileView &Tiles) {
 
 class SMythicScrollRow final : public SBox {
 public:
+    TWeakObjectPtr<UWidget> FollowingRow;
+    float RowGap = 0.f;
+
     int32 OnPaint(const FPaintArgs &Args, const FGeometry &Geometry, const FSlateRect &Clip,
                   FSlateWindowElementList &Elements, int32 Layer, const FWidgetStyle &Style, bool bEnabled) const override {
         const FSlateRect Bounds = Geometry.GetRenderBoundingRect();
-        if (Bounds.Top >= Clip.Top && Bounds.Bottom <= Clip.Bottom) {
+        float Bottom = Clip.Bottom;
+        if (const UWidget *Row = FollowingRow.Get(); Row && Row->IsVisible()) {
+            const float Scale = Geometry.GetAccumulatedLayoutTransform().GetScale();
+            Bottom -= (RowGap + Row->GetDesiredSize().Y * 0.5f) * Scale + (Bounds.Bottom - Bounds.Top) * 0.5f;
+        }
+        if (Bounds.Top >= Clip.Top && Bounds.Bottom <= Bottom) {
             return SBox::OnPaint(Args, Geometry, Clip, Elements, Layer, Style, bEnabled);
         }
         const float Middle = Bounds.GetCenter().Y;
-        const float Inset = FMath::Min(Middle - Clip.Top, Clip.Bottom - Middle);
+        const float Inset = FMath::Min(Middle - Clip.Top, Bottom - Middle);
         if (Inset <= 0.f) return Layer;
         FWidgetStyle Ink(Style);
         const float Opacity = FMath::SmoothStep(0.f, Middle - Bounds.Top, Inset);
@@ -70,8 +78,21 @@ public:
 };
 }
 
+void UMythicScrollRow::KeepWithNext(UWidget *FirstRow, float Spacing) {
+    FollowingRow = FirstRow;
+    RowGap = Spacing;
+    if (auto Box = StaticCastSharedPtr<SMythicScrollRow>(MySizeBox)) {
+        Box->FollowingRow = FollowingRow;
+        Box->RowGap = RowGap;
+        Box->Invalidate(EInvalidateWidgetReason::Paint);
+    }
+}
+
 TSharedRef<SWidget> UMythicScrollRow::RebuildWidget() {
-    MySizeBox = SNew(SMythicScrollRow);
+    auto Box = SNew(SMythicScrollRow);
+    Box->FollowingRow = FollowingRow;
+    Box->RowGap = RowGap;
+    MySizeBox = Box;
     if (GetChildrenCount()) CastChecked<USizeBoxSlot>(GetContentSlot())->BuildSlot(MySizeBox.ToSharedRef());
     return MySizeBox.ToSharedRef();
 }

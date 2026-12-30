@@ -246,7 +246,7 @@ void UMythicDamageNumberSubsystem::AddResolvedCombatText(const FMythicResolvedCo
         if (FMath::IsFinite(CombinedMagnitude)
             && CombinedMagnitude <= static_cast<double>(TNumericLimits<float>::Max())) {
             Existing->Magnitude = static_cast<float>(CombinedMagnitude);
-            Existing->CachedText = FText::FromString(FormatMagnitude(Existing->Magnitude));
+            Existing->CachedText = FormatMagnitude(Existing->Magnitude);
             Existing->WorldLocation = ResolvedWorldLocation;
             Existing->TargetOffset = PresentationOffset;
             Existing->bIsCritical |= Event.bCritical && !bStatusTick
@@ -268,7 +268,7 @@ void UMythicDamageNumberSubsystem::AddResolvedCombatText(const FMythicResolvedCo
     NewData.StatusDefinition = StatusDefinition;
     NewData.Origin = Event.Origin;
     NewData.Magnitude = Event.Magnitude;
-    NewData.CachedText = FText::FromString(FormatMagnitude(Event.Magnitude));
+    NewData.CachedText = FormatMagnitude(Event.Magnitude);
     NewData.SpawnTime = CurrentTime;
     NewData.Lifetime = ResolveDefaultLifetime(Config);
     NewData.ID = NextID++;
@@ -352,7 +352,7 @@ void UMythicDamageNumberSubsystem::AddDodgeNumber(FVector WorldLocation) {
     const EMythicDamageNumberAnimStyle DodgeStyle = Config
                                                         ? Config->DodgeAnimStyle
                                                         : EMythicDamageNumberAnimStyle::FloatUpSlow;
-    AddCombatTextInternal(WorldLocation, FText::FromString(TEXT("DODGE")), DodgeColor, 1.0f, DodgeStyle,
+    AddCombatTextInternal(WorldLocation, NSLOCTEXT("MythicCombat", "Dodge", "Dodge"), DodgeColor, 1.0f, DodgeStyle,
                           EMythicCombatTextOrigin::DirectDamage);
 }
 
@@ -514,19 +514,28 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
     }
 }
 
-FString UMythicDamageNumberSubsystem::FormatMagnitude(float Magnitude) const {
-    const float AbsMagnitude = FMath::Abs(Magnitude);
-
-    if (Config && Config->bAbbreviateLargeNumbers) {
-        if (AbsMagnitude >= Config->MillionThreshold) {
-            return FString::Printf(TEXT("%.1fM"), AbsMagnitude / 1000000.0f);
-        }
-        else if (AbsMagnitude >= Config->ThousandThreshold) {
-            return FString::Printf(TEXT("%.1fK"), AbsMagnitude / 1000.0f);
-        }
+FText UMythicDamageNumberSubsystem::FormatMagnitude(float Magnitude) const {
+    // Only finite, positive hits enter the feed. Never present a small hit as a miss.
+    if (Magnitude < 1.f) {
+        return FText::Format(NSLOCTEXT("MythicCombat", "BelowOne", "<{0}"), FText::AsNumber(1));
     }
 
-    return FString::Printf(TEXT("%lld"), FMath::RoundToInt64(AbsMagnitude));
+    FNumberFormattingOptions Digits;
+    Digits.SetRoundingMode(ERoundingMode::HalfFromZero);
+    if (Config && Config->bAbbreviateLargeNumbers) {
+        Digits.SetMaximumFractionalDigits(1);
+        // At one decimal, the last 50 points of a million would otherwise read as 1,000K.
+        const bool bThousands = Magnitude >= Config->ThousandThreshold;
+        if (Magnitude >= Config->MillionThreshold ||
+            (bThousands && Magnitude >= 999950.f && Config->MillionThreshold == 1000000.f)) {
+            return FText::Format(NSLOCTEXT("MythicCombat", "Millions", "{0}M"), FText::AsNumber(Magnitude / 1000000., &Digits));
+        }
+        if (bThousands) {
+            return FText::Format(NSLOCTEXT("MythicCombat", "Thousands", "{0}K"), FText::AsNumber(Magnitude / 1000., &Digits));
+        }
+    }
+    Digits.SetMaximumFractionalDigits(0);
+    return FText::AsNumber(Magnitude, &Digits);
 }
 
 FVector2D UMythicDamageNumberSubsystem::CalculateAnimationOffset(const FMythicDamageNumberData &Data, float CurrentTime) const {

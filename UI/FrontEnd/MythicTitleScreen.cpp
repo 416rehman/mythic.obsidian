@@ -97,14 +97,21 @@ FText Summary(const FMythicCharacterMetadata &Entry) {
 
 void UMythicJourneyButton::NativePreConstruct() {
     Super::NativePreConstruct();
-    ShowPrint(*Pictogram, Print);
+    ShowPrint(*Pictogram, bShowShortcut ? nullptr : Print.Get());
+}
+
+void UMythicJourneyButton::ShowShortcut() {
+    if (!Shortcut) return;
+    bShowShortcut = true;
+    Pictogram->SetVisibility(ESlateVisibility::Collapsed);
+    Shortcut->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UMythicJourneyButton::SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled) {
     Print = Picture;
     FMythicUIStyle::SetCommand(this, Caption, bEnabled, ChoiceLight->ChoiceLabel);
     if (Caption.IsEmpty()) return;
-    ShowPrint(*Pictogram, Print);
+    ShowPrint(*Pictogram, bShowShortcut ? nullptr : Print.Get());
     ChoiceLight->RefreshFeedback();
 }
 

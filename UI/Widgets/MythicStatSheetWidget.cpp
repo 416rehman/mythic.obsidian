@@ -451,7 +451,8 @@ void UMythicStatSheetWidget::ApplyContributionTooltip(FMythicStatRowWidgets &Row
 void UMythicPrimaryMeasure::Present(const FMythicStatSummaryLine &Line) {
     Caption->SetText(Line.Label);
     Amount->SetText(Line.Value);
-    SetToolTipText(Line.Description);
+    FMythicUIStyle::Describe(*Caption, Line.Description.IsEmpty() ? Line.Label :
+        FText::Format(NSLOCTEXT("Mythic", "StatLabelHelp", "{0}. {1}"), Line.Label, Line.Description));
     if (!Line.Icon.IsNull()) Mark->SetIcon(Line.Icon);
     Mark->SetVisibility(Line.Icon.IsNull() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }

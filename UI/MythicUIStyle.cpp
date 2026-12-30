@@ -111,6 +111,15 @@ UWidget *FMythicUIStyle::MakeButton(UWidget *Owner, EMythicTextRole LabelRole, U
     return Plain;
 }
 
+void FMythicUIStyle::Describe(UWidget &Widget, const FText &Label) {
+#if WITH_ACCESSIBILITY
+    if (const auto Slate = Widget.GetCachedWidget()) {
+        Slate->SetAccessibleBehavior(EAccessibleBehavior::Custom, Label);
+        Slate->SetAccessibleBehavior(EAccessibleBehavior::Custom, Label, EAccessibleType::Summary);
+    }
+#endif
+}
+
 void FMythicUIStyle::SetCommand(UCommonButtonBase *Button, const FText &Caption, bool bEnabled, FName LabelName) {
     if (!Button) return;
     Button->SetVisibility(Caption.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);

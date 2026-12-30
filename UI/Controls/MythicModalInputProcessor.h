@@ -21,6 +21,7 @@ public:
         TFunction<bool(const FPointerEvent&)> MouseMove;
         TFunction<bool(const FPointerEvent&)> MouseWheel;
         TFunction<void()> FocusLost;
+        TFunction<void()> WhileFocused;
     };
     FMythicModalInputProcessor(UCommonActivatableWidget* InWidget,FRoutes InRoutes);
     bool Start();
