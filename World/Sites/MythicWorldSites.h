@@ -19,8 +19,10 @@ class UMythicSiteComponent;
 struct MYTHIC_API FMythicWorldSite {
     FTransform Pose;
     FPrimaryAssetId Identity;
-    /** The point players aim at. It is outside the prop, so the prop never hides it. */
+    /** Common point for aiming and reach. Authored sites put it just outside their collision. */
     FVector Anchor = FVector::ZeroVector;
+    /** Height from the contact point to the top of a freestanding mesh. */
+    uint16 ContactHalfHeight = 0;
     /** Answers for the actions players can take here. */
     TWeakObjectPtr<UObject> Provider;
     /** Null for a pen, which has no prop. */

@@ -22,7 +22,7 @@
 #include "ICommonInputModule.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Layout/WidgetPath.h"
-#include "UI/Kit/MythicKitInputs.h"
+#include "UI/Controls/MythicInputStep.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Interfaces/OnlineIdentityInterface.h"

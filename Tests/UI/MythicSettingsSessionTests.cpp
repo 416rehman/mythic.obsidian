@@ -191,9 +191,9 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
     Draft->PlayerControllerChanged(Guest);
     TestFalse(TEXT("a non-admin sees the row unavailable"), Draft->IsSettingAvailable(PvPRow));
     TestEqual(TEXT("a non-admin still reads the live value"), Draft->ReadValue(PvPRow), 1.0f, 0.0f);
-    Draft->RestoreDefaults(Catalog);
+    Draft->RestoreDefaults(Catalog, PvPRow);
     TestFalse(TEXT("a non-admin Restore Defaults stages nothing"), Draft->HasStagedChanges());
-    TestFalse(TEXT("unavailable rows never count as non-default"), Draft->HasNonDefaultValues(Catalog));
+    TestFalse(TEXT("unavailable rows never count as non-default"), Draft->HasNonDefaultValues(Catalog, PvPRow));
 
     // The buffer does not know who you are; the server does. A staged guest write must die at the RPC.
     Draft->WriteValue(PvPRow, 0.0f);
@@ -205,8 +205,8 @@ bool FMythicSettingsSessionReadOnlyTest::RunTest(const FString &Parameters) {
 
     Draft->PlayerControllerChanged(Host);
     TestTrue(TEXT("the admin sees the row available"), Draft->IsSettingAvailable(PvPRow));
-    TestTrue(TEXT("the admin sees PvP as non-default"), Draft->HasNonDefaultValues(Catalog));
-    Draft->RestoreDefaults(Catalog);
+    TestTrue(TEXT("the admin sees PvP as non-default"), Draft->HasNonDefaultValues(Catalog, PvPRow));
+    Draft->RestoreDefaults(Catalog, PvPRow);
     TestTrue(TEXT("an admin Restore Defaults stages the reset"), Draft->HasStagedChanges());
     TestEqual(TEXT("the row previews the default"), Draft->ReadValue(PvPRow), 0.0f, 0.0f);
     auto *Visitor = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));

@@ -55,6 +55,9 @@ public:
 
     void SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled = true);
 
+    /** Optional device hint next to a choice with a direct shortcut. */
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonActionWidget> Shortcut;
+
 protected:
     virtual void NativePreConstruct() override;
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;

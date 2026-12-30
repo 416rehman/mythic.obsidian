@@ -31,8 +31,6 @@ class MYTHIC_API UMythicSettingsScreenBase : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
-    explicit UMythicSettingsScreenBase(const FObjectInitializer &ObjectInitializer);
-
     /** The catalog drives everything on screen. Without one the screen is empty by design, not by accident. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
     TSoftObjectPtr<UMythicSettingsCatalog> Catalog;
@@ -51,15 +49,12 @@ protected:
     UFUNCTION()
     void HandleBackAction();
 
-    /**
-     * Exclusive selection for the rail.
-     *
-     * SetIsSelected(false) is ignored by a CommonButtonBase that is neither toggleable nor in a group, so
-     * every category the player visited stayed underlined and the rail showed several active tabs at once.
-     * A button group owns that invariant instead of each button being asked to give up its own state.
-     */
-    UPROPERTY()
-    TObjectPtr<UCommonButtonGroupBase> RailGroup;
+    /** Tabs and section shortcuts each have one current entry. */
+    UPROPERTY(Transient)
+    TObjectPtr<UCommonButtonGroupBase> TabGroup;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UCommonButtonGroupBase> SectionGroup;
 
     /** Enhanced Input actions for the two things this screen commits. Designer-assignable. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Input")
@@ -67,6 +62,18 @@ protected:
 
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Input")
     TSoftObjectPtr<class UInputAction> RestoreDefaultsInputAction;
+
+    /** Shortcut between the current field and its section list. The hint follows the active device. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Input")
+    TObjectPtr<UInputAction> SectionAction;
+
+    /** Move one tab to the left using the screen's Enhanced Input context. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Input")
+    TObjectPtr<UInputAction> PreviousCategoryAction;
+
+    /** Move one tab to the right using the screen's Enhanced Input context. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Input")
+    TObjectPtr<UInputAction> NextCategoryAction;
 
     FInputActionBindingHandle ApplyBinding;
     FInputActionBindingHandle RestoreBinding;
@@ -83,6 +90,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetActiveCategoryIndex(int32 Index);
 
+    bool IsEditingNumber() const;
     bool IsTurningPage() const { return PendingCategory != INDEX_NONE; }
 
     /** Step to the next or previous tab, wrapping. The shoulder buttons land here. */
@@ -130,7 +138,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void ApplyAndSave();
 
-    /** Every setting back to its authored default. One loop over the catalog, so none can be missed. */
+    /** Name the group before replacing any of its draft values. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void RestoreDefaults();
 
@@ -155,9 +163,11 @@ public:
 
 protected:
     virtual void NativeOnInitialized() override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual void NativeDestruct() override;
     virtual bool NativeOnHandleBackAction() override;
     virtual void NativeOnActivated() override;
+    virtual void NativeOnAddedToFocusPath(const FFocusEvent &InFocusEvent) override;
     virtual void NativeOnDeactivated() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
@@ -174,6 +184,21 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
     TSubclassOf<class UMythicJourneyButton> TabButtonClass;
 
+    /** The section index shares tab behaviour and has its own left-aligned focus and selection marks. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
+    TSubclassOf<UMythicJourneyButton> SectionButtonClass;
+
+    /** Identifies the single setting and its default value before confirmation. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Reset")
+    TObjectPtr<class UMaterialInterface> ResetFieldMark;
+
+    /** Distinguishes a section reset from restoring the entire category. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Reset")
+    TObjectPtr<class UMaterialInterface> ResetGroupMark;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> CompactTitle;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> OpenView;
+
     /** Explain the focused control next to its value. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_DetailTitle;
@@ -188,7 +213,7 @@ protected:
     FText ApplyLabel = NSLOCTEXT("Mythic", "SettingsApply", "Apply");
 
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
-    FText DefaultsLabel = NSLOCTEXT("Mythic", "SettingsDefaults", "Defaults");
+    FText DefaultsLabel = NSLOCTEXT("MythicSettings", "RestoreGroup", "Restore defaults");
 
     /** Footer label while there is nothing to discard. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
@@ -211,6 +236,12 @@ protected:
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> Rail;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<UPanelWidget> Tabs;
+
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<class UScrollBox> SectionScroll;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UPanelWidget> RowList;
@@ -257,11 +288,18 @@ private:
     bool IsReadingBindings() const;
     void OnViewportResized(FViewport *Viewport, uint32);
     void RequestFocusInView();
-    void BringFocusIntoView();
-    bool bReflowPending = false;
+    void StopAudition(FName Except = NAME_None);
+    void BringFocusIntoView(float DeltaTime);
+    UFUNCTION()
+    void OnRowsScrolled(float Offset);
+    void FollowVisibleRows(float DeltaTime);
+    uint64 ResizeFrame = MAX_uint64;
+    FDelegateHandle LayoutHandle;
     FDelegateHandle ResizeHandle;
     FDelegateHandle InterfaceHandle;
     void RefreshActionBar();
+    void RefreshActionHelp();
+    FText FocusedActionHelp() const;
 
     /** Unregisters activation-owned CommonUI bindings so reopening this same screen cannot duplicate them. */
     void ReleaseActionBindings();
@@ -272,6 +310,16 @@ private:
     void EnterCategory(int32 Index);
 
     void HandleTabClicked(int32 CategoryIndex);
+    void BuildSections();
+    void FitCategoryStrip();
+    void UpdateCompactTitle();
+    void PresentSection(int32 Index, int32 Category);
+    void HighlightSection(const FText &Name);
+    void GoToSection(int32 Index);
+    UWidget *SectionTarget(int32 Index) const;
+    void ShowFieldHelp(bool bShow);
+    TArray<FText> SectionTitles;
+    float FullStripWidth = 0.f;
 
     /** One column per tab in the same order as the category rail. */
     UPROPERTY()
@@ -293,7 +341,12 @@ private:
     TArray<TObjectPtr<UMythicSettingRowBase>> SessionRows;
 
     /** The one real commit. ApplyAndSave reaches it directly or through the PvP prompt. */
-    void CommitApply();
+    void CommitApply(bool bKeptDisplay = false);
+    void AskAboutDisplay(FIntPoint Size);
+
+    /** Seconds to confirm a new screen size. The clock continues while the world is paused. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Display", meta = (ClampMin = "5", Units = "s"))
+    float DisplayTrialSeconds = 15.f;
 
     /** True when Apply would turn Player vs Player on for the session. */
     bool NeedsPvPConfirm() const;
@@ -346,12 +399,17 @@ private:
     void HandleCategoryInput(int32 Delta);
     bool CanCycleCategoryFromInput() const;
     void RefreshCategoryHints();
+    void RefreshSectionShortcut();
+    void SwitchSectionFocus();
+    int32 FocusedSectionIndex() const;
+    FUIActionBindingHandle SectionBinding;
+    TWeakObjectPtr<UWidget> SectionReturn;
+    TWeakObjectPtr<UWidget> SectionStart;
+    bool bBrowsingSections = false;
+    int32 ReturnSectionIndex = INDEX_NONE;
+
     FUIActionBindingHandle PreviousCategoryBinding;
     FUIActionBindingHandle NextCategoryBinding;
-    UPROPERTY()
-    TObjectPtr<UInputAction> PreviousCategoryAction;
-    UPROPERTY()
-    TObjectPtr<UInputAction> NextCategoryAction;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> TabCues;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousTabCue;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextTabCue;

@@ -11,7 +11,6 @@ class UMythicControlsComponent;
 class UMythicControlGlyph;
 class UImage;
 class UMythicIllustration;
-class UMythicSkillComponent;
 class UMythicControlUserSettings;
 class UCommonTextBlock;
 class UVerticalBox;
@@ -28,6 +27,7 @@ public:
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> KeyMark;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicControlGlyph> Turn;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UImage> FixedMark;
+    UPROPERTY(meta=(BindWidget)) TObjectPtr<UMythicIllustration> ViaGear;
 };
 
 UCLASS(Abstract, meta=(DisableNativeTick))
@@ -62,7 +62,15 @@ public:
     void AskToClear();
     UWidget* GetBindingFocus() const { return NativeGetDesiredFocusTarget(); }
     UVerticalBox *GetSettingsColumn() const { return OtherSettings; }
+    UScrollBox *GetReadingScroll() const { return ReadingScroll; }
+    void AppendBindingTargets(TArray<UWidget *> &Targets) const;
     void SetRailFocus(UWidget* Rail,UWidget* FollowingSetting=nullptr);
+    const TArray<FText> &GetBindingSections() const { return BindingSections; }
+    UWidget *FindBindingSection(const FText &Section) const;
+    UWidget *SectionHeading(int32 Index) const {
+        return Headings.IsValidIndex(Index) ? Headings[Index].Get() : nullptr;
+    }
+    FText CurrentBindingSection() const;
     FSimpleDelegate OnSaveNoteChanged;
     const FText &GetSaveNote() const { return SaveStatus; }
     FMythicControlFocusHelp OnFocusHelp;
@@ -120,16 +128,16 @@ private:
     UPROPERTY(EditDefaultsOnly, Category="Controls")
     TSubclassOf<UMythicBindingRow> RowClass;
 
-    /** Set the empty slot mark here. Preparing an ability replaces it with the same painting as Gear. */
+    /** Choose one mark per binding. An ability slot keeps this mark when its contents change. */
     UPROPERTY(EditDefaultsOnly, Category="Controls")
     TMap<EMythicControl, FSlateBrush> ActionPrints;
-    TWeakObjectPtr<UMythicSkillComponent> Skills;
-    UFUNCTION() void RefreshAbilities();
 
     TWeakObjectPtr<UMythicBindingKey> LastKey;
     TWeakObjectPtr<UCommonButtonBase> LastCommand;
     FText SaveStatus;
     UPROPERTY(Transient) FUserWidgetPool RowPool{*this};
+    TArray<FText> BindingSections;
+    TArray<TWeakObjectPtr<UMythicBindingRow>> Headings;
     UPROPERTY(Transient) TArray<TObjectPtr<UMythicBindingRow>> Rows;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UScrollBox> ReadingScroll;
     UPROPERTY(meta=(BindWidget)) TObjectPtr<UVerticalBox> OtherSettings;

@@ -383,7 +383,13 @@ void UMythicCollectionBar::ControlsChanged() {
 
 bool UMythicCollectionBar::HandleBack() {
     if (IsSearching()) {
-        if (!Filter.Words.IsEmpty()) Search->SetText(FText());
+        // Escape can restore the edit box's original text before the filter gets a text event.
+        if (!Filter.Words.IsEmpty() || !Search->GetText().IsEmpty()) {
+            TGuardValue<bool> Guard(bUpdating, true);
+            Filter.SetQuery(FString());
+            Search->SetText(FText());
+            Update(true, true);
+        }
         ReturnToChoices();
         return true;
     }

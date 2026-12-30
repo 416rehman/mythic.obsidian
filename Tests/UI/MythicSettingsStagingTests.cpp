@@ -6,6 +6,7 @@
 #include "Misc/ScopeExit.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
+#include "UI/Settings/MythicDisplayMode.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -110,7 +111,32 @@ bool FMythicSettingsRestoreDefaultsStageTest::RunTest(const FString &Parameters)
     UMythicSettingsCatalog *Catalog = NewObject<UMythicSettingsCatalog>(GetTransientPackage());
     Catalog->Settings.Add(Def);
 
-    Draft->RestoreDefaults(Catalog);
+    auto Other = MakeCVarSetting(TEXT("r.ScreenPercentage"));
+    Other.Group = INVTEXT("Other");
+    Other.DefaultValue = 100.f;
+    Catalog->Settings.Add(Other);
+    const float OtherValue = Draft->ReadValue(Other) + 1.f;
+    Draft->WriteValue(Other, OtherValue);
+    auto Sibling = MakeCVarSetting(TEXT("r.ViewDistanceScale"));
+    Sibling.DefaultValue = .8f;
+    Catalog->Settings.Add(Sibling);
+    Draft->WriteValue(Sibling, .2f);
+    using Scope = EMythicDefaultScope;
+    TestEqual(TEXT("There is one field to restore"), Draft->ChangedDefaults(Catalog, Def, Scope::Field).Num(), 1);
+    TestEqual(TEXT("Two values share a section"), Draft->ChangedDefaults(Catalog, Def, Scope::Section).Num(), 2);
+    TestEqual(TEXT("The page counts all three"), Draft->ChangedDefaults(Catalog, Def, Scope::Page).Num(), 3);
+    Draft->RestoreDefaults(Catalog, Def, Scope::Field);
+    TestEqual(TEXT("Only this field previews its default"), Draft->ReadValue(Def), Def.DefaultValue);
+    TestEqual(TEXT("A sibling on the same page keeps its edit"), Draft->ReadValue(Sibling), .2f);
+    Draft->RestoreDefaults(Catalog, Def);
+
+    TestEqual(TEXT("Section reset also restores the sibling"), Draft->ReadValue(Sibling), Sibling.DefaultValue);
+    TestEqual(TEXT("Reset preserves a draft outside the selected section"), Draft->ReadValue(Other), OtherValue);
+    TestFalse(TEXT("The selected group is now at its default"), Draft->HasNonDefaultValues(Catalog, Def));
+    TestTrue(TEXT("Another section still offers a page reset"), Draft->HasNonDefaultValues(Catalog, Def, Scope::Page));
+    Draft->RestoreDefaults(Catalog, Def, Scope::Page);
+    TestEqual(TEXT("The page restores the other section too"), Draft->ReadValue(Other), Other.DefaultValue);
+    TestFalse(TEXT("No page reset remains"), Draft->HasNonDefaultValues(Catalog, Def, Scope::Page));
 
     TestTrue(TEXT("Reset Defaults creates a pending proposal"),
              Draft->HasStagedChanges());
@@ -279,7 +305,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsCommandsTest, "Mythic.UI.Setting
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicSettingsCommandsTest::RunTest(const FString &) {
-    for (const TCHAR *Name : {TEXT("IA_UI_Apply"), TEXT("IA_UI_RestoreDefaults")}) {
+    for (const TCHAR *Name : {TEXT("IA_UI_Apply"), TEXT("IA_UI_RestoreDefaults"), TEXT("IA_UI_FocusSection"),
+                              TEXT("IA_UI_PreviousCategory"), TEXT("IA_UI_NextCategory")}) {
         const auto Path = FString::Printf(TEXT("/Game/Mythic/Player/Input/Actions/UI/%s.%s"), Name, Name);
         const auto *Action = LoadObject<UInputAction>(nullptr, *Path);
         if (!TestNotNull(Name, Action)) return false;
@@ -287,6 +314,36 @@ bool FMythicSettingsCommandsTest::RunTest(const FString &) {
         const auto Metadata = CommonUI::GetEnhancedInputActionMetadata(Action);
         TestTrue(FString::Printf(TEXT("%s reaches CommonUI while paused"), Name),
             Action->bTriggerWhenPaused && (!Metadata || Metadata->bIsGenericInputAction));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSettingsAudioPreviewTest, "Mythic.UI.SettingsAudioPreview",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingsAudioPreviewTest::RunTest(const FString &) {
+    const auto *Settings = UMythicUserSettings::Get();
+    if (!TestNotNull(TEXT("The player has audio preferences"), Settings)) return false;
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    for (const FName Name : {UMythicUserSettings::MasterVolumeKey(), UMythicUserSettings::InterfaceVolumeKey(),
+                             UMythicUserSettings::MusicVolumeKey(), UMythicUserSettings::EffectsVolumeKey(),
+                             UMythicUserSettings::DialogueVolumeKey()}) {
+        FMythicSettingDefinition Volume;
+        Volume.Control = EMythicSettingControl::Slider;
+        Volume.Source = EMythicSettingSource::Property;
+        Volume.SourceName = Name;
+        const float Saved = Draft->ReadCommittedValue(Volume);
+        const float Staged = Saved > .5f ? .25f : .75f;
+        Draft->WriteValue(Volume, Staged);
+        Draft->PreviewDrag(Name, 0.f);
+        TestEqual(TEXT("The preview level reaches zero during a drag"), Draft->ReadPreview(Name, Saved), 0.f);
+        TestEqual(TEXT("A drag never changes the saved volume"), Draft->ReadCommittedValue(Volume), Saved);
+        Draft->FinishDrag(Name);
+        TestEqual(TEXT("Capture loss restores the previous proposal"), Draft->ReadPreview(Name, Saved), Staged);
+        Draft->PreviewDrag(Name, .2f);
+        Draft->RevertStaged();
+        TestEqual(TEXT("Discard ends even a held preview"), Draft->ReadPreview(Name, Saved), Saved);
+        TestFalse(TEXT("No edit survives discard"), Draft->HasStagedChanges());
     }
     return true;
 }
@@ -378,5 +435,78 @@ bool FMythicViewPreferencesTest::RunTest(const FString &) {
     Draft->CommitStaged();
     TestTrue(TEXT("Default camera leaves the centre clear"), Settings->GetSignedShoulderOffset(*Draft) > 0.f);
     TestEqual(TEXT("Reset lets the authored zoom work"), Settings->GetThirdPersonDistance(*Draft), 1.f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicDisplayChoicesTest,
+    "Mythic.UI.DisplayChoices",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicDisplayChoicesTest::RunTest(const FString &Parameters) {
+    using Mode = FMythicDisplayMode;
+    const FIntPoint Desktop(1920, 1080);
+    const FIntPoint Window(1171, 800);
+    auto Choices = Mode::Resolutions(Desktop, Window, {Desktop, {2560, 1440}, {0, 1}, Window,
+                                                     {1280, 720}, {2560, 1440}, {1, -2}});
+    if (!TestEqual(TEXT("Refresh rates and invalid dimensions do not multiply entries"), Choices.Num(), 4)) return false;
+    TestEqual(TEXT("The desktop is the default even when a higher mode exists"), Choices[0], Desktop);
+    TestEqual(TEXT("A custom window size remains available"), Choices.Last(), Window);
+    TestTrue(TEXT("Missing display data offers no bogus size"),
+             Mode::Resolutions(FIntPoint::ZeroValue, FIntPoint::ZeroValue, {}).IsEmpty());
+    TestFalse(TEXT("An editor without a game cannot change the display"), Mode::CanChange(nullptr));
+    TestFalse(TEXT("The width uses ungrouped digits"), Mode::Dimensions(Desktop).ToString().Contains(TEXT(",")));
+
+    auto *Settings = UMythicUserSettings::Get();
+    if (!TestNotNull(TEXT("Settings are available"), Settings)) return false;
+    const float Before = Settings->GetFrameRateLimit();
+    ON_SCOPE_EXIT { Settings->SetFrameRateLimit(Before); };
+    Settings->SetFrameRateLimit(73.f);
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    const auto *Catalog = LoadObject<UMythicSettingsCatalog>(nullptr,
+        TEXT("/Game/Mythic/UI/Settings/DA_SettingsCatalog.DA_SettingsCatalog"));
+    if (!TestNotNull(TEXT("The shipped frame controls exist"), Catalog)) return false;
+    const auto FindLimit = [Catalog](FName Name) {
+        return Catalog->Settings.FindByPredicate([Name](const auto &Row) {
+            return Row.Source == EMythicSettingSource::Property && Row.SourceName == Name;
+        });
+    };
+    const auto *Play = FindLimit(TEXT("FrameRateLimit"));
+    const auto *Background = FindLimit(TEXT("BackgroundFrameRateLimit"));
+    using Access = UMythicSettingAccess;
+    for (const auto *Row : {Play, Background}) {
+        if (!TestNotNull(TEXT("Both limits are in the actual catalogue"), Row)) return false;
+        TestTrue(TEXT("A frame cap always uses the slider"), Row->Control == EMythicSettingControl::Slider
+            && Row->DisplayUnit == EMythicSettingUnit::FramesPerSecond && Row->StepSize == 1.f);
+        TestTrue(TEXT("A cap never needs a list"), Row->Options.IsEmpty() && Draft->GetAvailableOptions(*Row).IsEmpty());
+        TestTrue(TEXT("The finite interval leaves zero free"), Row->MinValue > 0.f && Row->MinValue < Row->MaxValue);
+        TestEqual(TEXT("The last step removes the cap"), Row->StepValue(Row->MaxValue, 1), 0.f);
+        TestEqual(TEXT("Left from the end sets the highest cap"), Row->StepValue(0.f, -1), Row->MaxValue);
+        TestEqual(TEXT("Entering zero removes the cap"), Access::ParseNumber(*Row, TEXT("0")).Get(-1.f), 0.f);
+        TestFalse(TEXT("The end stop tells the player what a zero limit means"), Row->UncappedLabel.IsEmpty());
+        TestEqual(TEXT("A tap from the first rate steps by one"), Row->StepValue(Row->MinValue, 1), Row->MinValue + 1.f);
+        TestTrue(TEXT("Holding accelerates a large adjustment"),
+            Row->StepValue(Row->MinValue, 1, Row->LongStep) > Row->StepValue(Row->MinValue, 1, Row->QuickStep));
+        for (int32 Rate = FMath::CeilToInt(Row->MinValue); Rate <= Row->MaxValue; ++Rate) {
+            if (!TestEqual(TEXT("Every finite rate survives a drag round trip"),
+                    Row->SliderValue(Row->SliderPosition(Rate)), float(Rate))) break;
+        }
+        TestEqual(TEXT("The default round-trips"), Row->SliderValue(Row->SliderPosition(Row->DefaultValue)), Row->DefaultValue);
+    }
+    const auto &Limit = *Play;
+    TestEqual(TEXT("Dragging beyond the start gives the minimum"), Limit.SliderValue(-.2f), Limit.MinValue);
+    TestEqual(TEXT("The right stop removes the cap"), Limit.SliderValue(1.f), 0.f);
+    TestEqual(TEXT("Unlimited lives at the end"), Limit.SliderPosition(0.f), 1.f);
+    TestFalse(TEXT("Negative values are rejected"), Access::ParseNumber(Limit, TEXT("-5")).IsSet());
+    TestEqual(TEXT("A typed fraction rounds to a single frame"), Access::ParseNumber(Limit, FText::AsNumber(73.8).ToString()).Get(-1.f), 74.f);
+    for (float Rate : {0.f, Limit.MinValue, 30.f, 60.f, 73.f, 120.f, 144.f, Limit.MaxValue}) {
+        const FText Label = Access::FormatNumber(Limit, Rate);
+        TestEqual(TEXT("Re-entering the displayed value preserves the rate"), Access::ParseNumber(Limit, Label.ToString()).Get(-1.f), Rate);
+    }
+    Draft->WriteValue(Limit, Limit.StepValue(Draft->ReadValue(Limit), 1));
+    TestEqual(TEXT("One tap from a custom rate advances one frame"), Draft->ReadValue(Limit), 74.f);
+    TestFalse(TEXT("No display preview for a simple cap"), Draft->TryDisplay().IsSet());
+    Draft->RevertStaged();
+    TestEqual(TEXT("Discard returns to the exact custom cap"), Draft->ReadValue(Limit), 73.f);
     return true;
 }

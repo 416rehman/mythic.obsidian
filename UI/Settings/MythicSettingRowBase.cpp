@@ -1,5 +1,8 @@
 
 #include "UI/Settings/MythicSettingRowBase.h"
+#include "CommonUIExtensions.h"
+#include "UI/MythicTags_UI.h"
+#include "UI/Settings/MythicValuePicker.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -8,49 +11,43 @@
 #include "Components/Button.h"
 #include "Components/EditableTextBox.h"
 #include "Components/Image.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ICommonInputModule.h"
 #include "Input/CommonUIInputTypes.h"
-#include "UI/Kit/MythicKitInputs.h"
+#include "UI/Controls/MythicInputStep.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "CommonInputSubsystem.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
 
+namespace {
+bool AuditionChannel(const UWidget &Widget, FName Setting) {
+    auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(Widget.GetOwningLocalPlayer());
+    return Audio && Audio->Audition(Setting);
+}
+}
+
 void UMythicSettingRowBase::NativeConstruct() {
     Super::NativeConstruct();
-
-    if (Img_Ground) {
-        Img_Ground->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Img_Ground->SetRenderOpacity(RestingGroundOpacity);
-    }
 
     // A heading is text, not a stop. Letting it take focus makes a pad feel broken: the row lights up and
     // then answers nothing.
     SetIsFocusable(!UMythicSettingsScreenBase::IsGroupHeading(Definition));
 
-    // Only the row takes focus. Its pointer controls opt out before CommonUI builds them.
-
-    if (Btn_Left && !Btn_Left->OnClicked.IsBound()) {
-        Btn_Left->OnClicked.AddDynamic(this, &UMythicSettingRowBase::HandleStepDown);
-    }
-    if (Btn_Right && !Btn_Right->OnClicked.IsBound()) {
-        Btn_Right->OnClicked.AddDynamic(this, &UMythicSettingRowBase::HandleStepUp);
-    }
-    if (Btn_Switch && !Btn_Switch->OnClicked.IsBound()) {
-        Btn_Switch->OnClicked.AddDynamic(this, &UMythicSettingRowBase::HandleSwitchClicked);
-    }
-    // A chevron that lights under the cursor is how a player learns it is a button and not an ornament.
-    if (Btn_Left && !Btn_Left->OnHovered.IsBound()) {
-        Btn_Left->OnHovered.AddDynamic(this, &UMythicSettingRowBase::HandleLeftHovered);
-        Btn_Left->OnUnhovered.AddDynamic(this, &UMythicSettingRowBase::HandleChevronUnhovered);
-    }
-    if (Btn_Right && !Btn_Right->OnHovered.IsBound()) {
-        Btn_Right->OnHovered.AddDynamic(this, &UMythicSettingRowBase::HandleRightHovered);
-        Btn_Right->OnUnhovered.AddDynamic(this, &UMythicSettingRowBase::HandleChevronUnhovered);
+    if (Btn_Left) Btn_Left->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleStepDown);
+    if (Btn_Right) Btn_Right->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleStepUp);
+    if (Btn_Switch) Btn_Switch->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleSwitchClicked);
+    if (Btn_Value) Btn_Value->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleSwitchClicked);
+    for (UButton *Button : {Btn_Left.Get(), Btn_Right.Get(), Btn_Switch.Get(), Btn_Value.Get()}) {
+        if (!Button) continue;
+        Button->OnHovered.AddUniqueDynamic(this, &ThisClass::RefreshControl);
+        Button->OnUnhovered.AddUniqueDynamic(this, &ThisClass::RefreshControl);
+        Button->OnPressed.AddUniqueDynamic(this, &ThisClass::RefreshControl);
+        Button->OnReleased.AddUniqueDynamic(this, &ThisClass::RefreshControl);
     }
     if (Edit_Value && !Edit_Value->OnTextCommitted.IsBound()) {
         Edit_Value->OnTextCommitted.AddDynamic(this, &UMythicSettingRowBase::HandleValueTyped);
@@ -80,6 +77,7 @@ FReply UMythicSettingRowBase::NativeOnFocusReceived(const FGeometry &Geo, const 
 
 void UMythicSettingRowBase::NativeOnFocusLost(const FFocusEvent &Event) {
     ReleaseAccept();
+    bHovered = false;
     ApplyFocusVisuals(false);
     OnFocusChanged(false);
     Super::NativeOnFocusLost(Event);
@@ -94,6 +92,7 @@ void UMythicSettingRowBase::ReleaseAccept() {
 
 void UMythicSettingRowBase::NativeDestruct() {
     ReleaseAccept();
+    if (Draft && DragPointer) Draft->FinishDrag(Definition.SourceName);
     DragPointer.Reset();
     Super::NativeDestruct();
 }
@@ -135,10 +134,11 @@ FReply UMythicSettingRowBase::NativeOnMouseButtonUp(const FGeometry &Geo, const 
     if (DragPointer && *DragPointer == Event.GetPointerIndex() &&
         (Event.IsTouchEvent() || Event.GetEffectingButton() == EKeys::LeftMouseButton)) {
         const auto Alpha = TrackAlphaAt(Event);
+        // Stage before releasing the preview. This prevents a one-frame jump back to the old volume.
+        if (Alpha && IsAvailable()) SetNormalisedValue(*Alpha);
         DragPointer.Reset();
         Draft->FinishDrag(Definition.SourceName);
-        if (Alpha && IsAvailable()) SetNormalisedValue(*Alpha);
-        else PushToWidgets();
+        PushToWidgets();
         return FReply::Handled().ReleaseMouseCapture();
     }
     return Super::NativeOnMouseButtonUp(Geo, Event);
@@ -148,12 +148,15 @@ void UMythicSettingRowBase::NativeOnMouseCaptureLost(const FCaptureLostEvent &Ev
     if (DragPointer) {
         DragPointer.Reset();
         Draft->FinishDrag(Definition.SourceName);
+        if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {
+            Audio->StopAudition();
+        }
         PushToWidgets();
     }
     Super::NativeOnMouseCaptureLost(Event);
 }
 
-void UMythicSettingRowBase::PositionKnob(float Alpha) {
+void UMythicSettingRowBase::PositionKnob(float Alpha, bool bEnabled) {
     if (!BeforeKnob || !AfterKnob) return;
     // Let UMG split the space left after the thumb is measured, even during live resize.
     const auto Stretch = [](UWidget &Space, float Fraction) {
@@ -163,21 +166,17 @@ void UMythicSettingRowBase::PositionKnob(float Alpha) {
     };
     Stretch(*BeforeKnob, Alpha);
     Stretch(*AfterKnob, 1.f - Alpha);
-    if (Img_Fill) {
-        Img_Fill->SetRenderTransformPivot(FVector2D(0.f, .5f));
-        Img_Fill->SetRenderScale(FVector2D(Alpha, 1.f));
-    }
+    PaintControl(Img_Track, nullptr, Alpha, bEnabled);
+    PaintControl(Img_Knob, nullptr, Alpha, bEnabled);
 }
 
 void UMythicSettingRowBase::PreviewNormalised(float Alpha) {
-    const float Raw = FMath::Lerp(Definition.MinValue, Definition.MaxValue, Alpha);
+    const float Raw = Definition.SliderValue(Alpha);
     Draft->PreviewDrag(Definition.SourceName, Raw);
-    if (Definition.SourceName == UMythicUserSettings::InterfaceVolumeKey()) {
-        if (auto *Player = GetOwningLocalPlayer()) {
-            if (auto *Audio = Player->GetSubsystem<UMythicInterfaceAudioSubsystem>()) Audio->PreviewVolume(Alpha);
-        }
+    if (!AuditionChannel(*this, Definition.SourceName)) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Adjust);
     }
-    PositionKnob(Alpha);
+    PositionKnob(Definition.SliderPosition(Raw), true);
     if (Edit_Value) {
         Edit_Value->SetText(UMythicSettingAccess::FormatNumber(Definition, Raw));
     }
@@ -195,7 +194,12 @@ void UMythicSettingRowBase::FollowPointer(const FPointerEvent &Event) {
     if (Input && Input->GetCurrentInputType() != ECommonInputType::MouseAndKeyboard) return;
     bHovered = true;
     const bool bFocused = HasAnyUserFocus() || HasUserFocusedDescendants(GetOwningPlayer());
-    if (!bFocused) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    if (!bFocused && GetOwningPlayer() && (!Screen.IsValid() ||
+        (!Screen->IsEditingNumber() && !Screen->IsTurningPage()))) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+        SetUserFocus(GetOwningPlayer());
+        return;
+    }
     ApplyFocusVisuals(bFocused);
 }
 
@@ -208,37 +212,23 @@ void UMythicSettingRowBase::NativeOnMouseLeave(const FPointerEvent &Event) {
 
 void UMythicSettingRowBase::HandleStepDown() {
     if (IsAvailable()) {
+        if (GetOwningPlayer()) SetUserFocus(GetOwningPlayer());
         Nudge(-1);
     }
 }
 
 void UMythicSettingRowBase::HandleStepUp() {
     if (IsAvailable()) {
+        if (GetOwningPlayer()) SetUserFocus(GetOwningPlayer());
         Nudge(1);
     }
 }
 
 void UMythicSettingRowBase::HandleSwitchClicked() {
     if (IsAvailable()) {
+        if (GetOwningPlayer()) SetUserFocus(GetOwningPlayer());
         ActivateRow();
     }
-}
-
-void UMythicSettingRowBase::HandleLeftHovered() {
-    if (Img_Left && IsAvailable()) {
-        Img_Left->SetColorAndOpacity(FMythicUIStyle::Get().Ink);
-    }
-}
-
-void UMythicSettingRowBase::HandleRightHovered() {
-    if (Img_Right && IsAvailable()) {
-        Img_Right->SetColorAndOpacity(FMythicUIStyle::Get().Ink);
-    }
-}
-
-void UMythicSettingRowBase::HandleChevronUnhovered() {
-    // Back to whatever the row's focus state says, not unconditionally to idle: a focused row keeps gold.
-    ApplyFocusVisuals(HasAnyUserFocus() || HasUserFocusedDescendants(GetOwningPlayer()));
 }
 
 UWidget *UMythicSettingRowBase::FocusedNumber() const {
@@ -278,7 +268,15 @@ FReply UMythicSettingRowBase::NativeOnPreviewKeyDown(const FGeometry &Geometry, 
 }
 
 FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEvent &Event) {
-    const FMythicInputStep Input = FMythicInputStep::FromKey(Event.GetKey());
+    const FKey Key = Event.GetKey();
+    if (Definition.Control == EMythicSettingControl::Slider && (Key == EKeys::Home || Key == EKeys::End)
+        && !FocusedNumber() && !Event.IsAltDown() && !Event.IsControlDown() && !Event.IsCommandDown()) {
+        if (!Event.IsRepeat() && (!Screen.IsValid() || !Screen->IsTurningPage())) {
+            SetNormalisedValue(Key == EKeys::End ? 1.f : 0.f);
+        }
+        return FReply::Handled();
+    }
+    const FMythicInputStep Input = FMythicInputStep::FromKey(Key);
     if (!Input.IsHandled()) {
         return Super::NativeOnKeyDown(Geo, Event);
     }
@@ -287,7 +285,8 @@ FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEv
         if (!Event.IsRepeat()) ActivateRow();
     }
     else {
-        Nudge(Input.Delta);
+        RepeatedSteps = Event.IsRepeat() ? RepeatedSteps + 1 : 0;
+        Nudge(Input.Delta, RepeatedSteps);
     }
     // Handled either way, so left and right adjust the value instead of walking Slate navigation out of
     // the list.
@@ -297,6 +296,7 @@ FReply UMythicSettingRowBase::NativeOnKeyDown(const FGeometry &Geo, const FKeyEv
 void UMythicSettingRowBase::Redraw() {
     PushToWidgets();
     OnValueChanged();
+    OnOptionsChanged.ExecuteIfBound();
 }
 
 void UMythicSettingRowBase::PushToWidgets() {
@@ -316,57 +316,84 @@ void UMythicSettingRowBase::PushToWidgets() {
         Edit_Value->SetIsReadOnly(!bEditable);
         Edit_Value->SetText(GetValueText());
     }
-    UWidget *Controls[] = {Btn_Left, Btn_Right, TrackBox};
+    if (Btn_Value) Btn_Value->SetVisibility(bEditable ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible);
+    UWidget *Controls[] = {Btn_Left, Btn_Right, Btn_Value, TrackBox};
     for (UWidget *Control : Controls) {
         if (Control) UMythicUIManagerSubsystem::Transition(Control,
             bEditable ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible,
             {}, bEditable ? 1.f : UnavailableTint.A);
     }
-    if (Img_Track) {
-        const auto &Style = FMythicUIStyle::Get();
-        const bool bToggle = Definition.Control == EMythicSettingControl::Toggle;
-        const bool bOn = bToggle && GetOptionIndex() > 0;
-        Img_Track->SetColorAndOpacity(bOn ? Style.Accent : Style.InkSubtle);
-        if (bToggle) {
-            PositionKnob(bOn ? 1.f : 0.f);
-            if (Img_Knob) Img_Knob->SetColorAndOpacity(bOn ? Style.AccentBright : Style.InkSubtle);
-        } else {
-            PositionKnob(GetNormalisedValue());
-        }
+    if (Img_Pending) {
+        UMythicUIManagerSubsystem::Transition(Img_Pending, Screen.IsValid() && Draft->IsStaged(Definition.SourceName)
+            ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    }
+    RefreshControl();
+}
+
+void UMythicSettingRowBase::PaintControl(UImage *Mark, const UButton *Button, float Value, bool bEnabled) const {
+    if (!Mark || !Draft) return;
+    auto *Ink = Mark->GetDynamicMaterial();
+    if (!Ink) return;
+    const auto &Style = FMythicUIStyle::Get();
+    const auto *Settings = UMythicUserSettings::Get();
+    const bool bOver = bHovered && (!Button || Button->IsHovered());
+    const bool bPressed = DragPointer.IsSet() || (Button && Button->IsPressed());
+    Ink->SetVectorParameterValue(Style.ButtonStateParameter, FLinearColor(Value, bRowFocused, bOver, bEnabled));
+    const int32 Dye = FMath::RoundToInt(Draft->ReadPreview(UMythicUserSettings::FocusColourKey(),
+        Settings ? Settings->GetFocusColour() : 0));
+    Ink->SetVectorParameterValue(Style.ClothDyeParameter,
+        Style.FocusDyes.IsValidIndex(Dye) ? Style.FocusDyes[Dye] : Style.AccentBright);
+    Ink->SetScalarParameterValue(Style.ClothPressParameter, bEnabled && bPressed);
+    Ink->SetScalarParameterValue(Style.ButtonActivationParameter, ActivationTime);
+    Ink->SetScalarParameterValue(Style.ClothFocusParameter, FocusTime);
+    Ink->SetScalarParameterValue(Style.ClothMotionParameter, Draft->ReadPreview(
+        UMythicUserSettings::InterfaceMotionKey(), Settings && Settings->GetReducedInterfaceMotion()));
+}
+
+void UMythicSettingRowBase::RefreshControl() {
+    if (!Draft || UMythicSettingsScreenBase::IsGroupHeading(Definition)) return;
+    const bool bEnabled = IsAvailable();
+    const auto &Style = FMythicUIStyle::Get();
+    if (Text_Label) {
+        const auto *Settings = UMythicUserSettings::Get();
+        const bool bBright = bRowFocused || bHovered || (Settings && Settings->GetHighContrastInterface());
+        Text_Label->SetColorAndOpacity(bBright ? Style.Ink : Style.InkSubtle);
+    }
+    if (Text_Value) {
+        const bool bPressed = (Btn_Value && Btn_Value->IsPressed()) || (Btn_Switch && Btn_Switch->IsPressed());
+        const bool bInspecting = bRowFocused || (bHovered && bEnabled);
+        Text_Value->SetColorAndOpacity(bPressed || bInspecting ? Style.Ink : Style.InkSubtle);
+    }
+    PaintControl(Img_FocusBar, nullptr, 0.f, bEnabled);
+    if (TrackBox) {
+        if (!DragPointer) PositionKnob(GetNormalisedValue(), bEnabled);
+    } else if (Btn_Switch) {
+        PaintControl(Img_Track, Btn_Switch, GetOptionIndex() > 0, bEnabled);
+    } else if (Btn_Left || Btn_Right) {
+        const int32 Index = GetOptionIndex();
+        const int32 Count = Draft->GetAvailableOptions(Definition).Num();
+        PaintControl(OptionFace, Btn_Value, Definition.SourceName == UMythicUserSettings::FocusColourKey(), bEnabled);
+        PaintControl(Img_Left, Btn_Left, 0.f, bEnabled && Index > 0);
+        PaintControl(Img_Right, Btn_Right, 1.f, bEnabled && Index + 1 < Count);
     }
 }
 
 void UMythicSettingRowBase::ApplyFocusVisuals(bool bFocused) {
-    // Keep focus on the row being edited when the pointer passes over a neighbour.
-    if (Img_Ground) {
-        const float Hover = FMath::Lerp(RestingGroundOpacity, 1.f, .5f);
-        const float Ink = bFocused ? 1.f : (bHovered ? Hover : RestingGroundOpacity);
-        UMythicUIManagerSubsystem::Transition(Img_Ground, ESlateVisibility::HitTestInvisible, {}, Ink);
-    }
+    if (bFocused && !bRowFocused) FocusTime = float(FPlatformTime::Seconds() - GStartTime);
+    bRowFocused = bFocused;
     if (Img_FocusBar) {
         UMythicUIManagerSubsystem::Transition(Img_FocusBar,
             bFocused ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
-    if (Text_Label) {
-        const auto &Style = FMythicUIStyle::Get();
-        Text_Label->SetColorAndOpacity((bFocused || bHovered) ? Style.Ink : Style.InkLabel);
-    }
-    const FLinearColor Accent = bFocused ? FMythicUIStyle::Get().Accent : FMythicUIStyle::Get().InkSubtle;
-    if (Img_Left) {
-        Img_Left->SetColorAndOpacity(Accent);
-    }
-    if (Img_Right) {
-        Img_Right->SetColorAndOpacity(Accent);
-    }
+    RefreshControl();
 }
 
-void UMythicSettingRowBase::Nudge(int32 Delta) {
+void UMythicSettingRowBase::Nudge(int32 Delta, int32 Repeats) {
     if (!IsAvailable() || (Screen.IsValid() && Screen->IsTurningPage())) return;
     switch (Definition.Control) {
         case EMythicSettingControl::Slider: {
-            const float Step = Definition.StepSize;
             const float Current = Draft->ReadValue(Definition);
-            const float Next = FMath::Clamp(Current + Step * static_cast<float>(Delta), Definition.MinValue, Definition.MaxValue);
+            const float Next = Definition.StepValue(Current, Delta, Repeats);
             if (!FMath::IsNearlyEqual(Next, Current)) {
                 Draft->WriteValue(Definition, Next);
                 NotifyChanged();
@@ -394,6 +421,13 @@ void UMythicSettingRowBase::ActivateRow() {
         case EMythicSettingControl::Toggle:
         case EMythicSettingControl::Select: {
             const int32 Count = Draft->GetAvailableOptions(Definition).Num();
+            if (PickerClass && Count >= ListThreshold) {
+                auto *Picker = UCommonUIExtensions::PushContentToLayer_ForPlayer(GetOwningLocalPlayer(), UI_LAYER_MODAL, PickerClass);
+                if (auto *List = Cast<UMythicValuePicker>(Picker)) {
+                    List->Present(*this);
+                    return;
+                }
+            }
             if (Count > 0) SetOptionIndex((GetOptionIndex() + 1) % Count);
             break;
         }
@@ -423,11 +457,7 @@ FText UMythicSettingRowBase::GetValueText() const {
 
 float UMythicSettingRowBase::GetNormalisedValue() const {
     if (!Draft) return 0.f;
-    const float Span = Definition.MaxValue - Definition.MinValue;
-    if (Span <= KINDA_SMALL_NUMBER) {
-        return 0.0f;
-    }
-    return FMath::Clamp((Draft->ReadValue(Definition) - Definition.MinValue) / Span, 0.0f, 1.0f);
+    return Definition.SliderPosition(Draft->ReadValue(Definition));
 }
 
 TArray<FText> UMythicSettingRowBase::GetOptionLabels() const {
@@ -475,7 +505,7 @@ void UMythicSettingRowBase::SetNormalisedValue(float Normalised) {
     if (!IsAvailable()) {
         return;
     }
-    const float Value = FMath::Lerp(Definition.MinValue, Definition.MaxValue, FMath::Clamp(Normalised, 0.0f, 1.0f));
+    const float Value = Definition.SliderValue(Normalised);
     if (FMath::IsNearlyEqual(Draft->ReadValue(Definition), Value)) {
         PushToWidgets();
         return;
@@ -491,7 +521,13 @@ void UMythicSettingRowBase::ResetToDefault() {
 }
 
 void UMythicSettingRowBase::NotifyChanged() {
-    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Change);
+    ActivationTime = float(FPlatformTime::Seconds() - GStartTime);
+    const auto Sound = Definition.Control == EMythicSettingControl::Toggle
+        ? (GetOptionIndex() > 0 ? EMythicInterfaceSound::Fasten : EMythicInterfaceSound::Release)
+        : EMythicInterfaceSound::Adjust;
+    if (!DragPointer && !AuditionChannel(*this, Definition.SourceName)) {
+        UMythicInterfaceAudioSubsystem::Respond(this, Sound);
+    }
     PushToWidgets();
     if (UMythicSettingsScreenBase *Owner = Screen.Get()) {
         Owner->MarkPendingApply();

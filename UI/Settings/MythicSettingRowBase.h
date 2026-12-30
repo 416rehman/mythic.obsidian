@@ -42,13 +42,7 @@ public:
     void HandleSwitchClicked();
 
     UFUNCTION()
-    void HandleLeftHovered();
-
-    UFUNCTION()
-    void HandleRightHovered();
-
-    UFUNCTION()
-    void HandleChevronUnhovered();
+    void RefreshControl();
 
     UFUNCTION()
     void HandleValueTyped(const FText &Text, ETextCommit::Type CommitType);
@@ -57,7 +51,16 @@ public:
 
     /** A compact row can apply a local preference as soon as its input is committed. */
     FSimpleDelegate OnAdjustment;
-    void Nudge(int32 Delta);
+    FSimpleDelegate OnOptionsChanged;
+    void Nudge(int32 Delta, int32 Repeats = 0);
+
+    /** Offer search and direct selection when repeated steps would be slow. */
+    UPROPERTY(EditDefaultsOnly, Category = "Setting")
+    TSubclassOf<class UMythicValuePicker> PickerClass;
+
+    /** Minimum number of choices that open the searchable list. Raise it to step through more choices in place. */
+    UPROPERTY(EditDefaultsOnly, Category = "Setting", meta = (ClampMin = "3"))
+    int32 ListThreshold = 8;
 
     /** Accept on the row: flips a toggle, advances a select, fires an action. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
@@ -151,29 +154,29 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Value;
 
-    /** The wash follows hover and focus. The pointer marks the row being edited. */
+    /** A small stud stays in its margin until the player applies or undoes this edit. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UImage> Img_Ground;
+    TObjectPtr<UImage> Img_Pending;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_FocusBar;
 
-    /** Stepper chevrons. Tinted rather than swapped, so one texture covers idle and focused. */
+    /** Each arrow has its own press, hover and limit state. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Left;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Right;
 
-    /** Scaled horizontally to the normalised value: a render transform, not a layout change. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UImage> Img_Fill;
+    /** The choice face responds independently of its directional buttons. */
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UImage> OptionFace;
 
-    /** The switch pill and the slider track share a name because they play the same role. */
+    /** Live position of the switch or slider fill. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Track;
 
-    /** Switch knob and slider handle - the same dot, moved. */
+    /** The size of the handle sets the exact physical travel of the slider. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Img_Knob;
 
@@ -193,6 +196,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UButton> Btn_Switch;
 
+    /** The name between the two arrows accepts the same action as the controller. */
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UButton> Btn_Value;
+
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UImage> ReadOnlyMark;
 
@@ -203,8 +210,9 @@ protected:
 
     FUIActionBindingHandle Accept;
     TOptional<uint32> DragPointer;
+    int32 RepeatedSteps = 0;
     void ReleaseAccept();
-    void PositionKnob(float Alpha);
+    void PositionKnob(float Alpha, bool bEnabled);
     void PreviewNormalised(float Alpha);
     TOptional<float> TrackAlphaAt(const FPointerEvent &Event) const;
 
@@ -212,9 +220,10 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UEditableTextBox> Edit_Value;
 
-    /** Opacity of the wash on an idle row. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings|Palette", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-    float RestingGroundOpacity = 0.f;
+    bool bRowFocused = false;
+    float FocusTime = -20.f;
+    float ActivationTime = -20.f;
+    void PaintControl(UImage *Mark, const UButton *Button, float Value, bool bEnabled) const;
 
     /** Opacity for unavailable steppers and sliders. The label and value stay legible. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")

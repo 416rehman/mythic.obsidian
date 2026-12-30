@@ -11,6 +11,34 @@
 
 #define LOCTEXT_NAMESPACE "MythicSettings"
 
+float FMythicSettingDefinition::SliderPosition(float Value) const {
+    const float Span = MaxValue - MinValue;
+    if (Span <= KINDA_SMALL_NUMBER) return 0.f;
+    const float Linear = FMath::Clamp((Value - MinValue) / Span, 0.f, 1.f);
+    if (DisplayUnit != EMythicSettingUnit::FramesPerSecond) return Linear;
+    return Value <= 0.f ? 1.f : FMath::Sqrt(Linear) * (1.f - EndStopWidth);
+}
+
+float FMythicSettingDefinition::SliderValue(float Position) const {
+    const float Alpha = FMath::Clamp(Position, 0.f, 1.f);
+    if (DisplayUnit != EMythicSettingUnit::FramesPerSecond) return FMath::Lerp(MinValue, MaxValue, Alpha);
+    if (Alpha >= 1.f - EndStopWidth * .5f) return 0.f;
+    // Give common play rates more of the track while keeping high-refresh monitors in reach.
+    const float Linear = FMath::Square(FMath::Min(Alpha / (1.f - EndStopWidth), 1.f));
+    return FMath::RoundToFloat(FMath::Lerp(MinValue, MaxValue, Linear));
+}
+
+float FMythicSettingDefinition::StepValue(float Value, int32 Steps, int32 Repeats) const {
+    if (DisplayUnit == EMythicSettingUnit::FramesPerSecond) {
+        if (Value <= 0.f) return Steps < 0 ? MaxValue : 0.f;
+        if (Value >= MaxValue && Steps > 0) return 0.f;
+        Value = FMath::RoundToFloat(Value);
+        if (Repeats >= LongStep) Steps *= LongStep;
+        else if (Repeats >= QuickStep) Steps *= QuickStep;
+    }
+    return FMath::Clamp(Value + StepSize * Steps, MinValue, MaxValue);
+}
+
 TArray<FMythicSettingOption> FMythicSettingDefinition::GetOptions() const {
     if (Control != EMythicSettingControl::Toggle || !Options.IsEmpty()) {
         return Options;
@@ -147,6 +175,8 @@ EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext
 
         if (Def.Control == EMythicSettingControl::Select ||
             Def.Control == EMythicSettingControl::Toggle) {
+            // Display sizes are supplied by the monitor when the menu opens.
+            if (Def.Source == EMythicSettingSource::Special && Def.SourceName == FMythicDisplayMode::Resolution) continue;
             const TArray<FMythicSettingOption> Options = Def.GetOptions();
             if (Options.Num() < 2) {
                 Context.AddError(FText::Format(
@@ -202,6 +232,20 @@ EDataValidationResult UMythicSettingsCatalog::IsDataValid(FDataValidationContext
             Context.AddError(FText::Format(
                 LOCTEXT("SliderRange", "Set a positive step and a maximum above the minimum for '{0}'."), Named));
             Result = EDataValidationResult::Invalid;
+        }
+
+        if (Def.DisplayUnit == EMythicSettingUnit::FramesPerSecond) {
+            const auto IsRate = [](float Rate) { return Rate > 0.f && Rate == FMath::RoundToFloat(Rate); };
+            const bool bValidDefault = Def.DefaultValue == 0.f || (IsRate(Def.DefaultValue)
+                && FMath::IsWithinInclusive(Def.DefaultValue, Def.MinValue, Def.MaxValue));
+            if (Def.Control != EMythicSettingControl::Slider || !Def.Options.IsEmpty() || Def.UncappedLabel.IsEmpty()
+                || !IsRate(Def.MinValue) || !IsRate(Def.MaxValue) || !bValidDefault || Def.StepSize != 1.f
+                || Def.DisplayDecimals != 0 || Def.DisplayBias != 0.f || Def.DisplayScale != 1.f
+                || Def.EndStopWidth <= 0.f || Def.EndStopWidth >= 1.f || Def.QuickStep < 1 || Def.LongStep < Def.QuickStep) {
+                Context.AddError(FText::Format(LOCTEXT("BadFrameSlider",
+                    "'{0}' needs a whole FPS slider, positive rates, single steps, ordered repeat speeds and a named uncapped stop."), Named));
+                Result = EDataValidationResult::Invalid;
+            }
         }
 
         // A slider that offers what the setter's clamp refuses leaves the handle stuck short of the end

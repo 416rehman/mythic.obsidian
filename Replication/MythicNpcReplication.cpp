@@ -695,7 +695,9 @@ bool UMythicNpcReplicationSubsystem::PublishSite(FMassEntityHandle Entity, FMyth
     const FRotator Facing = Site.Pose.Rotator();
     Frame.Motion.Face(Site.bLoose ? Facing : FRotator(0., Facing.Yaw, 0.));
     if (Site.Throw && Now < Site.Throw->Takeoff + Site.Throw->Duration) Frame.Motion.Flight = Site.Throw;
-    Frame.AnchorHeight = static_cast<uint16>(FMath::Clamp(FMath::RoundToInt(Site.Anchor.Z - Ground), 0, MAX_uint16));
+    Frame.ContactHalfHeight = Site.ContactHalfHeight;
+    const double Top = Site.Anchor.Z - Ground + Frame.ContactHalfHeight;
+    Frame.AnchorHeight = FMath::Clamp(FMath::RoundToInt(Top), 0, int32(MAX_uint16));
     Index(Entity, Views.Add(Entity, MoveTemp(View)));
     return true;
 }

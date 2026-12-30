@@ -6,6 +6,17 @@
 #include "GameplayTagContainer.h"
 #include "MythicSettingDefinition.generated.h"
 
+/** Units are formatted by the active locale. Unit placement can change with the language. */
+UENUM(BlueprintType)
+enum class EMythicSettingUnit : uint8 {
+    Number,
+    Percent,
+    Centimetres,
+    Degrees,
+    /** A whole-number limit. The far right removes the cap, stored by Unreal as zero. */
+    FramesPerSecond,
+};
+
 /** What the player manipulates. Decides which widget the row uses, nothing else. */
 UENUM(BlueprintType)
 enum class EMythicSettingControl : uint8 {
@@ -120,9 +131,25 @@ struct MYTHIC_API FMythicSettingDefinition {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting", meta = (ClampMin = "0.001"))
     float StepSize = 0.05f;
 
-    /** Appended to the readout, e.g. "%" or " fps". A suffix and a decimal count beat printf syntax here. */
+    /** Unit shown and accepted by the number field. FPS also reserves a stop for zero. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
-    FString DisplaySuffix;
+    EMythicSettingUnit DisplayUnit = EMythicSettingUnit::Number;
+
+    /** Text at the zero end stop. Explain what happens when this frame cap is removed. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting", meta = (EditCondition = "DisplayUnit == EMythicSettingUnit::FramesPerSecond", EditConditionHides))
+    FText UncappedLabel;
+
+    /** Fraction of slider travel between the fastest finite rate and zero. Increasing it makes the last stop easier to hit. */
+    UPROPERTY(EditAnywhere, Category = "Setting", meta = (ClampMin = "0.01", ClampMax = "0.25", EditCondition = "DisplayUnit == EMythicSettingUnit::FramesPerSecond", EditConditionHides))
+    float EndStopWidth = .06f;
+
+    /** Number of directional repeats before moving in bursts of this many frames. Higher values give more time for single steps. */
+    UPROPERTY(EditAnywhere, Category = "Setting", meta = (ClampMin = "1", EditCondition = "DisplayUnit == EMythicSettingUnit::FramesPerSecond", EditConditionHides))
+    int32 QuickStep = 5;
+
+    /** Repeats before the fastest stride, in frames per press. Keep this above QuickStep for faster long adjustments. */
+    UPROPERTY(EditAnywhere, Category = "Setting", meta = (ClampMin = "1", EditCondition = "DisplayUnit == EMythicSettingUnit::FramesPerSecond", EditConditionHides))
+    int32 LongStep = 20;
 
     /** Number of fractional digits printed for a numeric setting. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting", meta = (ClampMin = "0", ClampMax = "3"))
@@ -150,6 +177,9 @@ struct MYTHIC_API FMythicSettingDefinition {
     float DefaultValue = 0.0f;
 
     float EffectiveDisplayScale() const { return DisplayScale != 0.f ? DisplayScale : 1.f; }
+    float SliderPosition(float Value) const;
+    float SliderValue(float Position) const;
+    float StepValue(float Value, int32 Steps, int32 Repeats = 0) const;
     TArray<FMythicSettingOption> GetOptions() const;
 };
 

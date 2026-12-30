@@ -26,7 +26,7 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     if (!Test.TestTrue(TEXT("The shipped controller plays a character"), Player && Pawn
         && Player->AuthoritySetPersistentEntityId(FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::PlayerCharacter, FGuid(5, 6, 7, 8))))) return false;
     Viewer->Possess(Pawn);
-    // The camera looks straight ahead here, so the top of the stone has to be near eye height.
+    // The viewer faces the inscription, well below the top of the stone.
     const FVector Place(200., 0., -100.);
     const auto Id = FMythicEntityId::FromAuthorityGuid(EMythicEntityDomain::LivingWorld, FGuid(1, 2, 3, 4));
     UMythicGraves::FRecord Grave;
@@ -40,6 +40,10 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     if (!Test.TestTrue(TEXT("The player can look at it"), View && Grants && Life)) return false;
 
     const auto Instance = View->Frame.Instance;
+    const FMythicEntityPresentationView Presentation(Fixture.World, Instance);
+    const auto Stone = Presentation.GetInteractionWorldLocation();
+    Test.TestTrue(TEXT("Read aims at the stone below its prompt"),
+        Stone.Z > Place.Z && Stone.Z < Presentation.GetPresentationAnchorWorldLocation().Z);
     TArray<FMythicReplicatedContextActionGrant> Offers;
     const auto AskAgain = [&] {
         Viewer->ServerRequestContextActionOfferRefresh(Instance);
@@ -68,7 +72,6 @@ bool ExerciseFallenViewer(FAutomationTestBase& Test, FMythicNpcTestWorld& Fixtur
     auto* Root = NewObject<USceneComponent>(Camera);
     Camera->SetRootComponent(Root);
     Root->RegisterComponent();
-    const auto Stone = FMythicEntityPresentationView(Fixture.World, Instance).GetInteractionWorldLocation();
     Camera->SetActorLocationAndRotation(Stone - FVector(0., 200., 0.), FRotator(0., 90., 0.));
     auto* Wall = Fixture.World->SpawnActor<AActor>();
     auto* Shape = NewObject<UBoxComponent>(Wall);

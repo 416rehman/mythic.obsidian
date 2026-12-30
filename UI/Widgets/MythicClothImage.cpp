@@ -2,7 +2,7 @@
 
 #include "UI/Widgets/MythicClothImage.h"
 
-#include "GameFramework/PlayerController.h"
+#include "Player/MythicLocalPlayer.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -22,6 +22,7 @@ void UMythicClothImage::SynchronizeProperties() {
 
 void UMythicClothImage::ReleaseSlateResources(bool bReleaseChildren) {
     if (Preferences.IsValid()) Preferences->OnInterfaceChanged.RemoveAll(this);
+    StopWind();
     Preferences.Reset();
     Super::ReleaseSlateResources(bReleaseChildren);
 }
@@ -42,21 +43,27 @@ void UMythicClothImage::ApplyMotionPreference() {
 void UMythicClothImage::SetVisibility(ESlateVisibility InVisibility) {
     const bool bWasVisible = IsVisible();
     Super::SetVisibility(InVisibility);
-    if (IsVisible() && !bWasVisible) Reveal();
+    if (!IsVisible()) StopWind();
+    else if (!bWasVisible) Reveal();
+}
+
+void UMythicClothImage::StopWind() {
+    if (auto *Cloth = WindBrush.Get()) {
+        if (auto *Viewer = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Viewer->ReleaseWind(*Cloth);
+    }
+    WindBrush.Reset();
 }
 
 void UMythicClothImage::Reveal() {
     if (IsDesignTime()) return;
     if (UMaterialInstanceDynamic *Cloth = GetDynamicMaterial()) {
         const auto &Style = FMythicUIStyle::Get();
-        // Wind changes on the GPU. A stationary sheet only needs the local view when it opens.
-        if (const auto *Viewer = GetOwningPlayer()) {
-            FVector Location;
-            FRotator Rotation;
-            Viewer->GetPlayerViewPoint(Location, Rotation);
-            const FVector Right = FRotationMatrix(Rotation).GetUnitAxis(EAxis::Y);
-            Cloth->SetVectorParameterValue(Style.ClothWindViewParameter,
-                FLinearColor(Location.X, Location.Y, Right.X, Right.Y));
+        if (WindBrush.Get() != Cloth && IsVisible()) {
+            StopWind();
+            if (auto *Viewer = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
+                Viewer->WatchWind(*Cloth);
+                WindBrush = Cloth;
+            }
         }
         // Slate's real time starts at GStartTime, including in a paused world and on the title.
         Cloth->SetScalarParameterValue(Style.ClothFocusParameter, float(FPlatformTime::Seconds() - GStartTime));

@@ -7,6 +7,7 @@
 #include "MythicLocalPlayer.generated.h"
 
 class IOnlineIdentity;
+class UMaterialInstanceDynamic;
 class UWidget;
 struct FMythicMenuView;
 
@@ -40,6 +41,9 @@ public:
 	bool IsSigningIn() const { return LoginHandle.IsValid(); }
 	FMythicLoginResult OnLoginResult;
     FMythicComparisonChoice GearComparison;
+
+    void WatchWind(UMaterialInstanceDynamic &Brush);
+    void ReleaseWind(UMaterialInstanceDynamic &Brush);
     /** Resume a recipe if the next station also offers it. */
     TWeakObjectPtr<const class UConversionRecipe> LastRecipe;
 	virtual void PlayerRemoved() override;
@@ -62,6 +66,9 @@ public:
 
 private:
 	mutable TSharedPtr<FMythicMenuView> MenuView;
+    void UpdateWindView(const FVector &Camera, double ViewYaw);
+    TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> WindBrushes;
+    FLinearColor WindView = FLinearColor::Transparent;
     FIntPoint PreviousViewSize = FIntPoint::ZeroValue;
     TWeakObjectPtr<const UObject> CameraPreview;
     bool bEyeLevel = false;

@@ -336,7 +336,7 @@ void UMythicAbilityPickerWidget::RefreshDetail() {
     const auto EquipResult = Skills ? Skills->Preflight(Action, SelectedSlot, Definition, NAME_None, false)
                                     : EMythicAbilityResult::NotReady;
     if (DetailCategory) {
-        FText Subheading = NSLOCTEXT("Mythic", "AbilityLocked", "Not yet learned");
+        FText Subheading = NSLOCTEXT("Mythic", "AbilityNotLearned", "Not yet learned");
         if (Learned) {
             Subheading = FText::Format(NSLOCTEXT("Mythic", "AbilityLevel", "Level {0}"),
                 FText::AsNumber(Skills->GetSkillLevel(Definition)));

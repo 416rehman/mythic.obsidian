@@ -5,7 +5,10 @@
 #include "Internationalization/Internationalization.h"
 
 #include "AI/Party/PartySubsystem.h"
+#include "AudioDevice.h"
 #include "Engine/LocalPlayer.h"
+#include "Kismet/KismetSystemLibrary.h"
+#include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "GameModes/GameState/MythicGameState.h"
 #include "GameModes/MythicTags_Session.h"
@@ -225,10 +228,28 @@ bool UMythicSettingAccess::IsRequirementMet(FGameplayTag Requirement) {
 }
 
 bool UMythicSettingAccess::IsSettingAvailable(const FMythicSettingDefinition &Def) {
-    return IsRequirementMet(Def.Requires);
+    if (!IsRequirementMet(Def.Requires)) return false;
+    if (Def.Source != EMythicSettingSource::Special) return true;
+    if (Def.SourceName == FMythicDisplayMode::WindowMode) return FMythicDisplayMode::CanChange(GetWorld());
+    if (Def.SourceName == FMythicDisplayMode::Resolution) {
+        return DisplayModes.Num() > 1 && FMythicDisplayMode::CanChange(GetWorld())
+            && RequestedDisplay().Mode != EWindowMode::WindowedFullscreen;
+    }
+    return true;
 }
 
 TArray<FMythicSettingOption> UMythicSettingAccess::GetAvailableOptions(const FMythicSettingDefinition &Def) {
+    if (Def.SourceName == FMythicDisplayMode::Resolution) {
+        TArray<FMythicSettingOption> Choices;
+        Choices.Reserve(DisplayModes.Num());
+        for (FIntPoint Size : DisplayModes) {
+            const int32 Index = Choices.Num();
+            auto &Item = Choices.AddDefaulted_GetRef();
+            Item.Value = float(Index);
+            Item.Label = FMythicDisplayMode::Dimensions(Size);
+        }
+        return Choices;
+    }
     TArray<FMythicSettingOption> Options = Def.GetOptions();
     Options.RemoveAll([this](const FMythicSettingOption &Option) { return !IsRequirementMet(Option.Requires); });
     return Options;
@@ -243,13 +264,29 @@ float UMythicSettingAccess::ReadValue(const FMythicSettingDefinition &Def) {
     return ReadCommittedValue(Def);
 }
 
+void UMythicSettingAccess::UpdatePreview(FName Setting) {
+    OnPreviewChanged.Broadcast(Setting);
+    if (!Setting.IsNone() && Setting != UMythicUserSettings::MasterVolumeKey()) return;
+    // Multi-client PIE can have a separate mixer for each world. Preview only on this player's device.
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto *World = GetWorld();
+    if (!Settings || !World) return;
+    if (FAudioDeviceHandle Device = World->GetAudioDevice()) {
+        const float Gain = ReadPreview(UMythicUserSettings::MasterVolumeKey(), Settings->GetMasterVolume());
+        Device->SetTransientPrimaryVolume(FMath::Clamp(Gain, 0.f, 1.f));
+    }
+}
+
 void UMythicSettingAccess::PreviewDrag(FName Setting, float Value) {
     DraggedSetting = Setting;
     DraggedValue = Value;
+    UpdatePreview(Setting);
 }
 
 void UMythicSettingAccess::FinishDrag(FName Setting) {
-    if (DraggedSetting == Setting) DraggedSetting = NAME_None;
+    if (DraggedSetting != Setting) return;
+    DraggedSetting = NAME_None;
+    UpdatePreview(Setting);
 }
 
 float UMythicSettingAccess::ReadPreview(FName Name, float Saved) const {
@@ -258,8 +295,89 @@ float UMythicSettingAccess::ReadPreview(FName Name, float Saved) const {
     return Change ? Change->Value : Saved;
 }
 
+void UMythicSettingAccess::ReadDisplayModes(bool bReadMonitor) {
+    if (BeforeDisplay) return;
+    const auto Live = FMythicDisplayMode::Read(GetWorld());
+    const auto *Settings = UMythicUserSettings::Get();
+    const FIntPoint Desktop = Settings ? Settings->GetDesktopResolution() : FIntPoint::ZeroValue;
+    if (bReadMonitor) {
+        MonitorSizes.Reset();
+        if (FMythicDisplayMode::CanChange(GetWorld())) UKismetSystemLibrary::GetSupportedFullscreenResolutions(MonitorSizes);
+    }
+    // An arbitrary window size can move the other entries. Keep a staged choice by dimensions.
+    auto *Choice = PendingChanges.Find(FMythicDisplayMode::Resolution);
+    const FIntPoint Wanted = Choice ? RequestedDisplay().Size : Live.Size;
+    DisplayModes = FMythicDisplayMode::Resolutions(Desktop, Live.Size, MonitorSizes);
+    if (Choice) {
+        const int32 Index = DisplayModes.IndexOfByKey(Wanted);
+        if (Index == INDEX_NONE || Wanted == Live.Size) {
+            PendingChanges.Remove(FMythicDisplayMode::Resolution);
+        } else {
+            Choice->Value = Choice->Option.Value = float(Index);
+        }
+    }
+}
+
+bool UMythicSettingAccess::HasPendingDisplay() const {
+    return IsStaged(FMythicDisplayMode::WindowMode) || IsStaged(FMythicDisplayMode::Resolution);
+}
+
+FMythicDisplayMode UMythicSettingAccess::RequestedDisplay() const {
+    auto Target = BeforeDisplay.Get(FMythicDisplayMode::Read(GetWorld()));
+    if (const auto *Mode = PendingChanges.Find(FMythicDisplayMode::WindowMode)) {
+        Target.Mode = static_cast<EWindowMode::Type>(FMath::RoundToInt(Mode->Value));
+    }
+    if (Target.Mode == EWindowMode::WindowedFullscreen) {
+        if (DisplayModes.Num()) Target.Size = DisplayModes[0];
+    } else if (const auto *Size = PendingChanges.Find(FMythicDisplayMode::Resolution)) {
+        const int32 Index = FMath::RoundToInt(Size->Value);
+        if (DisplayModes.IsValidIndex(Index)) Target.Size = DisplayModes[Index];
+    }
+    return Target;
+}
+
+TOptional<FMythicDisplayMode> UMythicSettingAccess::TryDisplay() {
+    if (!HasPendingDisplay() || BeforeDisplay || !FMythicDisplayMode::CanChange(GetWorld())) return {};
+    const auto Target = RequestedDisplay();
+    const auto Live = FMythicDisplayMode::Read(GetWorld());
+    if (!Target.IsUsable() || Live == Target) return {};
+    BeforeDisplay = Live;
+    Target.Request();
+    return Target;
+}
+
+bool UMythicSettingAccess::EndDisplayTrial(bool bKeep) {
+    if (!BeforeDisplay) return false;
+    const auto Live = FMythicDisplayMode::Read(GetWorld());
+    const auto Target = RequestedDisplay();
+    auto *Settings = UMythicUserSettings::Get();
+    const bool bAccepted = bKeep && Settings && Live.IsUsable() && Live.Mode == Target.Mode && Live != *BeforeDisplay;
+    if (bAccepted) {
+        // The OS may have constrained a window to the current monitor. Remember the actual result.
+        Settings->SetScreenResolution(Live.Size);
+        Settings->SetFullscreenMode(Live.Mode);
+        Settings->ConfirmVideoMode();
+    } else {
+        BeforeDisplay->Request();
+    }
+    BeforeDisplay.Reset();
+    PendingChanges.Remove(FMythicDisplayMode::WindowMode);
+    PendingChanges.Remove(FMythicDisplayMode::Resolution);
+    if (bAccepted) ReadDisplayModes(false);
+    return bAccepted;
+}
+
 float UMythicSettingAccess::ReadCommittedValue(const FMythicSettingDefinition &Def) {
     switch (Def.Source) {
+        case EMythicSettingSource::Special: {
+            const auto Live = BeforeDisplay.Get(FMythicDisplayMode::Read(GetWorld()));
+            if (Def.SourceName == FMythicDisplayMode::WindowMode) return static_cast<float>(Live.Mode);
+            if (Def.SourceName == FMythicDisplayMode::Resolution) {
+                const int32 Index = DisplayModes.IndexOfByKey(Live.Size);
+                return Index == INDEX_NONE ? Def.DefaultValue : float(Index);
+            }
+            return Def.DefaultValue;
+        }
         case EMythicSettingSource::CVar: {
             const IConsoleVariable *CVar = FindCVar(Def.SourceName);
             return CVar ? CVar->GetFloat() : Def.DefaultValue;
@@ -346,10 +464,11 @@ bool UMythicSettingAccess::OnlyCameraAndScaleChanged() {
 void UMythicSettingAccess::CommitStaged() {
     // Host rule changes can call WriteValue synchronously. Detach the batch before iterating.
     TMap<FName, FPending> Batch = MoveTemp(PendingChanges);
-    RevertStaged();
+    if (!DraggedSetting.IsNone()) FinishDrag(DraggedSetting);
     for (const TPair<FName, FPending> &Pair : Batch) {
         const FPending &Change = Pair.Value;
         ApplyValueForReal(Change.Def, Change.Value);
+        UpdatePreview(Pair.Key);
 
         if (Change.bHasOption) {
             // The authored payload is copied into the transaction. Re-filtering the option list on Apply
@@ -364,29 +483,25 @@ void UMythicSettingAccess::CommitStaged() {
 }
 
 void UMythicSettingAccess::RevertStaged() {
+    EndDisplayTrial(false);
+    const bool bPreviewing = !DraggedSetting.IsNone() || HasStagedChanges();
     PendingChanges.Reset();
     DraggedSetting = NAME_None;
+    if (bPreviewing) UpdatePreview(NAME_None);
 }
 
 void UMythicSettingAccess::WriteValue(const FMythicSettingDefinition &Def, float Value) {
-    // BUFFERED, not applied. The row will read this back and show it, but the game does not hear about it
-    // until Apply. Settings that reach the renderer the instant you touch them cannot be explored.
-    if (Def.SourceName.IsNone()) {
-        return;
-    }
-
-    // Dirty means different from the committed value, not merely "the row was touched". Returning a
-    // slider or toggle to where it started must disable Apply and make Back read as Back again.
+    if (Def.SourceName.IsNone()) return;
     if (FMath::IsNearlyEqual(Value, ReadCommittedValue(Def), 0.001f)) {
         PendingChanges.Remove(Def.SourceName);
-        return;
+    } else {
+        FPending &Change = PendingChanges.FindOrAdd(Def.SourceName);
+        Change.Def = Def;
+        Change.Value = Value;
+        Change.Option = FMythicSettingOption();
+        Change.bHasOption = false;
     }
-
-    FPending &Change = PendingChanges.FindOrAdd(Def.SourceName);
-    Change.Def = Def;
-    Change.Value = Value;
-    Change.Option = FMythicSettingOption();
-    Change.bHasOption = false;
+    UpdatePreview(Def.SourceName);
 }
 
 void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def, float Value) {
@@ -456,6 +571,7 @@ void UMythicSettingAccess::ApplyValueForReal(const FMythicSettingDefinition &Def
 }
 
 int32 UMythicSettingAccess::ReadOptionIndex(const FMythicSettingDefinition &Def) {
+    if (Def.SourceName == FMythicDisplayMode::Resolution) return DisplayModes.IndexOfByKey(RequestedDisplay().Size);
     const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
     const FPending *Change = PendingChanges.Find(Def.SourceName);
     if (Change && Change->bHasOption) {
@@ -474,6 +590,11 @@ void UMythicSettingAccess::WriteOptionIndex(const FMythicSettingDefinition &Def,
         return;
     }
 
+    if (Def.SourceName == FMythicDisplayMode::Resolution && !IsSettingAvailable(Def)) return;
+    if (Def.SourceName == FMythicDisplayMode::WindowMode &&
+        FMath::RoundToInt(Options[Index].Value) == EWindowMode::WindowedFullscreen) {
+        PendingChanges.Remove(FMythicDisplayMode::Resolution);
+    }
     if (Index == ResolveOptionIndex(Options, ReadCommittedValue(Def),
                                     /*bAllowValueOnlyFallback*/ false)) {
         PendingChanges.Remove(Def.SourceName);
@@ -489,6 +610,7 @@ void UMythicSettingAccess::WriteOptionIndex(const FMythicSettingDefinition &Def,
 }
 
 FText UMythicSettingAccess::GetDisplayText(const FMythicSettingDefinition &Def) {
+    if (Def.SourceName == FMythicDisplayMode::Resolution) return FMythicDisplayMode::Dimensions(RequestedDisplay().Size);
     if (Def.Control == EMythicSettingControl::Select || Def.Control == EMythicSettingControl::Toggle) {
         const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
         const int32 Index = ReadOptionIndex(Def);
@@ -498,7 +620,25 @@ FText UMythicSettingAccess::GetDisplayText(const FMythicSettingDefinition &Def) 
     return FormatNumber(Def, ReadValue(Def));
 }
 
+namespace {
+FText UnitPattern(EMythicSettingUnit Unit) {
+    switch (Unit) {
+        case EMythicSettingUnit::FramesPerSecond:
+            return NSLOCTEXT("MythicSettings", "FrameLimit", "{0} FPS");
+        case EMythicSettingUnit::Centimetres:
+            return NSLOCTEXT("MythicSettings", "LengthCm", "{0} cm");
+        case EMythicSettingUnit::Degrees:
+            return NSLOCTEXT("MythicSettings", "AngleDegrees", "{0}°");
+        default:
+            return FText::GetEmpty();
+    }
+}
+}
+
 FText UMythicSettingAccess::FormatNumber(const FMythicSettingDefinition &Def, float Raw) {
+    if (Def.DisplayUnit == EMythicSettingUnit::FramesPerSecond && Raw <= 0.f) {
+        return Def.UncappedLabel;
+    }
     const float Clamped = Def.MaxValue > Def.MinValue ? FMath::Clamp(Raw, Def.MinValue, Def.MaxValue) : Raw;
     const float Shown = (Clamped + Def.DisplayBias) * Def.EffectiveDisplayScale();
 
@@ -506,24 +646,42 @@ FText UMythicSettingAccess::FormatNumber(const FMythicSettingDefinition &Def, fl
     Format.UseGrouping = false;
     Format.MinimumFractionalDigits = Def.DisplayDecimals;
     Format.MaximumFractionalDigits = Def.DisplayDecimals;
+    if (Def.DisplayUnit == EMythicSettingUnit::Percent) {
+        return FText::AsPercent(static_cast<double>(Shown) / 100., &Format);
+    }
     const FText Number = FText::AsNumber(Shown, &Format);
-
-    return Def.DisplaySuffix.IsEmpty()
-               ? Number
-               : FText::Format(INVTEXT("{0}{1}"), Number, FText::FromString(Def.DisplaySuffix));
+    const FText Pattern = UnitPattern(Def.DisplayUnit);
+    return Pattern.IsEmpty() ? Number : FText::Format(Pattern, Number);
 }
 
 TOptional<float> UMythicSettingAccess::ParseNumber(const FMythicSettingDefinition &Def, FString Input) {
     Input.TrimStartAndEndInline();
-    if (!Def.DisplaySuffix.IsEmpty()) {
-        Input.RemoveFromEnd(Def.DisplaySuffix.TrimStartAndEnd(), ESearchCase::IgnoreCase);
-        Input.TrimEndInline();
+    const bool bFrameLimit = Def.DisplayUnit == EMythicSettingUnit::FramesPerSecond;
+    if (bFrameLimit && Input.Equals(FormatNumber(Def, 0.f).ToString(), ESearchCase::IgnoreCase)) return 0.f;
+    // A player may type a bare value or edit the complete localized display, including a prefix unit.
+    const auto Locale = FInternationalization::Get().GetCurrentLocale();
+    if (Def.DisplayUnit == EMythicSettingUnit::Percent) {
+        const auto &Symbols = Locale->GetPercentFormattingRules();
+        Input.RemoveFromStart(Symbols.PositivePrefixString.TrimStartAndEnd());
+        Input.RemoveFromEnd(Symbols.PositiveSuffixString.TrimStartAndEnd());
+    } else {
+        FString Prefix, Suffix;
+        if (UnitPattern(Def.DisplayUnit).ToString().Split(TEXT("{0}"), &Prefix, &Suffix)) {
+            Input.RemoveFromStart(Prefix.TrimStartAndEnd());
+            Input.RemoveFromEnd(Suffix.TrimStartAndEnd());
+        }
     }
-    const auto &Rules = FInternationalization::Get().GetCurrentLocale()->GetDecimalNumberFormattingRules();
+    Input.TrimStartAndEndInline();
+    const auto &Rules = Locale->GetDecimalNumberFormattingRules();
     float Shown = 0.f;
     int32 Read = 0;
     if (Input.IsEmpty() || !FastDecimalFormat::StringToNumber(*Input, Rules, FNumberParsingOptions::DefaultNoGrouping(), Shown, &Read)
         || Read != Input.Len() || !FMath::IsFinite(Shown)) return {};
+    if (bFrameLimit) {
+        if (Shown < 0.f) return {};
+        if (Shown == 0.f) return 0.f;
+        return FMath::RoundToFloat(FMath::Clamp(Shown, Def.MinValue, Def.MaxValue));
+    }
     return FMath::Clamp(Shown / Def.EffectiveDisplayScale() - Def.DisplayBias, Def.MinValue, Def.MaxValue);
 }
 
@@ -567,32 +725,42 @@ void UMythicSettingAccess::StageDefault(const FMythicSettingDefinition &Def) {
     WriteValue(Def, Def.DefaultValue);
 }
 
-void UMythicSettingAccess::RestoreDefaults(const UMythicSettingsCatalog *Catalog) {
-    if (!Catalog) {
-        return;
-    }
-    // Reset is one proposal like every other edit. It must remain reversible until Apply, otherwise the
-    // screen's Cancel button lies: pressing Reset and then Cancel would already have saved the reset.
-    RevertStaged();
-    for (const FMythicSettingDefinition &Def : Catalog->Settings) {
-        // A row this player cannot touch is not theirs to reset either; staging it would make Apply send a
-        // write the server refuses.
-        if (IsSettingAvailable(Def)) {
-            StageDefault(Def);
-        }
-    }
+FText UMythicSettingAccess::DefaultText(const FMythicSettingDefinition &Def) {
+    if (Def.Control == EMythicSettingControl::Slider) return FormatNumber(Def, Def.DefaultValue);
+    const auto Options = GetAvailableOptions(Def);
+    const int32 Index = ResolveDefaultOptionIndex(Options, Def.DefaultValue);
+    return Options.IsValidIndex(Index) ? Options[Index].Label : FText::GetEmpty();
 }
 
-bool UMythicSettingAccess::HasNonDefaultValues(const UMythicSettingsCatalog *Catalog) {
-    if (!Catalog) {
-        return false;
-    }
-    for (const FMythicSettingDefinition &Def : Catalog->Settings) {
-        if (IsSettingAvailable(Def) && !IsAtDefault(Def)) {
-            return true;
-        }
-    }
-    return false;
+bool UMythicSettingAccess::CanRestore(const FMythicSettingDefinition &Row, const FMythicSettingDefinition &Selection,
+                                      EMythicDefaultScope Scope) {
+    constexpr auto Rule = EMythicSettingSource::SessionRule;
+    if (Row.Category != Selection.Category || (Row.Source == Rule) != (Selection.Source == Rule)) return false;
+    if (Scope == EMythicDefaultScope::Section && !Row.Group.EqualTo(Selection.Group)) return false;
+    if (Scope == EMythicDefaultScope::Field && Row.SourceName != Selection.SourceName) return false;
+    return Row.Control != EMythicSettingControl::Action && Row.Control != EMythicSettingControl::Keybind &&
+           IsSettingAvailable(Row) && !IsPartySuspended(Row) && !IsAtDefault(Row);
+}
+
+void UMythicSettingAccess::RestoreDefaults(const UMythicSettingsCatalog *Catalog,
+                                           const FMythicSettingDefinition &Selection, EMythicDefaultScope Scope) {
+    // Snapshot first. Changing a rule can change another row's availability.
+    for (const auto &Row : ChangedDefaults(Catalog, Selection, Scope)) StageDefault(Row);
+}
+
+bool UMythicSettingAccess::HasNonDefaultValues(const UMythicSettingsCatalog *Catalog,
+                                               const FMythicSettingDefinition &Selection, EMythicDefaultScope Scope) {
+    return Catalog && Catalog->Settings.ContainsByPredicate([&](const auto &Row) {
+        return CanRestore(Row, Selection, Scope);
+    });
+}
+
+TArray<FMythicSettingDefinition> UMythicSettingAccess::ChangedDefaults(
+    const UMythicSettingsCatalog *Catalog, const FMythicSettingDefinition &Selection, EMythicDefaultScope Scope) {
+    if (!Catalog) return {};
+    return Catalog->Settings.FilterByPredicate([&](const auto &Row) {
+        return CanRestore(Row, Selection, Scope);
+    });
 }
 
 bool UMythicSettingAccess::ResolvesSource(const FMythicSettingDefinition &Def, FString &OutWhy) {

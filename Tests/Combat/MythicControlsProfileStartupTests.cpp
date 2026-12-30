@@ -109,6 +109,11 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
     for (bool Pad : {true, false}) {
         TestFalse(TEXT("The settings route cannot be cleared"), Controls->ReviewBinding(C::SystemMenu, Pad, EKeys::Invalid, Swap).IsEmpty());
     }
+    TestFalse(TEXT("Gear opens the other pages on a controller"),
+        Controls->ReviewBinding(C::CharacterMenu, true, EKeys::Invalid, Swap).IsEmpty());
+    TestTrue(TEXT("The Gear button can still move"),
+        Controls->ReviewBinding(C::CharacterMenu, true, Controls->GetEffectiveKey(C::Jump, true), Swap).IsEmpty()
+        && Swap == C::Jump);
     TestFalse(TEXT("Keep Road reachable even with no keyboard"),
         Controls->ReviewBinding(C::Inspect, true, EKeys::Invalid, Swap).IsEmpty());
     TestTrue(TEXT("A keyboard player can clear Inspect without losing travel controls"),
@@ -186,6 +191,23 @@ bool FMythicControlsProfileStartup::RunTest(const FString&) {
         && Controls->GetEffectiveKey(C::SkillT, true) == EKeys::Gamepad_FaceButton_Top);
     TestTrue(TEXT("A single free button restores the ability"),
         Controls->ReviewBinding(C::SkillQ, true, EKeys::Gamepad_LeftShoulder, Swap).IsEmpty() && Swap == C::Count);
+
+    const FKey Gear = Controls->GetEffectiveKey(C::CharacterMenu, true);
+    Args.MappingName = UMythicControlsSettings::MappingName(C::CharacterMenu, true);
+    Args.NewKey = EKeys::Invalid;
+    Errors.Reset();
+    Settings->MapPlayerKey(Args, Errors);
+    Subsystem->ControlMappingsRebuiltThisFrame();
+    TestTrue(TEXT("A profile saved without Gear can still assign it"),
+        Errors.IsEmpty() && !Controls->GetEffectiveKey(C::CharacterMenu, true).IsValid()
+        && Catalog->CanAssign(C::CharacterMenu, true)
+        && Controls->ReviewBinding(C::CharacterMenu, true, Gear, Swap).IsEmpty() && Swap == C::Count);
+    Settings->ResetAllPlayerKeysInRow(Args, Errors);
+    Subsystem->ControlMappingsRebuiltThisFrame();
+    TestTrue(TEXT("Restoring Gear alone keeps the other edits"),
+        Errors.IsEmpty() && Controls->GetEffectiveKey(C::CharacterMenu, true) == Gear
+        && !Controls->GetEffectiveKey(C::SkillQ, true).IsValid()
+        && Controls->GetEffectiveKey(C::MoveForward, false) == EKeys::Up);
     TestFalse(TEXT("no personal or fixture save was issued"),UGameplayStatics::DoesSaveGameExist(FixtureSlot,0));
     return true;
 }

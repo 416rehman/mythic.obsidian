@@ -4,9 +4,13 @@
 #include "CoreMinimal.h"
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "UI/Settings/MythicSettingDefinition.h"
+#include "UI/Settings/MythicDisplayMode.h"
 #include "MythicSettingAccess.generated.h"
 
 class APlayerController;
+
+UENUM(BlueprintType)
+enum class EMythicDefaultScope : uint8 { Field, Section, Page };
 
 /** One local player's edits, including the controller allowed to submit world rules. */
 UCLASS(BlueprintType)
@@ -15,6 +19,10 @@ class MYTHIC_API UMythicSettingAccess : public ULocalPlayerSubsystem {
 
 public:
     virtual void PlayerControllerChanged(APlayerController *NewController) override;
+
+    /** A named preview changed, or all staged values were discarded. */
+    DECLARE_MULTICAST_DELEGATE_OneParam(FPreviewChanged, FName);
+    FPreviewChanged OnPreviewChanged;
 
     void PreviewDrag(FName Setting, float Value);
     void FinishDrag(FName Setting);
@@ -50,7 +58,7 @@ public:
     UFUNCTION(BlueprintPure, Category = "Settings")
     bool IsSettingAvailable(const FMythicSettingDefinition &Def);
 
-    /** The player-facing string for the current value, honouring DisplayFormat and DisplayScale. */
+    /** The localized readout for the selected option or scaled value. */
     UFUNCTION(BlueprintPure, Category = "Settings")
     FText GetDisplayText(const FMythicSettingDefinition &Def);
 
@@ -66,15 +74,23 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Settings")
     void StageDefault(const FMythicSettingDefinition &Def);
 
-    /** Stages every authored default; Apply commits them and Cancel can still discard them. */
+    /** Use the authored option label, including companion settings, or format a number in the player's locale. */
+    FText DefaultText(const FMythicSettingDefinition &Def);
+
+    /** A page reset never crosses the boundary between personal settings and host rules. */
     UFUNCTION(BlueprintCallable, Category = "Settings")
-    void RestoreDefaults(const UMythicSettingsCatalog *Catalog);
+    void RestoreDefaults(const UMythicSettingsCatalog *Catalog, const FMythicSettingDefinition &Selection,
+                         EMythicDefaultScope Scope = EMythicDefaultScope::Section);
 
-    /** True when at least one catalog entry currently differs from its authored default, including staged values. */
     UFUNCTION(BlueprintPure, Category = "Settings")
-    bool HasNonDefaultValues(const UMythicSettingsCatalog *Catalog);
+    bool HasNonDefaultValues(const UMythicSettingsCatalog *Catalog, const FMythicSettingDefinition &Selection,
+                         EMythicDefaultScope Scope = EMythicDefaultScope::Section);
 
-    /** Whether the source this setting names actually resolves. Validation uses this to catch dead settings. */
+    TArray<FMythicSettingDefinition> ChangedDefaults(const UMythicSettingsCatalog *Catalog,
+                                                    const FMythicSettingDefinition &Selection,
+                                                    EMythicDefaultScope Scope);
+
+    /** Resolves the authored source without applying a change. */
     static bool ResolvesSource(const FMythicSettingDefinition &Def, FString &OutWhy);
 
     /** The rule tag a SessionRule row names, or an invalid tag for any other source. */
@@ -86,10 +102,17 @@ public:
     /** True once anything has been changed and not yet committed. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     bool HasStagedChanges();
+    bool IsStaged(FName Name) const { return PendingChanges.Contains(Name); }
 
     bool OnlyCameraAndScaleChanged();
     bool HasLocalChanges();
     bool IsPartySuspended(const FMythicSettingDefinition &Def);
+
+    void ReadDisplayModes(bool bReadMonitor);
+    bool HasPendingDisplay() const;
+    TOptional<FMythicDisplayMode> TryDisplay();
+    bool EndDisplayTrial(bool bKeep);
+    bool IsTestingDisplay() const { return BeforeDisplay.IsSet(); }
 
     /** Apply the staged values. An unfinished drag is never written. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
@@ -103,6 +126,9 @@ public:
     float ReadCommittedValue(const FMythicSettingDefinition &Def);
 
 private:
+    bool CanRestore(const FMythicSettingDefinition &Row, const FMythicSettingDefinition &Selection,
+                    EMythicDefaultScope Scope);
+
     /** One buffered change, holding enough to replay it for real on Apply. */
     struct FPending {
         FMythicSettingDefinition Def;
@@ -112,7 +138,12 @@ private:
     };
 
     TMap<FName, FPending> PendingChanges;
+    TArray<FIntPoint> MonitorSizes;
+    TArray<FIntPoint> DisplayModes;
+    TOptional<FMythicDisplayMode> BeforeDisplay;
+    FMythicDisplayMode RequestedDisplay() const;
     TWeakObjectPtr<APlayerController> SessionController;
+    void UpdatePreview(FName Setting);
     FName DraggedSetting;
     float DraggedValue = 0.f;
 

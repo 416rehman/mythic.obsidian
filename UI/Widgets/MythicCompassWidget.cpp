@@ -14,9 +14,10 @@
 #include "GameFramework/PlayerState.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/WarMap/MythicCompass.h"
 #include "UI/WarMap/MythicWarMapSubsystem.h"
-#include "Player/MythicPlayerController.h"
 #include "World/Feedback/MythicRegionTrackerComponent.h"
 
 
@@ -38,21 +39,19 @@ void UMythicCompassWidget::NativeConstruct() {
     Super::NativeConstruct();
     ScaleMaterial = Plate->GetDynamicMaterial();
     if (ScaleMaterial) {
-        ScaleMaterial->SetScalarParameterValue(TEXT("HalfArc"), HalfArcDegrees);
+        ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().CompassArcParameter, HalfArcDegrees);
     }
     BuildPools();
     RegionBindAttempts = 0;
-    bLastDigitsLit = false;
+    bRevealed = false;
     LastPrintedBearing = MIN_int32;
-
-    if (UMythicHUDLayout *Layout = FindHUDLayout()) {
-        if (Txt_Bearing) {
-            Layout->RegisterHUDElement(Txt_Bearing, EMythicHUDSalience::Hidden);
-        }
-        if (Txt_Region) {
-            Layout->RegisterHUDElement(Txt_Region, EMythicHUDSalience::Dim);
-        }
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::ApplyMotionPreference);
     }
+    ApplyMotionPreference();
+    auto *Layout = GetTypedOuter<UMythicHUDLayout>();
+    if (Layout) Layout->OnHUDRevealChanged.AddUObject(this, &ThisClass::HandleRevealChanged);
+    HandleRevealChanged(Layout && Layout->IsHUDRevealed());
 
     if (UMythicWarMapSubsystem *WarMap = GetWarMap()) {
         if (!bBoundToWarMap) {
@@ -77,13 +76,11 @@ void UMythicCompassWidget::NativeDestruct() {
     if (UMythicRegionTrackerComponent *Tracker = RegionTracker.Get()) {
         Tracker->OnRegionDangerChanged.RemoveDynamic(this, &UMythicCompassWidget::HandleRegionChanged);
     }
-    if (UMythicHUDLayout *Layout = HUDLayout.Get()) {
-        if (Txt_Bearing) {
-            Layout->UnregisterHUDElement(Txt_Bearing);
-        }
-        if (Txt_Region) {
-            Layout->UnregisterHUDElement(Txt_Region);
-        }
+    if (auto *Layout = GetTypedOuter<UMythicHUDLayout>()) {
+        Layout->OnHUDRevealChanged.RemoveAll(this);
+    }
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.RemoveAll(this);
     }
     Super::NativeDestruct();
 }
@@ -95,9 +92,6 @@ void UMythicCompassWidget::HandleWarMapChanged() {
 void UMythicCompassWidget::BindRegionTracker() {
     constexpr int32 MaxRegionBindAttempts = 20;
 
-    if (!Txt_Region) {
-        return;
-    }
     const APlayerController *PC = GetOwningPlayer();
     const APlayerState *PS = PC ? PC->PlayerState : nullptr;
     UMythicRegionTrackerComponent *Tracker = PS ? PS->FindComponentByClass<UMythicRegionTrackerComponent>() : nullptr;
@@ -118,11 +112,12 @@ void UMythicCompassWidget::BindRegionTracker() {
 }
 
 void UMythicCompassWidget::ApplyRegion(const FText &Region, EMythicDangerTier Tier) const {
-    if (!Txt_Region) {
-        return;
+    const FSlateColor Ink(DangerColourForTier(Tier));
+    for (auto *Letter : {North.Get(), East.Get(), South.Get(), West.Get()}) {
+        Letter->SetColorAndOpacity(Ink);
     }
     Txt_Region->SetText(Region);
-    Txt_Region->SetColorAndOpacity(FSlateColor(DangerColourForTier(Tier)));
+    Txt_Region->SetColorAndOpacity(Ink);
 }
 
 FLinearColor UMythicCompassWidget::DangerColourForTier(EMythicDangerTier Tier) const {
@@ -143,26 +138,12 @@ UMythicWarMapSubsystem *UMythicCompassWidget::GetWarMap() const {
     return LP ? LP->GetSubsystem<UMythicWarMapSubsystem>() : nullptr;
 }
 
-UMythicHUDLayout *UMythicCompassWidget::FindHUDLayout() {
-    if (UMythicHUDLayout *Cached = HUDLayout.Get()) {
-        return Cached;
-    }
-    if (UMythicHUDLayout *Outer = GetTypedOuter<UMythicHUDLayout>()) {
-        HUDLayout = Outer;
-        return Outer;
-    }
-    if (auto *PC = GetOwningPlayer<AMythicPlayerController>()) {
-        HUDLayout = PC->FindLocalHUDLayout();
-    }
-    return HUDLayout.Get();
-}
-
 void UMythicCompassWidget::BuildPools() {
     if (bPoolsBuilt) {
         return;
     }
     bPoolsBuilt = true;
-    const float Axis = ScaleMaterial ? ScaleMaterial->K2_GetScalarParameterValue(TEXT("Latitude")) : 0.5f;
+    const float Axis = ScaleMaterial ? ScaleMaterial->K2_GetScalarParameterValue(FMythicUIStyle::Get().CompassLaneParameter) : 0.5f;
     for (const FMythicCompassKindStyle &Style : KindStyles) {
         if (!Style.Symbol) {
             continue;
@@ -228,8 +209,9 @@ void UMythicCompassWidget::RefreshMarkers() {
 
 void UMythicCompassWidget::UpdateStrip(const FVector &ViewLocation, float ViewYaw, float Width) {
     const float Heading = FMythicCompass::HeadingDegrees(ViewYaw);
+    if (bShowLabels) UpdateBearing(Heading);
     if (ScaleMaterial) {
-        ScaleMaterial->SetScalarParameterValue(TEXT("Yaw"), Heading);
+        ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().CompassYawParameter, Heading);
     }
     const auto Opacity = [this, Width](float X) {
         const float FromEdge = FMath::Min(X, Width - X);
@@ -291,16 +273,30 @@ void UMythicCompassWidget::UpdateStrip(const FVector &ViewLocation, float ViewYa
     }
 }
 
-void UMythicCompassWidget::UpdateLegends(float Bearing) {
-    UMythicHUDLayout *Layout = FindHUDLayout();
-    const bool bLit = Layout && Layout->GetElementSalience(this) == EMythicHUDSalience::Lit;
-    if (Layout && bLit != bLastDigitsLit) {
-        bLastDigitsLit = bLit;
-        Layout->SetElementSalience(Txt_Bearing, bLit ? EMythicHUDSalience::Lit : EMythicHUDSalience::Hidden);
-        Layout->SetElementSalience(Txt_Region, bLit ? EMythicHUDSalience::Lit : EMythicHUDSalience::Dim);
+void UMythicCompassWidget::ApplyMotionPreference() {
+    const auto *Settings = UMythicUserSettings::Get();
+    if (ScaleMaterial && Settings) {
+        ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter,
+            Settings->GetReducedInterfaceMotion() ? 1.f : 0.f);
     }
-    const int32 Degrees = FMath::RoundToInt(Bearing) % 360;
-    if (bLit && Degrees != LastPrintedBearing) {
+}
+
+void UMythicCompassWidget::HandleRevealChanged(bool bShow) {
+    if (ScaleMaterial && bShow && !bRevealed) {
+        ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().ClothFocusParameter, float(FPlatformTime::Seconds() - GStartTime));
+    }
+    bRevealed = bShow;
+    const auto *Settings = UMythicUserSettings::Get();
+    bShowLabels = bShow && Settings && Settings->GetNavigationLabels();
+    const auto LabelVisibility = bShowLabels ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+    Txt_Bearing->SetVisibility(LabelVisibility);
+    Txt_Region->SetVisibility(LabelVisibility);
+    if (bShowLabels && LastStripYaw != MAX_flt) UpdateBearing(FMythicCompass::HeadingDegrees(LastStripYaw));
+}
+
+void UMythicCompassWidget::UpdateBearing(float Heading) {
+    const int32 Degrees = FMath::RoundToInt(Heading) % 360;
+    if (Degrees != LastPrintedBearing) {
         LastPrintedBearing = Degrees;
         FNumberFormattingOptions Digits;
         Digits.SetMinimumIntegralDigits(3);
@@ -323,10 +319,12 @@ void UMythicCompassWidget::NativeTick(const FGeometry &MyGeometry, float InDelta
     if (Width <= 0.0f) {
         return;
     }
-    FVector ViewLocation;
+    FVector Camera;
     FRotator ViewRotation;
-    PC->GetPlayerViewPoint(ViewLocation, ViewRotation);
+    PC->GetPlayerViewPoint(Camera, ViewRotation);
     const float Yaw = ViewRotation.Yaw;
+    // A shoulder change must not move a nearby destination to the other side of the compass.
+    const FVector ViewLocation = PC->GetPawn()->GetActorLocation();
     if (bMarkersChanged || !FMath::IsNearlyEqual(Width, LastStripWidth) ||
         !FMath::IsNearlyEqual(Yaw, LastStripYaw) || !ViewLocation.Equals(LastStripViewLocation)) {
         bMarkersChanged = false;
@@ -335,5 +333,4 @@ void UMythicCompassWidget::NativeTick(const FGeometry &MyGeometry, float InDelta
         LastStripViewLocation = ViewLocation;
         UpdateStrip(ViewLocation, Yaw, Width);
     }
-    UpdateLegends(FMythicCompass::HeadingDegrees(Yaw));
 }

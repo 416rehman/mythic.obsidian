@@ -68,6 +68,12 @@ void UMythicUserSettings::SetAlwaysShowHUD(bool bAlways) {
     OnAccessibilityChanged.Broadcast();
 }
 
+void UMythicUserSettings::SetNavigationLabels(bool bShow) {
+    if (bNavigationLabels == bShow) return;
+    bNavigationLabels = bShow;
+    OnAccessibilityChanged.Broadcast();
+}
+
 void UMythicUserSettings::SetShowHarvestPrompts(bool bShow) {
     if (bShowHarvestPrompts == bShow) {
         return;
@@ -504,6 +510,13 @@ bool UMythicUserSettings::GetClampedPropertyRange(const FName PropertyName, floa
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonDistance)) return SetRange(ThirdPersonDistanceRange);
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ThirdPersonFOV)) return SetRange(ThirdPersonFOVRange);
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FirstPersonFOV)) return SetRange(FirstPersonFOVRange);
+    if (PropertyName == MasterVolumeKey() || PropertyName == InterfaceVolumeKey() || PropertyName == MusicVolumeKey()
+        || PropertyName == EffectsVolumeKey() || PropertyName == DialogueVolumeKey()) {
+        OutMin = 0.f;
+        OutMax = 1.f;
+        OutDefault = 1.f;
+        return true;
+    }
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, UIScale)) {
         OutMin = MinUIScale;
         OutMax = MaxUIScale;
@@ -651,7 +664,6 @@ void UMythicUserSettings::ApplySettings(bool bCheckForCommandLineOverrides) {
  */
 void UMythicUserSettings::ApplyNonResolutionSettings() {
     Super::ApplyNonResolutionSettings();
-    ApplyMasterVolume();
     ApplyAudioSettings();
     ApplyImageSettings();
     ApplyRenderingSettings();
@@ -666,6 +678,10 @@ void UMythicUserSettings::ApplyNonResolutionSettings() {
 void UMythicUserSettings::LoadSettings(bool bForceReload) {
     CameraShakeIntensity = DefaultCameraShakeIntensity;
     Super::LoadSettings(bForceReload);
+    // Config values arrive without going through a setter.
+    for (float *Level : {&MasterVolume, &InterfaceVolume, &MusicVolume, &EffectsVolume, &DialogueVolume}) {
+        *Level = FMath::IsFinite(*Level) ? FMath::Clamp(*Level, 0.f, 1.f) : 1.f;
+    }
     InteractionMarkerRange = GetInteractionMarkerRange();
     CameraShakeIntensity = GetCameraShakeIntensity();
     ShoulderOffset = ShoulderOffsetRange.Clamp(ShoulderOffset);
@@ -678,11 +694,15 @@ void UMythicUserSettings::SetToDefaults() {
     Super::SetToDefaults();
     MasterVolume = 1.0f;
     InterfaceVolume = 1.0f;
+    MusicVolume = 1.f;
+    EffectsVolume = 1.f;
+    DialogueVolume = 1.f;
     bInvertLookY = false;
     LookSensitivity = 1.0f;
     AntiAliasingMethod = 4;
     Sharpness = 0.4f;
     bAlwaysShowHUD = false;
+    bNavigationLabels = false;
     bShowHarvestPrompts = true;
     InteractionMarkerRange = static_cast<uint8>(EMarkerRange::Standard);
     CameraShakeIntensity = DefaultCameraShakeIntensity;

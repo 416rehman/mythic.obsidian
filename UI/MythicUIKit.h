@@ -13,6 +13,7 @@ class UTexture2D;
 class UItemDefinition;
 class USoundBase;
 class USoundMix;
+class USoundClass;
 class USoundAttenuation;
 class UMythicGameplayWheel;
 enum class EMythicPingIntent : uint8;
@@ -56,7 +57,28 @@ enum class EMythicInterfaceSound : uint8 {
     Equip,
     HoldBrief,
     Hold,
-    HoldLong
+    HoldLong,
+    Adjust,
+    Fasten,
+    Release
+};
+
+/** One player level for one or more sound classes. The preview belongs to the interface. */
+USTRUCT(BlueprintType)
+struct FMythicListeningChannel {
+    GENERATED_BODY()
+
+    /** The class itself, without touching its children. Include related classes such as weather here. */
+    UPROPERTY(EditAnywhere, Category = "Listening")
+    TArray<TObjectPtr<USoundClass>> Classes;
+
+    /** A short, nonverbal object sound, including for the music and dialogue levels. */
+    UPROPERTY(EditAnywhere, Category = "Listening")
+    TObjectPtr<class USoundWave> Sample;
+
+    /** Preview strength from silent (0) to the recorded level (1), before master and UI volume. */
+    UPROPERTY(EditAnywhere, Category = "Listening", meta = (ClampMin = "0", ClampMax = "1"))
+    float Gain = 1.f;
 };
 
 /** The UI kit keeps these short recordings resident together. No disk access on a button event. */
@@ -79,6 +101,14 @@ struct FMythicInterfaceAudio {
     /** Balance for continuous ambience while reading or downed. Keep combat, directional cues and speech at their normal levels. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")
     TObjectPtr<USoundMix> ReadingMix;
+
+    /** Independent of the temporary mix that ducks the wind when a menu opens. */
+    UPROPERTY(EditAnywhere, Category = "Listening")
+    TObjectPtr<USoundMix> PlayerMix;
+
+    /** Key each channel by the matching volume field in the settings catalogue. */
+    UPROPERTY(EditAnywhere, Category = "Listening")
+    TMap<FName, FMythicListeningChannel> Channels;
 
     /** Sound per gesture. Choose one short UI recording for each action except Silent. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sound")

@@ -53,8 +53,13 @@ FMythicWorldSite FMythicWorldSite::MakeStone(UMythicEntityIdentityDefinition& Id
     FMythicWorldSite Site;
     Site.Pose = FTransform(Place);
     Site.Identity = Identity.GetPrimaryAssetId();
-    const auto* Mesh = Identity.StationaryMesh.Get();
-    Site.Anchor = Place + FVector::UpVector * (Mesh ? Mesh->GetBoundingBox().Max.Z : 0.);
+    Site.Anchor = Place;
+    if (const auto* Mesh = Identity.StationaryMesh.Get()) {
+        // Aim at the face of the stone, keeping the prompt above it even on a tall mesh.
+        const FBox Bounds = Mesh->GetBoundingBox();
+        Site.Anchor.Z += Bounds.GetCenter().Z;
+        Site.ContactHalfHeight = FMath::Clamp(FMath::RoundToInt(Bounds.GetExtent().Z), 0, int32(MAX_uint16));
+    }
     Site.Provider = &Provider;
     return Site;
 }

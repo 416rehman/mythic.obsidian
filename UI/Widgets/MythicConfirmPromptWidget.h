@@ -1,12 +1,21 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Containers/Ticker.h"
 #include "UI/MythicActivatableWidget.h"
 #include "MythicConfirmPromptWidget.generated.h"
 
 class UCommonButtonBase;
 class UCommonActionWidget;
 class UCommonTextBlock;
+class UMythicJourneyButton;
+class UMaterialInterface;
+
+struct FMythicPromptChoice {
+    FText Caption;
+    UMaterialInterface *Mark;
+    FSimpleDelegate Selected;
+};
 
 enum class EMythicPromptAnswer : uint8 {
     Confirmed,
@@ -28,6 +37,9 @@ public:
     void Ask(const FText &Title, const FText &Body, const FText &Confirm, const FText &Decline,
              FMythicPromptAnswered Answered = {});
 
+    /** Offer specific actions in place of a generic yes. Back still declines the entire question. */
+    void AskChoices(const FText &Title, const FText &Body, const FText &Cancel, TArray<FMythicPromptChoice> Choices);
+
     /** Shows a question to the player. Bind On Confirm to hear a yes. Leave Confirm empty to show one button. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Prompt")
     void SetQuestion(FText Title, FText Body, FText Confirm, FText Decline);
@@ -36,6 +48,8 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Mythic|Prompt")
     FMythicPromptConfirmed OnConfirm;
 
+    /** A timed question always declines after the deadline, even with the world paused. */
+    void SetDeadline(float Seconds, const FText &Remaining);
     void Answer(EMythicPromptAnswer Given);
 
     bool IsAsking() const { return bAsking; }
@@ -65,6 +79,14 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UCommonButtonBase> CloseBtn;
 
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UVerticalBox> ChoiceList;
+    /** Button for each named choice above Cancel in a question with more than one outcome. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Prompt") TSubclassOf<UMythicJourneyButton> ChoiceClass;
+
+    /** Seconds between updates to the sand and time remaining. Lower values make the hourglass smoother. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Prompt", meta = (ClampMin = "0.01", ClampMax = "1", Units = "s"))
+    float CountdownInterval = .1f;
+
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> ChooseSymbol;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> DismissSymbol;
 
@@ -79,4 +101,13 @@ private:
     FText DeclineText;
     FMythicPromptAnswered OnAnswered;
     bool bAsking = false;
+
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UImage> Hourglass;
+    double Deadline = 0.;
+    float QuestionDuration = 0.f;
+    int32 LastSecond = INDEX_NONE;
+    FText RemainingPattern;
+    FTSTicker::FDelegateHandle Countdown;
+    bool RefreshDeadline(float Delta);
+    void ClearDeadline();
 };

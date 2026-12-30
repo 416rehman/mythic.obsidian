@@ -60,9 +60,37 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Cloth")
     TArray<FLinearColor> FocusDyes;
 
-    /** Vector in the cloth material containing the local view's position in world centimetres and unit right axis in XY. */
+    /** Wind vector shared by cloth and sky. The first two channels hold the player's XY position in centimetres. The last two hold the camera's horizontal right axis. */
     UPROPERTY(config, EditAnywhere, Category = "Cloth")
     FName ClothWindViewParameter;
+
+    /** Angle of the world sun in degrees. The HUD follows the sun across the horizon even when the night rules begin later. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName SkyPitchParameter;
+
+    /** Sky scalar for progress through the lunar cycle. Zero starts the new moon and one half is full. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName SkyMoonParameter;
+
+    /** Sky scalar for the season and progress into it. Zero starts spring and three starts winter. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName SkySeasonParameter;
+
+    /** Sky scalar that changes from zero to one when the first weather reaches the local sky. Zero keeps uninitialised rain and snow out of the HUD. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName SkyReadyParameter;
+
+    /** Compass scalar for the camera bearing in degrees clockwise from north. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName CompassYawParameter;
+
+    /** Compass scalar for the degrees visible on either side of the needle. The compass supplies the angle. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName CompassArcParameter;
+
+    /** Compass material scalar for the height of destination marks. Zero is the top and one is the bottom. */
+    UPROPERTY(config, EditAnywhere, Category = "Bearings")
+    FName CompassLaneParameter;
 
     /** Vector in the button light material. Red means focused, green hovered, blue selected and alpha enabled. */
     UPROPERTY(config, EditAnywhere, Category = "Buttons")

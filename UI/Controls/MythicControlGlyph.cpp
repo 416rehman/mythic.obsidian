@@ -14,6 +14,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Input/MythicControlsComponent.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
 
 void UMythicControlGlyph::NativeOnInitialized() {
@@ -124,19 +125,22 @@ bool UMythicControlGlyph::SetKeyPreview(UImage *Image, const UCommonInputSubsyst
                                        const FKey &Key, ECommonInputType Type, float Height) {
     FSlateBrush Brush;
     const UCommonInputPlatformSettings *Platform = UCommonInputPlatformSettings::Get();
-    const bool bHasArt = Input && Platform && Key.IsValid()
-        && Platform->TryGetInputBrush(Brush, Key, Type, Input->GetCurrentGamepadName())
-        && Brush.GetResourceObject();
-    if (bHasArt) {
+    if (!Key.IsValid()) {
+        if (const auto *Kit = UMythicUIKit::Get()) {
+            Brush = Kit->MakeBrush(TEXT("Journey.Create"), EMythicUIState::Normal, FVector2D(Height));
+            Image->SetRenderScale(FVector2D(.58));
+        }
+    } else if (Input && Platform && Platform->TryGetInputBrush(Brush, Key, Type, Input->GetCurrentGamepadName())) {
         const FVector2D Size = Brush.GetImageSize();
         // Preserve the CommonUI brush's share of the ground when previewing a larger key.
         const double Diameter = FMath::Max(1.f, FMythicUIStyle::Get().ActionRimSize);
         Image->SetRenderScale(FVector2D(Size.Y / Diameter));
         Brush.SetImageSize(FVector2D(Height * Size.X / FMath::Max(1.0, Size.Y), Height));
-        Image->SetBrush(Brush);
     }
-    Image->SetVisibility(bHasArt ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    return bHasArt;
+    const bool bDraw = Brush.GetResourceObject() != nullptr;
+    if (bDraw) Image->SetBrush(Brush);
+    Image->SetVisibility(bDraw ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    return bDraw;
 }
 
 void UMythicControlGlyph::Refresh() {
@@ -155,7 +159,7 @@ void UMythicControlGlyph::Refresh() {
     ButtonPreview->GetParent()->SetVisibility(Sample);
     bool bShowGlyph = bBound;
     if (bPreview) {
-        bShowGlyph = SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
+        bShowGlyph = (bBound || PreviewKey.IsSet()) && SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
     } else {
         Button->SetEnhancedInputAction(Controls.IsValid() ? const_cast<UInputAction *>(Controls->GetInputAction(Control)) : nullptr);
     }
@@ -172,5 +176,7 @@ void UMythicControlGlyph::Refresh() {
     }
     Unbound->SetText(Label);
     Unbound->SetVisibility(bShowGlyph ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    SetToolTipText(Label);
+#if WITH_ACCESSIBILITY
+    if (const auto Widget = GetCachedWidget()) Widget->SetAccessibleBehavior(EAccessibleBehavior::Custom, Label);
+#endif
 }

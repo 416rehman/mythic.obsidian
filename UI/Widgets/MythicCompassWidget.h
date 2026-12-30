@@ -100,7 +100,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
     TArray<FMythicCompassKindStyle> KindStyles;
 
-    /** Ink colour for Txt_Region per danger tier. Authored in the WBP; a tier with no row stays white. */
+    /** Tint the cardinal letters and optional place name with the local danger tier. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
     TArray<FMythicCompassDangerStyle> DangerStyles;
 
@@ -119,11 +119,11 @@ protected:
 private:
     void BuildPools();
     void UpdateStrip(const FVector &ViewLocation, float ViewYaw, float Width);
-    void UpdateLegends(float Bearing);
+    void HandleRevealChanged(bool bShow);
+    void ApplyMotionPreference();
+    void UpdateBearing(float Heading);
 
     UMythicWarMapSubsystem *GetWarMap() const;
-
-    class UMythicHUDLayout *FindHUDLayout();
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<UImage>> MarkerPool;
@@ -135,9 +135,6 @@ private:
     };
 
     TArray<FMythicCompassMarker> WorldMarkers;
-
-    UPROPERTY(Transient)
-    TWeakObjectPtr<class UMythicHUDLayout> HUDLayout;
 
     UPROPERTY(Transient)
     TObjectPtr<class UMaterialInstanceDynamic> ScaleMaterial;
@@ -161,7 +158,8 @@ private:
     bool bMarkersChanged = true;
     bool bPoolsBuilt = false;
     bool bBoundToWarMap = false;
-    bool bLastDigitsLit = false;
+    bool bRevealed = false;
+    bool bShowLabels = false;
 
     int32 LastPrintedBearing = MIN_int32;
 

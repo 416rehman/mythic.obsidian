@@ -85,6 +85,13 @@
 #include "Components/Image.h"
 #include "Components/ScrollBox.h"
 #include "Materials/MaterialInterface.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpressionCollectionParameter.h"
+#include "Materials/MaterialParameterCollection.h"
+#include "Settings/MythicWorldSimulationSettings.h"
+#include "UI/Widgets/MythicWorldClockWidget.h"
+#include "UI/Widgets/MythicCompassWidget.h"
+#include "UI/MythicUIStyle.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "UI/Menu/MythicProficiencyPageWidget.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
@@ -289,6 +296,70 @@ bool FMythicTradeNoticeTest::RunTest(const FString &) {
         if (Index) TestFalse(TEXT("A neighbouring page remains unread"), Waiting[0].RetireReadLevels(Trade->TrackTag, Trade->MaxLevel));
     }
     return TestFalse(TEXT("Checked the current roster"), Waiting.IsEmpty());
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSkyHudTest,
+    "Mythic.Arch.UI.SkyReading", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicSkyHudTest::RunTest(const FString &) {
+    const auto &Style = FMythicUIStyle::Get();
+    TArray<const UMythicHUDLayout *> Layouts;
+    GatherAuthoredDefaults(Layouts);
+    if (!TestFalse(TEXT("A gameplay HUD is authored"), Layouts.IsEmpty())) return false;
+    for (const auto *Layout : Layouts) {
+        const auto *Root = CastChecked<UWidgetBlueprintGeneratedClass>(Layout->GetClass())->GetWidgetTreeArchetype();
+        const auto *Sky = Cast<UMythicWorldClockWidget>(Root->FindWidget(TEXT("WorldClock")));
+        const auto *Bearing = Cast<UMythicCompassWidget>(Root->FindWidget(TEXT("Compass")));
+        if (!TestTrue(TEXT("The HUD binds both instruments"), Sky && Bearing)) return false;
+        const auto *Dial = CastChecked<UWidgetBlueprintGeneratedClass>(Sky->GetClass())->GetWidgetTreeArchetype();
+        const auto *Strip = CastChecked<UWidgetBlueprintGeneratedClass>(Bearing->GetClass())->GetWidgetTreeArchetype();
+        const auto *Face = Cast<UImage>(Dial->FindWidget(TEXT("Img_Face")));
+        const auto *Plate = Cast<UImage>(Strip->FindWidget(TEXT("Plate")));
+        const auto *Time = Dial->FindWidget(TEXT("Txt_Time"));
+        const auto *Detail = Dial->FindWidget(TEXT("Txt_Phase"));
+        if (!TestTrue(TEXT("The sky, clock, calendar and heading are authored together"),
+            Face && Plate && Time && Detail)) return false;
+        TestTrue(TEXT("Reading down keeps the extra words out of the compass"),
+            Time->GetParent() == Detail->GetParent() && Cast<UVerticalBox>(Time->GetParent())
+            && Time->GetParent()->GetChildIndex(Time) < Time->GetParent()->GetChildIndex(Detail)
+            && Cast<UVerticalBox>(Face->GetParent()) && Face->GetParent()->GetChildIndex(Face) == 0);
+        const auto Size = Face->GetBrush().GetImageSize();
+        TestTrue(TEXT("A short arc and a separate compass fit the safe width at enlarged scale"),
+            Size.Y > 0 && Size.Y < Size.X && Size.X * 2 < Plate->GetBrush().GetImageSize().X
+            && Size.X * 2 + Plate->GetBrush().GetImageSize().X < 850.f / 1.25f);
+        auto *SkyInk = Cast<UMaterialInterface>(Face->GetBrush().GetResourceObject());
+        auto *Thread = Cast<UMaterialInterface>(Plate->GetBrush().GetResourceObject());
+        if (!TestTrue(TEXT("Both readings use live materials"), SkyInk && Thread)) return false;
+        const auto CheckParameters = [this](UMaterialInterface &Material, std::initializer_list<FName> Inputs) {
+            for (FName Name : Inputs) {
+                float Value;
+                TestTrue(Name.ToString(), !Name.IsNone() && Material.GetScalarParameterValue(Name, Value));
+            }
+        };
+        CheckParameters(*SkyInk, {Style.SkyPitchParameter, Style.SkyMoonParameter, Style.SkySeasonParameter, Style.SkyReadyParameter,
+                                  Style.ClothMotionParameter, Style.ClothFocusParameter});
+        CheckParameters(*Thread, {Style.CompassYawParameter, Style.CompassArcParameter, Style.CompassLaneParameter,
+            Style.ClothMotionParameter, Style.ClothFocusParameter});
+        FLinearColor View;
+        TestTrue(TEXT("Wind is projected into this player's view"), SkyInk->GetVectorParameterValue(Style.ClothWindViewParameter, View));
+#if WITH_EDITOR
+        const auto *World = GetDefault<UMythicWorldSimulationSettings>();
+        TSet<FName> Weather;
+        for (const auto &Node : SkyInk->GetMaterial()->GetExpressions()) {
+            const auto *Parameter = Cast<UMaterialExpressionCollectionParameter>(Node.Get());
+            if (Parameter && Parameter->Collection && FSoftObjectPath(Parameter->Collection.Get()) == World->WeatherMPC.ToSoftObjectPath()) {
+                Weather.Add(Parameter->ParameterName);
+            }
+        }
+        for (const FName Key : {World->WindSpeedName, World->WindTargetName, FName(TEXT("Rain")),
+                                 FName(TEXT("Snow")), FName(TEXT("UseClouds")), FName(TEXT("CloudCoverage"))}) {
+            TestTrue(Key.ToString(), Weather.Contains(Key));
+        }
+#endif
+    }
+    TestEqual(TEXT("Midnight"), UMythicWorldClockWidget::FormatClockTime(0, 0).ToString(), FString(TEXT("00:00")));
+    TestEqual(TEXT("Minute before rollover"), UMythicWorldClockWidget::FormatClockTime(23, 59).ToString(), FString(TEXT("23:59")));
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCombatHudTest,

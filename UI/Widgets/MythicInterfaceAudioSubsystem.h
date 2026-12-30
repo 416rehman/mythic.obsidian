@@ -25,15 +25,26 @@ public:
     static void Respond(const UWidget *Source, EMythicInterfaceSound Gesture);
 
     void Play(EMythicInterfaceSound Gesture);
+    /** Preview this level using one interface sound. Never play a voice or song when a control moves. */
+    bool Audition(FName Setting);
+    void StopAudition(FName Except = NAME_None);
     void SetFallen(bool bActive);
     void PlaySignal(const struct FMythicPartyPing &Ping);
     double PlayHeartbeat(float ElapsedFraction);
-    void PreviewVolume(float Level);
     void SetProgress(const UWidget &Source, float Progress, float FillDurationSeconds);
 
 private:
     void SetInputMode(ECommonInputMode Mode);
     void UpdateMix();
+    void SetListeningWorld(UWorld *Next);
+    void UpdateLevels(FName Setting);
+    float ListeningLevel(FName Setting) const;
+
+    TWeakObjectPtr<class UMythicSettingAccess> Preferences;
+    TWeakObjectPtr<UWorld> ListeningWorld;
+    TWeakObjectPtr<UAudioComponent> Sample;
+    FName SampleKey;
+    double NextAudition = 0.;
     bool bReading = false;
     bool bFallen = false;
     void PlayPending();
@@ -50,7 +61,6 @@ private:
     double NextMovementTime = 0;
     double LastInteraction = 0;
     int32 MovementIndex = 0;
-    TOptional<float> PreviewLevel;
     TWeakObjectPtr<const UWidget> ActiveSource;
     TWeakObjectPtr<UAudioComponent> Voice;
 };

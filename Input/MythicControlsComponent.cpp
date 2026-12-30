@@ -936,6 +936,9 @@ FText UMythicControlsComponent::ReviewBinding(EMythicControl Control, bool bGame
         return NSLOCTEXT("Controls", "InvalidKey", "Choose a button on the same input device.");
     }
     if (!Key.IsValid()) {
+        if (bGamepad && Control == EMythicControl::CharacterMenu) {
+            return NSLOCTEXT("Controls", "KeepGear", "Choose a replacement so you can reach Gear, Map and Journal.");
+        }
         if (bGamepad && Control == EMythicControl::Inspect) {
             return NSLOCTEXT("Controls", "KeepRoad", "Choose a replacement so you can open Road.");
         }

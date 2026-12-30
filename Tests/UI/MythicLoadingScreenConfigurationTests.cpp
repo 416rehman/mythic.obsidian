@@ -22,6 +22,8 @@
 #include "UI/MythicUIKit.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundClass.h"
+#include "Sound/SoundWave.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "Sound/SoundCue.h"
 #include "Sound/SoundNodeRandom.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
@@ -210,6 +212,10 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
     const auto &Bank = Kit->Audio;
     const auto *Gestures = StaticEnum<EMythicInterfaceSound>();
     const USoundClass *Channel = nullptr;
+    const auto CheckTap = [this](const USoundWave &Wave) {
+        TestTrue(Wave.GetName() + TEXT(" preserves the stereo recording without lossy compression"),
+                 Wave.NumChannels == 2 && Wave.GetSoundAssetCompressionType() == ESoundAssetCompressionType::PCM);
+    };
     TSet<const USoundBase *> Recordings;
     for (int32 Index = 0; Index < Gestures->NumEnums() - 1; ++Index) {
         const auto Gesture = static_cast<EMythicInterfaceSound>(Gestures->GetValueByIndex(Index));
@@ -225,6 +231,29 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
         if (Gesture == EMythicInterfaceSound::HoldBrief || Gesture == EMythicInterfaceSound::Hold ||
             Gesture == EMythicInterfaceSound::HoldLong) {
             TestTrue(TEXT("sound rises before its tail"), Sound->GetDuration() > Bank.Tail);
+        } else {
+            TestTrue(Gestures->GetNameStringByIndex(Index) + TEXT(" finishes promptly"), Sound->GetDuration() <= .25f);
+            if (const auto *Wave = Cast<USoundWave>(Sound)) CheckTap(*Wave);
+        }
+    }
+    TestNotNull(TEXT("Personal audio mix"), Bank.PlayerMix.Get());
+    TSet<const USoundClass *> Mixed;
+    for (const auto Key : {UMythicUserSettings::MusicVolumeKey(), UMythicUserSettings::EffectsVolumeKey(),
+                           UMythicUserSettings::DialogueVolumeKey()}) {
+        const auto *Route = Bank.Channels.Find(Key);
+        if (!TestNotNull(Key.ToString(), Route)) continue;
+        const USoundWave *Tap = Route->Sample;
+        TestTrue(TEXT("A level previews one short interface effect"),
+            Tap && Tap->GetPathName().StartsWith(TEXT("/Game/Mythic/Audio/UI/Feedback/S_UI_"))
+            && !Tap->IsLooping() && Tap->GetDuration() > 0.f && Tap->GetDuration() <= .22f);
+        TestTrue(TEXT("Each tap has its own sound"), Tap && !Recordings.Contains(Tap));
+        TestTrue(TEXT("Preview follows the menu mute"), Tap && Channel && Tap->SoundClassObject == Channel);
+        if (Tap) CheckTap(*Tap);
+        Recordings.Add(Tap);
+        TestFalse(TEXT("A level requires an output"), Route->Classes.IsEmpty());
+        for (const USoundClass *Output : Route->Classes) {
+            TestTrue(TEXT("Levels do not control each other"), Output && Output != Channel && !Mixed.Contains(Output));
+            Mixed.Add(Output);
         }
     }
     TestTrue(TEXT("the heartbeat belongs to the interface mix"), Bank.Heartbeat && Bank.Heartbeat->SoundClassObject == Channel

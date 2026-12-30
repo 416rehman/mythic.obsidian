@@ -30,13 +30,9 @@ struct FMythicSeasonalWeather {
     UPROPERTY(EditAnywhere, Category = "Weather")
     TSoftObjectPtr<UWeatherType> Asset;
 
-    /** Short name shown with the clock during a change or on request. Empty leaves the picture alone. */
+    /** Current front name beneath the season on request. Leave it empty to show only the season. */
     UPROPERTY(EditAnywhere, Category = "Weather")
     FText SkyName;
-
-    /** Sky face shader row from 0 to 255. Choose the matching artwork for this front, including distinct skies that share a gameplay tag. */
-    UPROPERTY(EditAnywhere, Category = "Weather")
-    uint8 SkyFaceIndex = 0;
 
     /** Relative spring weight, zero or higher. Raise it for more frequent spring fronts or set it to zero to exclude them. */
     UPROPERTY(EditAnywhere, Category = "Weather", meta = (ClampMin = "0"))

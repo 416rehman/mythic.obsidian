@@ -56,9 +56,21 @@ public:
     float GetInterfaceVolume() const;
 
     bool HasSeenComfort() const { return bSeenComfort; }
-    void ApplyComfort() { ApplyInterfaceSettings(); SaveSettings(); }
-    void CompleteComfort() { bSeenComfort = true; SaveSettings(); }
+    /** Save the committed preferences. A retry never reads the open page or its draft. */
+    void SavePreferences(bool bApplyResolution = false);
+    void RetryPreferences();
+    bool HasSaveError() const;
+    FSimpleMulticastDelegate OnPreferenceSaveChanged;
 
+    void ApplyComfort() { ApplyInterfaceSettings(); SavePreferences(); }
+    void CompleteComfort() { bSeenComfort = true; SavePreferences(); }
+
+    static FName FocusColourKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FocusColour); }
+    static FName InterfaceMotionKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bReducedInterfaceMotion); }
+    static FName MusicVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, MusicVolume); }
+    static FName EffectsVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, EffectsVolume); }
+    static FName DialogueVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, DialogueVolume); }
+    static FName MasterVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, MasterVolume); }
     static FName InterfaceVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, InterfaceVolume); }
 
     /** Invert the vertical look axis. Read by the camera input path. */
@@ -108,6 +120,13 @@ public:
     /** Keeps the contextual HUD fully visible when enabled. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetAlwaysShowHUD(bool bAlways);
+
+    /** Add the region, bearing and weather captions when the player reveals the HUD. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
+    bool GetNavigationLabels() const { return bNavigationLabels; }
+
+    UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
+    void SetNavigationLabels(bool bShow);
 
     /**
      * Draw the prompt over a focused harvestable, naming the tool it needs.
@@ -530,6 +549,7 @@ public:
     virtual void ApplySettings(bool bCheckForCommandLineOverrides) override;
     virtual void ApplyNonResolutionSettings() override;
     virtual void LoadSettings(bool bForceReload = false) override;
+    virtual void SaveSettings() override;
     virtual void SetToDefaults() override;
 
     virtual void SetOverallScalabilityLevel(int32 Value) override;
@@ -545,10 +565,25 @@ public:
     float GetRenderScale() const;
 
 private:
+    bool bCapturingPreferences = false;
+    TSharedPtr<struct FMythicPreferenceSave> PreferenceSave;
+    void StartPreferenceSave(TSharedRef<FMythicPreferenceSave> Request);
     void ApplyMasterVolume() const;
 
     UPROPERTY(Config)
     float MasterVolume = 1.0f;
+
+    /** Level for the score before master volume, from silent (0) to full (1). */
+    UPROPERTY(Config)
+    float MusicVolume = 1.f;
+
+    /** Level for world effects and weather before master volume, from silent (0) to full (1). */
+    UPROPERTY(Config)
+    float EffectsVolume = 1.f;
+
+    /** Level for spoken dialogue before master volume, from silent (0) to full (1). */
+    UPROPERTY(Config)
+    float DialogueVolume = 1.f;
 
     /** Skip the initial comfort page after this player accepts it. Settings remain available from the title. */
     UPROPERTY(Config)
@@ -581,6 +616,10 @@ private:
 
     UPROPERTY(Config, Getter = GetAlwaysShowHUD, Setter = SetAlwaysShowHUD)
     bool bAlwaysShowHUD = false;
+
+    /** Off leaves just the compass marks, sky and time. On adds degrees, region, season and weather when the HUD is visible. */
+    UPROPERTY(Config, Getter = GetNavigationLabels, Setter = SetNavigationLabels)
+    bool bNavigationLabels = false;
 
     UPROPERTY(Config, Getter = GetShowHarvestPrompts, Setter = SetShowHarvestPrompts)
     bool bShowHarvestPrompts = true;

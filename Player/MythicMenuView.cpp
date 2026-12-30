@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "Player/MythicLocalPlayer.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Player/MythicPlayerCameraManager.h"
 #include "Player/MythicPortraitPath.h"
 #include "GAS/Combat/MythicCombatQueryResolver.h"
@@ -608,6 +609,38 @@ void UMythicLocalPlayer::SetCameraPreview(const UObject &Owner, bool bPreview, b
     }
 }
 
+void UMythicLocalPlayer::WatchWind(UMaterialInstanceDynamic &Brush) {
+    const FName Parameter = FMythicUIStyle::Get().ClothWindViewParameter;
+    FLinearColor Previous;
+    if (!Brush.GetVectorParameterValue(Parameter, Previous)) return;
+    WindBrushes.AddUnique(&Brush);
+    Brush.SetVectorParameterValue(Parameter, WindView);
+}
+
+void UMythicLocalPlayer::ReleaseWind(UMaterialInstanceDynamic &Brush) {
+    WindBrushes.RemoveSingleSwap(&Brush, EAllowShrinking::No);
+}
+
+void UMythicLocalPlayer::UpdateWindView(const FVector &Camera, double ViewYaw) {
+    // The player feels the wind at their feet, even when the camera circles them or rises overhead.
+    const auto *PC = GetPlayerController(GetWorld());
+    const APawn *Body = PC ? PC->GetPawn() : nullptr;
+    const FVector WindSample = Body ? Body->GetActorLocation() : Camera;
+    double Sin, Cos;
+    FMath::SinCos(&Sin, &Cos, FMath::DegreesToRadians(ViewYaw));
+    const FLinearColor View(WindSample.X, WindSample.Y, -Sin, Cos);
+    if (WindView.Equals(View)) return;
+    WindView = View;
+    const FName Parameter = FMythicUIStyle::Get().ClothWindViewParameter;
+    for (int32 Index = WindBrushes.Num() - 1; Index >= 0; --Index) {
+        if (auto *Brush = WindBrushes[Index].Get()) {
+            Brush->SetVectorParameterValue(Parameter, View);
+        } else {
+            WindBrushes.RemoveAtSwap(Index, 1, EAllowShrinking::No);
+        }
+    }
+}
+
 FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector &Location, FRotator &Rotation,
     FViewport *Viewport, FViewElementDrawer *Drawer, int32 StereoViewIndex) {
     const auto *Settings = UMythicUserSettings::Get();
@@ -647,6 +680,7 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
         }
     }
     FSceneView *View = Super::CalcSceneView(Family, Location, Rotation, Viewport, Drawer, StereoViewIndex);
+    if (View && !WindBrushes.IsEmpty()) UpdateWindView(Location, Rotation.Yaw);
     if (View && View->UnscaledViewRect.Size() != PreviousViewSize) {
         PreviousViewSize = View->UnscaledViewRect.Size();
         if (Family->bWorldIsPaused) {

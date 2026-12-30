@@ -26,6 +26,9 @@ public:
 
 private:
     void ApplyMotionPreference();
+    void StopWind();
+
+    TWeakObjectPtr<class UMaterialInstanceDynamic> WindBrush;
 
     TWeakObjectPtr<class UMythicUserSettings> Preferences;
 };

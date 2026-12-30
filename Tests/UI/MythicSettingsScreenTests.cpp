@@ -6,7 +6,11 @@
 #include "UI/Widgets/MythicMenuFrame.h"
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Menu/MythicMenuShell.h"
+#include "CommonActionWidget.h"
+#include "InputMappingContext.h"
+#include "InputAction.h"
 #include "CommonButtonBase.h"
+#include "Components/Button.h"
 #include "CommonTextBlock.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
@@ -16,6 +20,10 @@
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Components/ScrollBox.h"
+#include "Components/ScaleBox.h"
+#include "UI/FrontEnd/MythicTitleScreen.h"
+#include "Components/WrapBox.h"
+#include "Components/OverlaySlot.h"
 #include "Components/EditableTextBox.h"
 #include "UI/Controls/MythicControlGlyph.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
@@ -107,11 +115,23 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
         const auto &Style = Scroll->GetWidgetStyle();
         TestTrue(TEXT("Rows fade without darkening the world"), Style.TopShadowBrush.DrawAs == ESlateBrushDrawType::NoDrawType
             && Style.BottomShadowBrush.DrawAs == ESlateBrushDrawType::NoDrawType);
+        const auto &Bar = Scroll->GetWidgetBarStyle();
+        TestTrue(TEXT("The scroll thumb has a wide hit area and no track"), Scroll->GetScrollbarThickness().X >= 12.f
+            && Bar.VerticalBackgroundImage.DrawAs == ESlateBrushDrawType::NoDrawType);
+        const auto *Rest = Bar.NormalThumbImage.GetResourceObject();
+        const auto *Hover = Bar.HoveredThumbImage.GetResourceObject();
+        const auto *Drag = Bar.DraggedThumbImage.GetResourceObject();
+        TestTrue(TEXT("Scrolling uses distinct resting, hover and drag paint"),
+            Rest && Hover && Drag && Rest != Hover && Hover != Drag && Drag != Rest);
     }
     auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Page->RowClass.Get());
     const auto *RowTree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
     if (!TestNotNull(TEXT("The two devices share a row"), RowTree)) return false;
     TestNotNull(TEXT("A key fades with its action"), Cast<UMythicScrollRow>(RowTree->RootWidget));
+    for (const auto *Name : {TEXT("Reset"), TEXT("Confirm"), TEXT("Cancel"), TEXT("Retry")}) {
+        const auto *Command = Cast<UMythicJourneyButton>(Tree->FindWidget(Name));
+        TestTrue(Name, Command && Command->Print && Command->GetIsFocusable());
+    }
     const auto *Reset = Tree->FindWidget(TEXT("Reset"));
     TestTrue(TEXT("Reset fades at the last line"), Reset && Cast<UMythicScrollRow>(Reset->GetParent()));
     using EControl = EMythicSettingControl;
@@ -124,8 +144,8 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
             const auto *Text = Cast<UCommonTextBlock>(Column->FindWidget(Field));
             if (!Text) continue;
             const auto *Policy = CastFieldChecked<FEnumProperty>(Text->GetClass()->FindPropertyByName(TEXT("WrappingPolicy")));
-            TestTrue(Field.ToString(), Text->GetAutoWrapText()
-                && *Policy->ContainerPtrToValuePtr<ETextWrappingPolicy>(Text) == ETextWrappingPolicy::AllowPerCharacterWrapping);
+            TestTrue(Field.ToString(), *Policy->ContainerPtrToValuePtr<ETextWrappingPolicy>(Text) ==
+                ETextWrappingPolicy::AllowPerCharacterWrapping && (Text->GetAutoWrapText() || Text->GetWrapTextAt() > 0.f));
         }
     }
     for (FName Field : {FName(TEXT("Keyboard")), FName(TEXT("Gamepad"))}) {
@@ -147,6 +167,89 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("An unbound row has no edits or formatting"), !Unbound->IsAvailable() && !Unbound->IsChangedFromDefault()
         && Unbound->GetValueText().IsEmpty() && Unbound->GetOptionLabels().IsEmpty()
         && Unbound->GetOptionIndex() == INDEX_NONE && Unbound->GetNormalisedValue() == 0.f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicSettingMarksTest,
+    "Mythic.Arch.UI.Settings.FieldMarks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
+    const auto *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("Settings has a screen"), Screen)) return false;
+    const auto *Class = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
+    const auto *Tree = Class ? Class->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("Settings has a designer tree"), Tree)) return false;
+    const auto Asset = [Class, Screen](FName Name) -> UObject * {
+        const auto *Field = FindFProperty<FObjectPropertyBase>(Class, Name);
+        return Field ? Field->GetObjectPropertyValue_InContainer(Screen) : nullptr;
+    };
+    const auto *Context = Cast<UInputMappingContext>(Asset(TEXT("InputMapping")));
+    if (!TestNotNull(TEXT("The screen supplies the input context"), Context)) return false;
+    const auto CheckBinding = [this, Context, &Asset](FName Name, const FKey &Keyboard, const FKey &Controller) {
+        const auto *Action = Cast<UInputAction>(Asset(Name));
+        if (!TestNotNull(Name.ToString(), Action)) return;
+        TArray<FKey> Keys;
+        for (const auto &Mapping : Context->GetMappings()) {
+            if (Mapping.Action == Action) Keys.Add(Mapping.Key);
+        }
+        TestTrue(Name.ToString(), Keys.Num() == 2 && Keys.Contains(Keyboard) && Keys.Contains(Controller));
+    };
+    CheckBinding(TEXT("PreviousCategoryAction"), EKeys::Q, EKeys::Gamepad_LeftShoulder);
+    CheckBinding(TEXT("NextCategoryAction"), EKeys::E, EKeys::Gamepad_RightShoulder);
+    CheckBinding(TEXT("SectionAction"), EKeys::Tab, EKeys::Gamepad_Special_Left);
+
+    const auto *Tabs = Cast<UWrapBox>(Tree->FindWidget(TEXT("Tabs")));
+    const auto *Sections = Tree->FindWidget(TEXT("Rail"));
+    TestTrue(TEXT("Categories can wrap and the section rail can scroll independently"),
+        Tabs && Sections && Tabs->GetParent() == Tree->FindWidget(TEXT("TabCues"))
+        && Sections->GetParent() == Tree->FindWidget(TEXT("SectionScroll")));
+
+    const FClassProperty *Field = FindFProperty<FClassProperty>(Class, TEXT("SectionButtonClass"));
+    const auto *Section = Field ? Cast<UWidgetBlueprintGeneratedClass>(Field->GetObjectPropertyValue_InContainer(Screen)) : nullptr;
+    const auto *SectionTree = Section ? Section->GetWidgetTreeArchetype() : nullptr;
+    TestTrue(TEXT("A section has a device shortcut next to its own selection"),
+        SectionTree && Cast<UCommonActionWidget>(SectionTree->FindWidget(TEXT("Shortcut")))
+        && SectionTree->FindWidget(TEXT("ChoiceLight")) && SectionTree->FindWidget(TEXT("FocusMark")));
+
+    const auto Material = [](const UImage *Image) {
+        return Image ? Cast<UMaterialInterface>(Image->GetBrush().GetResourceObject()) : nullptr;
+    };
+    using EControl = EMythicSettingControl;
+    for (const auto Kind : {EControl::Slider, EControl::Toggle, EControl::Select}) {
+        const auto *RowClass = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Kind).Get());
+        const auto *Row = RowClass ? RowClass->GetWidgetTreeArchetype() : nullptr;
+        if (!TestNotNull(TEXT("A field is authored in UMG"), Row)) return false;
+        const auto Image = [Row](FName Name) { return Cast<UImage>(Row->FindWidget(Name)); };
+        const auto *Pointer = Image(TEXT("Img_FocusBar"));
+        const auto *Pending = Image(TEXT("Img_Pending"));
+        TestTrue(TEXT("Focus and unsaved work have different marks"),
+            Material(Pointer) && Material(Pending) && Material(Pointer) != Material(Pending));
+        if (Kind == EControl::Select) {
+            const auto *Value = Cast<UCommonTextBlock>(Row->FindWidget(TEXT("Text_Value")));
+            const auto *Fit = Value ? Cast<UScaleBox>(Value->GetParent()) : nullptr;
+            const auto *Face = Image(TEXT("OptionFace"));
+            TestTrue(TEXT("A resolution stays together, long translations can still wrap"), Fit && !Value->GetAutoWrapText()
+                && Value->GetWrapTextAt() > 0.f && Fit->GetStretchDirection() == EStretchDirection::DownOnly);
+            TestTrue(TEXT("The painted current choice is a direct target"), Fit && Material(Face) && Fit->GetParent()
+                && Fit->GetParent() == Face->GetParent() && Cast<UButton>(Fit->GetParent()->GetParent()));
+            TestTrue(TEXT("Each direction has independent feedback"),
+                Material(Image(TEXT("Img_Left"))) && Material(Image(TEXT("Img_Right"))));
+            continue;
+        }
+        const auto *Track = Image(TEXT("Img_Track"));
+        if (!TestNotNull(TEXT("The field has a live material"), Material(Track))) return false;
+        if (Kind == EControl::Slider) {
+            const auto *Grip = Image(TEXT("Img_Knob"));
+            const auto *Place = Cast<UOverlaySlot>(Track->Slot);
+            if (!TestNotNull(TEXT("The fill is under the grip"), Place) ||
+                !TestNotNull(TEXT("The grip has a face"), Material(Grip))) return false;
+            const float Radius = Grip->GetBrush().GetImageSize().X * .5f;
+            TestTrue(TEXT("Both ends of the stroke agree with the hit test"),
+                Radius > 0.f && Place->GetPadding().Left == Radius && Place->GetPadding().Right == Radius);
+        }
+    }
     return true;
 }
 
@@ -251,9 +354,14 @@ bool FMythicSettingsEntryTest::RunTest(const FString &) {
             if (!TestTrue(Label + TEXT(" accepts its own units"), WithUnit.IsSet())) continue;
             TestTrue(Label + TEXT(" round trips its displayed precision"),
                 Shown.EqualTo(UMythicSettingAccess::FormatNumber(Row, *WithUnit)));
-            if (!Row.DisplaySuffix.IsEmpty() && Number.RemoveFromEnd(Row.DisplaySuffix)) {
+            if (Row.DisplayUnit != EMythicSettingUnit::Number) {
                 bCheckedUnit = true;
-                TestTrue(Label + TEXT(" accepts a bare value"), UMythicSettingAccess::ParseNumber(Row, Number) == WithUnit);
+                auto Plain = Row;
+                Plain.DisplayUnit = EMythicSettingUnit::Number;
+                // Zero is the bare form of an uncapped rate, below the first finite value.
+                Plain.MinValue = FMath::Min(Plain.MinValue, Raw);
+                const FString Digits = UMythicSettingAccess::FormatNumber(Plain, Raw).ToString();
+                TestTrue(Label + TEXT(" accepts a bare value"), UMythicSettingAccess::ParseNumber(Row, Digits) == WithUnit);
             }
             TestFalse(Label + TEXT(" rejects trailing text"),
                 UMythicSettingAccess::ParseNumber(Row, Number + TEXT("other")).IsSet());
@@ -279,6 +387,11 @@ bool FMythicSettingsInteractionMarkersTest::RunTest(const FString &Parameters) {
     });
     const FName MarkersName(TEXT("InteractionMarkerRange"));
     const TArray<FMythicSettingDefinition> Rows = Screen->GetRowsForCategory(CategoryIndex);
+    const auto *Labels = Rows.FindByPredicate([](const FMythicSettingDefinition &Definition) {
+        return Definition.SourceName == FName(TEXT("bNavigationLabels"));
+    });
+    TestTrue(TEXT("A short compass is the default and captions are optional"), Labels
+        && Labels->Control == EMythicSettingControl::Toggle && Labels->DefaultValue == 0.f && Draft->IsSettingAvailable(*Labels));
     const FMythicSettingDefinition *Row = Rows.FindByPredicate([MarkersName](const FMythicSettingDefinition &Definition) {
         return Definition.SourceName == MarkersName;
     });
@@ -446,6 +559,20 @@ bool FMythicSettingsActionFooterContractTest::RunTest(const FString &Parameters)
     if (ActionClass) {
         TestTrue(TEXT("the configured action button executes represented CommonUI bindings"),
                  ActionClass->IsChildOf(UMythicBoundActionButton::StaticClass()));
+        const auto *Blueprint = Cast<UWidgetBlueprintGeneratedClass>(ActionClass);
+        const UWidgetTree *Tree = Blueprint ? Blueprint->GetWidgetTreeArchetype() : nullptr;
+        const auto *Paint = Tree ? Cast<UMythicButtonFeedback>(Tree->FindWidget(TEXT("ChoiceLight"))) : nullptr;
+        const auto *Material = Paint ? Cast<UMaterialInterface>(Paint->GetBrush().GetResourceObject()) : nullptr;
+        if (TestNotNull(TEXT("The action owns its feedback material"), Material)) {
+            FLinearColor State;
+            TestTrue(TEXT("The paint responds to focus, hover, selection and enabled state"),
+                Material->GetVectorParameterValue(Style.ButtonStateParameter, State));
+            for (FName Name : {Style.ClothPressParameter, Style.ButtonActivationParameter, Style.ClothMotionParameter}) {
+                float Value;
+                TestTrue(Name.ToString(), Material->GetScalarParameterValue(Name, Value));
+            }
+        }
+
         if (UMythicBoundActionButton *Button =
                 NewObject<UMythicBoundActionButton>(GetTransientPackage(), ActionClass)) {
             Button->SetActionBarPromptOnly(false);
@@ -474,18 +601,12 @@ bool FMythicSettingsActionFooterContractTest::RunTest(const FString &Parameters)
             return;
         }
 
-        TestFalse(*FString::Printf(TEXT("%s uses independent interaction brushes"), Role),
-                  ButtonStyle->bSingleMaterial);
-        const auto ValidateBrush = [this, Role](const TCHAR *State, const FSlateBrush &Brush) {
-            TestTrue(*FString::Printf(TEXT("%s %s state draws"), Role, State),
-                     Brush.DrawAs != ESlateBrushDrawType::NoDrawType);
-            TestNotNull(*FString::Printf(TEXT("%s %s state has authored art"), Role, State),
-                        Brush.GetResourceObject());
-        };
-        ValidateBrush(TEXT("normal"), ButtonStyle->NormalBase);
-        ValidateBrush(TEXT("hover"), ButtonStyle->NormalHovered);
-        ValidateBrush(TEXT("pressed"), ButtonStyle->NormalPressed);
-        ValidateBrush(TEXT("disabled"), ButtonStyle->Disabled);
+        for (const auto *Layer : {&ButtonStyle->NormalBase, &ButtonStyle->NormalHovered,
+                                  &ButtonStyle->NormalPressed, &ButtonStyle->Disabled, &ButtonStyle->SelectedBase,
+                                  &ButtonStyle->SelectedHovered, &ButtonStyle->SelectedPressed}) {
+            TestTrue(FString::Printf(TEXT("%s leaves the paint to the action widget"), Role),
+                Layer->DrawAs == ESlateBrushDrawType::NoDrawType && !Layer->GetResourceObject());
+        }
         TestTrue(*FString::Printf(TEXT("%s style keeps an accessible height"), Role),
                  ButtonStyle->MinHeight >= 44);
     };
