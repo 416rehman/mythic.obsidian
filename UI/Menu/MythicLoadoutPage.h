@@ -71,7 +71,7 @@ public:
     bool HasPicker() const;
     bool CanRemove() const;
     bool IsSealed() const;
-    bool IsReading() const { return bReading; }
+    bool IsReading() const;
     UWidget *AbilityFocus() const;
     UWidget *RuneFocus() const;
     UWidget *StatsFocus() const;
@@ -195,7 +195,6 @@ private:
     void TogglePickerCommands();
     void UpdateAttributeFocus();
     bool bPresented = false;
-    bool bReading = false;
 
     struct FMythicRuneSocket {
         TObjectPtr<UMythicRuneSocketWidget> Widget;

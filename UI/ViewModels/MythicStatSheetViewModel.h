@@ -56,12 +56,7 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Stats")
     void Refresh();
 
-    /**
-     * What a primary stat is contributing right now, generated from the same authored rows the gameplay
-     * reads. The tooltip therefore cannot drift from the maths: retuning a coefficient moves both together.
-     *
-     * A hand-written tooltip string is the defect this exists to prevent.
-     */
+    /** Live effects of a primary stat, evaluated from the rows used by combat. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Stats")
     TArray<FMythicStatContributionLine> GetContributionsFor(FMythicStat Stat) const;
 

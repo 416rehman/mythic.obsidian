@@ -20,6 +20,8 @@
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Components/ScrollBox.h"
+#include "Components/Spacer.h"
+#include "Components/StackBox.h"
 #include "Components/ScaleBox.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
 #include "Components/WrapBox.h"
@@ -70,6 +72,10 @@ bool FMythicSettingsReachableTest::RunTest(const FString &Parameters) {
     if (!TestNotNull(TEXT("the escape menu Blueprint loads"), Escape)) {
         return false;
     }
+    const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Escape->GetClass())->GetWidgetTreeArchetype();
+    const auto *Blur = Tree ? Tree->FindWidget(TEXT("PlayerBackdrop")) : nullptr;
+    TestTrue(TEXT("Opening a page takes the pause blur with the commands"),
+        Blur && Blur->GetParent() && Blur->GetParent() == Tree->FindWidget(TEXT("PausePlate")));
     const TSubclassOf<UCommonActivatableWidget> EscapePage = Escape->GetSettingsScreenClass();
     TestNotNull(TEXT("Escape offers a settings screen"), EscapePage.Get());
     TestTrue(TEXT("and it really is a settings screen"),
@@ -158,8 +164,9 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
             const auto *Text = Cast<UCommonTextBlock>(Column->FindWidget(Field));
             if (!Text) continue;
             const auto *Policy = CastFieldChecked<FEnumProperty>(Text->GetClass()->FindPropertyByName(TEXT("WrappingPolicy")));
+            const bool bMeasured = Text->GetParent() && Text->GetParent()->IsA<UMythicRowWindow>();
             TestTrue(Field.ToString(), *Policy->ContainerPtrToValuePtr<ETextWrappingPolicy>(Text) ==
-                ETextWrappingPolicy::AllowPerCharacterWrapping && (Text->GetAutoWrapText() || Text->GetWrapTextAt() > 0.f));
+                ETextWrappingPolicy::AllowPerCharacterWrapping && (bMeasured || Text->GetAutoWrapText() || Text->GetWrapTextAt() > 0.f));
         }
     }
     for (FName Field : {FName(TEXT("Keyboard")), FName(TEXT("Gamepad"))}) {
@@ -235,17 +242,24 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
         const auto *RowClass = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Kind).Get());
         const auto *Row = RowClass ? RowClass->GetWidgetTreeArchetype() : nullptr;
         if (!TestNotNull(TEXT("A field is authored in UMG"), Row)) return false;
+        const auto *Fields = Cast<UStackBox>(Row->FindWidget(TEXT("FieldLayout")));
+        TestTrue(TEXT("The preview can stack the control below its label"),
+            Fields && Fields->GetChildrenCount() == 2 && Fields->GetChildAt(0) == Row->FindWidget(TEXT("Text_Label"))
+            && Fields->GetChildAt(1) == Row->FindWidget(TEXT("Cell")));
         const auto Image = [Row](FName Name) { return Cast<UImage>(Row->FindWidget(Name)); };
         const auto *Pointer = Image(TEXT("Img_FocusBar"));
         const auto *Pending = Image(TEXT("Img_Pending"));
         TestTrue(TEXT("Focus and unsaved work have different marks"),
             Material(Pointer) && Material(Pending) && Material(Pointer) != Material(Pending));
+        if (const auto *Edit = Row->FindWidget(TEXT("Edit_Value"))) {
+            TestFalse(TEXT("A numeric field keeps its type size"), Edit->GetParent()->IsA<UScaleBox>());
+        }
         if (Kind == EControl::Select) {
             const auto *Value = Cast<UCommonTextBlock>(Row->FindWidget(TEXT("Text_Value")));
-            const auto *Fit = Value ? Cast<UScaleBox>(Value->GetParent()) : nullptr;
+            const auto *Fit = Value ? Cast<UMythicRowWindow>(Value->GetParent()) : nullptr;
             const auto *Face = Image(TEXT("OptionFace"));
-            TestTrue(TEXT("A resolution stays together, long translations can still wrap"), Fit && !Value->GetAutoWrapText()
-                && Value->GetWrapTextAt() > 0.f && Fit->GetStretchDirection() == EStretchDirection::DownOnly);
+            TestTrue(TEXT("Choices wrap in their measured width without shrinking the type"), Fit && !Value->GetAutoWrapText());
+            TestNotNull(TEXT("An unavailable choice has its own mark"), Material(Image(TEXT("ReadOnlyMark"))));
             TestTrue(TEXT("The painted current choice is a direct target"), Fit && Material(Face) && Fit->GetParent()
                 && Fit->GetParent() == Face->GetParent() && Cast<UButton>(Fit->GetParent()->GetParent()));
             TestTrue(TEXT("Each direction has independent feedback"),
@@ -278,10 +292,22 @@ bool FMythicSettingsPresentationTest::RunTest(const FString &Parameters) {
     auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
     const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
     if (!TestNotNull(TEXT("Settings is authored in UMG"), Tree)) return false;
-    for (const TCHAR *Edge : {TEXT("EdgeLeft"), TEXT("EdgeRight")}) {
-        const auto *Frame = Cast<UMythicMenuFrame>(Tree->FindWidget(Edge));
-        TestTrue(Edge, Frame && Frame->bExtendBackdrop && Frame->bAnchorLeft);
+    TestNotNull(TEXT("An unpainted opening for the player"), Cast<USpacer>(Tree->FindWidget(TEXT("LiveView"))));
+    for (const FString &Side : {FString(TEXT("Left")), FString(TEXT("Right"))}) {
+        const auto *Frame = Cast<UMythicMenuFrame>(Tree->FindWidget(FName(TEXT("Edge") + Side)));
+        const auto *Wing = Frame ? Frame->GetParent() : nullptr;
+        const auto *Wash = Frame ? Frame->GetContent() : nullptr;
+        const float Direction = Side == TEXT("Left") ? 1.f : -1.f;
+        TestTrue(Side, Frame && Frame->bExtendBackdrop && Frame->bAnchorLeft && Wing && Wash
+            && Wing->GetRenderTransform().Scale.X == Direction && Wash->GetRenderTransform().Scale.X == 1.f);
     }
+    const auto *Catalog = Screen->GetCatalog();
+    if (!TestNotNull(TEXT("Camera settings require a catalog"), Catalog)) return false;
+    const auto *Shoulder = Catalog->Settings.FindByPredicate([](const FMythicSettingDefinition &Def) {
+        return Def.SourceName == TEXT("bLeftShoulder");
+    });
+    TestTrue(TEXT("Left steps to the left shoulder, right to the right"),
+        Shoulder && Shoulder->Options.Num() == 2 && Shoulder->Options[0].Value == 1.f && Shoulder->Options[1].Value == 0.f);
     auto *Toggle = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(EMythicSettingControl::Toggle).Get());
     const auto *Row = Toggle ? Toggle->GetWidgetTreeArchetype() : nullptr;
     const auto *Mark = Row ? Cast<UImage>(Row->FindWidget(TEXT("ReadOnlyMark"))) : nullptr;

@@ -5,6 +5,7 @@
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "CommonInputSubsystem.h"
+#include "UI/Controls/MythicUIActionRouter.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -75,7 +76,12 @@ void UMythicLoadoutPage::NativeOnInitialized() {
     Super::NativeOnInitialized();
     AttributesButton->OnClicked().AddUObject(this, &ThisClass::OpenAttributes);
     EditButton->OnClicked().AddWeakLambda(this, [this] { OnCustomize.ExecuteIfBound(); });
-    AttributesButton->OnHovered().AddUObject(this, &ThisClass::UpdateAttributeFocus);
+    AttributesButton->OnHovered().AddWeakLambda(this, [this] {
+        if (bPresented && !IsReading() && !HasPicker() && UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer())) {
+            AttributesButton->SetUserFocus(GetOwningPlayer());
+        }
+        UpdateAttributeFocus();
+    });
     AttributesButton->OnUnhovered().AddUObject(this, &ThisClass::UpdateAttributeFocus);
     AttributesButton->OnFocusReceived().AddUObject(this, &ThisClass::UpdateAttributeFocus);
 
@@ -87,8 +93,15 @@ void UMythicLoadoutPage::NativeOnInitialized() {
 }
 
 void UMythicLoadoutPage::UpdateAttributeFocus() {
-    const bool bHot = AttributesButton->IsHovered() || AttributesButton->HasUserFocus(GetOwningPlayer())
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    const bool bPointer = AttributesButton->IsHovered() && Input
+        && Input->GetCurrentInputType() == ECommonInputType::MouseAndKeyboard;
+    const bool bFocused = AttributesButton->HasUserFocus(GetOwningPlayer())
         || AttributesButton->HasUserFocusedDescendants(GetOwningPlayer());
+    const bool bHot = bPointer || bFocused || IsReading();
+    if (bHot && bPresented && !AttributeFocus->IsVisible() && !IsReading()) {
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    }
     UMythicUIManagerSubsystem::Transition(AttributeFocus,
         bHot ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
@@ -196,7 +209,7 @@ void UMythicLoadoutPage::Present(UMythicBackpackWidget &Pack,
     KitPreview->SetVisibility(ESlateVisibility::Collapsed);
     ClearRuneNote();
     RefreshControlFocus();
-    bReading = false;
+    StatPanel->CloseBreakdown();
     LoadoutLayout->SetVisibility(ESlateVisibility::Collapsed);
     if (!RosterSource.IsValid()) {
         RosterSource = GetWorld()->GetGameState<AMythicGameState>();
@@ -216,6 +229,7 @@ void UMythicLoadoutPage::Present(UMythicBackpackWidget &Pack,
 
 void UMythicLoadoutPage::Disconnect() {
     bPresented = false;
+    if (StatPanel) StatPanel->CloseBreakdown();
     DismissPreview();
     OnChanged.Unbind();
     OnCustomize.Unbind();
@@ -266,6 +280,7 @@ bool UMythicLoadoutPage::OwnsFocus(const FWidgetPath &Path) const {
 }
 
 UWidget *UMythicLoadoutPage::FocusedControl() const {
+    if (IsReading()) return StatPanel;
     const auto Focused = [this](const UWidget *Widget) {
         return Widget && (Widget->HasUserFocus(GetOwningPlayer()) || Widget->HasUserFocusedDescendants(GetOwningPlayer()));
     };
@@ -395,7 +410,7 @@ void UMythicLoadoutPage::ConfirmChoice() {
     };
     if (Focused(EditButton)) { OnCustomize.ExecuteIfBound(); return; }
     if (Focused(AttributesButton)) return OpenAttributes();
-    if (bReading && Focused(StatPanel)) return ReturnToMeasures();
+    if (IsReading() && Focused(StatPanel)) return ReturnToMeasures();
     for (int32 Index = 0; Index < AbilitySockets.Num(); ++Index) {
         if (Focused(AbilitySockets[Index])) return OpenAbilityPicker(Index);
     }
@@ -413,23 +428,28 @@ void UMythicLoadoutPage::RemoveRune() {
     if (bPresented && !HasPicker() && CanRemove()) HandleSocketAltPressed(FocusedSocket);
 }
 
+bool UMythicLoadoutPage::IsReading() const {
+    return StatPanel && StatPanel->IsReading();
+}
+
 void UMythicLoadoutPage::OpenAttributes() {
-    if (bReading) {
+    if (IsReading()) {
         ReturnToMeasures();
         return;
     }
     DismissPreview();
-    bReading = true;
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     UMythicUIManagerSubsystem::Transition(LoadoutLayout, ESlateVisibility::SelfHitTestInvisible);
     StatPanel->OpenBreakdown();
+    UpdateAttributeFocus();
     RefreshActions();
 }
 
 void UMythicLoadoutPage::LeaveAttributes() {
-    if (!bReading) return;
-    bReading = false;
+    if (!IsReading()) return;
+    StatPanel->CloseBreakdown();
     UMythicUIManagerSubsystem::Transition(LoadoutLayout, ESlateVisibility::Collapsed);
+    UpdateAttributeFocus();
     RefreshActions();
 }
 
@@ -444,7 +464,7 @@ bool UMythicLoadoutPage::TryHandleNestedBackAction() {
         AbilityPicker->Close();
         return true;
     }
-    if (!bReading) return false;
+    if (!IsReading()) return false;
     ReturnToMeasures();
     return true;
 }
@@ -452,7 +472,7 @@ bool UMythicLoadoutPage::TryHandleNestedBackAction() {
 FReply UMythicLoadoutPage::NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) {
     const auto &Style = FMythicUIStyle::Get();
     const float Speed = Event.GetAnalogValue();
-    if (bReading && Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Speed) >= Style.DetailStickThreshold
+    if (IsReading() && Event.GetKey() == EKeys::Gamepad_RightY && FMath::Abs(Speed) >= Style.DetailStickThreshold
         && StatPanel->ScrollBy(-Speed * Style.DetailScrollSpeed * float(FApp::GetDeltaTime()))) {
         return FReply::Handled();
     }
@@ -511,7 +531,7 @@ void UMythicLoadoutPage::RefreshSockets() {
 }
 
 bool UMythicLoadoutPage::IsPreviewing() const {
-    return bPresented && !bReading && !HasPicker() && (FocusedSocket != INDEX_NONE || BindingSlot != INDEX_NONE);
+    return bPresented && !IsReading() && !HasPicker() && (FocusedSocket != INDEX_NONE || BindingSlot != INDEX_NONE);
 }
 
 void UMythicLoadoutPage::DismissPreview() {

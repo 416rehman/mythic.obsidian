@@ -17,6 +17,8 @@ class UTexture2D;
 struct FMythicAttributeBreakdown;
 struct FMythicAttributeTerm;
 
+enum class EMythicStatTrend : uint8 { Neutral, Better, Worse };
+
 /** Display-ready state for one canonical StatDefinition and the ASC values it addresses. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicStatLine {
@@ -61,6 +63,10 @@ struct MYTHIC_API FMythicStatLine {
     /** Canonical formatting rules for the paired capacity value. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     FMythicStatNumberPresentation PairedNumberPresentation;
+
+    /** Which direction improves the paired capacity, independent of the current balance. */
+    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
+    EMythicStatComparisonDirection PairedComparisonDirection = EMythicStatComparisonDirection::Neutral;
 
     /** Display-ready current-minus-base delta for the paired capacity stat. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
@@ -142,7 +148,7 @@ struct MYTHIC_API FMythicStatLine {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bEmphasizeRow = false;
 
-    /** True when the category permits a tooltip breakdown of this stat's downstream contributions. */
+    /** True when the category permits a breakdown of this stat's downstream contributions. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     bool bEnableContributionDrilldown = false;
 
@@ -153,6 +159,12 @@ struct MYTHIC_API FMythicStatLine {
     /** Indicates which numeric direction should be presented as beneficial. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
     EMythicStatComparisonDirection ComparisonDirection = EMythicStatComparisonDirection::HigherIsBetter;
+
+    /** A standalone stat granted entirely by gear already shows its bonus in the total. */
+    bool IsAllBonus() const;
+
+    /** Mixed gains and losses on a paired resource keep a neutral reading. */
+    EMythicStatTrend BonusTrend() const;
 
     /** Ascending authored order of this row within its category. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Stats")
@@ -208,7 +220,7 @@ public:
     TSoftObjectPtr<UMythicStatSummaryLibrary> SummaryLibrary;
 };
 
-/** One line of a primary stat's tooltip: what it feeds, and how much it is feeding it right now. */
+/** One effect listed beneath its source stat on the character sheet. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicStatContributionLine {
     GENERATED_BODY()

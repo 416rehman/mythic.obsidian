@@ -208,6 +208,22 @@ FString BreakdownAttributeLabel(const FMythicStat& Attribute) {
 }
 }
 
+bool FMythicStatLine::IsAllBonus() const {
+    return bPrimaryStatHasBonus && !PairedStatTag.IsValid() && FMath::IsNearlyZero(BaseValue);
+}
+
+EMythicStatTrend FMythicStatLine::BonusTrend() const {
+    const auto Trend = [](float Delta, EMythicStatComparisonDirection Direction) {
+        if (Direction == EMythicStatComparisonDirection::Neutral || Delta == 0.f) return EMythicStatTrend::Neutral;
+        const bool bImproves = (Delta > 0.f) == (Direction == EMythicStatComparisonDirection::HigherIsBetter);
+        return bImproves ? EMythicStatTrend::Better : EMythicStatTrend::Worse;
+    };
+    const auto Primary = bPrimaryStatHasBonus ? Trend(BonusValue, ComparisonDirection) : EMythicStatTrend::Neutral;
+    if (!bPairedStatHasBonus) return Primary;
+    const auto Capacity = Trend(PairedBonusValue, PairedComparisonDirection);
+    return !bPrimaryStatHasBonus || Capacity == Primary ? Capacity : EMythicStatTrend::Neutral;
+}
+
 namespace MythicStatDisplay {
 float QuantizeValueToDisplayPrecision(
     const float Value,

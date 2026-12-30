@@ -9,7 +9,7 @@
 
 class UImage;
 
-/** Fit complete rows in a grid or complete entries in a horizontal strip. */
+/** Fit complete grid rows, strip entries or a wrapped label to the space its parent assigned. */
 UCLASS()
 class MYTHIC_API UMythicRowWindow : public USizeBox {
     GENERATED_BODY()

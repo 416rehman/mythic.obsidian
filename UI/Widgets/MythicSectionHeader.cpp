@@ -12,6 +12,7 @@ void UMythicSectionHeader::SetHeader(const FText &InLabel, const FText &InTraili
     LabelText = InLabel;
     TrailingText = InTrailing;
     IconTexture = InIcon;
+    bHasCustomEmblem = false;
     Apply();
 }
 
@@ -64,9 +65,18 @@ void UMythicSectionHeader::NativeOnRemovedFromFocusPath(const FFocusEvent &Event
 }
 
 void UMythicSectionHeader::SetEmblem(const FSlateBrush *Brush) {
-    if (!Img_Emblem || !Brush || !Brush->GetResourceObject()) return;
-    Img_Emblem->SetBrush(*Brush);
-    Img_Emblem->SetVisibility(ESlateVisibility::HitTestInvisible);
+    if (!Img_Emblem) return;
+    // The image keeps the entire brush, including its atlas region, through a Slate rebuild.
+    bHasCustomEmblem = Brush && Brush->GetResourceObject();
+    if (bHasCustomEmblem) Img_Emblem->SetBrush(*Brush);
+    ApplyEmblem();
+}
+
+void UMythicSectionHeader::ApplyEmblem() {
+    if (!Img_Emblem) return;
+    if (!bHasCustomEmblem && IconTexture) Img_Emblem->SetBrushFromTexture(IconTexture, false);
+    Img_Emblem->SetVisibility(bHasCustomEmblem || IconTexture ? ESlateVisibility::HitTestInvisible
+                                                            : ESlateVisibility::Collapsed);
 }
 
 void UMythicSectionHeader::ApplyHoverBacking() {
@@ -82,15 +92,7 @@ void UMythicSectionHeader::Apply() {
         Txt_Label->SetText(LabelText);
     }
 
-    if (Img_Emblem) {
-        if (IconTexture) {
-            Img_Emblem->SetBrushFromTexture(IconTexture, false);
-            Img_Emblem->SetVisibility(ESlateVisibility::HitTestInvisible);
-        }
-        else {
-            Img_Emblem->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
+    ApplyEmblem();
 
     if (Txt_Trailing) {
         Txt_Trailing->SetText(TrailingText);

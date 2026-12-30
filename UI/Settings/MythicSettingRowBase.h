@@ -10,6 +10,7 @@ class UCommonTextBlock;
 class UButton;
 class UEditableTextBox;
 class UImage;
+class UStackBox;
 class UMythicSettingsScreenBase;
 class UMythicSettingAccess;
 
@@ -53,6 +54,9 @@ public:
     FSimpleDelegate OnAdjustment;
     FSimpleDelegate OnOptionsChanged;
     void Nudge(int32 Delta, int32 Repeats = 0);
+
+    /** Leave room for the live view by placing the control below the label. */
+    void StackForPreview();
 
     /** Offer search and direct selection when repeated steps would be slow. */
     UPROPERTY(EditDefaultsOnly, Category = "Setting")
@@ -148,6 +152,9 @@ protected:
      * The Blueprint owns the tree, the art and the animation; these are only where the values land.
      * All optional, so a row kind that has no value cell or no switch simply leaves it unbound.
      */
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UStackBox> FieldLayout;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Label;
 

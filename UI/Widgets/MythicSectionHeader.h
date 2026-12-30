@@ -34,7 +34,7 @@ public:
     void SetEmblem(const FSlateBrush *Brush);
 
     UFUNCTION(BlueprintCallable, Category = "Mythic|UI")
-    void SetLabel(const FText &InLabel) { SetHeader(InLabel, TrailingText, IconTexture); }
+    void SetLabel(const FText &InLabel) { LabelText = InLabel; Apply(); }
 
     /** The owner handles OnToggled and sets the group's collapsed state. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|UI")
@@ -86,8 +86,10 @@ protected:
 
 private:
     void Apply();
+    void ApplyEmblem();
     void ApplyHoverBacking();
 
+    bool bHasCustomEmblem = false;
     bool bInFocusPath = false;
     bool bCollapsible = false;
     bool bCollapsed = false;

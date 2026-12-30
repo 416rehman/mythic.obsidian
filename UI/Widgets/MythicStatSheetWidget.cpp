@@ -3,81 +3,109 @@
 #include "MythicStatSheetWidget.h"
 
 #include "UI/Widgets/MythicSectionHeader.h"
-#include "Components/VerticalBox.h"
-
+#include "UI/Widgets/MythicListEntry.h"
 #include "GAS/MythicCombatComponent.h"
-#include "Blueprint/WidgetTree.h"
-#include "Components/Border.h"
 #include "Components/OverlaySlot.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "UnrealClient.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicMenuFrame.h"
 #include "Framework/Application/SlateApplication.h"
+#include "InputCoreTypes.h"
 #include "UI/Widgets/MythicIllustration.h"
-#include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
-#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
 #include "Components/VerticalBoxSlot.h"
-#include "Components/TextBlock.h"
 #include "CommonTextBlock.h"
-#include "Engine/Texture2D.h"
-#include "Engine/World.h"
 #include "UI/MythicUIManagerSubsystem.h"
-#include "UI/MythicUIKit.h"
 #include "UI/MythicUIStyle.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "UI/ViewModels/MythicStatSheetViewModel.h"
 
 namespace {
-constexpr int32 PrimaryTooltipPoolSize = 4;
-constexpr int32 TooltipLinePoolSize = 6;
-
-FSlateBrush Sheet_NoDrawBrush() {
-    FSlateBrush Brush;
-    Brush.DrawAs = ESlateBrushDrawType::NoDrawType;
-    return Brush;
-}
-
-FSlateBrush Sheet_KitBrush(const TCHAR *Id, FVector2D Size) {
-    if (const UMythicUIKit *Kit = UMythicUIKit::Get()) {
-        return Kit->MakeBrush(FName(Id), EMythicUIState::Normal, Size);
-    }
-    return Sheet_NoDrawBrush();
-}
-
-const TCHAR *Sheet_BarMaterialPath = TEXT("/Game/Mythic/UI/Globals/materials/M_UI_BarHand.M_UI_BarHand");
-constexpr float Sheet_BarHeight = 5.0f;
-constexpr float Sheet_BarGaugeHeight = 8.0f;
-constexpr float Sheet_BarMinPercent = 0.024f;
 const FName Sheet_Bar_Percent(TEXT("Percent"));
 const FName Sheet_Bar_ChipPercent(TEXT("ChipPercent"));
 const FName Sheet_Bar_ChipAlpha(TEXT("ChipAlpha"));
 const FName Sheet_Bar_FillStart(TEXT("FillColorStart"));
 const FName Sheet_Bar_FillEnd(TEXT("FillColorEnd"));
 const FName Sheet_Bar_Background(TEXT("BackgroundColor"));
-UMaterialInterface *Sheet_BarMaterial() {
-    static TWeakObjectPtr<UMaterialInterface> Cached;
-    if (!Cached.IsValid()) {
-        Cached = LoadObject<UMaterialInterface>(nullptr, Sheet_BarMaterialPath);
-    }
-    return Cached.Get();
 }
+
+void UMythicStatReading::SetColumns(const FText &Bonus, bool bReserveBonus, bool bCapacity) {
+    const auto &Style = FMythicUIStyle::Get();
+    Amount->SetMinDesiredWidth(Style.StatValueWidth);
+    Change->SetVisibility(bReserveBonus ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bReserveBonus) {
+        Change->SetMinDesiredWidth(bCapacity ? CapacityChangeWidth : Style.StatBonusWidth);
+        Change->SetText(Bonus);
+    }
+}
+
+void UMythicStatReading::SetGauge(float Fraction) {
+    if (Fraction < 0.f) {
+        Gauge->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
+    Gauge->SetVisibility(ESlateVisibility::HitTestInvisible);
+    if (auto *MID = Gauge->GetDynamicMaterial()) {
+        const auto &Style = FMythicUIStyle::Get();
+        MID->SetScalarParameterValue(Sheet_Bar_Percent, Fraction);
+        MID->SetScalarParameterValue(Sheet_Bar_ChipPercent, Fraction);
+        MID->SetScalarParameterValue(Sheet_Bar_ChipAlpha, 0.f);
+        // The soft paint edge still covers a fragment at zero.
+        MID->SetVectorParameterValue(Sheet_Bar_FillStart, Fraction > 0.f ? Style.Accent : Style.Trough);
+        MID->SetVectorParameterValue(Sheet_Bar_FillEnd, Fraction > 0.f ? Style.AccentBright : Style.Trough);
+        MID->SetVectorParameterValue(Sheet_Bar_Background, Style.Trough);
+    }
+}
+
+void UMythicStatReading::Present(const FMythicStatLine &Line, bool bReserveBonus) {
+    const auto &Style = FMythicUIStyle::Get();
+    const auto Trend = Line.BonusTrend();
+    const FLinearColor Colour = Trend == EMythicStatTrend::Better ? Style.ComparisonBetter
+        : Trend == EMythicStatTrend::Worse ? Style.ComparisonWorse : Style.Ink;
+    const bool bTotalOnly = Line.IsAllBonus();
+    Branch->SetVisibility(ESlateVisibility::Collapsed);
+    Caption->SetText(Line.Label);
+    FMythicUIStyle::Describe(*Caption, Line.Description.IsEmpty() ? Line.Label :
+        FText::Format(NSLOCTEXT("Mythic", "StatLabelHelp", "{0}. {1}"), Line.Label, Line.Description));
+    Caption->SetFont(Line.bEmphasizeRow ? PrimaryFace : LabelFace);
+    Caption->SetColorAndOpacity(FSlateColor(Line.bEmphasizeRow ? Style.Ink : Style.InkSubtle));
+    Amount->SetText(Line.Value);
+    Amount->SetFont(Line.bEmphasizeRow ? PrimaryFace : AmountFace);
+    Amount->SetColorAndOpacity(FSlateColor(bTotalOnly ? Colour : Style.Ink));
+    Change->SetColorAndOpacity(FSlateColor(Colour));
+    SetColumns(bTotalOnly ? FText::GetEmpty() : Line.BonusText, bReserveBonus, Line.PairedStatTag.IsValid());
+    SetGauge(Line.BarPercent);
+}
+
+void UMythicStatReading::PresentContribution(const FMythicStatContributionLine &Effect, bool bReserveBonus) {
+    const auto &Style = FMythicUIStyle::Get();
+    Branch->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Caption->SetText(Effect.bDiminished
+        ? FText::Format(NSLOCTEXT("MythicStats", "ReducedEffect", "{0} (diminished)"), Effect.Label)
+        : Effect.Label);
+    FMythicUIStyle::Describe(*Caption, Caption->GetText());
+    Caption->SetFont(EffectFace);
+    Caption->SetColorAndOpacity(FSlateColor(Style.InkSubtle));
+    Amount->SetText(Effect.Value);
+    Amount->SetFont(EffectFace);
+    Amount->SetColorAndOpacity(FSlateColor(Style.Ink));
+    SetColumns(FText::GetEmpty(), bReserveBonus);
+    Gauge->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 void UMythicStatSheetWidget::NativeConstruct() {
-    if (StatList && RowPool.Num() < PrewarmRowCount) {
-        RowPool.Reserve(PrewarmRowCount);
-        for (int32 i = RowPool.Num(); i < PrewarmRowCount; ++i) {
-            FMythicStatRowWidgets &Row = GetOrCreateRow(i);
-            Row.Backing->SetVisibility(ESlateVisibility::Collapsed);
-        }
-    }
-    BuildTooltipPool();
-
     Super::NativeConstruct();
-
+    FViewport::ViewportResizedEvent.AddUObject(this, &ThisClass::OnViewportResized);
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RefreshColumns);
+    }
     BindIfVisible();
 }
 
@@ -103,10 +131,12 @@ void UMythicStatSheetWidget::SetVisibility(ESlateVisibility InVisibility) {
 
 void UMythicStatSheetWidget::ReleaseSlateResources(bool bReleaseChildren) {
     Super::ReleaseSlateResources(bReleaseChildren);
-    HeadingPool.ReleaseAllSlateResources();
+    SheetPool.ReleaseAllSlateResources();
 }
 
 void UMythicStatSheetWidget::NativeDestruct() {
+    FViewport::ViewportResizedEvent.RemoveAll(this);
+    if (auto *Settings = UMythicUserSettings::Get()) Settings->OnInterfaceChanged.RemoveAll(this);
     Unbind();
     Super::NativeDestruct();
 }
@@ -146,7 +176,6 @@ void UMythicStatSheetWidget::BindIfVisible() {
     using FDesc = UMythicStatSheetViewModel::FFieldNotificationClassDescriptor;
     ViewModel->AddFieldValueChangedDelegate(FDesc::Sections, Delegate);
     ViewModel->AddFieldValueChangedDelegate(FDesc::Summaries, Delegate);
-    ViewModel->AddFieldValueChangedDelegate(FDesc::ModifiedStatCount, Delegate);
 
     ViewModel->InitializeForASC(ASC);
     bBound = true;
@@ -179,78 +208,11 @@ void UMythicStatSheetWidget::ScheduleRebuild() {
     }));
 }
 
-FMythicStatRowWidgets &UMythicStatSheetWidget::GetOrCreateRow(int32 Index) {
-    if (RowPool.IsValidIndex(Index)) {
-        return RowPool[Index];
-    }
-
-    FMythicStatRowWidgets Row;
-    Row.Backing = WidgetTree->ConstructWidget<UBorder>();
-    Row.Backing->SetBrush(Sheet_NoDrawBrush());
-    Row.Backing->SetPadding(FMargin(0.0f));
-    Row.Backing->SetVisibility(ESlateVisibility::HitTestInvisible);
-
-    Row.Box = WidgetTree->ConstructWidget<UHorizontalBox>();
-    Row.Backing->SetContent(Row.Box);
-
-    Row.Label = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Row.Label->SetAutoWrapText(true);
-    if (UHorizontalBoxSlot *LabelSlot = Cast<UHorizontalBoxSlot>(Row.Box->AddChild(Row.Label))) {
-        LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-    }
-
-    /**
-     * Value over gauge, stacked - never overlaid.
-     *
-     * Sharing one cell put the bar's centreline through the number, so a gauged stat read as struck-through
-     * text and the track's ends read as a box drawn round it. Stacked, the fill is unmistakably a fill.
-     */
-    Row.ValueBox = WidgetTree->ConstructWidget<UVerticalBox>();
-    Row.ValueBox->SetVisibility(ESlateVisibility::HitTestInvisible);
-
-    Row.Value = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Row.Value->SetJustification(ETextJustify::Right);
-    Row.Value->SetMinDesiredWidth(FMythicUIStyle::Get().StatValueWidth);
-    if (UVerticalBoxSlot *ValueSlot = Cast<UVerticalBoxSlot>(Row.ValueBox->AddChild(Row.Value))) {
-        ValueSlot->SetHorizontalAlignment(HAlign_Fill);
-    }
-
-    Row.Bar = WidgetTree->ConstructWidget<UImage>();
-    {
-        FSlateBrush BarBrush;
-        if (UMaterialInterface *Mat = Sheet_BarMaterial()) {
-            BarBrush.SetResourceObject(Mat);
-            BarBrush.DrawAs = ESlateBrushDrawType::Image;
-        }
-        else {
-            BarBrush.DrawAs = ESlateBrushDrawType::NoDrawType;
-        }
-        BarBrush.ImageSize = FVector2D(FMythicUIStyle::Get().StatValueWidth, Sheet_BarHeight);
-        Row.Bar->SetBrush(BarBrush);
-    }
-    Row.Bar->SetVisibility(ESlateVisibility::Collapsed);
-    if (UVerticalBoxSlot *BarSlot = Cast<UVerticalBoxSlot>(Row.ValueBox->AddChild(Row.Bar))) {
-        BarSlot->SetHorizontalAlignment(HAlign_Fill);
-        BarSlot->SetPadding(FMargin(0.0f, 2.0f, 0.0f, 0.0f));
-    }
-
-    if (UHorizontalBoxSlot *BoxSlot = Cast<UHorizontalBoxSlot>(Row.Box->AddChild(Row.ValueBox))) {
-        BoxSlot->SetHorizontalAlignment(HAlign_Right);
-        BoxSlot->SetVerticalAlignment(VAlign_Center);
-    }
-
-    Row.Bonus = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Row.Bonus->SetJustification(ETextJustify::Right);
-    Row.Bonus->SetMinDesiredWidth(FMythicUIStyle::Get().StatBonusWidth);
-    if (UHorizontalBoxSlot *BonusSlot = Cast<UHorizontalBoxSlot>(Row.Box->AddChild(Row.Bonus))) {
-        BonusSlot->SetPadding(FMargin(10.0f, 0.0f, 0.0f, 0.0f));
-        BonusSlot->SetHorizontalAlignment(HAlign_Right);
-    }
-
-    Row.Box->SetVisibility(ESlateVisibility::HitTestInvisible);
-
-    RowPool.Add(Row);
-    return RowPool.Last();
+UMythicStatReading *UMythicStatSheetWidget::GetOrCreateRow(int32 Index) {
+    if (RowPool.IsValidIndex(Index)) return RowPool[Index];
+    auto *Reading = SheetPool.GetOrCreateInstance<UMythicStatReading>(ReadingClass);
+    if (Reading) RowPool.Add(Reading);
+    return Reading;
 }
 
 UMythicSectionHeader *UMythicStatSheetWidget::GetOrCreateHeader(int32 Index) {
@@ -260,7 +222,7 @@ UMythicSectionHeader *UMythicStatSheetWidget::GetOrCreateHeader(int32 Index) {
     if (!SectionHeaderClass || !GetOwningPlayer()) {
         return nullptr;
     }
-    UMythicSectionHeader *Header = HeadingPool.GetOrCreateInstance<UMythicSectionHeader>(SectionHeaderClass);
+    UMythicSectionHeader *Header = SheetPool.GetOrCreateInstance<UMythicSectionHeader>(SectionHeaderClass);
     HeaderPool.Add(Header);
     return Header;
 }
@@ -277,31 +239,74 @@ bool UMythicStatSheetWidget::ScrollBy(float Amount) {
     if (!StatScroll || !FMath::IsFinite(Amount)) return false;
     const float End = StatScroll->GetScrollOffsetOfEnd();
     if (End <= 0.f) return false;
-    StatScroll->SetScrollOffset(FMath::Clamp(StatScroll->GetScrollOffset() + Amount, 0.f, End));
+    const float Offset = FMath::Clamp(StatScroll->GetScrollOffset(), 0.f, End);
+    StatScroll->SetScrollOffset(FMath::Clamp(Offset + Amount, 0.f, End));
     return true;
 }
 
 void UMythicStatSheetWidget::OpenBreakdown() {
-    Rebuild();
     StatScroll->ScrollToStart();
+    bReading = true;
+    Rebuild();
     SetIsFocusable(true);
     SetUserFocus(GetOwningPlayer());
 }
 
 FReply UMythicStatSheetWidget::NativeOnKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (Event.GetKey() == EKeys::Home || Event.GetKey() == EKeys::End) {
+        if (Event.GetKey() == EKeys::Home) StatScroll->ScrollToStart();
+        else StatScroll->ScrollToEnd();
+        return FReply::Handled();
+    }
     const auto Direction = FSlateApplication::Get().GetNavigationDirectionFromKey(Event);
     if (Direction == EUINavigation::Up || Direction == EUINavigation::Down) {
         const float Step = StatScroll->GetCachedGeometry().GetLocalSize().Y * .35f;
-        if (ScrollBy(Direction == EUINavigation::Down ? Step : -Step)) return FReply::Handled();
+        ScrollBy(Direction == EUINavigation::Down ? Step : -Step);
+        return FReply::Handled();
     }
     return Super::NativeOnKeyDown(Geometry, Event);
 }
+
+bool UMythicStatSheetWidget::CanSplit() const {
+    return UMythicMenuFrame::MeasureWidth(GetOwningLocalPlayer()) * .5 >= SplitWidth;
+}
+
+void UMythicStatSheetWidget::OnViewportResized(FViewport *Viewport, uint32) {
+    const auto *Player = GetOwningLocalPlayer();
+    if (Player && Player->ViewportClient && Player->ViewportClient->Viewport == Viewport) RefreshColumns();
+}
+
+void UMythicStatSheetWidget::RefreshColumns() {
+    if (bReading && CanSplit() != bSplit) ScheduleRebuild();
+}
+
+UWidget *UMythicStatSheetWidget::FirstReadingInView() const {
+    const auto Clip = StatScroll->GetCachedGeometry().GetRenderBoundingRect();
+    for (auto *Column : {StatList.Get(), OtherStats.Get()}) {
+        for (int32 i = 0; i < Column->GetChildrenCount(); ++i) {
+            UWidget *Child = Column->GetChildAt(i);
+            const auto Bounds = Child->GetCachedGeometry().GetRenderBoundingRect();
+            if (Bounds.Bottom > Bounds.Top && Bounds.Top >= Clip.Top && Bounds.Bottom <= Clip.Bottom) return Child;
+        }
+    }
+    return nullptr;
+}
+
 void UMythicStatSheetWidget::ReorderIfShapeChanged(const TArray<int32> &NewShape) {
-    if (Shape == NewShape) {
+    const bool bTwoColumns = CanSplit() && NewShape.Num() > 1;
+    if (Shape == NewShape && bSplit == bTwoColumns) {
         return;
     }
+    // Reflow an open sheet at the same reading instead of carrying over a stale pixel offset.
+    const float Offset = StatScroll->GetScrollOffset();
+    const bool bReflow = Shape == NewShape && Offset > 0.f;
+    const bool bAtEnd = bReflow && Offset >= StatScroll->GetScrollOffsetOfEnd() - 1.f;
+    UWidget *Anchor = bReflow && !bAtEnd ? FirstReadingInView() : nullptr;
     Shape = NewShape;
+    bSplit = bTwoColumns;
+    OtherStats->SetVisibility(bSplit ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 
+    const float Gap = FMythicUIStyle::Get().StatRowGap;
     StatList->ClearChildren();
     OtherStats->ClearChildren();
     // Split at a group boundary. Include a heading in each group's height estimate.
@@ -309,7 +314,7 @@ void UMythicStatSheetWidget::ReorderIfShapeChanged(const TArray<int32> &NewShape
     for (int32 Count : NewShape) Total += Count + 1;
     int32 Left = 0;
     int32 Split = NewShape.Num();
-    for (int32 Index = 0; Index + 1 < NewShape.Num(); ++Index) {
+    for (int32 Index = 0; bSplit && Index + 1 < NewShape.Num(); ++Index) {
         const int32 Next = Left + NewShape[Index] + 1;
         if (Index && FMath::Abs(Next * 2 - Total) >= FMath::Abs(Left * 2 - Total)) break;
         Left = Next;
@@ -320,132 +325,21 @@ void UMythicStatSheetWidget::ReorderIfShapeChanged(const TArray<int32> &NewShape
         UPanelWidget *Column = Section < Split ? StatList.Get() : OtherStats.Get();
         if (UMythicSectionHeader *Header = GetOrCreateHeader(Section)) {
             if (UVerticalBoxSlot *HeaderSlot = Cast<UVerticalBoxSlot>(Column->AddChild(Header))) {
-                HeaderSlot->SetPadding(FMargin(0.0f, FMythicUIStyle::Get().StatRowGap * 2.0f, 0.0f, FMythicUIStyle::Get().StatRowGap * 0.5f));
+                const float Leading = Section == 0 || Section == Split ? 0.f : Gap * 4.f;
+                HeaderSlot->SetPadding(FMargin(0.f, Leading, 0.f, Gap));
+            }
+            if (auto *Band = Cast<UMythicScrollRow>(Header->GetRootWidget())) {
+                Band->KeepWithNext(RowPool[RowIndex], Gap * 2.f);
             }
         }
         for (int32 i = 0; i < NewShape[Section]; ++i) {
-            if (RowPool.IsValidIndex(RowIndex)) {
-                Column->AddChild(RowPool[RowIndex].Backing);
-            }
-            ++RowIndex;
-        }
-    }
-}
-
-void UMythicStatSheetWidget::SetRowGap(FMythicStatRowWidgets &Row, float TopGap) {
-    if (!Row.Backing) {
-        return;
-    }
-    if (UVerticalBoxSlot *BoxSlot = Cast<UVerticalBoxSlot>(Row.Backing->Slot)) {
-        BoxSlot->SetPadding(FMargin(0.0f, TopGap, 0.0f, 0.0f));
-    }
-}
-
-void UMythicStatSheetWidget::ApplyLine(FMythicStatRowWidgets &Row, const FMythicStatLine &Line) {
-    const bool bEmphasized = Line.bEmphasizeRow;
-    const bool bHasDrilldown = Line.bEnableContributionDrilldown;
-    const FSlateFontInfo &LineFont = bEmphasized && PrimaryRowFont.HasValidFont() ? PrimaryRowFont : RowFont;
-    const bool bGauge = Line.BarPercent >= 0.0f;
-    // Base 0 means the value and the bonus are the same number; printing both reads as a bug.
-    const bool bAllBonus = Line.bHasBonus && FMath::IsNearlyZero(Line.BaseValue);
-
-    if (Row.Backing) {
-        // Only data-authored drill-down rows take hover input; every other row stays transparent to the mouse.
-        Row.Backing->SetVisibility(bHasDrilldown ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible);
-        Row.Backing->SetBrush(Sheet_NoDrawBrush());
-        Row.Backing->SetPadding(bEmphasized ? FMargin(0.0f, 4.0f) : FMargin(0.0f));
-        if (!bHasDrilldown) {
-            Row.Backing->SetToolTip(nullptr);
-        }
-    }
-    Row.Box->SetVisibility(ESlateVisibility::HitTestInvisible);
-    SetRowGap(Row, FMythicUIStyle::Get().StatRowGap);
-
-    Row.Label->SetText(Line.Label);
-    Row.Label->SetColorAndOpacity(FSlateColor(LabelColor));
-    if (LineFont.HasValidFont()) {
-        Row.Label->SetFont(LineFont);
-    }
-
-    if (Row.ValueBox) {
-        Row.ValueBox->SetVisibility(ESlateVisibility::HitTestInvisible);
-        // Gauge rows hand the value column the row's spare width so the fill reads as a bar, not an underline.
-        if (UHorizontalBoxSlot *ValueBoxSlot = Cast<UHorizontalBoxSlot>(Row.ValueBox->Slot)) {
-            ValueBoxSlot->SetSize(FSlateChildSize(bGauge ? ESlateSizeRule::Fill : ESlateSizeRule::Automatic));
-            ValueBoxSlot->SetHorizontalAlignment(bGauge ? HAlign_Fill : HAlign_Right);
-        }
-    }
-    Row.Value->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Row.Value->SetText(Line.Value);
-    Row.Value->SetColorAndOpacity(FSlateColor(
-        bEmphasized ? FMythicUIStyle::Get().Ink
-                 : bAllBonus ? (Line.BonusValue < 0.0f ? PenaltyColor : BonusColor) : ValueColor));
-    if (LineFont.HasValidFont()) {
-        Row.Value->SetFont(LineFont);
-    }
-
-    if (Row.Bar) {
-        if (bGauge) {
-            Row.Bar->SetVisibility(ESlateVisibility::HitTestInvisible);
-            Row.Bar->SetDesiredSizeOverride(FVector2D(FMythicUIStyle::Get().StatValueWidth, Sheet_BarGaugeHeight));
-            if (UMaterialInstanceDynamic *MID = Row.Bar->GetDynamicMaterial()) {
-                const float Shown = FMath::Max(Line.BarPercent, Sheet_BarMinPercent);
-                MID->SetScalarParameterValue(Sheet_Bar_Percent, Shown);
-                MID->SetScalarParameterValue(Sheet_Bar_ChipPercent, Shown);
-                MID->SetScalarParameterValue(Sheet_Bar_ChipAlpha, 0.0f);
-                MID->SetVectorParameterValue(Sheet_Bar_FillStart, FMythicUIStyle::Get().Accent);
-                MID->SetVectorParameterValue(Sheet_Bar_FillEnd, FMythicUIStyle::Get().AccentBright);
-                MID->SetVectorParameterValue(Sheet_Bar_Background, FMythicUIStyle::Get().Trough);
+            if (auto *Cell = Cast<UVerticalBoxSlot>(Column->AddChild(RowPool[RowIndex++]))) {
+                Cell->SetPadding(FMargin(0.f, Gap, 0.f, 0.f));
             }
         }
-        else {
-            Row.Bar->SetVisibility(ESlateVisibility::Collapsed);
-        }
     }
-
-    // Kept visible when empty so every value on the sheet shares one right edge.
-    Row.Bonus->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Row.Bonus->SetText(bAllBonus ? FText::GetEmpty() : Line.BonusText);
-    Row.Bonus->SetColorAndOpacity(FSlateColor(Line.BonusValue < 0.0f ? PenaltyColor : BonusColor));
-    if (RowFont.HasValidFont()) {
-        Row.Bonus->SetFont(RowFont);
-    }
-
-    if (bHasDrilldown) {
-        ApplyContributionTooltip(Row, Line);
-    }
-}
-
-void UMythicStatSheetWidget::ApplyContributionTooltip(FMythicStatRowWidgets &Row, const FMythicStatLine &Line) {
-    if (!Row.Backing || !ViewModel || !TooltipPool.IsValidIndex(UsedContributionTooltips)) {
-        return;
-    }
-    FMythicStatTooltipWidgets &Tip = TooltipPool[UsedContributionTooltips++];
-
-    if (Tip.Title) {
-        Tip.Title->SetText(FText::Format(NSLOCTEXT("Mythic", "PrimaryContributes", "{0} contributes"), Line.Label));
-    }
-
-    // Re-texted on every rebuild, so the figures a hover shows are as fresh as the sheet itself — and
-    // generated from the same authored rows gameplay reads, never typed here.
-    const TArray<FMythicStatContributionLine> Contributions = ViewModel->GetContributionsFor(Line.Attribute);
-    for (int32 i = 0; i < Tip.LinePool.Num(); ++i) {
-        FMythicStatTooltipLineWidgets &TipLine = Tip.LinePool[i];
-        if (!TipLine.Box) {
-            continue;
-        }
-        if (!Contributions.IsValidIndex(i)) {
-            TipLine.Box->SetVisibility(ESlateVisibility::Collapsed);
-            continue;
-        }
-        TipLine.Box->SetVisibility(ESlateVisibility::HitTestInvisible);
-        TipLine.Label->SetText(Contributions[i].Label);
-        TipLine.Value->SetText(Contributions[i].Value);
-        TipLine.Diminished->SetVisibility(Contributions[i].bDiminished ? ESlateVisibility::HitTestInvisible
-                                                                       : ESlateVisibility::Collapsed);
-    }
-
-    Row.Backing->SetToolTip(Tip.Plate);
+    if (bAtEnd) StatScroll->ScrollToEnd();
+    else if (Anchor) StatScroll->ScrollWidgetIntoView(Anchor, false, EDescendantScrollDestination::TopOrLeft);
 }
 
 void UMythicPrimaryMeasure::Present(const FMythicStatSummaryLine &Line) {
@@ -456,60 +350,6 @@ void UMythicPrimaryMeasure::Present(const FMythicStatSummaryLine &Line) {
     if (!Line.Icon.IsNull()) Mark->SetIcon(Line.Icon);
     Mark->SetVisibility(Line.Icon.IsNull() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
-void UMythicStatSheetWidget::BuildTooltipPool() {
-    if (!WidgetTree || TooltipPool.Num() >= PrimaryTooltipPoolSize) {
-        return;
-    }
-    TooltipPool.Reserve(PrimaryTooltipPoolSize);
-    for (int32 i = TooltipPool.Num(); i < PrimaryTooltipPoolSize; ++i) {
-        FMythicStatTooltipWidgets Tip;
-        Tip.Plate = WidgetTree->ConstructWidget<UBorder>();
-        Tip.Plate->SetBrush(Sheet_KitBrush(TEXT("Plate.Card"), FVector2D(240.0, 120.0)));
-        Tip.Plate->SetPadding(FMargin(14.0f, 10.0f));
-        Tip.Plate->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-
-        Tip.Lines = WidgetTree->ConstructWidget<UVerticalBox>();
-        Tip.Plate->SetContent(Tip.Lines);
-
-        Tip.Title = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-        Tip.Title->SetVisibility(ESlateVisibility::HitTestInvisible);
-        if (UVerticalBoxSlot *TitleSlot = Cast<UVerticalBoxSlot>(Tip.Lines->AddChild(Tip.Title))) {
-            TitleSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 4.0f));
-        }
-
-        Tip.LinePool.Reserve(TooltipLinePoolSize);
-        for (int32 LineIdx = 0; LineIdx < TooltipLinePoolSize; ++LineIdx) {
-            FMythicStatTooltipLineWidgets TipLine;
-            TipLine.Box = WidgetTree->ConstructWidget<UHorizontalBox>();
-            TipLine.Box->SetVisibility(ESlateVisibility::Collapsed);
-
-            TipLine.Label = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-            TipLine.Label->SetColorAndOpacity(FSlateColor(LabelColor));
-            if (UHorizontalBoxSlot *LabelSlot = Cast<UHorizontalBoxSlot>(TipLine.Box->AddChild(TipLine.Label))) {
-                LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-            }
-
-            TipLine.Value = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-            TipLine.Value->SetColorAndOpacity(FSlateColor(ValueColor));
-            TipLine.Value->SetJustification(ETextJustify::Right);
-            if (UHorizontalBoxSlot *ValueSlot = Cast<UHorizontalBoxSlot>(TipLine.Box->AddChild(TipLine.Value))) {
-                ValueSlot->SetPadding(FMargin(14.0f, 0.0f, 0.0f, 0.0f));
-            }
-
-            TipLine.Diminished = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-            TipLine.Diminished->SetText(NSLOCTEXT("Mythic", "ContributionDiminished", "(diminished)"));
-            TipLine.Diminished->SetVisibility(ESlateVisibility::Collapsed);
-            if (UHorizontalBoxSlot *DimSlot = Cast<UHorizontalBoxSlot>(TipLine.Box->AddChild(TipLine.Diminished))) {
-                DimSlot->SetPadding(FMargin(6.0f, 0.0f, 0.0f, 0.0f));
-                DimSlot->SetVerticalAlignment(VAlign_Center);
-            }
-
-            Tip.Lines->AddChild(TipLine.Box);
-            Tip.LinePool.Add(TipLine);
-        }
-        TooltipPool.Add(Tip);
-    }
-}
 
 void UMythicPrimaryMeasure::SetAutoWrapText(bool bWrap) {
     Caption->SetAutoWrapText(bWrap);
@@ -518,7 +358,7 @@ void UMythicPrimaryMeasure::SetAutoWrapText(bool bWrap) {
 void UMythicStatSheetWidget::EnsureSummaryCards(int32 Count) {
     CardPool.Reserve(Count);
     while (CardPool.Num() < Count) {
-        auto *Measure = HeadingPool.GetOrCreateInstance<UMythicPrimaryMeasure>(MeasureClass);
+        auto *Measure = SheetPool.GetOrCreateInstance<UMythicPrimaryMeasure>(MeasureClass);
         if (!Measure) break;
         Measure->SetAutoWrapText(true);
         if (auto *MeasureSlot = Cast<UHorizontalBoxSlot>(SummaryCards->AddChild(Measure))) {
@@ -546,44 +386,35 @@ void UMythicStatSheetWidget::Rebuild() {
         return;
     }
 
-    // Tooltips are re-texted from index zero each pass; a stale cursor would strand hovers on old figures.
-    UsedContributionTooltips = 0;
     ApplySummaries();
+    if (!bReading || !ReadingClass) return;
 
-    // Rows first, so the ordering pass has every widget it needs to parent. A collapsed section's rows are
-    // hidden in the visibility band only - the shape keeps counting them, so no reparenting ever fires.
     TArray<int32> NewShape;
     int32 RowIndex = 0;
-    for (const FMythicStatSection &Section : ViewModel->GetSections()) {
-        if (Section.Lines.Num() == 0) {
-            continue;
-        }
-        NewShape.Add(Section.Lines.Num());
-        for (const FMythicStatLine &Line : Section.Lines) {
-            FMythicStatRowWidgets &Row = GetOrCreateRow(RowIndex++);
-            ApplyLine(Row, Line);
-        }
-    }
-
-    int32 SectionIndex = 0;
-    for (const FMythicStatSection &Section : ViewModel->GetSections()) {
-        if (Section.Lines.Num() == 0) {
-            continue;
-        }
-        if (UMythicSectionHeader *Header = GetOrCreateHeader(SectionIndex)) {
+    for (const auto &Section : ViewModel->GetSections()) {
+        if (Section.Lines.IsEmpty()) continue;
+        if (auto *Header = GetOrCreateHeader(NewShape.Num())) {
             Header->SetHeader(Section.Heading, FText(), nullptr);
             Header->SetCollapsible(false);
             Header->SetEmblem(CategoryMarks.Find(Section.CategoryTag));
             Header->SetVisibility(ESlateVisibility::HitTestInvisible);
         }
-        ++SectionIndex;
-    }
-
-    ReorderIfShapeChanged(NewShape);
-    for (int32 i = RowIndex; i < RowPool.Num(); ++i) {
-        if (RowPool[i].Box) {
-            RowPool[i].Box->SetVisibility(ESlateVisibility::Collapsed);
+        const bool bHasBonusColumn = Section.Lines.ContainsByPredicate([](const FMythicStatLine &Line) {
+            return Line.bHasBonus && !Line.IsAllBonus();
+        });
+        const int32 Start = RowIndex;
+        for (const auto &Line : Section.Lines) {
+            auto *Reading = GetOrCreateRow(RowIndex++);
+            if (!Reading) return;
+            Reading->Present(Line, bHasBonusColumn);
+            if (!ViewModel->SupportsContributionDrilldown(Line)) continue;
+            for (const auto &Effect : ViewModel->GetContributionsFor(Line.Attribute)) {
+                auto *Detail = GetOrCreateRow(RowIndex++);
+                if (!Detail) return;
+                Detail->PresentContribution(Effect, bHasBonusColumn);
+            }
         }
+        NewShape.Add(RowIndex - Start);
     }
+    ReorderIfShapeChanged(NewShape);
 }
-

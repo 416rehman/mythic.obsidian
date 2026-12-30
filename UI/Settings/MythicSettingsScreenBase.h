@@ -299,6 +299,7 @@ private:
     FDelegateHandle ResizeHandle;
     FDelegateHandle MonitorHandle;
     FDelegateHandle InterfaceHandle;
+    FDelegateHandle DeviceHandle;
     void RefreshActionBar();
     void RefreshActionHelp();
     FText FocusedActionHelp() const;
@@ -401,6 +402,7 @@ private:
     void HandleCategoryInput(int32 Delta);
     bool CanCycleCategoryFromInput() const;
     void RefreshCategoryHints();
+    bool IsTouchInput() const;
     void RefreshSectionShortcut();
     void SwitchSectionFocus();
     int32 FocusedSectionIndex() const;

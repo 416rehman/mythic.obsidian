@@ -176,6 +176,9 @@ TArray<FMythicStatContributionLine> UMythicStatSheetViewModel::GetContributionsF
         Line.Label = TargetDefinition->DisplayName;
         Line.Fraction = FMythicStatContributionRules::ResolveRow(Row, StatValue);
         Line.Value = MythicStatDisplay::FormatBonus(Line.Fraction, EMythicStatFormat::Percent);
+        if (Line.Value.IsEmpty()) {
+            Line.Value = MythicStatDisplay::FormatValue(Line.Fraction, EMythicStatFormat::Percent);
+        }
 
         const float Undiminished = FMath::Max(0.0f, StatValue) * Row.PerPoint;
         Line.bDiminished = Undiminished - Line.Fraction > KINDA_SMALL_NUMBER;
@@ -295,6 +298,7 @@ void UMythicStatSheetViewModel::Rebuild() {
                 Line.PairedStatTag = Capacity->StatTag;
                 Line.PairedAttribute = Capacity->StatTag;
                 Line.PairedNumberPresentation = Capacity->NumberPresentation;
+                Line.PairedComparisonDirection = Capacity->ComparisonDirection;
                 Line.PairedBaseValue = CapacityBaseValue;
                 Line.PairedEquipmentBaseValue = CapacityEquipmentBaseValue;
                 Line.PairedCurrentValue = CapacityCurrentValue;

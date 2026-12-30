@@ -44,24 +44,30 @@ void UMythicMenuFrame::OnViewportResized(FViewport *Viewport, uint32) {
     if (Client && Client->Viewport == Viewport) FitLocalPlayer();
 }
 
-void UMythicMenuFrame::FitLocalPlayer() {
-    if (!ResizeHandle.IsValid()) return;
-    const auto *Screen = GetTypedOuter<UUserWidget>();
-    const auto *Player = Screen ? Screen->GetOwningLocalPlayer() : nullptr;
+double UMythicMenuFrame::MeasureWidth(const ULocalPlayer *Player, double *LocalWidth) {
     const auto *Client = Player ? Player->ViewportClient.Get() : nullptr;
-    if (!Client || !Client->Viewport) return;
+    if (!Client || !Client->Viewport) return 0.;
     const auto Pixels = Client->Viewport->GetSizeXY();
     const double Width = Pixels.X * Player->Size.X;
     const double Height = Pixels.Y * Player->Size.Y;
-    if (Width <= 0 || Height <= 0) return;
-    // Slate scales the full viewport before local-player subdivision.
+    if (Width <= 0. || Height <= 0.) return 0.;
+    // DPI is based on the full viewport, even in a shared view.
     const float Scale = GetDefault<UUserInterfaceSettings>()->GetDPIScaleBasedOnSize(Pixels);
-    if (Scale <= 0.f) return;
-    const double ReadingWidth = Width * FMythicUIStyle::ReadingFraction(Width / Height);
+    if (Scale <= 0.f) return 0.;
+    if (LocalWidth) *LocalWidth = Width / Scale;
+    return Width * FMythicUIStyle::ReadingFraction(Width / Height) / Scale;
+}
+
+void UMythicMenuFrame::FitLocalPlayer() {
+    if (!ResizeHandle.IsValid()) return;
+    const auto *Screen = GetTypedOuter<UUserWidget>();
+    double Width = 0.;
+    const double ReadingWidth = MeasureWidth(Screen ? Screen->GetOwningLocalPlayer() : nullptr, &Width);
+    if (ReadingWidth <= 0.) return;
     if (!bExtendBackdrop) {
-        SetWidthOverride(ReadingWidth / Scale);
+        SetWidthOverride(ReadingWidth);
     } else if (auto *Overlay = Cast<UOverlaySlot>(Slot)) {
-        const float Edge = (ReadingWidth - Width) / (2. * Scale);
+        const float Edge = (ReadingWidth - Width) * .5;
         Overlay->SetPadding(FMargin(Edge, 0.f, bAnchorLeft ? 0.f : Edge, 0.f));
     }
 }

@@ -4,44 +4,51 @@
 
 #include "CoreMinimal.h"
 #include "CommonActivatableWidget.h"
+#include "CommonUserWidget.h"
 #include "FieldNotificationId.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "Blueprint/UserWidgetPool.h"
 #include "MythicStatSheetWidget.generated.h"
 
 class UMythicStatSheetViewModel;
-class UBorder;
-class UHorizontalBox;
+class UCommonTextBlock;
 class UImage;
-class UVerticalBox;
 class UPanelWidget;
-class UTextBlock;
 
-USTRUCT()
-struct FMythicStatRowWidgets {
+/** The same columns carry a stat and the effects it grants. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicStatReading : public UCommonUserWidget {
     GENERATED_BODY()
 
-    /** The row's plate and its one hit-taking node. Draws nothing for derived rows, the kit plate for primaries. */
-    UPROPERTY()
-    TObjectPtr<UBorder> Backing;
+public:
+    void Present(const FMythicStatLine &Line, bool bReserveBonus);
+    void PresentContribution(const FMythicStatContributionLine &Effect, bool bReserveBonus);
 
-    UPROPERTY()
-    TObjectPtr<UHorizontalBox> Box;
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Branch;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Caption;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Amount;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Change;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Gauge;
 
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Label;
+    /** Face and size of a leading attribute such as Strength. */
+    UPROPERTY(EditDefaultsOnly, Category = "Reading") FSlateFontInfo PrimaryFace;
 
-    UPROPERTY()
-    TObjectPtr<UVerticalBox> ValueBox;
+    /** Face and size of an ordinary stat label. */
+    UPROPERTY(EditDefaultsOnly, Category = "Reading") FSlateFontInfo LabelFace;
 
-    UPROPERTY()
-    TObjectPtr<UImage> Bar;
+    /** Face and size of a total beside its label. */
+    UPROPERTY(EditDefaultsOnly, Category = "Reading") FSlateFontInfo AmountFace;
 
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Value;
+    /** Face and size for the smaller figures granted by an attribute. */
+    UPROPERTY(EditDefaultsOnly, Category = "Reading") FSlateFontInfo EffectFace;
 
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Bonus;
+    /** Space for a labelled capacity change, shared by all current / maximum rows. */
+    UPROPERTY(EditDefaultsOnly, Category = "Reading", meta = (ClampMin = "0"))
+    float CapacityChangeWidth = 96.f;
+
+    void SetColumns(const FText &Bonus, bool bReserveBonus, bool bCapacity = false);
+    void SetGauge(float Fraction);
 };
 
 /** Reusable reading for one entry in the authored summary library. */
@@ -59,40 +66,6 @@ private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicIllustration> Mark;
 };
 
-USTRUCT()
-struct FMythicStatTooltipLineWidgets {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UHorizontalBox> Box;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Label;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Value;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Diminished;
-};
-
-USTRUCT()
-struct FMythicStatTooltipWidgets {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UBorder> Plate;
-
-    UPROPERTY()
-    TObjectPtr<UVerticalBox> Lines;
-
-    UPROPERTY()
-    TObjectPtr<UTextBlock> Title;
-
-    UPROPERTY()
-    TArray<FMythicStatTooltipLineWidgets> LinePool;
-};
-
 UCLASS()
 class MYTHIC_API UMythicStatSheetWidget : public UCommonActivatableWidget {
     GENERATED_BODY()
@@ -104,6 +77,8 @@ public:
 
     void PresentSummary(UPanelWidget &Host);
     void OpenBreakdown();
+    void CloseBreakdown() { bReading = false; }
+    bool IsReading() const { return bReading; }
     bool ScrollBy(float Amount);
 
 protected:
@@ -113,7 +88,7 @@ protected:
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
     UPROPERTY(Transient)
-    FUserWidgetPool HeadingPool{*this};
+    FUserWidgetPool SheetPool{*this};
     virtual FReply NativeOnKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -138,69 +113,42 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
     TSubclassOf<UMythicPrimaryMeasure> MeasureClass;
 
-    /** One font for every row. A single size keeps the whole sheet inside one font-atlas entry. */
+    /** Layout for totals, resource gauges and the effects below each primary stat. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FSlateFontInfo RowFont;
+    TSubclassOf<UMythicStatReading> ReadingClass;
 
-    /** Primaries read one step larger. The second — and last — atlas entry the sheet pays for. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FSlateFontInfo PrimaryRowFont;
+    /** Minimum room on the detail side in UI units for two columns. Raise to stack groups sooner. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats", meta = (ClampMin = "1"))
+    float SplitWidth = 752.f;
 
-    /** The same header opens a category with click, Enter or controller confirm. */
+    /** Heading and emblem used for every group on the open sheet. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
     TSubclassOf<class UMythicSectionHeader> SectionHeaderClass;
-
-    /** Default text colour for stat labels. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FLinearColor LabelColor = FLinearColor(0.910f, 0.886f, 0.839f, 0.80f);
-
-    /** Default text colour for final stat values. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FLinearColor ValueColor = FLinearColor(0.910f, 0.886f, 0.839f, 1.0f);
-
-    /** Text colour used for beneficial current-minus-base deltas. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FLinearColor BonusColor = FLinearColor(0.788f, 0.663f, 0.416f, 1.0f);
-
-    /** Text colour used for detrimental current-minus-base deltas. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats")
-    FLinearColor PenaltyColor = FLinearColor(0.651f, 0.357f, 0.294f, 1.0f);
-
-    /**
-     * Rows built up front at construct. Widget creation is a frame spike, so the pool is filled once and then only
-     * ever re-texted. Sized to cover the full sheet with every category expanded (~90 attributes plus headings), so
-     * in practice the runtime path never has to grow it.
-     */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Stats", meta = (ClampMin = "0"))
-    int32 PrewarmRowCount = 110;
 
 private:
     void BindIfVisible();
     void Unbind();
     void HandleFieldChanged(UObject *Object, UE::FieldNotification::FFieldId FieldId);
     void ScheduleRebuild();
+    void OnViewportResized(class FViewport *Viewport, uint32);
+    void RefreshColumns();
+    bool CanSplit() const;
+    UWidget *FirstReadingInView() const;
     void Rebuild();
 
-    FMythicStatRowWidgets &GetOrCreateRow(int32 Index);
-
-    void SetRowGap(FMythicStatRowWidgets &Row, float TopGap);
-
+    UMythicStatReading *GetOrCreateRow(int32 Index);
     class UMythicSectionHeader *GetOrCreateHeader(int32 Index);
 
     /** Re-parents pooled widgets only when the section shape changed - child order is the costliest invalidation. */
     void ReorderIfShapeChanged(const TArray<int32> &NewShape);
-    void ApplyLine(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);
-
-    void BuildTooltipPool();
     void EnsureSummaryCards(int32 Count);
     void ApplySummaries();
-    void ApplyContributionTooltip(FMythicStatRowWidgets &Row, const struct FMythicStatLine &Line);
 
     UPROPERTY()
     TObjectPtr<UMythicStatSheetViewModel> ViewModel;
 
     UPROPERTY()
-    TArray<FMythicStatRowWidgets> RowPool;
+    TArray<TObjectPtr<UMythicStatReading>> RowPool;
 
     UPROPERTY()
     TArray<TObjectPtr<class UMythicSectionHeader>> HeaderPool;
@@ -208,18 +156,11 @@ private:
     UPROPERTY()
     TArray<TObjectPtr<UMythicPrimaryMeasure>> CardPool;
 
-    UPROPERTY()
-    TArray<FMythicStatTooltipWidgets> TooltipPool;
-
-    /** Line count per section as last built. Same shape means re-text only. */
+    /** Number of visible readings in each group, including contributions. */
     TArray<int32> Shape;
-
-    int32 UsedContributionTooltips = 0;
-
-
+    bool bReading = false;
+    bool bSplit = false;
     bool bBound = false;
 
-    // The view model publishes Sections, Summaries and ModifiedStatCount back to back, so an
-    // uncoalesced handler rebuilds the whole sheet two or three times for one attribute change.
     bool bRebuildScheduled = false;
 };

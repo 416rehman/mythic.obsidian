@@ -7,6 +7,7 @@
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/TileView.h"
+#include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/SizeBoxSlot.h"
 #include "Widgets/Layout/SBox.h"
@@ -135,8 +136,15 @@ void UMythicRowWindow::ReframeSelection() {
 
 void UMythicRowWindow::FinishLayout() {
     bReframing = false;
+    if (!MySizeBox) return;
+    if (auto *Label = Cast<UTextBlock>(GetContent())) {
+        // AutoWrap can paint a second line without updating a pooled row's measured height.
+        const float Width = FMath::FloorToFloat(static_cast<const SMythicRowWindow &>(*MySizeBox).LastSize.X);
+        if (Width > 0.f && Width != Label->GetWrapTextAt()) Label->SetWrapTextAt(Width);
+        return;
+    }
     auto *List = Cast<UListView>(GetContent());
-    if (!MySizeBox || !List || !List->GetCachedWidget()) return;
+    if (!List || !List->GetCachedWidget()) return;
     List->SetScrollbarVisibility(ESlateVisibility::Collapsed);
     OnReflow.ExecuteIfBound();
 

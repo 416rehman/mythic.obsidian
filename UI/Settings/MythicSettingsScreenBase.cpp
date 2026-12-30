@@ -133,6 +133,12 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
         Settings->OnPreferenceSaveChanged.AddUObject(this, &ThisClass::PushChrome);
         InterfaceHandle = Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RequestFocusInView);
     }
+    if (auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer())) {
+        DeviceHandle = Input->OnInputMethodChangedNative.AddWeakLambda(this, [this](ECommonInputType) {
+            RefreshSectionShortcut();
+            RefreshCategoryHints();
+        });
+    }
     SessionBindRetries = 0;
     // Built before Super, because activation drives the first focus pass and a screen whose rows do not
     // exist yet focuses nothing and never gets asked again.
@@ -244,6 +250,7 @@ void UMythicSettingsScreenBase::BuildScreen() {
                 continue;
             }
             UMythicSettingRowBase *Row = WidgetTree->ConstructWidget<UMythicSettingRowBase>(RowClass);
+            if (CatIndex == PreviewCategory) Row->StackForPreview();
             Row->SetDefinition(Def, this, Draft);
             if (Def.Source == EMythicSettingSource::SessionRule) {
                 SessionRows.Add(Row);
@@ -279,8 +286,10 @@ void UMythicSettingsScreenBase::PushChrome() {
         LensHelp->SetText(ActionHelp.IsEmpty() ? FocusedRow.Description : ActionHelp);
     }
     if (ActiveCategory == ControlsCategory) ControlsPage->ShowDeviceLegend(bControlHelp);
-    if (bControlHelp) HighlightSection(ControlsPage->CurrentBindingSection());
-    else if (bHasFocus && SectionGroup) {
+    if (bControlHelp && !ControlsPage->IsCapturing() && !SectionTitles.IsEmpty()) {
+        const FText Section = ControlsPage->CurrentBindingSection();
+        HighlightSection(Section.IsEmpty() ? SectionTitles.Last() : Section);
+    } else if (!bControlHelp && bHasFocus && SectionGroup) {
         HighlightSection(ActiveCategory == ControlsCategory ? SectionTitles.Last() : FocusedRow.Group);
     }
     if (Text_DetailTitle) {
@@ -1102,17 +1111,23 @@ void UMythicSettingsScreenBase::FollowVisibleRows(float) {
         : Cast<UScrollBox>(ActiveCategory == PreviewCategory ? LensRows->GetParent() : ListScroll.Get());
     const bool bReading = Player && IsActivated() && !bLeavingSettings && !bBrowsingSections && !IsTurningPage()
         && !ControlsPage->IsCapturing() && List && List->HasUserFocusedDescendants(Player);
-    if (bReading && List->GetIsScrolling()) return;
-    FSlateApplication::Get().OnPostTick().Remove(LayoutHandle);
-    LayoutHandle.Reset();
-    if (!bReading) return;
+    const bool bMoving = bReading && List->GetIsScrolling();
+    if (bMoving) {
+        if (!IsTouchInput()) return;
+    } else {
+        FSlateApplication::Get().OnPostTick().Remove(LayoutHandle);
+        LayoutHandle.Reset();
+        if (!bReading) return;
+    }
 
     TArray<UWidget *> Targets;
     if (bBindings) ControlsPage->AppendBindingTargets(Targets);
     for (const auto &Row : ActiveRows) {
         if (!Row || IsGroupHeading(Row->GetDefinition())) continue;
         if (Row->FocusedNumber()) {
-            List->ScrollWidgetIntoView(Row.Get(), false, EDescendantScrollDestination::IntoView, List->GetNavigationScrollPadding());
+            if (!bMoving) {
+                List->ScrollWidgetIntoView(Row.Get(), false, EDescendantScrollDestination::IntoView, List->GetNavigationScrollPadding());
+            }
             return;
         }
         Targets.Add(Row);
@@ -1156,12 +1171,21 @@ void UMythicSettingsScreenBase::FollowVisibleRows(float) {
         return false;
     };
     if (FindRow(FindRow, *Host, Layout)) return;
-    if (Nearest) Nearest->SetUserFocus(Player);
+    if (!Nearest) return;
+
+    // Changing focus during a swipe must not pull the list back under the finger.
+    const auto Previous = List->GetScrollWhenFocusChanges();
+    List->SetScrollWhenFocusChanges(EScrollWhenFocusChanges::NoScroll);
+    Nearest->SetUserFocus(Player);
+    List->SetScrollWhenFocusChanges(Previous);
 }
 
 void UMythicSettingsScreenBase::NativeOnDeactivated() {
     StopAudition();
     FViewport::ViewportResizedEvent.Remove(ResizeHandle);
+    if (auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer())) {
+        Input->OnInputMethodChangedNative.Remove(DeviceHandle);
+    }
     if (MonitorHandle.IsValid() && FSlateApplication::IsInitialized()) {
         FSlateApplication::Get().GetPlatformApplication()->OnDisplayMetricsChanged().Remove(MonitorHandle);
         MonitorHandle.Reset();
@@ -1566,6 +1590,11 @@ void UMythicSettingsScreenBase::BindCategoryActions() {
     RefreshCategoryHints();
 }
 
+bool UMythicSettingsScreenBase::IsTouchInput() const {
+    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
+    return Input && Input->GetCurrentInputType() == ECommonInputType::Touch;
+}
+
 void UMythicSettingsScreenBase::RefreshSectionShortcut() {
     if (!SectionGroup || !PreviousCategoryBinding.IsValid() || !SectionAction) {
         SectionBinding.Unregister();
@@ -1579,10 +1608,11 @@ void UMythicSettingsScreenBase::RefreshSectionShortcut() {
         Args.bConsumeInput = true;
         SectionBinding = RegisterUIActionBinding(Args);
     }
+    const bool bTouch = IsTouchInput();
     for (int32 Index = 0; Index < Rail->GetChildrenCount(); ++Index) {
         auto *Section = CastChecked<UMythicJourneyButton>(Rail->GetChildAt(Index));
         if (auto *Hint = Section->Shortcut.Get()) {
-            const bool bHere = Index == SectionGroup->GetSelectedButtonIndex();
+            const bool bHere = !bTouch && Index == SectionGroup->GetSelectedButtonIndex();
             if (bHere) Hint->SetInputActionBinding(SectionBinding);
             UMythicUIManagerSubsystem::Transition(Hint, bHere
                 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -1615,6 +1645,7 @@ void UMythicSettingsScreenBase::HandleCategoryInput(int32 Delta) {
 void UMythicSettingsScreenBase::RefreshCategoryHints() {
     PreviousTabCue->SetInputActionBinding(PreviousCategoryBinding);
     NextTabCue->SetInputActionBinding(NextCategoryBinding);
-    UMythicUIManagerSubsystem::Transition(TabCues, PreviousCategoryBinding.IsValid() && NextCategoryBinding.IsValid()
+    const bool bTouch = IsTouchInput();
+    UMythicUIManagerSubsystem::Transition(TabCues, !bTouch && PreviousCategoryBinding.IsValid() && NextCategoryBinding.IsValid()
         ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }

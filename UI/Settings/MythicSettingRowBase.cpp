@@ -14,6 +14,8 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
+#include "Components/StackBox.h"
+#include "Components/StackBoxSlot.h"
 #include "Framework/Application/SlateApplication.h"
 #include "ICommonInputModule.h"
 #include "Input/CommonUIInputTypes.h"
@@ -317,12 +319,15 @@ void UMythicSettingRowBase::PushToWidgets() {
         Edit_Value->SetText(GetValueText());
     }
     if (Btn_Value) Btn_Value->SetVisibility(bEditable ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible);
-    UWidget *Controls[] = {Btn_Left, Btn_Right, Btn_Value, TrackBox};
-    for (UWidget *Control : Controls) {
-        if (Control) UMythicUIManagerSubsystem::Transition(Control,
+    // Keep the arrow slots occupied so a lock never moves the value.
+    for (UButton *Arrow : {Btn_Left.Get(), Btn_Right.Get()}) {
+        if (Arrow) UMythicUIManagerSubsystem::Transition(Arrow,
             bEditable ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible,
-            {}, bEditable ? 1.f : UnavailableTint.A);
+            {}, bEditable ? 1.f : 0.f);
     }
+    if (TrackBox) UMythicUIManagerSubsystem::Transition(TrackBox,
+        bEditable ? ESlateVisibility::Visible : ESlateVisibility::HitTestInvisible,
+        {}, bEditable ? 1.f : UnavailableTint.A);
     if (Img_Pending) {
         UMythicUIManagerSubsystem::Transition(Img_Pending, Screen.IsValid() && Draft->IsStaged(Definition.SourceName)
             ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -361,7 +366,7 @@ void UMythicSettingRowBase::RefreshControl() {
     }
     if (Text_Value) {
         const bool bPressed = (Btn_Value && Btn_Value->IsPressed()) || (Btn_Switch && Btn_Switch->IsPressed());
-        const bool bInspecting = bRowFocused || (bHovered && bEnabled);
+        const bool bInspecting = bRowFocused || bHovered || !bEnabled;
         Text_Value->SetColorAndOpacity(bPressed || bInspecting ? Style.Ink : Style.InkSubtle);
     }
     PaintControl(Img_FocusBar, nullptr, 0.f, bEnabled);
@@ -437,6 +442,16 @@ void UMythicSettingRowBase::ActivateRow() {
             break;
         default:
             break;
+    }
+}
+
+void UMythicSettingRowBase::StackForPreview() {
+    if (!FieldLayout) return;
+    FieldLayout->SetOrientation(Orient_Vertical);
+    for (UWidget *Field : FieldLayout->GetAllChildren()) {
+        auto *LayoutSlot = CastChecked<UStackBoxSlot>(Field->Slot);
+        LayoutSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+        LayoutSlot->SetHorizontalAlignment(HAlign_Fill);
     }
 }
 

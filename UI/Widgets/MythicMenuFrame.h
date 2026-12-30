@@ -12,6 +12,9 @@ class MYTHIC_API UMythicMenuFrame : public USizeBox {
     GENERATED_BODY()
 
 public:
+    /** Usable width in UI units after local player subdivision, DPI and the wide-screen limit. */
+    static double MeasureWidth(const ULocalPlayer *Player, double *LocalWidth = nullptr);
+
     /** Use only on a background in an overlay inside the reading frame. Buttons stay in the inner frame. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout")
     bool bExtendBackdrop = false;
