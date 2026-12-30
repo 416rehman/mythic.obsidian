@@ -144,6 +144,10 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "0"))
     float RefusalSeconds;
 
+    /** Seconds to show a failed skill's reason above its button. Raise to keep the words readable for longer. */
+    UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "0.2", Units = "s"))
+    float SkillRefusalSeconds = 1.25f;
+
     /** Length of the refusal pulse in seconds. Increase to soften both the press response and the return to the verb. */
     UPROPERTY(config, EditAnywhere, Category = "Interaction", meta = (ClampMin = "0.01"))
     float RefusalPulseSeconds;
@@ -345,6 +349,18 @@ public:
     /** Maximum width per unit of local viewport height, from 1 to 4. Raise for wider menus and more lateral camera travel. */
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "1", ClampMax = "4"))
     float ReadingAspect;
+
+    /** Largest margin players can reserve on every edge, as a fraction of that axis. Raise for displays with more overscan. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading", meta = (ClampMin = "0", ClampMax = "0.10"))
+    float ScreenInsetLimit = .05f;
+
+    /** Smallest and largest subtitle size, relative to the authored type. Include the original size of one. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading", meta = (ClampMin = "0.75", ClampMax = "2"))
+    FVector2f SubtitleSizes = FVector2f(.9f, 1.5f);
+
+    /** Starting strength of the wash behind a spoken line. Zero leaves the paper untouched. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading", meta = (ClampMin = "0", ClampMax = "1"))
+    float SubtitleBackingDefault = .4f;
 
     /** Horizontal position of the player from 0 at the left to 1 at the right. Leave space for the equipment on both sides. */
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera", meta = (ClampMin = "0", ClampMax = "1"))
@@ -582,9 +598,11 @@ enum class EMythicTextRole : uint8 {
 struct MYTHIC_API FMythicUIStyle {
     static const UMythicUIStyleSettings &Get();
 
-    static double ReadingFraction(double Aspect) {
+    /** The game camera, UI layers and comparison cards share the same usable frame. */
+    static double SafeFraction();
+    static double ReadingFraction(double Aspect, double Usable = 1.) {
         const double Limit = Get().ReadingAspect;
-        return Limit > 0. && Aspect > Limit ? Limit / Aspect : 1.;
+        return Usable * (Limit > 0. && Aspect > Limit ? Limit / Aspect : 1.);
     }
 
     static UCommonTextBlock *MakeText(UWidget *Owner, EMythicTextRole Role);

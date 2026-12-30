@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "GAS/Abilities/MythicAbilityIntentTargetData.h"
+#include "GAS/Abilities/MythicAbilityWindowTypes.h"
 #include "Components/ActorComponent.h"
 #include "GameplayTagContainer.h"
 #include "MythicSkillDefinition.h"
@@ -55,6 +56,10 @@ public:
     void RecordCooldown(FGameplayTag Group, const FMassAbilityCooldown &Timer);
     FMassAbilityCooldown GetSourceCooldown(const FSoftObjectPath &Source) const { return Cooldowns.ReadSource(Source); }
     bool RestartSourceCooldown(const FSoftObjectPath &Source, float Seconds, FMassAbilityCooldown &Timer);
+    /** Local response to a consumed input. A server can still interrupt a predicted cast. */
+    DECLARE_MULTICAST_DELEGATE_ThreeParams(FSkillPress, int32, const UMythicSkillDefinition *, EMythicSkillRefusal);
+    FSkillPress OnLocalSkillPress;
+
     FSimpleMulticastDelegate &OnCooldownChanged() { return Cooldowns.OnChanged; }
     UFUNCTION(BlueprintPure, Category="Progression|Skills") static FText DescribeResult(EMythicAbilityResult Result);
     int32 GetRevision() const { return StateRevision; }
@@ -262,7 +267,9 @@ private:
     UFUNCTION(Server, Reliable)
     void ServerCancelSkill(uint8 Slot, uint32 Binding, uint32 Press);
     UFUNCTION(Client, Reliable)
-    void ClientFinishSkill(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled);
+    void ClientFinishSkill(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled, EMythicSkillRefusal Reason);
+
+    void ReportPress(const UMythicGA_AbilityWindow &Window, uint32 Press, EMythicSkillRefusal Reason);
 
     void SizeSlots();
     void RefreshWindow(int32 Slot);

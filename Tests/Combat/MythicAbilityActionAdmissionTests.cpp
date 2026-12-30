@@ -47,6 +47,12 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         TestEqual(TEXT("cancelled validation awards no use"),Skills->GetSkillUses(Definition),0);
         TestEqual(TEXT("cancelled validation emits no begin"),Begins,0);
     }
+    TArray<EMythicSkillRefusal> Feedback;
+    const auto Listener = Skills->OnLocalSkillPress.AddLambda([&](int32 Slot, const UMythicSkillDefinition *Skill, EMythicSkillRefusal Reason) {
+        TestTrue(TEXT("The reply identifies the actual slot and skill"), Slot == 0 && Skill == Definition);
+        Feedback.Add(Reason);
+    });
+    ON_SCOPE_EXIT { Skills->OnLocalSkillPress.Remove(Listener); };
     Window->AdditionalCosts.Add(NewObject<UMythicAbilityCost_Stamina>(Window));
     if (!Vitals->AdjustStamina(-85.f)) return false;
     FGameplayTagContainer Failure;
@@ -55,6 +61,7 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
               Window->CanStart(&Delay, &Failure));
     TestTrue(TEXT("the HUD receives the cost failure"), Failure.HasTagExact(NOTIFY_ABILITY_ACTIVATION_FAILED_COST));
     Skills->PressSkill(0);
+    TestTrue(TEXT("An unfunded press reports stamina once"), Feedback.Num() == 1 && Feedback[0] == EMythicSkillRefusal::Stamina);
     TestFalse(TEXT("an unaffordable cast stays inactive"), Window->IsActive());
     TestEqual(TEXT("no part of the price was charged"), Vitals->GetCurrentStamina(), 15.f);
     TestEqual(TEXT("the rejected cast has no cooldown"), Skills->GetCooldownRemaining(Definition), 0.f);
@@ -65,12 +72,16 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
         TGuardValue<float> Windup(Window->WindupSeconds, 0.1f);
         TestTrue(TEXT("a funded skill can start its windup"), Skills->PressSkill(0));
         TestTrue(TEXT("the cast is waiting for release"), Window->IsAwaitingCommit());
+        TestFalse(TEXT("A second tap during windup cannot replace the first cast"), Skills->PressSkill(0));
         for (const TCHAR *Node : {TEXT("K2_CommitAbility"), TEXT("K2_CommitAbilityCost"), TEXT("K2_CommitAbilityCooldown")}) {
             TestNull(TEXT("no Blueprint payment node can bypass the release"), Window->FindFunction(FName(Node)));
         }
         TestEqual(TEXT("windup reserves no stamina"), Vitals->GetCurrentStamina(), 100.f);
         if (!Vitals->TrySpendStamina(100.f)) return false;
         Game->GetWorld()->Tick(LEVELTICK_All, Window->WindupSeconds * 2.f);
+        TestTrue(TEXT("Losing stamina in the windup corrects the initial response"),
+            Feedback.Num() == 4 && Feedback[1] == EMythicSkillRefusal::None
+            && Feedback[2] == EMythicSkillRefusal::AlreadyActive && Feedback[3] == EMythicSkillRefusal::Stamina);
         TestFalse(TEXT("the unfunded cast ends at release"), Window->IsActive());
         TestEqual(TEXT("the other action leaves this skill ready"), Skills->GetCooldownRemaining(Definition), 0.f);
         TestEqual(TEXT("a failed payment earns no practice"), Skills->GetSkillUses(Definition), 0);
@@ -117,6 +128,9 @@ bool FAbilityActionAdmissionTest::RunTest(const FString&) {
     TestEqual(TEXT("healthy control publishes one begin"),Begins,1);
     TestTrue(TEXT("captured action can now be created"),Window->BeginAbilityAction(TEXT("Probe")).IsValid());
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
+    Feedback.Reset();
+    TestFalse(TEXT("The next press is still cooling down"), Skills->PressSkill(0));
+    TestTrue(TEXT("Cooldown has its own reason"), Feedback.Num() == 1 && Feedback[0] == EMythicSkillRefusal::Cooldown);
     return true;
 }
 #endif

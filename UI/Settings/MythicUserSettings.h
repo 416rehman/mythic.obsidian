@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameUserSettings.h"
+#include "UI/MythicHUDSalience.h"
 #include "MythicUserSettings.generated.h"
 
 /** Player-selected ceiling for contextual entity presentation; gameplay safety and information entitlement still win. */
@@ -17,6 +18,13 @@ enum class EMythicNameplatePresentationMode : uint8 {
 
     /** Permit additional already-entitled context without exposing secret or off-screen information. */
     Expanded,
+};
+
+struct FMythicSubtitleStyle {
+    float Scale;
+    float Backing;
+    bool bShowSpeaker;
+    bool bSounds;
 };
 
 UCLASS(Config = GameUserSettings, ConfigDoNotCheckDefaults)
@@ -65,6 +73,12 @@ public:
     void ApplyComfort() { ApplyInterfaceSettings(); SavePreferences(); }
     void CompleteComfort() { bSeenComfort = true; SavePreferences(); }
 
+    static FName SubtitleScaleKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, SubtitleScale); }
+    static FName SubtitleBackingKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, SubtitleBacking); }
+    static FName SpeakersKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bSpeakerNames); }
+    static FName CaptionsKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bSoundCaptions); }
+    FMythicSubtitleStyle SubtitleStyle(const class UMythicSettingAccess *Draft = nullptr) const;
+    static FName SignalPaletteKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, SignalPalette); }
     static FName FocusColourKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, FocusColour); }
     static FName InterfaceMotionKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bReducedInterfaceMotion); }
     static FName MusicVolumeKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, MusicVolume); }
@@ -107,17 +121,14 @@ public:
     void SetSharpness(float NewSharpness);
 
 
-    /**
-     * Hold the whole HUD at full strength, permanently.
-     *
-     * The contextual HUD hides what it thinks you do not need. That is right for most players and wrong for anyone
-     * who needs their vitals to simply be there — low vision, cognitive load, or just preference. This is the
-     * off switch, and UMythicHUDLayout treats it exactly like the reveal key being held down forever.
-     */
-    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
-    bool GetAlwaysShowHUD() const { return bAlwaysShowHUD; }
+    /** The preset is the common value of the editable groups, or Custom when they differ. */
+    static FName HUDPresetKey() { return TEXT("HUDPreset"); }
+    static TConstArrayView<FName> HUDKeys();
+    EMythicHUDMode HUDMode(EMythicHUDGroup Group) const;
 
-    /** Keeps the contextual HUD fully visible when enabled. */
+    UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
+    bool GetAlwaysShowHUD() const;
+
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void SetAlwaysShowHUD(bool bAlways);
 
@@ -405,6 +416,8 @@ public:
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings")
     float GetUIScale() const { return UIScale; }
 
+    static FName ScreenInsetKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, ScreenInset); }
+    float GetScreenInset() const;
     static FName UIScaleKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, UIScale); }
 
     /** Sets and applies the user-interface scale multiplier, clamped to the shared UI-scale range. */
@@ -498,6 +511,11 @@ public:
     /** Keeps useful progress while stopping decorative motion on controls, plates and combat text. */
     UFUNCTION(BlueprintPure, Category = "Mythic|Settings|Accessibility")
     bool GetReducedInterfaceMotion() const { return bReducedInterfaceMotion; }
+
+    bool GetQuietFlashes() const { return bQuietFlashes; }
+    bool GetOnePressActions() const { return bOnePressActions; }
+    static FName OnePressKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bOnePressActions); }
+    static FName QuietFlashesKey() { return GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bQuietFlashes); }
 
     bool UseRescueHeartbeat(const class UMythicSettingAccess *Draft) const;
     bool UseFallenColour(const class UMythicSettingAccess *Draft) const;
@@ -614,8 +632,43 @@ private:
     UPROPERTY(Config)
     float Sharpness = 0.4f;
 
-    UPROPERTY(Config, Getter = GetAlwaysShowHUD, Setter = SetAlwaysShowHUD)
+    /** Read once from older profiles. Saving writes false so later overrides survive a restart. */
+    UPROPERTY(Config)
     bool bAlwaysShowHUD = false;
+
+    void SetHUDGroups(EMythicHUDMode Mode);
+
+    /** Health, ward and stamina outside danger and recovery. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDVitals = EMythicHUDMode::Contextual;
+
+    /** Equipped actions between casts and responses to the player. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDSkills = EMythicHUDMode::Contextual;
+
+    /** Show the bearing strip and destinations this player knows. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDCompass = EMythicHUDMode::Contextual;
+
+    /** Show the local sky, weather and time of day. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDClock = EMythicHUDMode::Contextual;
+
+    /** Show the current task the player follows in the Journal. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDTasks = EMythicHUDMode::Contextual;
+
+    /** Ordinary party marks. Rescue and danger calls remain available. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDParty = EMythicHUDMode::Contextual;
+
+    /** Item and coin pickups. Explicit trade receipts remain available. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDPickups = EMythicHUDMode::Contextual;
+
+    /** Nearby discovery marks inside the chosen range. Action reach is unchanged. */
+    UPROPERTY(Config)
+    EMythicHUDMode HUDMarkers = EMythicHUDMode::Contextual;
 
     /** Off leaves just the compass marks, sky and time. On adds degrees, region, season and weather when the HUD is visible. */
     UPROPERTY(Config, Getter = GetNavigationLabels, Setter = SetNavigationLabels)
@@ -718,6 +771,10 @@ private:
     UPROPERTY(Config)
     float UIScale = DefaultUIScale;
 
+    /** Fraction of each edge reserved by the player, in addition to platform safe zones. */
+    UPROPERTY(Config)
+    float ScreenInset = 0.f;
+
     UPROPERTY(Config, Getter = GetHUDOpacity, Setter = SetHUDOpacity)
     float HUDOpacity = 1.0f;
 
@@ -763,6 +820,14 @@ private:
     UPROPERTY(Config)
     bool bReducedInterfaceMotion = false;
 
+    /** Suppress bright interface pulses while preserving amounts, symbols and timing. */
+    UPROPERTY(Config)
+    bool bQuietFlashes = false;
+
+    /** Start a sustained world action with one press and cancel it with another. */
+    UPROPERTY(Config)
+    bool bOnePressActions = false;
+
     /** Enable a slowing beat while waiting for rescue. UI volume controls the level. */
     UPROPERTY(Config)
     bool bRescueHeartbeat = true;
@@ -770,6 +835,22 @@ private:
     /** Disable to preserve world colour and brightness while downed or dead. The rescue clock stays visible. */
     UPROPERTY(Config)
     bool bFallenColour = true;
+
+    /** Multiplier for spoken lines and sound captions, independent of the menu scale. */
+    UPROPERTY(Config)
+    float SubtitleScale = 1.f;
+
+    /** Opacity of the extra wash immediately behind a line, from zero to one. */
+    UPROPERTY(Config)
+    float SubtitleBacking;
+
+    /** Name a speaker only if the conversation supplies a visible name. */
+    UPROPERTY(Config)
+    bool bSpeakerNames = true;
+
+    /** Include sound cues even when playing without audio. */
+    UPROPERTY(Config)
+    bool bSoundCaptions = false;
 
     /** Enable stronger backing for names and interface text in bright light. Off preserves the normal weave. */
     UPROPERTY(Config)

@@ -224,6 +224,9 @@ void UMythicTravelScreen::PrepareBlockingView() {
         DefaultStatus = NSLOCTEXT("MythicArrival", "Returning", "Returning");
         TravelState->SetText(DefaultStatus);
         TravelDestination->SetVisibility(ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
+        StatusBlock->SetRenderOpacity(1.f);
+        StatusBlock->SetVisibility(ESlateVisibility::HitTestInvisible);
     }
     if (!BlockingView) {
         FObjectInstancingGraph Graph;
@@ -271,6 +274,17 @@ void UMythicTravelScreen::NativeDestruct() {
 }
 
 void UMythicTravelScreen::ChangeStatus() {
+    if (Loader.IsValid() && Loader->IsRevealingWorld()) {
+        UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
+        UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::Collapsed);
+        return;
+    }
+    // The movie may already have shown the return caption before the live tree gets its next event.
+    if (Loader.IsValid() && Loader->GetLoadingStatus().IsEmpty() && StatusBlock->IsVisible()
+        && !TravelDestination->IsVisible() && TravelState->GetText().IdenticalTo(DefaultStatus)) {
+        UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::HitTestInvisible);
+        return;
+    }
     UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(this, &ThisClass::PresentStatus));
 }

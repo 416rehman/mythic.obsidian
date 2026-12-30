@@ -11,3 +11,23 @@ enum class EMythicHUDSalience : uint8 {
     Dim,
     Lit
 };
+
+UENUM(BlueprintType)
+enum class EMythicHUDMode : uint8 {
+    Contextual,
+    Always,
+    Off
+};
+
+UENUM(BlueprintType)
+enum class EMythicHUDGroup : uint8 {
+    Action,
+    Vitals,
+    Skills,
+    Compass,
+    Clock,
+    Tasks,
+    Party,
+    Pickups,
+    Markers
+};

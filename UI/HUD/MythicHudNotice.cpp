@@ -1,7 +1,23 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicHudNotice.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
+
+FMythicHudNotice FMythicHudNotice::ForPickup(const UItemDefinition &Item, int32 Quantity, bool bGold) {
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Loot;
+    Notice.Count = Quantity;
+    if (bGold) {
+        Notice.Gold = Quantity;
+        Notice.StackKey = TEXT("Currency.Gold");
+    } else {
+        Notice.Pickup = &Item;
+        Notice.Text = Item.Name;
+        Notice.StackKey = Item.GetFName();
+    }
+    return Notice;
+}
 
 void FMythicHudNotice::SetLevels(UProficiencyDefinition &Trade, int32 Before, int32 After) {
     Kind = EMythicNoticeKind::Progression;

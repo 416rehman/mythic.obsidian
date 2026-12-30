@@ -11,7 +11,10 @@
 
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetTree.h"
+#include "Character/Appearance/MythicAppearanceMeshComponent.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "Character/Appearance/MythicStance.h"
+#include "World/Death/MythicCorpseConfig.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Input/CommonBoundActionBar.h"
 #include "PrimaryGameLayout.h"
@@ -157,6 +160,8 @@ struct FMythicMenuView {
     TWeakObjectPtr<UWidget> IncomingActions;
     TArray<TWeakObjectPtr<USkeletalMeshComponent>> AddedDepth;
     TArray<USkeletalMeshComponent *> Clothes;
+    TWeakObjectPtr<UMythicAppearanceMeshComponent> Outfitted;
+    TSharedPtr<FMythicPortraitStance> Stance;
     uint64 LastViewFrame = MAX_uint64;
     float Position = 0.f;
     float StartX = FMythicUIStyle::Get().PackSubjectX;
@@ -183,6 +188,34 @@ struct FMythicMenuView {
         for (const auto &Part : AddedDepth) {
             if (auto *Mesh = Part.Get()) Mesh->SetRenderCustomDepth(false);
         }
+    }
+
+    void SettleBoots(const ACharacter &Body) {
+        const auto *Movement = Body.GetCharacterMovement();
+        const auto *Look = Body.FindComponentByClass<UMythicAppearanceRenderer>();
+        auto *Driver = Look ? Cast<UMythicAppearanceMeshComponent>(Look->GetWorldPoseDriver()) : nullptr;
+        if (!Driver || !Driver->GetSkeletalMeshAsset() || !Movement || !Movement->IsMovingOnGround()
+            || !Movement->Velocity.IsNearlyZero() || !Movement->CurrentFloor.IsWalkableFloor()) {
+            Stance.Reset();
+            return;
+        }
+        const auto &Hit = Movement->CurrentFloor.HitResult;
+        if (Hit.ImpactNormal.Equals(FVector::UpVector) || Hit.ImpactNormal.Z <= 0.) {
+            Stance.Reset();
+            return;
+        }
+        if (!Stance || Outfitted != Driver) {
+            const auto &Bones = FMythicCorpseConfig::Get().Bones;
+            Stance = MakeShared<FMythicPortraitStance>(*Driver->GetSkeletalMeshAsset(), Bones.LeftFoot, Bones.RightFoot);
+            Driver->SetStance(Stance);
+            Outfitted = Driver;
+        }
+        const auto &Mesh = Driver->GetComponentTransform();
+        const FVector Floor = Mesh.InverseTransformPosition(Hit.ImpactPoint);
+        const FVector Normal = Mesh.InverseTransformVectorNoScale(Hit.ImpactNormal).GetSafeNormal();
+        Stance->Ground = FPlane(Floor, Normal);
+        Stance->Forward = Mesh.InverseTransformVectorNoScale(Body.GetActorForwardVector());
+        Stance->Blend = FMath::SmoothStep(0.f, 1.f, Position);
     }
 
     // Only the local post process reads this mask. Leave pre-existing depth writers and
@@ -457,9 +490,10 @@ struct FMythicMenuView {
         const float TargetFov = Partner ? Style.VisitViewFOV : Style.PackViewFOV;
         const double HalfWidth = FMath::Tan(FMath::DegreesToRadians(TargetFov * .5));
         // Limit the portrait by width too, or equipment overlaps the shoulders in narrow windows.
-        const double Field = FMythicUIStyle::ReadingFraction(Aspect);
+        const double Usable = FMythicUIStyle::SafeFraction();
+        const double Field = FMythicUIStyle::ReadingFraction(Aspect, Usable);
         const double FrameAspect = FMath::Max(double(Aspect), double(Style.ReadingAspect));
-        const double PortraitDistance = HalfHeight * FrameAspect / (Style.PackBodyFraction * HalfWidth);
+        const double PortraitDistance = HalfHeight * FrameAspect / (Style.PackBodyFraction * HalfWidth * Usable);
         const bool bClose = bFirstPerson || From.Size() < HalfHeight;
         const FRotator Start = bClose ? (-View.Rotation.Vector()).Rotation() : From.Rotation();
         ReadSurroundings(Body, Pivot, FMath::Max(PortraitDistance, From.Size()));
@@ -646,7 +680,10 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
     const auto *Settings = UMythicUserSettings::Get();
     if (MenuView) {
         MenuView->Advance(Settings && Settings->GetReducedInterfaceMotion());
-        if (const auto *Body = MenuView->Character.Get()) MenuView->UpdatePortraitDepth(*Body);
+        if (const auto *Body = MenuView->Character.Get()) {
+            MenuView->SettleBoots(*Body);
+            MenuView->UpdatePortraitDepth(*Body);
+        }
     }
     if (CameraPreview.IsValid() || PreviewBlend > 0.f) {
         const auto &Style = FMythicUIStyle::Get();
@@ -658,7 +695,8 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
             const double Height = Page.GetLocalSize().Y;
             if (Height > 0. && Actions.GetLocalSize().Y > 0.) {
                 const auto Above = Actions.LocalToAbsolute(FVector2D(0., -Actions.GetLocalSize().Y));
-                FootLine = FMath::Clamp(2. * Page.AbsoluteToLocal(Above).Y / Height - 1., 0., 1.);
+                const double LocalFootLine = 2. * Page.AbsoluteToLocal(Above).Y / Height - 1.;
+                FootLine = FMath::Clamp(LocalFootLine, 0., 1.) * FMythicUIStyle::SafeFraction();
             }
         }
         const float Duration = bOpening ? Style.RevealSeconds : Style.RetireSeconds;
@@ -721,7 +759,7 @@ void UMythicLocalPlayer::FramePreview(FMinimalViewInfo &View) const {
     const FIntPoint Pixels = ViewportClient->Viewport->GetSizeXY();
     const FIntPoint Extent(FMath::TruncToInt(Pixels.X * Size.X), FMath::TruncToInt(Pixels.Y * Size.Y));
     if (Extent.X <= 0 || Extent.Y <= 0) return;
-    const double Field = FMythicUIStyle::ReadingFraction(double(Extent.X) / Extent.Y);
+    const double Field = FMythicUIStyle::ReadingFraction(double(Extent.X) / Extent.Y, FMythicUIStyle::SafeFraction());
     FVector2D Pan((PreviewSides.Y - PreviewSides.X) * Field, 0.);
     const auto *Capsule = Body->GetCapsuleComponent();
     const FVector ToBody = Capsule->GetComponentLocation() - View.Location;

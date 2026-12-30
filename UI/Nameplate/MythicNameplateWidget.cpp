@@ -1,4 +1,5 @@
 #include "UI/Nameplate/MythicNameplateWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/HorizontalBox.h"
@@ -197,8 +198,12 @@ void UMythicNameplateWidget::RefreshNativeBindings() {
     ApplyVisualStyle(Projection);
     ApplyOptionalText(NameText, Projection.ResolvedName);
     ApplyOptionalText(SubtitleText, Projection.ResolvedSubtitle);
-    ApplyOptionalIcon(SemanticIcon, SemanticIconBox,
-                      ResolvePrimarySemanticIcon(VisualStyle, Projection));
+    const auto *Primary = ResolvePrimarySemanticIcon(VisualStyle, Projection);
+    ApplyOptionalIcon(SemanticIcon, SemanticIconBox, Primary);
+    if (Primary && Primary->IsRenderable() && SemanticIcon && VisualStyle
+        && Primary == VisualStyle->ResolveThreatIcon(Projection.ThreatBand)) {
+        SemanticIcon->SetColorAndOpacity(FMythicSignalPalette::Signal(EMythicSignalRole::Danger, Primary->Tint));
+    }
     ApplyOptionalText(LevelText, Projection.ResolvedLevelText);
 
     if (HealthBar) {
@@ -290,11 +295,9 @@ void UMythicNameplateWidget::ApplyVisualStyle(
     }
 
     if (HealthBar) {
-        const FLinearColor HealthColor =
-            Projection.VisualFamily
-                    == EMythicNameplateVisualFamily::AllySafety
-                ? VisualStyle->AllyHealthFillColor
-                : VisualStyle->HealthFillColor;
+        const FLinearColor HealthColor = Projection.VisualFamily == EMythicNameplateVisualFamily::AllySafety
+            ? FMythicSignalPalette::Signal(EMythicSignalRole::Ally, VisualStyle->AllyHealthFillColor)
+            : FMythicSignalPalette::Signal(EMythicSignalRole::Harm, VisualStyle->HealthFillColor);
         HealthBar->SetColorAndOpacity(HealthColor);
     }
 }

@@ -26,7 +26,7 @@ public:
     virtual void SynchronizeProperties() override;
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
-    /** Optional name of this button's ribbon or cursor in its Widget Blueprint. Leave empty for a line alone. */
+    /** Name of a separate focus image when selection and focus can differ. */
     UPROPERTY(EditAnywhere, Category = "Button")
     FName FocusMark;
 

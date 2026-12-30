@@ -22,9 +22,20 @@ class UNamedSlot;
 class UCommonUIActionRouterBase;
 struct FMythicContainerVisit;
 
+struct FMythicHUDReading {
+    EMythicHUDSalience Want;
+    bool bReveal;
+
+    EMythicHUDSalience Salience() const { return bReveal ? EMythicHUDSalience::Lit : Want; }
+};
+
 USTRUCT(BlueprintType)
 struct FMythicHUDElementRule {
     GENERATED_BODY()
+
+    /** Action leaves momentary tools such as the aiming reticle outside optional readouts. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
+    EMythicHUDGroup Group = EMythicHUDGroup::Action;
 
     /** Where it sits when nothing is happening. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
@@ -41,6 +52,11 @@ struct FMythicHUDElementRule {
     /** Reveal with the navigation glance. Turn off for tools only used during an action, such as aiming. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "HUD")
     bool bShowOnRequest = true;
+
+    FMythicHUDReading Resolve(EMythicHUDSalience Context, EMythicHUDMode Mode, bool bGlance, bool bEssential) const {
+        if (Mode == EMythicHUDMode::Off) return {bEssential ? Context : EMythicHUDSalience::Hidden, false};
+        return {Context, bShowOnRequest && (bGlance || Mode == EMythicHUDMode::Always)};
+    }
 };
 
 USTRUCT(BlueprintType)
@@ -154,7 +170,8 @@ public:
 
     /** Start driving this element's opacity. Idempotent; a second call just updates the entry. */
     UFUNCTION(BlueprintCallable, Category = "HUD")
-    void RegisterHUDElement(UWidget *Element, EMythicHUDSalience InitialSalience = EMythicHUDSalience::Hidden);
+    void RegisterHUDElement(UWidget *Element, EMythicHUDSalience InitialSalience = EMythicHUDSalience::Hidden,
+        EMythicHUDGroup Group = EMythicHUDGroup::Action);
 
     /** Stop driving it and leave it as it is. Elements MUST call this on destruct. */
     UFUNCTION(BlueprintCallable, Category = "HUD")
@@ -162,7 +179,7 @@ public:
 
     /** The element's own state changed and it now wants to be seen more, or less. Cheap; call it on any state edge. */
     UFUNCTION(BlueprintCallable, Category = "HUD")
-    void SetElementSalience(UWidget *Element, EMythicHUDSalience Salience);
+    void SetElementSalience(UWidget *Element, EMythicHUDSalience Salience, bool bEssential = false);
 
     void SetElementDimTint(UWidget *Element, float DimTint);
 
@@ -235,6 +252,7 @@ private:
         TWeakObjectPtr<UWidget> Widget;
         EMythicHUDSalience Want = EMythicHUDSalience::Hidden;
 
+        bool bEssential = false;
         bool bHasRule = false;
         FMythicHUDElementRule Rule;
 
@@ -273,7 +291,7 @@ private:
     bool ShouldRevealEverything() const;
     bool YieldContextualElements() const;
 
-    float TargetOpacityFor(EMythicHUDSalience Want) const;
+    FMythicHUDReading ResolveSalience(const FMythicHUDElementState &State) const;
 
     // The accessibility HUD-opacity cap every salience level multiplies by.
     static float AccessibilityHUDOpacity();

@@ -49,6 +49,8 @@ class MYTHIC_API UMythicLoadoutPage : public UCommonUserWidget {
     GENERATED_BODY()
 
 public:
+    /** Returns the player's projected centre using the same width as the equipment rails. */
+    float FrameWearer(UWidget &Loadout, bool bEmpty);
     void OpenSocketPicker(int32 SlotIndex);
     UFUNCTION() void OpenAbilityPicker(int32 SlotIndex);
     UFUNCTION() void RefreshAbilitySockets();
@@ -164,6 +166,14 @@ protected:
     UPROPERTY(meta=(BindWidgetOptional)) TObjectPtr<UPanelWidget> AbilitySocketStrip;
 
 private:
+
+    /** Relative stretch of the pack with nothing to inspect. Higher values move the wearer towards the centre. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Layout", meta = (ClampMin = "1", ClampMax = "1.85"))
+    float EmptyPackStretch = 1.57f;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> WorldGap;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> LookAtCharacter;
+    TMap<TWeakObjectPtr<class UHorizontalBoxSlot>, float> OriginalWeights;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> SummaryHost;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CharacterInfo;

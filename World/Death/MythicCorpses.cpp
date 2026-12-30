@@ -29,6 +29,7 @@
 #include "Settings/MythicDecisionSettings.h"
 #include "Settings/MythicPopulationSettings.h"
 #include "Settings/MythicValuesSettings.h"
+#include "Settings/MythicClockSettings.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "Utility/MythicArchive.h"
 #include "World/Clock/MythicClockSubsystem.h"

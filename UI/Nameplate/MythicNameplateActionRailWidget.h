@@ -89,6 +89,7 @@ private:
     TWeakObjectPtr<UMythicControlsComponent> BoundControls;
     FMythicHoldIndicator PrimaryIndicator;
     FMythicHoldIndicator SecondaryIndicator;
+    FGameplayTag ContinuingAction;
     FGameplayTag FailureAction;
     FTimerHandle FailureTimer;
     double FailureStartedAt = 0.0;

@@ -95,12 +95,21 @@ bool FMythicSkillPressTest::RunTest(const FString &) {
     TestEqual(TEXT("The server rejects invalid movement without charging"), Vitals->GetCurrentStamina(), 90.f);
     Skills->ServerPressSkill_Implementation(0, Second, 3, 0, {});
     Skills->ServerCancelSkill_Implementation(0, Second, 1);
-    Skills->ClientFinishSkill_Implementation(0, Second, 1, true);
+    int32 Replies = 0;
+    const auto Listener = Skills->OnLocalSkillPress.AddLambda([&](int32, const UMythicSkillDefinition *, EMythicSkillRefusal) {
+        ++Replies;
+    });
+    ON_SCOPE_EXIT { Skills->OnLocalSkillPress.Remove(Listener); };
+    Skills->ClientFinishSkill_Implementation(0, First, 3, true, EMythicSkillRefusal::NoTarget);
+    Skills->ClientFinishSkill_Implementation(0, Second, 1, true, EMythicSkillRefusal::NoTarget);
+    TestEqual(TEXT("A refusal for a different binding or press never lights the new slot"), Replies, 0);
     TestTrue(TEXT("Delayed cancellation and completion cannot stop a later cast"), Window->IsWindowAuthority());
     TestEqual(TEXT("Only accepted presses count toward mastery"), Skills->GetSkillUses(Definition), 2);
     TestEqual(TEXT("Each accepted press pays once"), Vitals->GetCurrentStamina(), 80.f);
     Skills->HandlePawnSet(Player, nullptr, Player->GetPawn());
     TestFalse(TEXT("Losing the pawn stops the current cast"), Window->IsActive());
+    Skills->ClientFinishSkill_Implementation(0, Second, 3, true, EMythicSkillRefusal::NoTarget);
+    TestEqual(TEXT("Losing the pawn drops late replies"), Replies, 0);
     Skills->HandlePawnSet(Player, Player->GetPawn(), nullptr);
     Skills->ServerPressSkill_Implementation(0, Second, 4, 0, {});
     TestEqual(TEXT("A press from the previous body cannot spend on the new one"), Vitals->GetCurrentStamina(), 80.f);

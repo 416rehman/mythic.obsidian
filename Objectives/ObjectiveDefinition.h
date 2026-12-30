@@ -204,6 +204,6 @@ public:
     float RepeatCooldownSeconds = 0.0f;
 
     FText GetCalloutText(bool bCompleted) const {
-        return (bCompleted && !CompletedText.IsEmpty()) ? CompletedText : DisplayText;
+        return (bCompleted && !CompletedText.IsEmptyOrWhitespace()) ? CompletedText : DisplayText;
     }
 };

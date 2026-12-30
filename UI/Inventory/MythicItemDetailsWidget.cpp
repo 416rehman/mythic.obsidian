@@ -264,7 +264,7 @@ float UMythicItemDetailsWidget::MeasureColumn() const {
     if (Scale <= 0.f) return ColumnWidth;
 
     // Split the reading side between the two cards before allowing the text to shrink.
-    const double Side = Width * FMythicUIStyle::ReadingFraction(Width / Height) * .5 / Scale;
+    const double Side = Width * FMythicUIStyle::ReadingFraction(Width / Height, FMythicUIStyle::SafeFraction()) * .5 / Scale;
     const float PerItem = FMath::FloorToFloat(Side * .5);
     const auto NeedsRoom = [](const UMythicItemInstance *Item) {
         const auto *Sockets = Item ? Item->GetFragment<USocketsFragment>() : nullptr;

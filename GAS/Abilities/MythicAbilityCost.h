@@ -10,6 +10,7 @@
 
 class UMythicAbilityCost;
 class UMythicLifeComponent;
+enum class EMythicSkillRefusal : uint8;
 
 /** A quote borrows its inputs for one check or payment. Never keep it across a windup. */
 struct FMythicAbilityPayment {
@@ -26,13 +27,13 @@ struct FMythicAbilityPayment {
 
     bool Collect(TConstArrayView<TObjectPtr<UMythicAbilityCost>> Costs, FGameplayTagContainer *Failure = nullptr);
     bool AddItem(const UItemDefinition *Definition, const UMythicItemInstance *Stack, float Quantity, FGameplayTag Failure);
-    bool CanPay(FGameplayTagContainer *Failure = nullptr) const;
-    bool Pay(float &StaminaPaid) const;
+    bool CanPay(FGameplayTagContainer *Failure = nullptr, EMythicSkillRefusal *Reason = nullptr) const;
+    bool Pay(float &StaminaPaid, EMythicSkillRefusal *Reason = nullptr) const;
     double SecondsUntilChange() const;
 
 private:
     double SecondsUntilHealthChanges() const;
-    bool Resolve(float *Receipt, FGameplayTagContainer *Failure) const;
+    bool Resolve(float *Receipt, FGameplayTagContainer *Failure, EMythicSkillRefusal *Reason) const;
 };
 
 UCLASS(MinimalAPI, DefaultToInstanced, EditInlineNew, Abstract)

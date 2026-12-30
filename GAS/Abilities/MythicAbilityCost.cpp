@@ -27,17 +27,20 @@ bool FMythicAbilityPayment::AddItem(const UItemDefinition *Definition, const UMy
     return true;
 }
 
-bool FMythicAbilityPayment::CanPay(FGameplayTagContainer *Failure) const {
-    return Resolve(nullptr, Failure);
+bool FMythicAbilityPayment::CanPay(FGameplayTagContainer *Failure, EMythicSkillRefusal *Reason) const {
+    return Resolve(nullptr, Failure, Reason);
 }
 
-bool FMythicAbilityPayment::Pay(float &StaminaPaid) const {
-    return Resolve(&StaminaPaid, nullptr);
+bool FMythicAbilityPayment::Pay(float &StaminaPaid, EMythicSkillRefusal *Reason) const {
+    return Resolve(&StaminaPaid, nullptr, Reason);
 }
 
-bool FMythicAbilityPayment::Resolve(float *Receipt, FGameplayTagContainer *Failure) const {
-    const auto Reject = [Failure](FGameplayTag Reason) {
-        if (Failure) Failure->AddTag(Reason.IsValid() ? Reason : NOTIFY_ABILITY_ACTIVATION_FAILED_COST.GetTag());
+bool FMythicAbilityPayment::Resolve(float *Receipt, FGameplayTagContainer *Failure, EMythicSkillRefusal *Reason) const {
+    using EFailure = EMythicSkillRefusal;
+    if (Reason) *Reason = EFailure::None;
+    const auto Reject = [Failure, Reason](EFailure Why, FGameplayTag Detail = {}) {
+        if (Reason) *Reason = Why;
+        if (Failure) Failure->AddTag(Detail.IsValid() ? Detail : NOTIFY_ABILITY_ACTIVATION_FAILED_COST.GetTag());
         return false;
     };
     const bool bCommit = Receipt != nullptr;
@@ -45,18 +48,18 @@ bool FMythicAbilityPayment::Resolve(float *Receipt, FGameplayTagContainer *Failu
     const float Fraction = HealthFraction.Total();
     const UObject *Payer = Fraction > 0.f && Ability && Ability->IsA<UMythicGA_AbilityWindow>() ? Source : Ability;
     if (bCommit && Items.IsEmpty()) {
-        if (Fraction == 0.f) return Cost == 0.f || (Life && Life->PayStamina(Cost, *Receipt));
-        if (Cost == 0.f) return Life && Life->TrySpendHealth(Fraction, Payer, true);
+        if (Fraction == 0.f) return Cost == 0.f || (Life && Life->PayStamina(Cost, *Receipt)) || Reject(EFailure::Stamina, StaminaFailure);
+        if (Cost == 0.f) return (Life && Life->TrySpendHealth(Fraction, Payer, true)) || Reject(EFailure::Health);
     }
-    if (Cost > 0.f && (!Life || !Life->CanSpendStamina(Cost))) return Reject(StaminaFailure);
-    if (Fraction > 0.f && (!Life || !Life->TrySpendHealth(Fraction, Payer, false))) return Reject(NOTIFY_ABILITY_ACTIVATION_FAILED_COST);
+    if (Cost > 0.f && (!Life || !Life->CanSpendStamina(Cost))) return Reject(EFailure::Stamina, StaminaFailure);
+    if (Fraction > 0.f && (!Life || !Life->TrySpendHealth(Fraction, Payer, false))) return Reject(EFailure::Health);
     if (!Items.IsEmpty()) {
         int32 Failed = 0;
-        if (!Owner || !UMythicInventoryComponent::TrySpendItems(*Owner, Items, bCommit, &Failed)) return Reject(Items[Failed].FailureTag);
+        if (!Owner || !UMythicInventoryComponent::TrySpendItems(*Owner, Items, bCommit, &Failed)) return Reject(EFailure::MissingItem, Items[Failed].FailureTag);
     }
     if (!bCommit) return true;
-    if (Cost > 0.f && !Life->PayStamina(Cost, *Receipt)) return false;
-    return Fraction == 0.f || Life->TrySpendHealth(Fraction, Payer, true);
+    if (Cost > 0.f && !Life->PayStamina(Cost, *Receipt)) return Reject(EFailure::Stamina, StaminaFailure);
+    return Fraction == 0.f || Life->TrySpendHealth(Fraction, Payer, true) || Reject(EFailure::Health);
 }
 
 double FMythicAbilityPayment::SecondsUntilChange() const {

@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Inventory/MythicBackpackWidget.h"
+#include "UI/MythicSignalPalette.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 
 #include "Algo/Compare.h"
@@ -685,7 +686,8 @@ void UMythicInventoryCell::RefreshMarks() {
     auto *List = GetOwningListView();
     const auto *Pack = List ? List->GetTypedOuter<UMythicBackpackWidget>() : nullptr;
     const bool bLoose = Pack && List != Pack->GetPackGrid();
-    PaintPocket(*Pocket, *TierMarks, Model->GetBackgroundColor().GetSpecifiedColor(), Marks,
+    const FLinearColor Backing = Model->GetBackgroundColor().GetSpecifiedColor();
+    PaintPocket(*Pocket, *TierMarks, bOccupied ? FMythicSignalPalette::Rank(Marks, Backing) : Backing, Marks,
                 Model->GetAbsoluteIndex(), bLoose, bOccupied);
 }
 
@@ -727,7 +729,7 @@ void UMythicInventoryCell::PreviewTarget(bool bAccept, bool bReject) {
     Show(RejectMark, bReject);
     if (bAccept || bReject) {
         const auto &Style = FMythicUIStyle::Get();
-        TargetLight->SetColorAndOpacity(bReject ? Style.Negative : Style.Ink);
+        TargetLight->SetColorAndOpacity(bReject ? FMythicSignalPalette::Signal(EMythicSignalRole::Harm, Style.Negative) : Style.Ink);
     }
     Show(TargetLight, bAccept || bReject);
 }

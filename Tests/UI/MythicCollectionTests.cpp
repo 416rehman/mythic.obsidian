@@ -4,6 +4,33 @@
 
 #include "Misc/AutomationTest.h"
 #include "UI/Widgets/MythicCollectionBar.h"
+#include "UI/FrontEnd/MythicTitleScreen.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDirectoryTest, "Mythic.UI.Collections.WorldSelection",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicDirectoryTest::RunTest(const FString &) {
+    TArray<UObject *> Games;
+    TestNull(TEXT("No listed games"), UMythicJourneyVM::Preferred(Games, FString()));
+    for (int32 Count : {1, 10, 200, 1000}) {
+        while (Games.Num() < Count) {
+            auto *Entry = NewObject<UMythicJourneyVM>();
+            Entry->Name = FText::FromString(TEXT("Rowan"));
+            Entry->Id = FString::FromInt(Games.Num());
+            Entry->bAvailable = !Games.IsEmpty();
+            Games.Add(Entry);
+        }
+        auto *Last = CastChecked<UMythicJourneyVM>(Games.Last());
+        TestTrue(TEXT("A shared host name does not select another world"),
+            UMythicJourneyVM::Preferred(Games, Last->Id) == Last);
+        TestTrue(TEXT("When a host leaves, prefer the first available game"),
+            UMythicJourneyVM::Preferred(Games, TEXT("gone")) == Games[Count == 1 ? 0 : 1]);
+    }
+    Games.Swap(0, 999);
+    TestTrue(TEXT("Keep a selected world even when it fills"),
+        UMythicJourneyVM::Preferred(Games, TEXT("0")) == Games.Last());
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCollectionFilterTest, "Mythic.UI.Collections.SearchAndPages",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -23,7 +50,7 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
     TestFalse(TEXT("all search words are required"), Filter.Accepts(Choice, {}));
     Filter.SetQuery(TEXT("   "));
     TestFalse(TEXT("white space is an empty search"), Filter.IsActive());
-    for (int32 Count : {0, 1, 10, 30, 100, 500, 1000}) {
+    for (int32 Count : {0, 1, 10, 30, 100, 200, 500, 1000}) {
         for (int32 Capacity : {1, 7, 15, 24, 48}) {
             int32 Index = Count ? 0 : INDEX_NONE;
             for (int32 Step = 0; Step < FMath::DivideAndRoundUp(Count, Capacity); ++Step) {

@@ -392,7 +392,14 @@ bool FMythicViewPreferencesTest::RunTest(const FString &) {
     TestTrue(TEXT("Shoulder changes leave the display alone"), Draft->OnlyCameraAndScaleChanged());
     const auto *Scale = Find(UMythicUserSettings::UIScaleKey());
     const auto *Audio = Find(UMythicUserSettings::InterfaceVolumeKey());
-    if (!Scale || !Audio) return false;
+    const auto *Margin = Find(UMythicUserSettings::ScreenInsetKey());
+    if (!Scale || !Audio || !Margin) return false;
+    float Minimum, Maximum, Reset;
+    if (!TestTrue(TEXT("Margin has the same limits in the menu and after restart"),
+        UMythicUserSettings::GetClampedPropertyRange(Margin->SourceName, Minimum, Maximum, Reset))) return false;
+    TestTrue(TEXT("The two extreme margins and default are reachable"), Margin->Control == EMythicSettingControl::Slider
+        && Margin->MinValue == Minimum && Margin->MaxValue == Maximum && Margin->DefaultValue == Reset
+        && Margin->StepSize > 0.f && Margin->StepSize < Maximum - Minimum);
     const auto StageAnotherValue = [Draft](const FMythicSettingDefinition &Row) {
         Draft->WriteValue(Row, Draft->ReadCommittedValue(Row) == Row.MinValue ? Row.MaxValue : Row.MinValue);
     };
@@ -400,6 +407,11 @@ bool FMythicViewPreferencesTest::RunTest(const FString &) {
     TestTrue(TEXT("Changing scale and shoulder together avoids a display reset"), Draft->OnlyCameraAndScaleChanged());
     Draft->WriteValue(*Left, Originals[Left]);
     TestTrue(TEXT("Scale alone avoids a display reset"), Draft->OnlyCameraAndScaleChanged());
+    Draft->RevertStaged();
+    const float CurrentMargin = Settings->GetScreenInset();
+    StageAnotherValue(*Margin);
+    TestTrue(TEXT("Moving commands alone avoids a display reset"), Draft->OnlyCameraAndScaleChanged());
+    TestEqual(TEXT("Adjusting the margin leaves the current slider in place"), Settings->GetScreenInset(), CurrentMargin);
     StageAnotherValue(*Audio);
     TestFalse(TEXT("Mixed changes still apply audio"), Draft->OnlyCameraAndScaleChanged());
     Draft->RevertStaged();

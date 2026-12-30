@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicVendorMenuWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "UI/Widgets/MythicIllustration.h"
 #include "UI/Widgets/MythicCollectionBar.h"
@@ -34,7 +35,8 @@ void UMythicVendorStockRowBase::RefreshLine() {
     else StockIcon->SetIcon(Line->Icon);
     const auto &Style = FMythicUIStyle::Get();
     const auto *Definition = Item ? Item->GetItemDefinition() : nullptr;
-    PaintPocket(*Pocket, *TierMarks, Line->GetRarityColor(), Definition ? int32(Definition->Rarity) : 0, Line->GetSlotIndex());
+    const int32 Rank = Definition ? int32(Definition->Rarity) : 0;
+    PaintPocket(*Pocket, *TierMarks, FMythicSignalPalette::Rank(Rank, Line->GetRarityColor()), Rank, Line->GetSlotIndex());
 #if WITH_ACCESSIBILITY
     if (auto Cell = GetCachedWidget()) {
         Cell->SetAccessibleBehavior(EAccessibleBehavior::Custom, FText::Format(

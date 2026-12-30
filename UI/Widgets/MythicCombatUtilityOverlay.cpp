@@ -1,4 +1,6 @@
 #include "UI/Widgets/MythicCombatUtilityOverlay.h"
+#include "UI/MythicSignalPalette.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "CommonTextBlock.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -62,15 +64,23 @@ FMythicSignalPlacement FMythicSignalPlacement::Fit(FVector2D Offset, bool bBehin
     return {Best, Direction};
 }
 
-void UMythicPartySignalWidget::Show(const FMythicPartyPing &Call) {
+bool UMythicPartySignalWidget::IsUrgent(const FMythicPartyPing &Call) {
+    return Call.bRescue || Call.Intent == EMythicPingIntent::Danger || Call.Intent == EMythicPingIntent::NeedHelp;
+}
+
+void UMythicPartySignalWidget::Show(const FMythicPartyPing &Call, bool bAlways) {
+    bKeepWords = bAlways || IsUrgent(Call);
     bTarget = Call.Subject.IsValid();
-    if (Call.PingId == Id) return;
-    Id = Call.PingId;
+    const int32 Palette = FMythicSignalPalette::Selected();
+    if (Call.PingId == Id && Palette == LastPalette) return;
+    LastPalette = Palette;
     const auto *Kit = UMythicUIKit::Get();
     const auto *Art = Kit ? Kit->Signals.Find(Call.Intent) : nullptr;
     if (!ensure(Art)) return;
     const auto &Style = FMythicUIStyle::Get();
-    Mark->SetBrush(Art->Symbol);
+    Mark->SetBrush(FMythicSignalPalette::PartyMark(Call.Intent, Art->Symbol));
+    if (Call.PingId == Id) return;
+    Id = Call.PingId;
     Command->SetText(Call.Intent == EMythicPingIntent::Acknowledge
         ? NSLOCTEXT("Mythic", "SignalAcknowledged", "Acknowledged") : Art->Command);
     Command->SetColorAndOpacity(FSlateColor(Style.Ink));
@@ -92,6 +102,12 @@ void UMythicPartySignalWidget::Place(const FMythicSignalPlacement &Layout, float
     auto *Position = CastChecked<UCanvasPanelSlot>(Slot);
     if (!Position->GetPosition().Equals(Layout.Centre)) Position->SetPosition(Layout.Centre);
     if (Ink) Ink->SetScalarParameterValue(FMythicUIStyle::Get().HoldProgressParameter, Remaining);
+    const bool bRead = bKeepWords || Remaining > .5f;
+    if (bRead != bWordsVisible) {
+        bWordsVisible = bRead;
+        // Keep the signal's occupied bounds stable until the entire mark retires.
+        UMythicUIManagerSubsystem::Transition(Command, ESlateVisibility::HitTestInvisible, {}, bRead ? 1.f : 0.f);
+    }
     const bool bAtEdge = !Layout.Direction.IsNearlyZero();
     if (bEdge != bAtEdge) {
         bEdge = bAtEdge;
@@ -117,6 +133,9 @@ void UMythicCombatUtilityOverlay::NativeConstruct() {
     auto *PC = GetOwningPlayer();
     auto *LP = GetOwningLocalPlayer();
     if (!PC || !LP || !PC->IsLocalController()) return;
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnAccessibilityChanged.AddUObject(this, &ThisClass::RefreshProjection);
+    }
     Viewport = LP->ViewportClient;
     BoundUtility = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
     if (auto *Utility = BoundUtility.Get()) {
@@ -143,6 +162,7 @@ void UMythicCombatUtilityOverlay::NativeConstruct() {
 }
 
 void UMythicCombatUtilityOverlay::Unbind() {
+    if (auto *Settings = UMythicUserSettings::Get()) Settings->OnAccessibilityChanged.RemoveAll(this);
     if (auto *Utility = BoundUtility.Get()) {
         Utility->OnUtilityProjectionChanged.RemoveDynamic(this, &ThisClass::RefreshProjection);
         Utility->OnSignalReceived.Remove(SoundHandle);
@@ -214,19 +234,26 @@ void UMythicCombatUtilityOverlay::Retire() {
     SetVisibility(ESlateVisibility::Collapsed);
 }
 
+bool UMythicPartySignalWidget::ShouldShow(const FMythicPartyPing &Ping, EMythicHUDMode Mode) {
+    // The fallen player already has a receipt beside the rescue timer.
+    if (Ping.bRescue && Ping.bOwn) return false;
+    return Mode != EMythicHUDMode::Off || Ping.bOwn || IsUrgent(Ping);
+}
+
 void UMythicCombatUtilityOverlay::RefreshProjection() {
     const auto *Utility = BoundUtility.Get();
     if (SignalClass && Utility && Utility->GetOwner() == GetOwningPlayer()) Utility->GatherActivePings(Pings);
     else Pings.Reset();
-    // A fallen player already gets the receipt beside the timer.
-    Pings.RemoveAll([](const FMythicPartyPing &Ping) { return Ping.bRescue && Ping.bOwn; });
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto Mode = Settings ? Settings->HUDMode(EMythicHUDGroup::Party) : EMythicHUDMode::Contextual;
+    Pings.RemoveAll([Mode](const FMythicPartyPing &Ping) { return !UMythicPartySignalWidget::ShouldShow(Ping, Mode); });
     Active.Reset(Pings.Num());
     SetProjectionActive(!Pings.IsEmpty());
     if (!Pings.IsEmpty()) SetVisibility(ESlateVisibility::HitTestInvisible);
     for (const auto &Ping : Pings) {
         const auto *Previous = Markers.FindByPredicate([&](const auto &Marker) { return Marker->Id == Ping.PingId; });
         auto *Mark = Previous ? Previous->Get() : Acquire();
-        if (Mark) Mark->Show(Ping);
+        if (Mark) Mark->Show(Ping, Mode == EMythicHUDMode::Always);
         Active.Add(Mark);
     }
     for (const auto &Marker : Markers) {

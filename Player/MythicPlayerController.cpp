@@ -2787,7 +2787,10 @@ void AMythicPlayerController::RaiseHudNotice(const FMythicHudNotice &Notice) {
             using ESound = EMythicInterfaceSound;
             switch (Notice.Kind) {
             case EMythicNoticeKind::Receipt: Audio->Play(ESound::Receipt); break;
-            case EMythicNoticeKind::Objective: Audio->Play(Notice.bTerminal ? ESound::Receipt : ESound::Page); break;
+            case EMythicNoticeKind::Objective:
+                if (Notice.ObjectiveId && !Notice.Text.IsEmptyOrWhitespace())
+                    Audio->Play(Notice.bTerminal ? ESound::QuillLift : ESound::Quill);
+                break;
             case EMythicNoticeKind::Warning: Audio->Play(Notice.bTerminal ? ESound::Change : ESound::Denied); break;
             case EMythicNoticeKind::Loot: Audio->Play(ESound::Change); break;
             default: break;
@@ -2826,15 +2829,8 @@ UMythicHUDLayout *AMythicPlayerController::FindLocalHUDLayout() {
     return nullptr;
 }
 
-void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const FText &ItemName, int32 Quantity, FLinearColor RarityColor, bool bGold) {
-    FMythicHudNotice Notice;
-    Notice.Kind = EMythicNoticeKind::Loot;
-    if (bGold) Notice.Gold = Quantity;
-    else Notice.Text = ItemName;
-    Notice.Accent = RarityColor;
-    Notice.Count = FMath::Max(1, Quantity);
-    Notice.StackKey = bGold ? FName(TEXT("Currency.Gold")) : FName(*ItemName.ToString());
-    RaiseHudNotice(Notice);
+void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const UItemDefinition *Item, int32 Quantity, bool bGold) {
+    if (Item && Quantity > 0) RaiseHudNotice(FMythicHudNotice::ForPickup(*Item, Quantity, bGold));
 }
 
 void AMythicPlayerController::ClientNotifyRewardCelebration_Implementation(UItemDefinition *ItemDef, int32 Quantity) {

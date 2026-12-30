@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicDamageNumberSubsystem.h"
+#include "UI/MythicSignalPalette.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "GAS/Effects/MythicStatusEffectDefinition.h"
 #include "GAS/Effects/MythicStatusRegistry.h"
@@ -451,11 +452,14 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
     }
 
     bool bReducedMotion = false;
+    bool bSteadyScale = false;
     float BaseScale = Config ? Config->FontScaleMultiplier : 1.0f;
     if (const UMythicUserSettings *UserSettings = UMythicUserSettings::Get()) {
         BaseScale *= UserSettings->GetDamageNumberScale();
         bReducedMotion = UserSettings->GetReducedInterfaceMotion();
+        bSteadyScale = bReducedMotion || UserSettings->GetQuietFlashes();
     }
+    const auto *Palette = FMythicSignalPalette::Find(FMythicSignalPalette::Selected());
     const bool bOutline = Config ? Config->bEnableOutline : true;
     const FLinearColor OutlineColor = Config ? Config->OutlineColor : FLinearColor::Black;
     const float CritScaleMultiplier = Config ? Config->CriticalHitScaleMultiplier : 1.3f;
@@ -486,9 +490,9 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
 
         const float BurstScale = Config ? Config->BurstScaleMultiplier : 1.5f;
         const float BurstDuration = Config ? Config->BurstDuration : 0.15f;
-        const float BurstScaleFactor = bReducedMotion ? 1.f : Data.GetBurstScale(CurrentTime, BurstScale, BurstDuration);
+        const float BurstScaleFactor = bSteadyScale ? 1.f : Data.GetBurstScale(CurrentTime, BurstScale, BurstDuration);
 
-        const float AnimScaleFactor = bReducedMotion ? 1.f : CalculateAnimationScale(Data, CurrentTime);
+        const float AnimScaleFactor = bSteadyScale ? 1.f : CalculateAnimationScale(Data, CurrentTime);
 
         float FinalScale = BaseScale * Data.ScaleMultiplier * BurstScaleFactor * AnimScaleFactor;
         if (Data.bIsCritical) {
@@ -496,6 +500,12 @@ void UMythicDamageNumberSubsystem::DrawDamageNumbers(UCanvas *Canvas, APlayerCon
         }
 
         FLinearColor FinalColor = Data.Color;
+        if (Palette && Data.Magnitude > 0.f) {
+            const auto Role = Data.Origin == EMythicCombatTextOrigin::Healing ? EMythicSignalRole::Recovery
+                : Data.Origin == EMythicCombatTextOrigin::ShieldAbsorption ? EMythicSignalRole::Ward
+                : EMythicSignalRole::Harm;
+            FinalColor = Palette->Ink(Role, FinalColor);
+        }
         FinalColor.A *= Alpha;
 
         FCanvasTextItem TextItem(

@@ -13,7 +13,6 @@
 #include "CommonActivatableWidgetSwitcher.h"
 #include "CommonTabListWidgetBase.h"
 #include "CommonButtonBase.h"
-#include "CommonTextBlock.h"
 #include "Components/Image.h"
 #include "Components/SizeBox.h"
 #include "PrimaryGameLayout.h"
@@ -198,10 +197,15 @@ void UMythicMenuShell::FocusPageNextFrame(FName PageId) {
 }
 
 void UMythicMenuShell::NativeOnActivated() {
+    // Super activates the switcher. Choose its page first so the previous page cannot reclaim input.
+    if (ContentSwitcher) {
+        ContentSwitcher->SetDisableTransitionAnimation(true);
+        OpenPage(ActivePageId);
+        ContentSwitcher->SetDisableTransitionAnimation(false);
+    }
     Super::NativeOnActivated();
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     ConfigureMenuDismissAction();
-    OpenPage(ActivePageId.IsNone() ? DefaultPageId : ActivePageId);
     if (IntroAnim) {
         PlayAnimation(IntroAnim);
     }
@@ -235,6 +239,7 @@ void UMythicMenuShell::OpenPage(FName PageId) {
         return;
     }
 
+    if (PageId.IsNone()) PageId = DefaultPageId;
     UCommonActivatableWidget *Target = GetPageWidget(PageId);
     if (!Target) {
         // Falling back silently is how a hotkey wired to a page that does not exist reads as a working key that
@@ -273,11 +278,6 @@ void UMythicMenuShell::OpenPage(FName PageId) {
         TabList->SelectTabByID(PageId);
     }
     ApplyTabSelectionVisuals();
-
-    if (Txt_ScreenTitle) {
-        const FMythicMenuPage *Def = Pages.FindByPredicate([PageId](const FMythicMenuPage &P) { return P.PageId == PageId; });
-        Txt_ScreenTitle->SetText(Def ? FText::FromString(Def->TabLabel.ToString().ToUpper()) : FText::GetEmpty());
-    }
 
     OnPageChanged(PageId);
 }
@@ -321,12 +321,12 @@ void UMythicMenuShell::ShowPage(UWidget *Target, int32) {
         UMythicUIManagerSubsystem::Transition(Dock, ESlateVisibility::SelfHitTestInvisible);
     }
     // Keeping the gear view under the table prevents a camera jump on a quick return.
-    const bool bGear = Target->IsA<UMythicCharacterPageWidget>();
-    UMythicUIManagerSubsystem::Transition(Table, bGear ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    if (bGear) {
+    auto *Gear = Cast<UMythicCharacterPageWidget>(Target);
+    UMythicUIManagerSubsystem::Transition(Table, Gear ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (Gear) {
         if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
             Local->FrameCharacter(*this);
-            Local->AlignMenuView(*this, FMythicUIStyle::Get().PackSubjectX, Target, PageActions.Get());
+            Local->AlignMenuView(*this, Gear->PreparePortrait(), Target, PageActions.Get());
         }
     }
 }
@@ -365,7 +365,7 @@ void UMythicMenuShell::ApplyTabSelectionVisuals() {
 }
 
 void UMythicMenuShell::HandleTabSelected(FName TabId) {
-    if (TabId != ActivePageId) {
+    if (IsActivated() && TabId != ActivePageId) {
         OpenPage(TabId);
     }
 }

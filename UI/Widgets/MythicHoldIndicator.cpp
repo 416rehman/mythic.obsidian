@@ -3,6 +3,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIKit.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "CommonActionWidget.h"
 #include "CommonInputSettings.h"
@@ -48,6 +49,26 @@ void FMythicActionRim::SetGesture(UCommonActionWidget &Glyph, const bool bSustai
         Widget->SetAccessibleBehavior(EAccessibleBehavior::Custom, Gesture, EAccessibleType::Summary);
     }
 #endif
+}
+
+void FMythicHoldWord::Show(UTextBlock &Widget, const FText &Verb, bool bCanCancel) {
+    const bool bSame = LastVerb.EqualTo(Verb);
+    if (bSame && bCancelling == bCanCancel) return;
+    LastVerb = Verb;
+    bCancelling = bCanCancel;
+    const FText Next = bCanCancel
+        ? FText::Format(NSLOCTEXT("Mythic", "CancelActiveAction", "Cancel  ·  {0}"), Verb) : Verb;
+    if (!bSame || !Widget.IsVisible()) {
+        UMythicUIManagerSubsystem::CancelTransition(&Widget);
+        Widget.SetText(Next);
+        Widget.SetRenderOpacity(1.f);
+        return;
+    }
+    UMythicUIManagerSubsystem::Transition(&Widget, ESlateVisibility::HitTestInvisible,
+        FSimpleDelegate::CreateWeakLambda(&Widget, [&Widget, Next] {
+            Widget.SetText(Next);
+            UMythicUIManagerSubsystem::Transition(&Widget, ESlateVisibility::HitTestInvisible);
+        }), 0.f);
 }
 
 void FMythicHoldIndicator::Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph, UTextBlock &Label,
@@ -189,7 +210,7 @@ void FMythicHoldIndicator::SetFailurePresentation(
     if (UTextBlock *Label = Verb.Get()) {
         const auto &Style = FMythicUIStyle::Get();
         Label->SetShadowColorAndOpacity(FMath::Lerp(MythicInteractionColors::Graphite, Style.Negative,
-            bStill ? 0.f : FMath::Clamp(FlashOpacity, 0.f, 1.f)));
+            bStill || (Preferences && Preferences->GetQuietFlashes()) ? 0.f : FMath::Clamp(FlashOpacity, 0.f, 1.f)));
     }
     if (UTextBlock *Reason = FailureText.Get()) {
         const bool bExplain = TextOpacity > 0.f && !Reason->GetText().IsEmpty();

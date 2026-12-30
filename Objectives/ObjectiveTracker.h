@@ -195,6 +195,11 @@ public:
     bool FindObjectiveProgress(const UObjectiveDefinition *Def, FObjectiveProgress &OutProgress) const;
 
     const TArray<FObjectiveProgress> &GetActiveObjectives() const { return ActiveObjectives; }
+    /** This player's choice in the Journal. It never grants or abandons a task. */
+    const FObjectiveProgress *GetFollowedTask() const;
+    bool FollowTask(uint32 TrackingId);
+    FSimpleMulticastDelegate OnFollowedTaskChanged;
+
     /** The same wording and quest title for a live update and for a returning player. */
     FMythicHudNotice DescribeTask(const FObjectiveProgress &Task) const;
 
@@ -344,7 +349,9 @@ private:
     /** Shared tasks that the player abandoned. */
     TSet<TObjectKey<UObjectiveDefinition>> Declined;
 
+    const FObjectiveProgress *FindTaskToFollow(uint32 TrackingId) const;
     uint32 NextTrackingId = 0;
+    uint32 FollowedTaskId = 0;
 
     UPROPERTY()
     UMythicCombatComponent *BoundASC = nullptr;

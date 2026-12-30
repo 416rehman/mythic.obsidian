@@ -20,10 +20,6 @@ public:
     UFUNCTION(Exec)
     void MythHelp();
 
-    UFUNCTION(Exec)
-    void MythObjective(const FString &Text, int32 Have = 0, int32 Need = 1, int32 bDone = 0, const FString &Quest = TEXT(""));
-
-
     /**
      * Open the settings screen directly.
      *

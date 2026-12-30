@@ -15,7 +15,7 @@ public:
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void SetVisibility(ESlateVisibility InVisibility) override;
 
-    /** Enable only on selection marks. Players can change the ribbon independently of faction and background colours. */
+    /** Use the player's chosen focus colour on this mark. Keep faction colours independent. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cloth")
     bool bUsesFocusDye = false;
 

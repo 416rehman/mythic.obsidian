@@ -16,6 +16,8 @@ bool FMythicMenuFrameTest::RunTest(const FString &) {
     const double Anchor = FMythicUIStyle::Get().PackSubjectX;
     for (const double Ratio : {4./3., 16./10., 16./9., 21./9., 32./9.}) {
         const double Fraction = FMythicUIStyle::ReadingFraction(Ratio);
+        TestTrue(TEXT("The inner portrait and the controls reserve the same margin"),
+            FMath::IsNearlyEqual(FMythicUIStyle::ReadingFraction(Ratio, .9), Fraction * .9));
         const double Width = Ratio * Height;
         const double Field = FMath::Min(1920., Width);
         TestTrue(TEXT("Menus use the smaller of 16:9 and the local display"),

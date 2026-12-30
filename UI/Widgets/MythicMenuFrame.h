@@ -13,7 +13,11 @@ class MYTHIC_API UMythicMenuFrame : public USizeBox {
 
 public:
     /** Usable width in UI units after local player subdivision, DPI and the wide-screen limit. */
-    static double MeasureWidth(const ULocalPlayer *Player, double *LocalWidth = nullptr);
+    static double MeasureWidth(const ULocalPlayer *Player, FVector2D *LocalExtent = nullptr);
+
+    /** Keep peripheral HUD controls near the edges on ultrawide screens. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout", meta = (EditCondition = "!bExtendBackdrop"))
+    bool bFullWidth = false;
 
     /** Use only on a background in an overlay inside the reading frame. Buttons stay in the inner frame. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Layout")

@@ -48,6 +48,31 @@
 #include "Layout/WidgetPath.h"
 #include "UI/Widgets/MythicStatSheetWidget.h"
 
+float UMythicLoadoutPage::FrameWearer(UWidget &Loadout, bool bEmpty) {
+    const auto Fit = [this, bEmpty](UWidget *Gap) {
+        auto *Column = CastChecked<UHorizontalBoxSlot>(Gap->Slot);
+        auto Size = Column->GetSize();
+        const float Original = OriginalWeights.FindOrAdd(Column, Size.Value);
+        Size.Value = bEmpty ? Original * EmptyPackStretch : Original;
+        Column->SetSize(Size);
+        return Original;
+    };
+    Fit(WorldGap);
+    Fit(LookAtCharacter);
+    if (AbilityPicker) {
+        Fit(AbilityPicker->Spacer_L);
+        Fit(AbilityPicker->FieldSpace);
+    }
+    if (RunePicker) {
+        Fit(RunePicker->Spacer_L);
+        Fit(RunePicker->FieldSpace);
+    }
+    // The pack and reading sheet fill one unit together.
+    const float Share = Fit(&Loadout);
+    const float Centre = FMythicUIStyle::Get().PackSubjectX;
+    return bEmpty ? Centre * EmptyPackStretch / (Share * EmptyPackStretch + 1.f - Share) : Centre;
+}
+
 void UMythicLoadoutPage::NativeConstruct() {
     if (!AbilityPicker && AbilityPickerClass && GetOwningLocalPlayer()) AbilityPicker=CharacterPool.GetOrCreateInstance<UMythicAbilityPickerWidget>(AbilityPickerClass);
     BuildAbilitySockets();

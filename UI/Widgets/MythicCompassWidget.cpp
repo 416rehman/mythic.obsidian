@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicCompassWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
@@ -46,9 +47,9 @@ void UMythicCompassWidget::NativeConstruct() {
     bRevealed = false;
     LastPrintedBearing = MIN_int32;
     if (auto *Settings = UMythicUserSettings::Get()) {
-        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::ApplyMotionPreference);
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::ApplyPreferences);
     }
-    ApplyMotionPreference();
+    ApplyPreferences();
     auto *Layout = GetTypedOuter<UMythicHUDLayout>();
     if (Layout) Layout->OnHUDRevealChanged.AddUObject(this, &ThisClass::HandleRevealChanged);
     HandleRevealChanged(Layout && Layout->IsHUDRevealed());
@@ -123,7 +124,8 @@ void UMythicCompassWidget::ApplyRegion(const FText &Region, EMythicDangerTier Ti
 FLinearColor UMythicCompassWidget::DangerColourForTier(EMythicDangerTier Tier) const {
     for (const FMythicCompassDangerStyle &Style : DangerStyles) {
         if (Style.Tier == Tier) {
-            return Style.Colour;
+            return Tier >= EMythicDangerTier::Moderate
+                ? FMythicSignalPalette::Signal(EMythicSignalRole::Danger, Style.Colour) : Style.Colour;
         }
     }
     return FLinearColor::White;
@@ -273,7 +275,10 @@ void UMythicCompassWidget::UpdateStrip(const FVector &ViewLocation, float ViewYa
     }
 }
 
-void UMythicCompassWidget::ApplyMotionPreference() {
+void UMythicCompassWidget::ApplyPreferences() {
+    if (const auto *Tracker = RegionTracker.Get()) {
+        ApplyRegion(Tracker->GetCurrentRegionName(), Tracker->GetCurrentDangerTier());
+    }
     const auto *Settings = UMythicUserSettings::Get();
     if (ScaleMaterial && Settings) {
         ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter,
@@ -282,11 +287,13 @@ void UMythicCompassWidget::ApplyMotionPreference() {
 }
 
 void UMythicCompassWidget::HandleRevealChanged(bool bShow) {
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto Mode = Settings ? Settings->HUDMode(EMythicHUDGroup::Compass) : EMythicHUDMode::Contextual;
+    bShow = Mode == EMythicHUDMode::Always || (bShow && Mode != EMythicHUDMode::Off);
     if (ScaleMaterial && bShow && !bRevealed) {
         ScaleMaterial->SetScalarParameterValue(FMythicUIStyle::Get().ClothFocusParameter, float(FPlatformTime::Seconds() - GStartTime));
     }
     bRevealed = bShow;
-    const auto *Settings = UMythicUserSettings::Get();
     bShowLabels = bShow && Settings && Settings->GetNavigationLabels();
     const auto LabelVisibility = bShowLabels ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
     Txt_Bearing->SetVisibility(LabelVisibility);

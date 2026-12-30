@@ -50,6 +50,10 @@ UCLASS(Abstract, meta = (DisableNativeTick))
 class MYTHIC_API UMythicListEntry : public UCommonUserWidget, public IUserObjectListEntry {
     GENERATED_BODY()
 
+public:
+    static void PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, FLinearColor Color, int32 Marks,
+                            int32 Seed, bool bLoose = false, bool bOccupied = true);
+
 protected:
     virtual void NativeOnListItemObjectSet(UObject *Object) override;
     virtual void NativeOnItemSelectionChanged(bool bSelected) override;
@@ -61,11 +65,8 @@ protected:
     virtual FReply NativeOnMouseButtonUp(const FGeometry &Geometry, const FPointerEvent &Event) override;
     virtual void NativeOnEntryReleased() override;
     void Press(bool bPressed);
-    static void PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, FLinearColor Color, int32 Marks,
-                            int32 Seed, bool bLoose = false, bool bOccupied = true);
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> SelectionMark;
-    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicClothImage> RibbonTail;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> HoverLight;
 
 private:

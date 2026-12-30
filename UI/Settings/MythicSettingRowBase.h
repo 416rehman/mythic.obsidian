@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "CommonUserWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "MythicSettingRowBase.generated.h"
 
@@ -137,6 +138,7 @@ public:
 protected:
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnMouseCaptureLost(const FCaptureLostEvent &Event) override;
     virtual FReply NativeOnFocusReceived(const FGeometry &Geo, const FFocusEvent &Event) override;
     virtual void NativeOnFocusLost(const FFocusEvent &Event) override;
@@ -155,8 +157,23 @@ protected:
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<UStackBox> FieldLayout;
 
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<class UUniformGridPanel> PaletteGuide;
+
+    /** Widget for one sample in the colour preview. It shows a combat symbol or an item slot above its name. */
+    UPROPERTY(EditDefaultsOnly, Category = "Signals")
+    TSubclassOf<class UMythicSignalSample> SignalExampleClass;
+
+    UPROPERTY(Transient) FUserWidgetPool SamplePool{*this};
+    int32 LastPalette = INDEX_NONE;
+
+    void ReleaseSamples();
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Label;
+
+    UPROPERTY(meta = (BindWidgetOptional))
+    TObjectPtr<UImage> FieldMark;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Value;

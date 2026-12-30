@@ -6,6 +6,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/UserWidgetPool.h"
 #include "FieldNotificationId.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
 #include "MythicPlayerStatusWidget.generated.h"
 
 class UImage;
@@ -80,26 +81,21 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<class UCommonTextBlock> Txt_Shield;
 
-    /** Shield collapses entirely at zero — an empty bar reads as a broken one. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UWidget> ShieldGroup;
 
-    // ── Bar colours (tunable rather than buried in code) ──
-    // These go straight into a material parameter, so they are LINEAR. The old values were written as if they were
-    // sRGB, which is why blood red painted as salmon and amber painted as milk: 0.86 linear leaves the shader at 0.94
-    // sRGB. Every value below is the linear form of the colour actually wanted on screen.
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor HealthStart = FLinearColor(0.48f, 0.013f, 0.010f); // arterial red
+    FLinearColor HealthStart = FLinearColor(.61f, .047f, .018f);
+
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor HealthEnd = FLinearColor(0.075f, 0.004f, 0.004f); // near-black at the bottom of the orb
+    FLinearColor StaminaStart = FLinearColor(.91f, .39f, .051f);
+
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor StaminaStart = FLinearColor(0.62f, 0.30f, 0.045f); // lamp amber
+    FLinearColor ShieldStart = FLinearColor(.97f, .85f, .64f);
+
+    /** Light over restored health. A brighter tint makes healing easier to distinguish from lost health. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor StaminaEnd = FLinearColor(0.20f, 0.085f, 0.010f);
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor ShieldStart = FLinearColor(0.34f, 0.58f, 0.88f);
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
-    FLinearColor ShieldEnd = FLinearColor(0.06f, 0.15f, 0.30f);
+    FLinearColor Recovery = FLinearColor(.43f, .84f, .22f);
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UWidget> Icon_Exhausted;
@@ -143,10 +139,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Orb", meta = (ClampMin = "0.1"))
     float HealGlowDecayPerSecond = 5.56f;
 
-    /**
-     * How big a jump upward counts as "healed". Stamina trickles back constantly; without a floor the orb would glow
-     * and the state timer would never stop.
-     */
+    /** Ignore tiny regeneration increments when lighting the recovered portion. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Orb", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float HealGlowMinJump = 0.06f;
 
@@ -191,6 +184,8 @@ private:
     TWeakObjectPtr<UMythicCombatUtilityComponent> Signals;
     TWeakObjectPtr<class UMythicControlsComponent> RescueInput;
     FDelegateHandle GiveInHandle;
+    FMythicHoldWord GiveInLabel;
+    void ShowGiveInProgress(float Progress, float Duration);
     enum class EHelp { Available, Sent, InProgress };
     EHelp Help = EHelp::Available;
 
@@ -211,7 +206,8 @@ private:
     UFUNCTION()
     void HandleHealthDamaged(float Delta, float NewPercent);
 
-    void InitBar(FMythicVitalBar &Bar, UImage *Image, const FLinearColor &Start, const FLinearColor &End, float Depth);
+    void InitBar(FMythicVitalBar &Bar, UImage *Image);
+    void RefreshVitalColours();
     void SetBarPercent(FMythicVitalBar &Bar, float Percent);
 
     bool bUpdatingProjection = false;
@@ -219,6 +215,9 @@ private:
     void SetChipTicking(bool bEnabled);
     void UpdateProjectionTimer();
     bool bAnimatingBars = false;
+    bool bLowHealth = false;
+    bool bShowingWard = false;
+    bool bShowStaminaNumber = false;
 
     bool DecayStates(FMythicVitalBar &Bar, float DeltaSeconds);
 

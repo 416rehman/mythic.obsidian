@@ -107,8 +107,15 @@ bool FMythicAbilityTargetIntentTest::RunTest(const FString&) {
     Window->EndAbilityWindow(EMythicAbilityWindowEnd::Cancelled);
     const float Stamina=Vitals->GetCurrentStamina();
     const int32 Uses=Skills->GetSkillUses(Definition);
+    TArray<EMythicSkillRefusal> Responses;
+    const auto Listener = Skills->OnLocalSkillPress.AddLambda([&](int32, const UMythicSkillDefinition *, EMythicSkillRefusal Reason) {
+        Responses.Add(Reason);
+    });
+    ON_SCOPE_EXIT { Skills->OnLocalSkillPress.Remove(Listener); };
     Skills->PressSkill(0);
     TestFalse(TEXT("wall blocks both exact ray and assisted target"),Window->IsWindowAuthority());
+    TestTrue(TEXT("A wall returns one target refusal without leaking the actor"),
+        Responses.Num() == 1 && Responses[0] == EMythicSkillRefusal::NoTarget);
     TestEqual(TEXT("wall rejection pays no stamina"),Vitals->GetCurrentStamina(),Stamina);
     TestEqual(TEXT("wall rejection grants no practice"),Skills->GetSkillUses(Definition),Uses);
     Wall->Destroy();

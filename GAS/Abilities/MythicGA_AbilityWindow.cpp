@@ -288,14 +288,23 @@ bool UMythicGA_AbilityWindow::QuoteCosts(FMythicAbilityPayment &Price, FGameplay
 }
 
 bool UMythicGA_AbilityWindow::CanStart(double *SecondsUntilCostChanges, FGameplayTagContainer *Failure) const {
+    return CheckStart(SecondsUntilCostChanges, Failure) == EMythicSkillRefusal::None;
+}
+
+EMythicSkillRefusal UMythicGA_AbilityWindow::CheckStart(double *SecondsUntilCostChanges, FGameplayTagContainer *Failure) const {
+    using EReason = EMythicSkillRefusal;
     if (SecondsUntilCostChanges) *SecondsUntilCostChanges = 0.;
-    if (IsActive() || UtilityCallbackDepth || !IsEquipped() || GetSkillComponent()->GetCooldownRemaining(Skill) > 0.f) return false;
+    if (IsActive()) return EReason::AlreadyActive;
+    if (UtilityCallbackDepth || !IsEquipped()) return EReason::Unavailable;
+    if (GetSkillComponent()->GetCooldownRemaining(Skill) > 0.f) return EReason::Cooldown;
     const auto *System = AbilityASC(CurrentPawn());
-    if (!System || !MeetsRequirements(*System)) return false;
+    if (!System || !MeetsRequirements(*System)) return EReason::Unavailable;
     FMythicAbilityPayment Price;
-    if (!QuoteCosts(Price, Failure)) return false;
+    if (!QuoteCosts(Price, Failure)) return EReason::Unavailable;
     if (SecondsUntilCostChanges) *SecondsUntilCostChanges = Price.SecondsUntilChange();
-    return Price.CanPay(Failure);
+    EReason Reason;
+    Price.CanPay(Failure, &Reason);
+    return Reason;
 }
 
 float UMythicGA_AbilityWindow::ResolveCooldownSeconds(float BaseSeconds,const UMythicCombatComponent* ASC) const {
@@ -329,21 +338,22 @@ bool UMythicGA_AbilityWindow::CaptureIntent(FMythicAbilityIntentTargetData &Inte
     return Intent.HasValidDirections();
 }
 
-bool UMythicGA_AbilityWindow::StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent) {
-    if (!CanStart()) return false;
+EMythicSkillRefusal UMythicGA_AbilityWindow::StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent) {
+    const auto Reason = CheckStart(nullptr, nullptr);
+    if (Reason != EMythicSkillRefusal::None) return Reason;
     auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld());
-    if (!Clock) return false;
+    if (!Clock) return EMythicSkillRefusal::Unavailable;
     ResolveSnapshot();
     ResolvedIntent = InitialIntent;
     for (const auto &Override : IntentOverrides) if (HasAbilityFlag(Override.Key)) { ResolvedIntent = Override.Value; break; }
     FMythicAbilityIntentTargetData Intent;
     if (RemoteIntent) {
-        if (!RemoteIntent->HasValidDirections()) return false;
+        if (!RemoteIntent->HasValidDirections()) return EMythicSkillRefusal::Unavailable;
         Intent = *RemoteIntent;
-    } else if (!CaptureIntent(Intent)) return false;
+    } else if (!CaptureIntent(Intent)) return EMythicSkillRefusal::NoTarget;
 
     WindowAvatar = CurrentPawn();
-    if (!CheckTargetIncarnation(WindowAvatar.Get())) return false;
+    if (!CheckTargetIncarnation(WindowAvatar.Get())) return EMythicSkillRefusal::Unavailable;
     bCleaned = bEnding = bCommitted = bSequenceStarted = bLifecycleEnded = false;
     ActivePress = Press;
     StaminaPaid = 0.f;
@@ -365,12 +375,14 @@ bool UMythicGA_AbilityWindow::StartCast(uint32 Press, const FMythicAbilityIntent
     Schedule = Timeline;
     const bool bServer = IsAuthority();
     if (!bServer) GetSkillComponent()->ServerPressSkill(Slot, Binding, Press, 0, Intent);
-    if ((bServer && !ResolveIntent()) || !Timeline->Start(*this)) {
+    if (bServer && !ResolveIntent()) {
+        if (ActivePress == Press) FinishCast(true, EMythicSkillRefusal::NoTarget);
+    } else if (!Timeline->Start(*this)) {
         if (ActivePress == Press) InterruptInput();
     } else if (IsActive() && ActivePress == Press) {
         GetSkillComponent()->OnSkillsChanged.Broadcast();
     }
-    return true;
+    return EMythicSkillRefusal::None;
 }
 
 void UMythicGA_AbilityWindow::InterruptInput() {
@@ -395,9 +407,16 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
     TGuardValue<int32> NativeCallbacks(UtilityCallbackDepth, UtilityCallbackDepth + 1);
     auto *Skills = GetSkillComponent();
     auto *Definition = GetSkillDefinition();
-    if (!IsEquipped() || !CheckWindupTarget() || !CaptureActionSource()
-        || !ValidateAbilityIntent() || !ValidatePreparedUtilityEscapes()) {
-        if (Releasing == ActivationId) AbortCast();
+    if (!IsEquipped()) {
+        AbortCast();
+        return;
+    }
+    if (!CheckWindupTarget()) {
+        if (Releasing == ActivationId) FinishCast(true, EMythicSkillRefusal::NoTarget);
+        return;
+    }
+    if (!CaptureActionSource() || !ValidateAbilityIntent() || !ValidatePreparedUtilityEscapes()) {
+        if (Releasing == ActivationId && IsAwaitingCommit()) FinishCast(true, EMythicSkillRefusal::Blocked);
         return;
     }
     // Blueprint validation can cancel, unequip or replace the avatar.
@@ -413,8 +432,9 @@ void UMythicGA_AbilityWindow::BeginAuthorityWindow() {
     const float Seconds = ResolveCooldownSeconds(Definition->CooldownSeconds, System);
     {
         UMythicLifeComponent::FScopedSkillPayment Payment(*Price.Life);
-        if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return Price.Pay(StaminaPaid); })) {
-            AbortCast();
+        EMythicSkillRefusal Reason = EMythicSkillRefusal::Unavailable;
+        if (!Skills->TryReleaseSkill(Definition, Seconds, [&] { return Price.Pay(StaminaPaid, &Reason); })) {
+            if (Releasing == ActivationId && IsAwaitingCommit()) FinishCast(true, Reason);
             return;
         }
     }
@@ -1194,7 +1214,7 @@ void UMythicGA_AbilityWindow::CleanupWindow() {
     MovementLineage = {};
     CurrentOutgoingContext={}; CurrentLootCredit=nullptr; CurrentLootBonus=nullptr;
 }
-void UMythicGA_AbilityWindow::FinishCast(bool Cancelled) {
+void UMythicGA_AbilityWindow::FinishCast(bool Cancelled, EMythicSkillRefusal Reason) {
     if (bCleaned) return;
     if (!bEnding) { bEnding=true; if (IsWindowAuthority()) OnWindowEnding(Cancelled ? EMythicAbilityWindowEnd::Cancelled : EMythicAbilityWindowEnd::Completed); }
     if (bCleaned) return;
@@ -1214,7 +1234,9 @@ void UMythicGA_AbilityWindow::FinishCast(bool Cancelled) {
     WindowAvatar.Reset();
     if (Skills && Skills->GetOwner()) {
         if (Skills->GetOwner()->HasAuthority() && Skills->GetOwner()->GetNetConnection()) {
-            Skills->ClientFinishSkill(Slot, Binding, Press, Cancelled);
+            Skills->ClientFinishSkill(Slot, Binding, Press, Cancelled, Reason);
+        } else if (Reason != EMythicSkillRefusal::None) {
+            Skills->ReportPress(*this, Press, Reason);
         }
         Skills->OnSkillsChanged.Broadcast();
     }

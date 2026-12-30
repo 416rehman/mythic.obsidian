@@ -198,18 +198,38 @@ void UMythicSkillComponent::ClearSkillInput() {
     }
 }
 
+void UMythicSkillComponent::ReportPress(const UMythicGA_AbilityWindow &Window, uint32 Press, EMythicSkillRefusal Reason) {
+    if (!OnLocalSkillPress.IsBound() || GetWindow(Window.Slot) != &Window || Window.LastPress != Press) return;
+    const auto *Pawn = Window.CurrentPawn();
+    if (!Pawn || !Pawn->IsLocallyControlled()) return;
+    OnLocalSkillPress.Broadcast(Window.Slot, Window.Skill, Reason);
+}
+
 bool UMythicSkillComponent::PressSkill(int32 Slot) {
     auto *Window = GetWindow(Slot);
     auto *Pawn = Window ? Window->CurrentPawn() : nullptr;
     if (!Pawn) return false;
     const bool bServer = GetOwner()->HasAuthority();
     if (!bServer && !Pawn->IsLocallyControlled()) return false;
+    // A repeat that never leaves the client cannot supersede the server's answer to the first press.
+    if (Window->IsActive() && (!Window->bAcceptRecast || Window->bEnding)) {
+        ReportPress(*Window, Window->LastPress, EMythicSkillRefusal::AlreadyActive);
+        return false;
+    }
     uint32 Press = ++Window->LastPress;
     if (!Press) Press = ++Window->LastPress;
-    if (!Window->IsActive()) return Window->StartCast(Press, nullptr);
-    if (!Window->bAcceptRecast || Window->bEnding) return false;
+    if (!Window->IsActive()) {
+        const uint32 Epoch = InputEpoch;
+        const auto Reason = Window->StartCast(Press, nullptr);
+        // An immediate rejection at release already replied through FinishCast.
+        if (InputEpoch == Epoch && (Reason != EMythicSkillRefusal::None || Window->ActivePress == Press)) {
+            ReportPress(*Window, Press, Reason);
+        }
+        return Reason == EMythicSkillRefusal::None;
+    }
     if (!bServer) ServerPressSkill(Slot, Window->Binding, Press, Window->ActivePress, {});
     else if (Window->IsWindowAuthority()) Window->DispatchSignal(TEXT("Recast"), {});
+    ReportPress(*Window, Press, EMythicSkillRefusal::None);
     return true;
 }
 
@@ -217,7 +237,7 @@ void UMythicSkillComponent::ServerPressSkill_Implementation(uint8 Slot, uint32 B
                                                             const FMythicAbilityIntentTargetData &Intent) {
     auto *Window = GetWindow(Slot);
     if (!Window || Window->Binding != Binding || !Press) {
-        ClientFinishSkill(Slot, Binding, Press, true);
+        ClientFinishSkill(Slot, Binding, Press, true, EMythicSkillRefusal::None);
         return;
     }
     if (int32(Press - Window->LastPress) <= 0) return;
@@ -227,7 +247,8 @@ void UMythicSkillComponent::ServerPressSkill_Implementation(uint8 Slot, uint32 B
             Window->DispatchSignal(TEXT("Recast"), {});
         return;
     }
-    if (!Window->StartCast(Press, &Intent)) ClientFinishSkill(Slot, Binding, Press, true);
+    const auto Reason = Window->StartCast(Press, &Intent);
+    if (Reason != EMythicSkillRefusal::None) ClientFinishSkill(Slot, Binding, Press, true, Reason);
 }
 
 void UMythicSkillComponent::ServerCancelSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press) {
@@ -235,9 +256,10 @@ void UMythicSkillComponent::ServerCancelSkill_Implementation(uint8 Slot, uint32 
     if (Window && Window->Binding == Binding && Window->ActivePress == Press) Window->AbortCast();
 }
 
-void UMythicSkillComponent::ClientFinishSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled) {
+void UMythicSkillComponent::ClientFinishSkill_Implementation(uint8 Slot, uint32 Binding, uint32 Press, bool bCancelled,
+                                                               EMythicSkillRefusal Reason) {
     auto *Window = GetWindow(Slot);
-    if (Window && Window->Binding == Binding && Window->ActivePress == Press) Window->FinishCast(bCancelled);
+    if (Window && Window->Binding == Binding && Window->ActivePress == Press) Window->FinishCast(bCancelled, Reason);
 }
 
 void UMythicSkillComponent::CancelWindows(bool bOnlyBeforeCommit) {

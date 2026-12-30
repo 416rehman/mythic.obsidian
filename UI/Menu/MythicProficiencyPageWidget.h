@@ -21,61 +21,15 @@ class UMythicBarWidget;
 class UMythicClothImage;
 class UMythicStatComponent;
 class USizeBox;
-struct FStreamableHandle;
 
-/** Pick a small movement already suggested by the drawing. */
-UENUM()
-enum class EMythicPenDetail : uint8 {
-    None, Birds, Smoke, Water, Leaves, Sparks
-};
-
-USTRUCT()
-struct FMythicTradeDetail {
-    GENERATED_BODY()
-
-    /** Moving feature on the land. None omits the effect. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paint")
-    EMythicPenDetail Kind = EMythicPenDetail::None;
-
-    /** Position on the painting. X runs right and Y down, both from zero to one. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paint")
-    FVector2D Centre = FVector2D::ZeroVector;
-
-    /** Width and height of the effect in page units. Larger values spread it further over the land. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paint", meta = (ClampMin = "0"))
-    FVector2D Size = FVector2D::ZeroVector;
-};
-
+/** An optional route. Normalised points keep all levels and rewards independent of window size. */
 USTRUCT()
 struct FMythicTradeDrawing {
     GENERATED_BODY()
 
-    /** Watercolour on white with no road, seals, labels or progress. Only the chosen land streams. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper")
-    TSoftObjectPtr<UTexture2D> Painting;
-
-    /** Left, top, width and height of this trade's study on the tool sheet, all from zero to one.
-     * Leave the width at zero to use the definition's own tool on the reward note. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper")
-    FVector4 Tool = FVector4(0, 0, 0, 0);
-
-    /** Pin a sprig in the upper margin for a harvest. Other trades use the bare thread. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper")
-    bool bHarvest = false;
-
-    /** Optional course through the clearings. X runs right and Y down from zero to one.
-     * The road fits every level between the first and last bend. Leave empty to borrow the common course. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper")
+    /** Points from the top left, each axis in 0..1. An empty route borrows the shared course. */
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency")
     TArray<FVector2D> Bends;
-
-    /** Independent details on the map. Add or remove them without changing the course. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paint")
-    TArray<FMythicTradeDetail> Accents;
-
-    /** Turning hub on the painting in fractions from the top left. Width and height are fractions of the map.
-     * Zero width leaves out the sails. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paint")
-    FVector4 Hub = FVector4(0, 0, 0, 0);
 };
 
 struct MYTHIC_API FMythicTradeRoad {
@@ -216,7 +170,7 @@ public:
 
 protected:
     /** Small ink drawings for rewards without item or skill art. A class inherits its nearest parent's mark. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper")
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency")
     TMap<TSubclassOf<URewardBase>, TSoftObjectPtr<UTexture2D>> Symbols;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Picture;
@@ -238,20 +192,13 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Trades;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Empty;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Leaves;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Tack;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> LeafShade;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Paper;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Lettering;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Headline;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ArtFit;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> MapSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Field;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Landscape;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> WorkingPart;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCanvasPanel> Accents;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Road;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCanvasPanel> Stops;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pennant;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Emblem;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Trade;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Description;
@@ -263,7 +210,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Gain;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Reading;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> RewardIcon;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> ToolStudy;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> RewardLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> Grants;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> LeafControls;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicBoundActionButton> PreviousLeaf;
@@ -274,53 +221,37 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Benefits;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicBoundActionButton> InspectButton;
 
-    /** Optional art keyed by trade. A new pursuit already works without an entry. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper", meta = (Categories = "Proficiency"))
+    /** Optional route by trade. Omit for the shared path. */
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency", meta = (Categories = "Proficiency"))
     TMap<FGameplayTag, FMythicTradeDrawing> Drawings;
-    /** Landscape and road shared by pursuits while their own paintings are being made. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FMythicTradeDrawing CommonLand;
-    /** More turns through the same field for a long track. Fractions of the painting from left and top.
+    /** Route used when a pursuit has no valid course. */
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FMythicTradeDrawing CommonLand;
+    /** More turns through the same field for a long track. Fractions of the field from left and top.
      * Leave room for one seal between successive passes. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") TArray<FVector2D> LongRoad;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TArray<FVector2D> LongRoad;
     /** Preferred centre spacing in page units. Raise to make a target easier to acquire and turn leaves sooner. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper", meta = (ClampMin = "1")) float StepSpace = 0.f;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency", meta = (ClampMin = "1")) float StepSpace = 0.f;
     /** Distance between centres when every level has a seal, in page units. Raise for extra room around numbers.
      * The road blends this with Step Space according to the share of levels with authored marks. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper", meta = (ClampMin = "1")) float SealSpace = 0.f;
-    /** Bounds around the flag in map fractions, left and up from the shaft. Increase to keep names clear of a longer flag. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FVector2D FlagRoom = FVector2D::ZeroVector;
-    /** Artwork for the small motions at individual points in a painting. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") TObjectPtr<UMaterialInterface> DetailBrush;
-    /** Vector input for the position and type of a local movement. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName DetailParameter;
-    /** Vector input for the pivot and size of the sails. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName AxleParameter;
-    /** Vector input for the tool on the illustrated note. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName RegionParameter;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency", meta = (ClampMin = "1")) float SealSpace = 0.f;
     /** Scalar input giving the number of active knots in the course. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName BendCountParameter;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FName BendCountParameter;
     /** Local previous action. It turns a leaf without moving the chapter bar. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TObjectPtr<UInputAction> PreviousPage;
     /** Local next action. It turns a leaf without moving the chapter bar. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TObjectPtr<UInputAction> NextPage;
     /** Widget for one grant on the note. Choose a row with space for an optional picture and a wrapping description. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TSubclassOf<UMythicGrantLine> GrantClass;
-    /** Name of the pin material input for the harvest sprig. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName HarvestParameter;
     /** Ink for the tool in the reward. Learned abilities keep their own colours. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FLinearColor ToolInk;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FLinearColor ToolInk;
     /** CommonUI seal placed at each milestone in the chosen trade. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") TSubclassOf<UMythicMilestoneLine> MilestoneClass;
-    /** Name of the texture input that receives the current landscape on the wash material. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName PaintingParameter;
-    /** Texture input for the last landscape. The fresh wash replaces it as it travels across the page. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName PreviousPaintingParameter;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TSubclassOf<UMythicMilestoneLine> MilestoneClass;
     /** Vector inputs of the path material in road order, one per bend. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") TArray<FName> BendParameters;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TArray<FName> BendParameters;
     /** Road fraction when the brush starts moving, from zero to one. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName PreviousParameter;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FName PreviousParameter;
     /** Road fraction at the end of the stroke, from zero to one. */
-    UPROPERTY(EditDefaultsOnly, Category = "Paper") FName DistanceParameter;
+    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FName DistanceParameter;
 
     /** Groups in display order. A new track outside the groups remains available at the end. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TArray<FMythicProficiencyFamily> Families;
@@ -330,9 +261,6 @@ private:
     void RememberReading();
     void SelectTrade(UObject *Object);
     void OpenTrade();
-    const FMythicTradeDrawing &CurrentDrawing() const;
-    void ChangePainting();
-    void PaintLandscape();
     void ShowProgress(const FProficiencySummary &Progress, bool bNewTrade);
     void TraceRoad(const FProficiencySummary &Progress);
     void TurnLeaf(int32 Direction);
@@ -340,7 +268,7 @@ private:
     void GoToLevel(int32 Level, bool bManual);
     void PlaceSeals(const FProficiencySummary &Progress);
     void WriteLabels(const FProficiencySummary &Progress);
-    void MoveFlag(const FProficiencySummary &Progress, bool bFresh);
+    void TraceProgress(const FProficiencySummary &Progress, bool bFresh);
     void RefreshControls();
     TConstArrayView<FVector2D> CurrentBends() const;
     void OfferInspection(bool bAvailable);
@@ -350,7 +278,6 @@ private:
     void PointAt(int32 Index);
     void LeaveMark(int32 Index);
     void ReadMark(int32 Index);
-    void StirLandscape(int32 Index);
     void ShowReward();
     void ShowDistance(FProficiencyMilestonePreview &Preview);
     UFUNCTION()
@@ -363,8 +290,6 @@ private:
     FGameplayTag DisplayedTrade;
     int32 DisplayedLevel = 0;
     UPROPERTY(Transient) FUserWidgetPool SealPool{*this};
-    TSharedPtr<FStreamableHandle> PaintingLoad;
-    TWeakObjectPtr<UMythicClothImage> MovingDetail;
     UPROPERTY(Transient) FUserWidgetPool GrantPool{*this};
     UPROPERTY(Transient) TArray<FProficiencyMilestonePreview> Steps;
     FMythicTradeRoad Course;

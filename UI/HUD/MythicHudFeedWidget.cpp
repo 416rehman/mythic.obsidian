@@ -11,10 +11,20 @@
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "CommonTextBlock.h"
 #include "UI/MythicUIStyle.h"
-#include "UI/Widgets/MythicInteractionColors.h"
+#include "UI/Inventory/MythicAffixRowWidget.h"
+#include "UI/Widgets/MythicSignalSample.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Player/MythicPlayerController.h"
 #include "TimerManager.h"
 #include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Settings/MythicUserSettings.h"
+
+namespace {
+    EMythicHUDMode PickupVisibility() {
+        const auto *Settings = UMythicUserSettings::Get();
+        return Settings ? Settings->HUDMode(EMythicHUDGroup::Pickups) : EMythicHUDMode::Contextual;
+    }
+}
 
 void UMythicHudFeedWidget::NativeConstruct() {
     Super::NativeConstruct();
@@ -40,6 +50,9 @@ void UMythicHudFeedWidget::NativeConstruct() {
                     Layer->OnDisplayedWidgetChanged().AddUObject(this, &ThisClass::ClearReadingArea);
                     ClearReadingArea(Layer->GetActiveWidget());
                 }
+            }
+            if (auto *Settings = UMythicUserSettings::Get()) {
+                Settings->OnAccessibilityChanged.AddUObject(this, &ThisClass::ExpireLines);
             }
             bBound = true;
         }
@@ -71,7 +84,9 @@ void UMythicHudFeedWidget::NativeDestruct() {
         if (AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
             PC->OnHudNotice.RemoveDynamic(this, &UMythicHudFeedWidget::HandleNotice);
         }
+        if (auto *Settings = UMythicUserSettings::Get()) Settings->OnAccessibilityChanged.RemoveAll(this);
         bBound = false;
+        LatestPickup = INDEX_NONE;
     }
     if (const UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(FeedTimer);
@@ -105,6 +120,8 @@ void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
         return;
     }
     if (Entries.IsEmpty() || !GetWorld()) return;
+    const bool bPickup = FMythicFeedEntry::IsPickup(Notice);
+    if (bPickup && PickupVisibility() == EMythicHUDMode::Off) return;
     const double Now = GetWorld()->GetTimeSeconds();
     int32 Target = 0;
     bool bMerge = false;
@@ -117,6 +134,8 @@ void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
         }
         if (Entry.ExpiresAt < Entries[Target].ExpiresAt) Target = Index;
     }
+    if (bPickup) LatestPickup = Target;
+    else if (Target == LatestPickup) LatestPickup = INDEX_NONE;
     auto &Line = Entries[Target];
     const bool bReplace = !bMerge || Line.Notice.bTerminal != Notice.bTerminal;
     Line.Update(Notice, Now, bMerge);
@@ -131,6 +150,7 @@ void UMythicHudFeedWidget::HandleNotice(const FMythicHudNotice &Notice) {
 
 void UMythicHudFeedWidget::ShowLine(int32 Index) {
     auto &Entry = Entries[Index];
+    if (Entry.ExpiresAt <= 0.) return;
     Entry.Row->Present(Entry.Notice);
     UMythicUIManagerSubsystem::Transition(Entry.Row, ESlateVisibility::HitTestInvisible);
 }
@@ -142,7 +162,10 @@ void UMythicHudFeedLine::Present(const FMythicHudNotice &Notice) {
         Line = FText::Format(NSLOCTEXT("Mythic", "FeedLootQuantity", "+{0} {1}"),
             FText::AsNumber(Notice.Count), Notice.Text);
     }
-    const auto &Ink = bPickup ? MythicInteractionColors::Success : Notice.Accent;
+    const UItemDefinition *Item = Notice.Pickup;
+    ItemMark->SetVisibility(Item ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Item) ItemMark->ShowPickup(*Item);
+    const auto Ink = Item ? UMythicItemIdentity::TitleInk(*Item) : Notice.Accent;
     FMythicUIStyle::SetOptionalText(Message, Line, Ink);
     if (Notice.Gold) Coin->SetAmount(Notice.Gold, true,
         bPickup || Notice.Kind == EMythicNoticeKind::Combat || Notice.Kind == EMythicNoticeKind::Receipt);
@@ -154,17 +177,22 @@ void UMythicHudFeedWidget::ExpireLines() {
     if (!World) return;
     const double Now = World->GetTimeSeconds();
     double Next = 0.;
-    for (auto &Entry : Entries) {
+    const auto Mode = PickupVisibility();
+    for (int32 Index = 0; Index < Entries.Num(); ++Index) {
+        auto &Entry = Entries[Index];
         if (Entry.ExpiresAt <= 0.) continue;
-        if (Entry.ExpiresAt <= Now) {
+        if (Entry.ShouldRetire(Now, Mode, Index == LatestPickup)) {
+            if (Index == LatestPickup) LatestPickup = INDEX_NONE;
             Entry.ExpiresAt = 0.;
             Entry.Notice = {};
             UMythicUIManagerSubsystem::Transition(Entry.Row, ESlateVisibility::Collapsed);
-        } else if (Next == 0. || Entry.ExpiresAt < Next) {
+        } else if (Entry.ExpiresAt > Now && (Next == 0. || Entry.ExpiresAt < Next)) {
             Next = Entry.ExpiresAt;
         }
     }
-    if (Next > Now) {
+    if (Next <= Now) {
+        World->GetTimerManager().ClearTimer(FeedTimer);
+    } else {
         World->GetTimerManager().SetTimer(FeedTimer, this, &ThisClass::ExpireLines, float(Next - Now), false);
     }
 }

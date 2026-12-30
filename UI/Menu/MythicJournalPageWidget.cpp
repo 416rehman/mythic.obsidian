@@ -2,53 +2,264 @@
 
 #include "MythicJournalPageWidget.h"
 
-#include "Blueprint/WidgetTree.h"
+#include "CommonActionWidget.h"
+#include "CommonInputSettings.h"
 #include "CommonTextBlock.h"
-#include "Components/Button.h"
+#include "Components/ListView.h"
 #include "Components/PanelWidget.h"
-#include "GameFramework/PlayerController.h"
+#include "Components/ScrollBox.h"
+#include "Framework/Application/SlateApplication.h"
+#include "ICommonInputModule.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Narrative/MythicQuestDefinition.h"
+#include "Narrative/MythicQuestJournalComponent.h"
 #include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Player/MythicReputationComponent.h"
 #include "Settings/MythicRelationsAndLawSettings.h"
-#include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicClothImage.h"
+#include "UI/Widgets/MythicCollectionBar.h"
+#include "UI/Widgets/MythicHoldIndicator.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "World/LivingWorld/LivingWorldReplication.h"
 
-void UMythicQuestClickProxy::HandleClicked() {
-    if (UMythicJournalPageWidget *Owner = Page.Get()) {
-        if (Quest) Owner->SelectQuest(Quest);
-        else Owner->SelectFaction(Faction);
+#define LOCTEXT_NAMESPACE "MythicJournal"
+
+namespace MythicJournal {
+    static void AddTask(FPage &Page, const FObjectiveProgress &Progress, bool bActive) {
+        const auto &Task = *Progress.Definition;
+        const auto Text = Task.GetCalloutText(Progress.bCompleted);
+        if (Text.IsEmptyOrWhitespace()) return;
+
+        auto &Line = Page.Lines.AddDefaulted_GetRef();
+        Line.Caption = Text;
+        Line.bOptional = Task.bOptional;
+        if (Progress.bCompleted) {
+            Line.Mark = EMark::Complete;
+        } else if (bActive) {
+            Line.Task = Progress.TrackingId;
+            if (Task.bOptional) Line.Mark = EMark::Optional;
+            if (Task.RequiredCount > 1) {
+                Line.Detail = FText::Format(LOCTEXT("Count", "{0} / {1}"),
+                    FText::AsNumber(Progress.CurrentCount), FText::AsNumber(Task.RequiredCount));
+            }
+        } else {
+            Line.Mark = EMark::Lost;
+        }
+    }
+
+    void Paginate(TArray<FPage> &Book, int32 PerSheet) {
+        const int32 Limit = FMath::Clamp(PerSheet, 1, 12);
+        TArray<FPage> Sheets;
+        Sheets.Reserve(Book.Num());
+        for (FPage &Source : Book) {
+            const int32 Total = Source.Lines.Num();
+            if (Total <= Limit) {
+                Sheets.Add(MoveTemp(Source));
+                continue;
+            }
+            for (int32 First = 0; First < Total; First += Limit) {
+                const int32 Last = FMath::Min(First + Limit, Total);
+                FPage &Page = Sheets.AddDefaulted_GetRef();
+                Page.Subject = Source.Subject;
+                Page.Subject.Sheet = First / Limit;
+                Page.Title = Source.Title;
+                Page.Story = Source.Story;
+                Page.Range = FText::Format(LOCTEXT("Range", "{0}–{1} / {2}"),
+                    FText::AsNumber(First + 1), FText::AsNumber(Last), FText::AsNumber(Total));
+                Page.Lines.Reserve(Last - First);
+                for (int32 I = First; I < Last; ++I) Page.Lines.Add(MoveTemp(Source.Lines[I]));
+            }
+        }
+        Book = MoveTemp(Sheets);
+    }
+
+    TArray<FPage> Read(TConstArrayView<FMythicQuestJournalEntry> Journal, TConstArrayView<FObjectiveProgress> Tasks) {
+        TMap<const UObjectiveDefinition *, const FObjectiveProgress *> Granted;
+        for (const auto &Task : Tasks) {
+            if (Task.Definition && Task.TrackingId) Granted.Add(Task.Definition, &Task);
+        }
+
+        TArray<FPage> Result;
+        TSet<const UObjectiveDefinition *> InQuest;
+        for (const auto &Entry : Journal) {
+            const auto *Quest = Entry.Quest.Get();
+            if (!Quest || Entry.State == EMythicQuestState::NotStarted) continue;
+            FPage Page;
+            Page.Subject.Quest = Entry.Quest;
+            Page.Title.Caption = Quest->JournalTitle;
+            Page.Story = Quest->JournalText;
+            const bool bActive = Entry.State == EMythicQuestState::Active;
+            // The authored order includes steps the server may not have given to this player.
+            for (const auto &Task : Quest->Tasks) {
+                if (const auto *Progress = Granted.FindRef(Task)) {
+                    InQuest.Add(Task);
+                    AddTask(Page, *Progress, bActive);
+                }
+            }
+            if (Page.Title.Caption.IsEmptyOrWhitespace()) {
+                if (Page.Lines.IsEmpty() && Page.Story.IsEmptyOrWhitespace()) continue;
+                Page.Title.Caption = Page.Lines.IsEmpty() ? LOCTEXT("Unnamed", "Notes") : Page.Lines[0].Caption;
+            }
+            if (!bActive) {
+                const bool bDone = Entry.State == EMythicQuestState::Completed;
+                Page.Title.Mark = bDone ? EMark::Complete : EMark::Lost;
+                Page.Title.Detail = bDone ? LOCTEXT("Completed", "Completed") : LOCTEXT("Failed", "Failed");
+            }
+            Result.Add(MoveTemp(Page));
+        }
+
+        Result.StableSort([](const FPage &A, const FPage &B) {
+            if (A.Title.Mark != B.Title.Mark) return A.Title.Mark < B.Title.Mark;
+            return A.Title.Caption.CompareTo(B.Title.Caption) < 0;
+        });
+
+        FPage Separate;
+        for (const auto &Task : Tasks) {
+            if (Task.Definition && Task.TrackingId && !InQuest.Contains(Task.Definition)) AddTask(Separate, Task, true);
+        }
+        if (!Separate.Lines.IsEmpty()) {
+            Separate.Lines.StableSort([](const FLine &A, const FLine &B) {
+                return A.Task && !B.Task;
+            });
+            Separate.Title.Caption = LOCTEXT("Tasks", "Tasks");
+            const bool bFinished = Separate.Lines[0].Task == 0;
+            if (bFinished) Separate.Title.Mark = EMark::Complete;
+            Result.Insert(MoveTemp(Separate), bFinished ? Result.Num() : 0);
+        }
+        return Result;
     }
 }
 
+using MythicJournal::EMark;
+using MythicJournal::FPage;
+using MythicJournal::FLine;
+using MythicJournal::FSubject;
 
-void UMythicJournalPageWidget::NativeConstruct() {
-    if (!bPoolsBuilt) {
-        bPoolsBuilt = true;
+namespace {
+    void Note(UCommonTextBlock &Block, const FText &Text) {
+        Block.SetText(Text);
+        Block.SetVisibility(Text.IsEmptyOrWhitespace() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    }
+}
 
-        if (QuestList) {
-            for (int32 i = 0; i < PrewarmQuestCount; ++i) {
-                GetOrCreateQuestRow(i);
-            }
-        }
-        if (TaskList) {
-            for (int32 i = 0; i < PrewarmTaskCount; ++i) {
-                GetOrCreateTaskRow(i);
-            }
+void UMythicJournalIndexRow::NativeOnListItemObjectSet(UObject *Object) {
+    Super::NativeOnListItemObjectSet(Object);
+    Write(*CastChecked<UMythicJournalLeaf>(Object));
+}
+
+void UMythicJournalIndexRow::Write(const UMythicJournalLeaf &Leaf) {
+    Caption->SetText(Leaf.Heading.Caption);
+    Note(*Detail, Leaf.Heading.Detail);
+    StandingHeading->SetVisibility(Leaf.bStartsStanding ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (auto *Ink = Mark->GetDynamicMaterial()) {
+        Ink->SetScalarParameterValue(TEXT("Sign"), static_cast<float>(Leaf.Heading.Mark));
+    }
+}
+
+void UMythicJournalLine::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    if (!Glyph) return;
+    FMythicActionRim::Attach(*Glyph);
+    Glyph->SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputClickAction());
+    OnFocusReceived().AddUObject(this, &ThisClass::RefreshCommand, true);
+    OnFocusLost().AddUObject(this, &ThisClass::RefreshCommand, false);
+}
+
+void UMythicJournalLine::NativeOnPressed() {
+    Press.Begin();
+    Super::NativeOnPressed();
+}
+
+void UMythicJournalLine::Retire() {
+    Press.Display(0);
+    SetVisibility(ESlateVisibility::Collapsed);
+}
+
+void UMythicJournalLine::RefreshCommand(bool bFocused) {
+    UMythicUIManagerSubsystem::Transition(Command, TaskId() && bFocused
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UMythicJournalLine::Write(const FLine &Line) {
+    Press.Display(Line.Task);
+    Caption->SetText(Line.Caption);
+    Note(*Detail, Line.Detail);
+    if (Optional) Optional->SetVisibility(Line.bOptional ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (CoinGroup) {
+        CoinGroup->SetVisibility(Line.Coins > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (Line.Coins > 0) Coins->SetText(FText::AsNumber(Line.Coins));
+    }
+    if (KeyRoom) KeyRoom->SetVisibility(TaskId() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Verb) {
+        Verb->SetText(Line.Mark == EMark::Pin ? LOCTEXT("Unfollow", "Unfollow") : LOCTEXT("Follow", "Follow"));
+        RefreshCommand(HasUserFocus(GetOwningPlayer()));
+    }
+    if (auto *Ink = Mark->GetDynamicMaterial()) {
+        Ink->SetScalarParameterValue(TEXT("Sign"), static_cast<float>(Line.Mark));
+    }
+    SetVisibility(ESlateVisibility::Visible);
+}
+
+void UMythicJournalPageWidget::NativeOnInitialized() {
+    Super::NativeOnInitialized();
+    Find->Connect(*Index);
+    Find->OnFilterChanged.BindUObject(this, &ThisClass::RefreshMatches, false);
+    Find->PageSource.BindWeakLambda(this, [this]() -> UListView * {
+        return IsActivated() && Find->IsVisible() ? Index.Get() : nullptr;
+    });
+    Index->OnItemSelectionChanged().AddUObject(this, &ThisClass::OnPageSelected);
+    Index->OnItemClicked().AddUObject(this, &ThisClass::OpenSubject);
+}
+
+FReply UMythicJournalPageWidget::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (Find->IsVisible()) {
+        if (Find->PreviewShortcut(Event)) return FReply::Handled();
+        if (Find->IsSearching() && FSlateApplication::Get().GetNavigationActionFromKey(Event) == EUINavigationAction::Back) {
+            if (!Event.IsRepeat()) Find->HandleBack();
+            return FReply::Handled();
         }
     }
+    return Super::NativeOnPreviewKeyDown(Geometry, Event);
+}
 
-    Super::NativeConstruct();
+bool UMythicJournalPageWidget::NativeOnHandleBackAction() {
+    return (Find->IsVisible() && Find->HandleBack()) || Super::NativeOnHandleBackAction();
 }
 
 void UMythicJournalPageWidget::NativeOnActivated() {
     Super::NativeOnActivated();
-    Bind();
-    RefreshQuestList();
-    RefreshDetail();
+    const auto *PC = Cast<AMythicPlayerController>(GetOwningPlayer());
+    auto *PS = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
+    Journal = PS ? PS->GetQuestJournal() : nullptr;
+    Reputation = PS ? PS->GetReputation() : nullptr;
+    Tracker = PC ? PC->GetObjectiveTracker() : nullptr;
+    if (Journal.IsValid()) Journal->OnQuestsChanged.AddDynamic(this, &ThisClass::HandleJournalChanged);
+    if (Reputation.IsValid()) Reputation->OnChanged.AddUObject(this, &ThisClass::HandleJournalChanged);
+    if (Tracker.IsValid()) {
+        Tracker->OnObjectivesChanged.AddDynamic(this, &ThisClass::HandleJournalChanged);
+        Tracker->OnFollowedTaskChanged.AddUObject(this, &ThisClass::HandleJournalChanged);
+    }
+    HandleJournalChanged();
+}
+
+void UMythicJournalPageWidget::Unbind() {
+    if (Journal.IsValid()) Journal->OnQuestsChanged.RemoveDynamic(this, &ThisClass::HandleJournalChanged);
+    if (Reputation.IsValid()) Reputation->OnChanged.RemoveAll(this);
+    if (Tracker.IsValid()) {
+        Tracker->OnObjectivesChanged.RemoveDynamic(this, &ThisClass::HandleJournalChanged);
+        Tracker->OnFollowedTaskChanged.RemoveAll(this);
+    }
+    for (const auto &Step : Steps) Step->Retire();
+    Find->Reset();
+    Journal.Reset();
+    Tracker.Reset();
+    Reputation.Reset();
+    Current = INDEX_NONE;
 }
 
 void UMythicJournalPageWidget::NativeOnDeactivated() {
@@ -61,329 +272,258 @@ void UMythicJournalPageWidget::NativeDestruct() {
     Super::NativeDestruct();
 }
 
-UMythicQuestJournalComponent *UMythicJournalPageWidget::GetJournal() const {
-    if (const APlayerController *PC = GetOwningPlayer()) {
-        if (AMythicPlayerState *PS = PC->GetPlayerState<AMythicPlayerState>()) {
-            return PS->GetQuestJournal();
+void UMythicJournalPageWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    LinePool.ReleaseAllSlateResources();
+}
+
+void UMythicJournalPageWidget::AppendStanding() {
+    if (!Reputation.IsValid()) return;
+    const auto *World = AMythicLivingWorldReplicator::ForWorld(GetWorld());
+    FNumberFormattingOptions Signed;
+    Signed.SetAlwaysSign(true).SetMaximumFractionalDigits(0);
+    for (const auto &Known : Reputation->GetRows()) {
+        if (!Known.Faction.IsValid()) continue;
+        auto &Page = Pages.AddDefaulted_GetRef();
+        Page.Subject.Faction = Known.Faction;
+        const auto *People = World ? World->GetFactionProxy(Known.Faction) : nullptr;
+        Page.Title.Caption = People && !People->DisplayName.IsEmptyOrWhitespace()
+            ? People->DisplayName : LOCTEXT("Unknown", "Unknown people");
+        Page.Title.Mark = Known.bWanted ? EMark::Lost : EMark::Faction;
+        Page.Title.Detail = Reputation->GetWord(Known.Faction).Name;
+        Page.Title.Coins = Known.Bounty;
+        if (Known.bWanted) {
+            Page.Title.Detail = FText::Format(LOCTEXT("Wanted", "Wanted · {0}"), Page.Title.Detail);
+            Page.Story = LOCTEXT("Hunted", "Their guards are looking for you. Surrender to a guard or stay out of sight.");
+        } else if (Known.Bounty > 0) {
+            Page.Story = LOCTEXT("Debt", "Pay a guard before they come to collect.");
+        }
+        for (const auto &Deed : Known.Deeds) {
+            const auto Name = UMythicRelationsAndLawSettings::Get().NameDeed(Deed);
+            if (Name.IsEmptyOrWhitespace()) continue;
+            auto &Line = Page.Lines.AddDefaulted_GetRef();
+            Line.Caption = Name;
+            Line.Detail = FText::AsNumber(Deed.Standing, &Signed);
+            Line.Mark = Deed.Standing < 0.f ? EMark::Lost : EMark::Gain;
+            Line.Coins = Deed.Coins;
         }
     }
-    return nullptr;
 }
 
-UObjectiveTracker *UMythicJournalPageWidget::GetTracker() const {
-    if (const AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOwningPlayer())) {
-        return PC->GetObjectiveTracker();
+UMythicJournalLine &UMythicJournalPageWidget::LineAt(int32 Position) {
+    if (Steps.IsValidIndex(Position)) return *Steps[Position];
+    auto *Row = LinePool.GetOrCreateInstance<UMythicJournalLine>(StepClass);
+    Steps.Add(Row);
+    TaskList->AddChild(Row);
+    Row->SetIsFocusable(true);
+    Row->OnFocusReceived().AddWeakLambda(this, [this, Row] {
+        if (bUpdating) return;
+        const auto *Settings = UMythicUserSettings::Get();
+        Transcript->ScrollWidgetIntoView(Row, !Settings || !Settings->GetReducedInterfaceMotion());
+    });
+    Row->OnClicked().AddUObject(this, &ThisClass::Follow, Row);
+    Row->SetNavigationRuleExplicit(EUINavigation::Left, Index);
+    return *Row;
+}
+
+int32 UMythicJournalPageWidget::FindPage(const FSubject &Subject) const {
+    return Pages.IndexOfByPredicate([&Subject](const FPage &Page) { return Page.Subject == Subject; });
+}
+
+UWidget *UMythicJournalPageWidget::NativeGetDesiredFocusTarget() const {
+    if (Find->IsVisible() && Find->HasControlsFocus()) return Find->FocusedControl();
+    if (Pages.IsValidIndex(Current)) return Index;
+    if (Find->IsVisible()) return Find->EmptyTarget();
+    return Super::NativeGetDesiredFocusTarget();
+}
+
+void UMythicJournalPageWidget::BuildIndex() {
+    TMap<FSubject, UMythicJournalLeaf *> Existing;
+    for (UMythicJournalLeaf *Leaf : Leaves) Existing.Add(Leaf->Subject, Leaf);
+    Leaves.Reset(Pages.Num());
+    TArray<FMythicCollectionChoice> Choices;
+    Choices.Reserve(Pages.Num());
+    bool bLong = false;
+    for (int32 I = 0; I < Pages.Num(); ++I) {
+        const FPage &Page = Pages[I];
+        auto *Leaf = Existing.FindRef(Page.Subject);
+        if (!Leaf) Leaf = NewObject<UMythicJournalLeaf>(this);
+        Leaves.Add(Leaf);
+        Leaf->Subject = Page.Subject;
+        Leaf->Page = I;
+        Leaf->Heading = Page.Title;
+        Leaf->bStartsStanding = I && Page.Subject.Faction.IsValid() && !Pages[I - 1].Subject.Faction.IsValid();
+        if (!Page.Range.IsEmpty()) {
+            bLong = true;
+            if (!Page.Subject.Quest.IsValid() && !Page.Subject.Faction.IsValid()) {
+                Leaf->Heading.Caption = Page.Lines[0].Caption;
+            }
+            Leaf->Heading.Detail = Page.Range;
+        }
+        auto &Choice = Choices.Emplace_GetRef(Leaf, Page.Title.Caption);
+        Choice.Include(Page.Title.Detail);
+        Choice.Include(Page.Story);
+        for (const FLine &Line : Page.Lines) Choice.Include(Line.Caption);
     }
-    return nullptr;
+    Find->SetVisibility(bLong || Pages.Num() > LinesPerLeaf || Find->IsFiltered() || Find->HasControlsFocus()
+        ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    Find->Present(MoveTemp(Choices));
+    if (!Find->IsVisible()) Index->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Stop);
+    for (const auto &Leaf : Leaves) {
+        if (auto *Row = Cast<UMythicJournalIndexRow>(Index->GetEntryWidgetFromItem(Leaf))) Row->Write(*Leaf);
+    }
 }
 
-UMythicReputationComponent *UMythicJournalPageWidget::GetReputation() const {
-    const auto *PC = GetOwningPlayer();
-    const auto *PS = PC ? PC->GetPlayerState<AMythicPlayerState>() : nullptr;
-    return PS ? PS->GetReputation() : nullptr;
-}
-
-void UMythicJournalPageWidget::Bind() {
-    if (bBound) {
+void UMythicJournalPageWidget::RefreshMatches(bool bRebuilt) {
+    if (bUpdating && !bRebuilt) return;
+    TGuardValue<bool> Updating(bUpdating, true);
+    const auto &Matches = Find->Matches();
+    if (Index->GetListItems() != Matches) Index->SetListItems(Matches);
+    const bool bEmpty = Matches.IsEmpty();
+    EmptyState_Journal->SetVisibility(bEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    DetailRail->SetVisibility(bEmpty ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+    if (bEmpty) {
+        for (const auto &Step : Steps) Step->Retire();
+        Title_Journal->SetText(Find->IsFiltered() ? LOCTEXT("Nothing", "No matches") : LOCTEXT("Blank", "No entries yet"));
+        Txt_Empty->SetText(Find->IsFiltered() ? LOCTEXT("Shorter", "Try fewer words.")
+            : LOCTEXT("New", "Your tasks and faction standing will appear here."));
+        Current = INDEX_NONE;
         return;
     }
-    if (UMythicQuestJournalComponent *Journal = GetJournal()) {
-        Journal->OnQuestsChanged.AddDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
-    }
-    if (UObjectiveTracker *Tracker = GetTracker()) {
-        Tracker->OnObjectivesChanged.AddDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
-    }
-    if (auto *Reputation = GetReputation()) {
-        ReputationHandle = Reputation->OnChanged.AddUObject(this, &UMythicJournalPageWidget::HandleJournalChanged);
-    }
-    bBound = true;
-}
 
-void UMythicJournalPageWidget::Unbind() {
-    if (!bBound) {
-        return;
-    }
-    if (UMythicQuestJournalComponent *Journal = GetJournal()) {
-        Journal->OnQuestsChanged.RemoveDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
-    }
-    if (UObjectiveTracker *Tracker = GetTracker()) {
-        Tracker->OnObjectivesChanged.RemoveDynamic(this, &UMythicJournalPageWidget::HandleJournalChanged);
-    }
-    if (auto *Reputation = GetReputation()) {
-        Reputation->OnChanged.Remove(ReputationHandle);
-    }
-    bBound = false;
+    const int32 Saved = Selection ? FindPage(*Selection) : INDEX_NONE;
+    const int32 Wanted = !bRebuilt && !Find->IsFiltered() && Saved != INDEX_NONE ? Saved : Current;
+    auto *Leaf = Leaves.IsValidIndex(Wanted) && Matches.Contains(Leaves[Wanted].Get())
+        ? Leaves[Wanted].Get() : CastChecked<UMythicJournalLeaf>(Matches[0]);
+    const bool bTurn = Current != Leaf->Page || (bRebuilt && (!Selection || *Selection != Leaf->Subject));
+    Current = Leaf->Page;
+    if (Index->GetSelectedItem() != Leaf) Find->Reveal(Leaf);
+    ShowEntry(bTurn);
 }
 
 void UMythicJournalPageWidget::HandleJournalChanged() {
-    RefreshQuestList();
-    RefreshDetail();
-}
+    if (bUpdating || !IsActivated() || !StepClass) return;
+    TGuardValue<bool> Updating(bUpdating, true);
+    auto *Player = GetOwningPlayer();
+    const bool bAtIndex = Index->HasUserFocus(Player) || Index->HasUserFocusedDescendants(Player);
+    const auto *Reading = Steps.FindByPredicate([Player](const auto &Line) { return Line->HasUserFocus(Player); });
+    const bool bAtLine = Reading != nullptr;
+    const uint32 ReadingId = bAtLine ? (*Reading)->TaskId() : 0;
+    const auto Previous = Pages.IsValidIndex(Current) ? TOptional<FSubject>(Pages[Current].Subject) : Selection;
+    const auto *Chosen = Tracker.IsValid() ? Tracker->GetFollowedTask() : nullptr;
 
+    Pages = MythicJournal::Read(Journal.IsValid() ? MakeConstArrayView(Journal->GetQuests()) : TConstArrayView<FMythicQuestJournalEntry>(),
+        Tracker.IsValid() ? MakeConstArrayView(Tracker->GetActiveObjectives()) : TConstArrayView<FObjectiveProgress>());
+    const int32 Work = Pages.Num();
+    AppendStanding();
+    const int32 Subjects = Pages.Num();
+    MythicJournal::Paginate(Pages, LinesPerLeaf);
 
-FMythicJournalQuestRow &UMythicJournalPageWidget::GetOrCreateQuestRow(int32 Index) {
-    if (QuestPool.IsValidIndex(Index)) {
-        return QuestPool[Index];
-    }
-
-    FMythicJournalQuestRow Row;
-    UCommonTextBlock *Title = nullptr;
-    UCommonTextBlock *State = nullptr;
-    Row.Button = FMythicUIStyle::MakeButton(this, EMythicTextRole::Body, Title, &State);
-    Row.Title = Title;
-    Row.State = State;
-
-    Row.Proxy = NewObject<UMythicQuestClickProxy>(this);
-    Row.Proxy->Page = this;
-    FMythicUIStyle::BindButtonClicked(Row.Button, Row.Proxy,
-                                      GET_FUNCTION_NAME_CHECKED(UMythicQuestClickProxy, HandleClicked));
-
-    Row.Button->SetVisibility(ESlateVisibility::Collapsed);
-    QuestList->AddChild(Row.Button);
-
-    QuestPool.Add(Row);
-    return QuestPool.Last();
-}
-
-FMythicJournalTaskRow &UMythicJournalPageWidget::GetOrCreateTaskRow(int32 Index) {
-    if (TaskPool.IsValidIndex(Index)) {
-        return TaskPool[Index];
-    }
-
-    FMythicJournalTaskRow Row;
-    Row.Text = FMythicUIStyle::MakeText(this, EMythicTextRole::Body);
-    Row.Text->SetVisibility(ESlateVisibility::Collapsed);
-    TaskList->AddChild(Row.Text);
-
-    TaskPool.Add(Row);
-    return TaskPool.Last();
-}
-
-
-FText UMythicJournalPageWidget::DescribeState(EMythicQuestState State) {
-    switch (State) {
-        case EMythicQuestState::Active:
-            return NSLOCTEXT("Mythic", "QuestActive", "In hand");
-        case EMythicQuestState::Completed:
-            return NSLOCTEXT("Mythic", "QuestDone", "Done");
-        case EMythicQuestState::Failed:
-            return NSLOCTEXT("Mythic", "QuestFailed", "Lost");
-        default:
-            return NSLOCTEXT("Mythic", "QuestNotStarted", "Not begun");
-    }
-}
-
-void UMythicJournalPageWidget::RefreshQuestList() {
-    if (!QuestList) {
-        return;
-    }
-    const UMythicQuestJournalComponent *Journal = GetJournal();
-    const TArray<FMythicQuestJournalEntry> Entries =
-        Journal ? Journal->GetQuests() : TArray<FMythicQuestJournalEntry>();
-
-    TArray<const FMythicQuestJournalEntry *> Ordered;
-    Ordered.Reserve(Entries.Num());
-    for (const FMythicQuestJournalEntry &E : Entries) {
-        if (E.Quest) {
-            Ordered.Add(&E);
-        }
-    }
-    Ordered.Sort([](const FMythicQuestJournalEntry &A, const FMythicQuestJournalEntry &B) {
-        const auto Rank = [](EMythicQuestState S) {
-            return S == EMythicQuestState::Active ? 0 : (S == EMythicQuestState::NotStarted ? 1 : 2);
-        };
-        const int32 RA = Rank(A.State);
-        const int32 RB = Rank(B.State);
-        if (RA != RB) {
-            return RA < RB;
-        }
-        return A.Quest->JournalTitle.CompareTo(B.Quest->JournalTitle) < 0;
-    });
-
-    int32 Used = 0;
-    bool bSelectionStillListed = false;
-    for (const FMythicQuestJournalEntry *E : Ordered) {
-        FMythicJournalQuestRow &Row = GetOrCreateQuestRow(Used++);
-        Row.Proxy->Quest = E->Quest;
-        const bool bActive = (E->State == EMythicQuestState::Active);
-        Row.Title->SetText(E->Quest->JournalTitle);
-        Row.Title->SetColorAndOpacity(FSlateColor(bActive ? FMythicUIStyle::Get().Ink
-                                                          : FMythicUIStyle::Get().InkSubtle));
-        FMythicUIStyle::SetOptionalText(Row.State, DescribeState(E->State),
-                                        bActive ? FMythicUIStyle::Get().Caution : FMythicUIStyle::Get().InkSubtle);
-        Row.Button->SetVisibility(ESlateVisibility::Visible);
-
-        if (E->Quest == SelectedQuest) {
-            bSelectionStillListed = true;
-        }
-    }
-
-    const int32 Quests = Used;
-    if (Hdr_Quests) Hdr_Quests->SetVisibility(Quests > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    Used = AddFactionRows(Used);
-    for (int32 i = Used; i < QuestPool.Num(); ++i) {
-        QuestPool[i].Button->SetVisibility(ESlateVisibility::Collapsed);
-        QuestPool[i].Proxy->Quest = nullptr;
-    }
-
-    const auto *Reputation = GetReputation();
-    if (SelectedFaction.IsValid() && (!Reputation || !Reputation->Find(SelectedFaction))) SelectedFaction = {};
-    if (!bSelectionStillListed && !SelectedFaction.IsValid()) {
-        SelectedQuest = Quests > 0 ? Ordered[0]->Quest : nullptr;
-        if (!SelectedQuest && Used > 0) SelectedFaction = QuestPool[0].Proxy->Faction;
-    }
-
-    const bool bEmpty = Used == 0;
-    if (Txt_Empty) {
-        Txt_Empty->SetText(NSLOCTEXT("Mythic", "JournalEmpty",
-                                     "Undertakings you accept are written here, with what remains of each."));
-        Txt_Empty->SetVisibility(bEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    }
-    FMythicUIStyle::ShowEmptyState(this, TEXT("EmptyState_Journal"), bEmpty);
-    if (UWidget *Detail = GetWidgetFromName(TEXT("DetailRail"))) {
-        Detail->SetVisibility(bEmpty ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
-    }
-}
-
-void UMythicJournalPageWidget::RefreshDetail() {
-    if (SelectedFaction.IsValid()) {
-        ShowFaction();
-        return;
-    }
-    const UMythicQuestDefinition *Quest = SelectedQuest;
-
-    if (Hdr_Tasks) Hdr_Tasks->SetText(NSLOCTEXT("Mythic", "JournalTasks", "What remains"));
-    if (Txt_QuestTitle) {
-        Txt_QuestTitle->SetText(Quest ? Quest->JournalTitle
-                                      : NSLOCTEXT("Mythic", "JournalNoQuestTitle", "Nothing taken on"));
-    }
-    if (Txt_QuestBody) {
-        Txt_QuestBody->SetText(Quest ? Quest->JournalText
-                                     : NSLOCTEXT("Mythic", "JournalNoQuestBody",
-                                                 "Undertakings you accept are written here, with what remains of each."));
-    }
-    if (Txt_QuestState) {
-        const UMythicQuestJournalComponent *Journal = GetJournal();
-        Txt_QuestState->SetText(Quest && Journal ? DescribeState(Journal->GetQuestState(Quest)) : FText::GetEmpty());
-    }
-
-    if (!TaskList) {
-        return;
-    }
-
-    const UObjectiveTracker *Tracker = GetTracker();
-    int32 Used = 0;
-    if (Quest) {
-        for (const TObjectPtr<UObjectiveDefinition> &Task : Quest->Tasks) {
-            if (!Task) {
-                continue;
+    // A host update can move the focused task to another page.
+    int32 Marked = INDEX_NONE;
+    Current = Previous ? FindPage(*Previous) : INDEX_NONE;
+    for (int32 I = 0; I < Pages.Num(); ++I) {
+        auto &Page = Pages[I];
+        for (auto &Line : Page.Lines) {
+            if (ReadingId && ReadingId == Line.Task) Current = I;
+            if (Chosen && Line.Task == Chosen->TrackingId) {
+                Line.Mark = Page.Title.Mark = EMark::Pin;
+                Marked = I;
             }
-            FObjectiveProgress Prog;
-            const bool bTracked = Tracker && Tracker->FindObjectiveProgress(Task.Get(), Prog);
-            const bool bDone = bTracked && Prog.bCompleted;
-
-            FText Line = Task->DisplayText;
-            if (bTracked && !bDone && Task->RequiredCount > 1) {
-                Line = FText::Format(NSLOCTEXT("Mythic", "TaskProgress", "{0}   {1}/{2}"), Line,
-                                     FText::AsNumber(Prog.CurrentCount), FText::AsNumber(Task->RequiredCount));
-            }
-            const auto &Style = FMythicUIStyle::Get();
-            ShowLine(Used++, Line, bDone ? Style.Positive : bTracked ? Style.Ink : Style.InkSubtle);
         }
     }
-    HideLinesFrom(Used);
-}
+    if (Current == INDEX_NONE) Current = Marked;
+    if (!Subjects) Selection.Reset();
+    BuildIndex();
+    Hdr_Quests->SetText(!Work && Subjects ? LOCTEXT("Standing", "Standing") : LOCTEXT("Index", "Entries"));
+    Note(*IndexCount, !Subjects || Find->IsVisible() ? FText::GetEmpty() : FText::AsNumber(Subjects));
+    RefreshMatches(true);
 
-void UMythicJournalPageWidget::ShowLine(int32 Index, const FText &Line, const FLinearColor &Colour) {
-    auto &Row = GetOrCreateTaskRow(Index);
-    Row.Text->SetText(Line);
-    Row.Text->SetColorAndOpacity(FSlateColor(Colour));
-    Row.Text->SetVisibility(ESlateVisibility::HitTestInvisible);
-}
-
-void UMythicJournalPageWidget::HideLinesFrom(int32 Index) {
-    for (; Index < TaskPool.Num(); ++Index) TaskPool[Index].Text->SetVisibility(ESlateVisibility::Collapsed);
-}
-
-FText UMythicJournalPageWidget::NameFaction(FMythicFactionId Faction) const {
-    const auto *World = AMythicLivingWorldReplicator::ForWorld(GetWorld());
-    const auto *Known = World ? World->GetFactionProxy(Faction) : nullptr;
-    return Known ? Known->DisplayName : NSLOCTEXT("Mythic", "UnknownFaction", "Unknown people");
-}
-
-int32 UMythicJournalPageWidget::AddFactionRows(int32 Used) {
-    const auto *Reputation = GetReputation();
-    const auto Rows = Reputation ? Reputation->GetRows() : TConstArrayView<FMythicReputationRow>();
-    if (!StandingHeading) {
-        StandingHeading = FMythicUIStyle::MakeText(this, EMythicTextRole::Heading);
-        StandingHeading->SetText(NSLOCTEXT("Mythic", "JournalStanding", "Standing"));
+    if (bAtLine && Pages.IsValidIndex(Current)) {
+        for (int32 I = 0; I < Pages[Current].Lines.Num(); ++I) {
+            if (ReadingId && Steps[I]->TaskId() == ReadingId) {
+                Steps[I]->SetUserFocus(Player);
+                Transcript->ScrollWidgetIntoView(Steps[I], false);
+                return;
+            }
+        }
     }
-    StandingHeading->SetVisibility(Rows.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    if (Rows.IsEmpty()) return Used;
-    // The heading and the rows below it move behind however many quests there are.
-    QuestList->RemoveChild(StandingHeading);
-    QuestList->AddChild(StandingHeading);
-
-    const auto &Style = FMythicUIStyle::Get();
-    for (const auto &Known : Rows) {
-        auto &Row = GetOrCreateQuestRow(Used++);
-        QuestList->RemoveChild(Row.Button);
-        QuestList->AddChild(Row.Button);
-        Row.Proxy->Quest = nullptr;
-        Row.Proxy->Faction = Known.Faction;
-        const auto &Word = Reputation->GetWord(Known.Faction);
-        Row.Title->SetText(NameFaction(Known.Faction));
-        Row.Title->SetColorAndOpacity(FSlateColor(Style.Ink));
-        const auto State = Known.bWanted ? NSLOCTEXT("Mythic", "FactionWanted", "Wanted")
-            : Known.Bounty > 0 ? FText::Format(NSLOCTEXT("Mythic", "FactionBounty", "{0}, {1} {1}|plural(one=coin,other=coins) owed"), Word.Name, Known.Bounty) : Word.Name;
-        FMythicUIStyle::SetOptionalText(Row.State, State, Known.bWanted || Word.Stance == EMythicStance::Hostile ? Style.Negative
-            : Known.Bounty > 0 ? Style.Caution : Word.Stance == EMythicStance::Friendly ? Style.Positive : Style.InkSubtle);
-        Row.Button->SetVisibility(ESlateVisibility::Visible);
+    if (bAtIndex || HasUserFocus(Player) || bAtLine) {
+        UWidget *Target = NativeGetDesiredFocusTarget();
+        if (!Target) Target = this;
+        if (!Target->HasUserFocus(Player)) Target->SetUserFocus(Player);
     }
-    return Used;
 }
 
-void UMythicJournalPageWidget::ShowFaction() {
-    const auto &Style = FMythicUIStyle::Get();
-    const auto &Known = *GetReputation()->Find(SelectedFaction);
-    const auto &Word = GetReputation()->GetWord(SelectedFaction);
-    if (Txt_QuestTitle) Txt_QuestTitle->SetText(NameFaction(SelectedFaction));
-    if (Txt_QuestState) Txt_QuestState->SetText(Word.Name);
-    if (Hdr_Tasks) Hdr_Tasks->SetText(NSLOCTEXT("Mythic", "JournalDeeds", "What they remember"));
-    if (Txt_QuestBody) {
-        Txt_QuestBody->SetText(Known.Bounty > 0
-            ? FText::Format(Known.bWanted
-                ? NSLOCTEXT("Mythic", "BountyWanted", "Their guards are after you for {0} {0}|plural(one=coin,other=coins). Give yourself up to one of them, or stay out of sight.")
-                : NSLOCTEXT("Mythic", "BountyOwed", "You owe them {0} {0}|plural(one=coin,other=coins). Pay one of their guards before they come for it."), Known.Bounty)
-            : NSLOCTEXT("Mythic", "BountyNone", "You owe them nothing."));
+void UMythicJournalPageWidget::ShowEntry(bool bTurning) {
+    const auto &Page = Pages[Current];
+    if (!Find->IsFiltered()) Selection = Page.Subject;
+    const bool bFaction = Page.Subject.Faction.IsValid();
+    Index->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
+    Note(*SheetNumber, Page.Range);
+    Note(*Txt_QuestTitle, Page.Title.Caption);
+    Note(*Txt_QuestState, Page.Title.Detail);
+    Note(*Txt_QuestBody, Page.Story);
+    Debt->SetVisibility(Page.Title.Coins ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Page.Title.Coins) Bounty->SetText(FText::AsNumber(Page.Title.Coins));
+    const int32 Total = Page.Lines.Num();
+    Note(*Hdr_Tasks, !Total || (!bFaction && !Page.Subject.Quest.IsValid()) ? FText::GetEmpty()
+        : bFaction ? LOCTEXT("Deeds", "What they remember") : LOCTEXT("Steps", "Tasks"));
+    for (int32 I = 0; I < Total; ++I) {
+        LineAt(I).Write(Page.Lines[I]);
     }
-    if (!TaskList) return;
-    int32 Used = 0;
-    for (const auto &Deed : Known.Deeds) {
-        const auto Name = UMythicRelationsAndLawSettings::Get().NameDeed(Deed);
-        if (Name.IsEmpty()) continue;
-        FNumberFormattingOptions Signed;
-        Signed.SetAlwaysSign(true).SetMaximumFractionalDigits(0);
-        const auto Points = FText::AsNumber(Deed.Standing, &Signed);
-        const auto Line = Deed.Coins > 0 ? FText::Format(NSLOCTEXT("Mythic", "DeedPriced", "{0}   {1} standing, {2} coins"), Name, Points, Deed.Coins)
-            : FText::Format(NSLOCTEXT("Mythic", "Deed", "{0}   {1} standing"), Name, Points);
-        ShowLine(Used++, Line, Deed.Standing < 0.f ? Style.Negative : Style.Positive);
+    for (int32 I = Total; I < Steps.Num(); ++I) Steps[I]->Retire();
+    if (Total) Index->SetNavigationRuleExplicit(EUINavigation::Right, Steps[0]);
+    if (bTurning) {
+        Transcript->ScrollToStart();
+        UMythicUIManagerSubsystem::CancelTransition(Chapter);
+        Chapter->SetRenderOpacity(0.f);
+        UMythicUIManagerSubsystem::Transition(Chapter, ESlateVisibility::SelfHitTestInvisible);
     }
-    if (!Used) ShowLine(Used++, NSLOCTEXT("Mythic", "NoDeeds", "They remember nothing in particular."), Style.InkSubtle);
-    HideLinesFrom(Used);
 }
 
-void UMythicJournalPageWidget::SelectFaction(FMythicFactionId Faction) {
-    SelectedQuest = nullptr;
-    SelectedFaction = Faction;
-    RefreshDetail();
+void UMythicJournalPageWidget::OnPageSelected(UObject *Item) {
+    const auto *Leaf = Cast<UMythicJournalLeaf>(Item);
+    if (bUpdating || !Leaf || !Leaves.IsValidIndex(Leaf->Page) || Leaves[Leaf->Page] != Leaf) return;
+    TurnTo(Leaf->Page);
+}
+
+void UMythicJournalPageWidget::TurnTo(int32 Page) {
+    if (!Pages.IsValidIndex(Page)) return;
+    TGuardValue<bool> Updating(bUpdating, true);
+    if (Index->GetSelectedItem() != Leaves[Page]) Find->Reveal(Leaves[Page]);
+    if (Current == Page) return;
+    const bool bBack = Page < Current;
+    Current = Page;
+    ShowEntry(true);
+    UMythicInterfaceAudioSubsystem::Respond(this, bBack ? EMythicInterfaceSound::LeafBack : EMythicInterfaceSound::Leaf);
+}
+
+void UMythicJournalPageWidget::OpenSubject(UObject *Item) {
+    OnPageSelected(Item);
+    if (bUpdating || !Leaves.IsValidIndex(Current) || Leaves[Current] != Item) return;
+    const auto &Lines = Pages[Current].Lines;
+    if (Lines.IsEmpty()) return;
+    const int32 First = Lines.IndexOfByPredicate([](const FLine &Line) { return Line.Task != 0; });
+    Steps[First == INDEX_NONE ? 0 : First]->SetUserFocus(GetOwningPlayer());
+}
+
+void UMythicJournalPageWidget::Follow(UMythicJournalLine *Line) {
+    const uint32 Target = Line->TakeTask();
+    if (!Target || !IsActivated() || !Tracker.IsValid()) return;
+    const auto *Followed = Tracker->GetFollowedTask();
+    const bool bClear = Followed && Followed->TrackingId == Target;
+    if (Tracker->FollowTask(bClear ? 0 : Target)) {
+        UMythicInterfaceAudioSubsystem::Respond(this, bClear ? EMythicInterfaceSound::QuillLift : EMythicInterfaceSound::Quill);
+    }
 }
 
 void UMythicJournalPageWidget::SelectQuest(UMythicQuestDefinition *Quest) {
-    if (SelectedQuest == Quest) {
-        return;
-    }
-    SelectedFaction = {};
-    SelectedQuest = Quest;
-    RefreshDetail();
+    TurnTo(FindPage({Quest, {}}));
 }
+
+void UMythicJournalPageWidget::SelectFaction(FMythicFactionId Faction) {
+    TurnTo(FindPage({{}, Faction}));
+}
+
+#undef LOCTEXT_NAMESPACE

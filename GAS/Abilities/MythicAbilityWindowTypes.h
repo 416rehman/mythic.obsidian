@@ -6,6 +6,12 @@
 #include "World/Entity/MythicEntityId.h"
 #include "MythicAbilityWindowTypes.generated.h"
 
+/** The owner receives a reason, never the identity or position of an invalid target. */
+UENUM()
+enum class EMythicSkillRefusal : uint8 {
+    None, Unavailable, AlreadyActive, Cooldown, Stamina, Health, MissingItem, NoTarget, Blocked
+};
+
 UENUM(BlueprintType)
 enum class EMythicAbilityIntent : uint8 { Self, Ground, Hostile, Party };
 UENUM(BlueprintType)

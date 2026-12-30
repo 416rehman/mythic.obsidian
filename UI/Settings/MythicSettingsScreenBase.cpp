@@ -1,5 +1,6 @@
 
 #include "UI/Settings/MythicSettingsScreenBase.h"
+#include "UI/Dialogue/MythicSubtitleWidget.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "UI/Widgets/MythicListEntry.h"
@@ -124,6 +125,11 @@ void UMythicSettingsScreenBase::NativeOnActivated() {
     }
     Draft->RevertStaged();
     Draft->ReadDisplayModes(true);
+    Draft->OnPreviewChanged.AddWeakLambda(this, [this](FName Setting) {
+        if (Setting == FocusedRow.SourceName && UMythicSubtitleWidget::IsReadingOption(Setting)) {
+            ReadingSample->Preview(*Draft, Setting);
+        }
+    });
     ResizeHandle = FViewport::ViewportResizedEvent.AddUObject(this, &ThisClass::OnViewportResized);
     if (FMythicDisplayMode::CanChange(GetWorld())) {
         MonitorHandle = FSlateApplication::Get().GetPlatformApplication()->OnDisplayMetricsChanged().AddWeakLambda(
@@ -292,12 +298,14 @@ void UMythicSettingsScreenBase::PushChrome() {
     } else if (!bControlHelp && bHasFocus && SectionGroup) {
         HighlightSection(ActiveCategory == ControlsCategory ? SectionTitles.Last() : FocusedRow.Group);
     }
+    ReadingSample->Preview(*Draft, bHasFocus && !bControlHelp && ActionHelp.IsEmpty() ? FocusedRow.SourceName : NAME_None);
     if (Text_DetailTitle) {
         Text_DetailTitle->SetText(bControlHelp ? ControlsFocusTitle : (bHasFocus ? FocusedRow.Label : FText::GetEmpty()));
     }
     if (Text_DetailBody) {
         FText Detail = bControlHelp ? ControlsFocusBody : (bHasFocus ? FocusedRow.Description : EmptyDetailHint);
-        if (!bControlHelp && bHasFocus && FocusedRow.Source == EMythicSettingSource::Special) {
+        if (!bControlHelp && bHasFocus && (FocusedRow.SourceName == FMythicDisplayMode::WindowMode
+            || FocusedRow.SourceName == FMythicDisplayMode::Resolution)) {
             if (!FMythicDisplayMode::CanChange(GetWorld())) {
                 Detail = NSLOCTEXT("MythicSettings", "DisplayOutsideEditor", "Display changes are available in the standalone game.");
             } else if (FocusedRow.SourceName == FMythicDisplayMode::Resolution && !Draft->IsSettingAvailable(FocusedRow)) {
@@ -989,7 +997,10 @@ void UMythicSettingsScreenBase::SetFocusedRow(const FMythicSettingDefinition &Ro
 
 void UMythicSettingsScreenBase::MarkPendingApply() {
     for (const auto &Row : ActiveRows) {
-        if (Row && Row->GetDefinition().SourceName == FMythicDisplayMode::Resolution) Row->Redraw();
+        if (!Row) continue;
+        const FName Key = Row->GetDefinition().SourceName;
+        if (Key == FMythicDisplayMode::Resolution || Key == UMythicUserSettings::HUDPresetKey()
+            || UMythicUserSettings::HUDKeys().Contains(Key)) Row->Redraw();
     }
     for (UMythicSettingRowBase *Row : SessionRows) {
         if (Row && UMythicSettingAccess::GetSessionRuleTag(Row->GetDefinition()) == SESSION_RULE_SHAREDPARTY) {
@@ -1183,6 +1194,7 @@ void UMythicSettingsScreenBase::FollowVisibleRows(float) {
 
 void UMythicSettingsScreenBase::NativeOnDeactivated() {
     StopAudition();
+    if (Draft) Draft->OnPreviewChanged.RemoveAll(this);
     FViewport::ViewportResizedEvent.Remove(ResizeHandle);
     if (auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer())) {
         Input->OnInputMethodChangedNative.Remove(DeviceHandle);

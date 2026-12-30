@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicStatSheetWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "UI/Widgets/MythicSectionHeader.h"
 #include "UI/Widgets/MythicListEntry.h"
@@ -67,8 +68,8 @@ void UMythicStatReading::SetGauge(float Fraction) {
 void UMythicStatReading::Present(const FMythicStatLine &Line, bool bReserveBonus) {
     const auto &Style = FMythicUIStyle::Get();
     const auto Trend = Line.BonusTrend();
-    const FLinearColor Colour = Trend == EMythicStatTrend::Better ? Style.ComparisonBetter
-        : Trend == EMythicStatTrend::Worse ? Style.ComparisonWorse : Style.Ink;
+    const FLinearColor Colour = Trend == EMythicStatTrend::Better ? FMythicSignalPalette::Signal(EMythicSignalRole::Recovery, Style.ComparisonBetter)
+        : Trend == EMythicStatTrend::Worse ? FMythicSignalPalette::Signal(EMythicSignalRole::Harm, Style.ComparisonWorse) : Style.Ink;
     const bool bTotalOnly = Line.IsAllBonus();
     Branch->SetVisibility(ESlateVisibility::Collapsed);
     Caption->SetText(Line.Label);

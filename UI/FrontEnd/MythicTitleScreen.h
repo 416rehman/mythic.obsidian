@@ -102,6 +102,7 @@ public:
     FString Id;
     FUniqueNetIdPtr FriendId;
     bool bAvailable = true;
+    static UMythicJourneyVM *Preferred(TConstArrayView<UObject *> Entries, const FString &LastId);
     void SetDetail(const FText &Value) { UE_MVVM_SET_PROPERTY_VALUE(Detail, Value); }
 
     UPROPERTY(Transient)
@@ -174,6 +175,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyNote;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UEditableTextBox> CharacterName;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Records;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> FindGame;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Forward;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Alternate;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> Erase;
@@ -197,7 +199,11 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
     TMap<EMythicJourneyCommand, TObjectPtr<UMaterialInterface>> CommandPrints;
 
-    /** Maximum seconds on the opening painting while the platform restores a roster. Zero reveals the title immediately. */
+    /** Number of entries a player can see before Join needs a search field. Zero offers search for any results. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey", meta = (ClampMin = "0"))
+    int32 JoinRowsWithoutSearch = 6;
+
+    /** Maximum seconds to keep the travel lights up during roster restore. Zero reveals the title immediately. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey", meta = (ClampMin = "0", Units = "s"))
     float RosterWaitSeconds = 2.f;
 
@@ -247,6 +253,8 @@ private:
     void StartJoin();
     void RequestListings(uint32 Revision);
     void ListingsReady(bool bSuccess, const FText &Error, uint32 Revision);
+    void PrepareDirectory();
+    void FilterDirectory();
     void SearchFinished(bool bSuccess, const FText &Error, const UCommonSession_SearchSessionRequest *Listing = nullptr);
     void SessionFinished(const FOnlineResultInformation &Result);
     void RefreshButtons();
@@ -281,7 +289,10 @@ private:
     bool bChoosingHost = false;
     uint32 TitleRevision = 0;
     uint32 OpenRevision = 0;
-    FString LastSession;
+    // Search choices are weak. Keep the hidden records alive until the player leaves this source.
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UMythicJourneyVM>> BrowseResults;
+    TMap<EMythicBrowse, FString> LastSession;
     bool bWaiting = false;
     bool bSearching = false;
     bool bChangingPage = false;

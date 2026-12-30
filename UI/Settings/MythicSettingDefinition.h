@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
+#include "Styling/SlateBrush.h"
 #include "MythicSettingDefinition.generated.h"
 
 /** Units are formatted by the active locale. Unit placement can change with the language. */
@@ -175,6 +176,10 @@ struct MYTHIC_API FMythicSettingDefinition {
     /** The value Restore Defaults returns this to. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
     float DefaultValue = 0.0f;
+
+    /** Optional in-game mark printed next to the control it identifies. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Setting")
+    FSlateBrush Symbol;
 
     float EffectiveDisplayScale() const { return DisplayScale != 0.f ? DisplayScale : 1.f; }
     float SliderPosition(float Value) const;

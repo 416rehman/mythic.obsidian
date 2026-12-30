@@ -6,6 +6,8 @@
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 #include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UI/Widgets/MythicSignalSample.h"
+#include "Components/UniformGridPanel.h"
 
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
@@ -92,7 +94,22 @@ void UMythicSettingRowBase::ReleaseAccept() {
     }
 }
 
+void UMythicSettingRowBase::ReleaseSamples() {
+    if (!PaletteGuide || LastPalette == INDEX_NONE) return;
+    LastPalette = INDEX_NONE;
+    UMythicUIManagerSubsystem::CancelTransition(PaletteGuide);
+    PaletteGuide->SetVisibility(ESlateVisibility::Collapsed);
+    PaletteGuide->ClearChildren();
+    SamplePool.ReleaseAll();
+}
+
+void UMythicSettingRowBase::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    SamplePool.ReleaseAllSlateResources();
+}
+
 void UMythicSettingRowBase::NativeDestruct() {
+    ReleaseSamples();
     ReleaseAccept();
     if (Draft && DragPointer) Draft->FinishDrag(Definition.SourceName);
     DragPointer.Reset();
@@ -304,6 +321,12 @@ void UMythicSettingRowBase::Redraw() {
 void UMythicSettingRowBase::PushToWidgets() {
     if (!Draft) return;
     if (Text_Label) Text_Label->SetText(Definition.Label);
+    if (FieldMark && Definition.Symbol.GetResourceObject()) {
+        const bool bGroup = UMythicUserSettings::HUDKeys().Contains(Definition.SourceName);
+        const auto Mode = bGroup ? EMythicHUDMode(GetOptionIndex()) : EMythicHUDMode::Always;
+        const float Strength = Mode == EMythicHUDMode::Off ? .36f : Mode == EMythicHUDMode::Always ? 1.f : .78f;
+        UMythicUIManagerSubsystem::Transition(FieldMark, ESlateVisibility::HitTestInvisible, {}, Strength);
+    }
     const bool bEditable = IsAvailable();
     if (Btn_Switch) {
         UMythicUIManagerSubsystem::Transition(Btn_Switch, bEditable ? ESlateVisibility::Visible
@@ -314,6 +337,15 @@ void UMythicSettingRowBase::PushToWidgets() {
             : ESlateVisibility::HitTestInvisible);
     }
     if (Text_Value) Text_Value->SetText(GetValueText());
+    if (PaletteGuide && Definition.SourceName == UMythicUserSettings::SignalPaletteKey()) {
+        const int32 Choice = FMath::RoundToInt(Draft->ReadValue(Definition));
+        if (LastPalette != Choice) {
+            LastPalette = Choice;
+            UMythicSignalSample::Present(SamplePool, *PaletteGuide, SignalExampleClass, Choice);
+        }
+    } else {
+        ReleaseSamples();
+    }
     if (Edit_Value) {
         Edit_Value->SetIsReadOnly(!bEditable);
         Edit_Value->SetText(GetValueText());
@@ -349,7 +381,8 @@ void UMythicSettingRowBase::PaintControl(UImage *Mark, const UButton *Button, fl
     Ink->SetVectorParameterValue(Style.ClothDyeParameter,
         Style.FocusDyes.IsValidIndex(Dye) ? Style.FocusDyes[Dye] : Style.AccentBright);
     Ink->SetScalarParameterValue(Style.ClothPressParameter, bEnabled && bPressed);
-    Ink->SetScalarParameterValue(Style.ButtonActivationParameter, ActivationTime);
+    const bool bQuiet = Draft->ReadPreview(UMythicUserSettings::QuietFlashesKey(), Settings && Settings->GetQuietFlashes()) > .5f;
+    Ink->SetScalarParameterValue(Style.ButtonActivationParameter, bQuiet ? -10.f : ActivationTime);
     Ink->SetScalarParameterValue(Style.ClothFocusParameter, FocusTime);
     Ink->SetScalarParameterValue(Style.ClothMotionParameter, Draft->ReadPreview(
         UMythicUserSettings::InterfaceMotionKey(), Settings && Settings->GetReducedInterfaceMotion()));
@@ -459,6 +492,11 @@ void UMythicSettingRowBase::SetDefinition(const FMythicSettingDefinition &InDefi
                                           UMythicSettingsScreenBase *InScreen, UMythicSettingAccess *InDraft) {
     Draft = InDraft;
     Definition = InDefinition;
+    if (FieldMark) {
+        UMythicUIManagerSubsystem::CancelTransition(FieldMark);
+        FieldMark->SetVisibility(ESlateVisibility::Collapsed);
+        if (Definition.Symbol.GetResourceObject()) FieldMark->SetBrush(Definition.Symbol);
+    }
     Screen = InScreen;
     PushToWidgets();
     OnDefinitionSet();

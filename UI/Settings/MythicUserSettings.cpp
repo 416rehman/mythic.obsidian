@@ -25,7 +25,7 @@ namespace {
 constexpr float CameraShakeScales[] = {0.0f, 0.25f, 0.5f, 1.0f};
 }
 
-UMythicUserSettings::UMythicUserSettings() {}
+UMythicUserSettings::UMythicUserSettings() : SubtitleBacking(FMythicUIStyle::Get().SubtitleBackingDefault) {}
 
 UMythicUserSettings *UMythicUserSettings::Get() {
     return GEngine ? Cast<UMythicUserSettings>(GEngine->GetGameUserSettings()) : nullptr;
@@ -60,12 +60,49 @@ void UMythicUserSettings::SetSharpness(float NewSharpness) {
     ApplyRenderingSettings();
 }
 
-void UMythicUserSettings::SetAlwaysShowHUD(bool bAlways) {
-    if (bAlwaysShowHUD == bAlways) {
-        return;
+TConstArrayView<FName> UMythicUserSettings::HUDKeys() {
+    static const TArray<FName> Names = {
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDVitals),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDSkills),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDCompass),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDClock),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDTasks),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDParty),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDPickups),
+        GET_MEMBER_NAME_CHECKED(UMythicUserSettings, HUDMarkers),
+    };
+    return Names;
+}
+
+EMythicHUDMode UMythicUserSettings::HUDMode(EMythicHUDGroup Group) const {
+    switch (Group) {
+    case EMythicHUDGroup::Vitals: return HUDVitals;
+    case EMythicHUDGroup::Skills: return HUDSkills;
+    case EMythicHUDGroup::Compass: return HUDCompass;
+    case EMythicHUDGroup::Clock: return HUDClock;
+    case EMythicHUDGroup::Tasks: return HUDTasks;
+    case EMythicHUDGroup::Party: return HUDParty;
+    case EMythicHUDGroup::Pickups: return HUDPickups;
+    case EMythicHUDGroup::Markers: return HUDMarkers;
+    default: return EMythicHUDMode::Contextual;
     }
-    bAlwaysShowHUD = bAlways;
+}
+
+void UMythicUserSettings::SetHUDGroups(EMythicHUDMode Mode) {
+    bAlwaysShowHUD = false;
+    HUDVitals = HUDSkills = HUDCompass = HUDClock = Mode;
+    HUDTasks = HUDParty = HUDPickups = HUDMarkers = Mode;
+}
+
+bool UMythicUserSettings::GetAlwaysShowHUD() const {
+    return HUDVitals == EMythicHUDMode::Always && HUDSkills == HUDVitals && HUDCompass == HUDVitals && HUDClock == HUDVitals
+        && HUDTasks == HUDVitals && HUDParty == HUDVitals && HUDPickups == HUDVitals && HUDMarkers == HUDVitals;
+}
+
+void UMythicUserSettings::SetAlwaysShowHUD(bool bAlways) {
+    SetHUDGroups(bAlways ? EMythicHUDMode::Always : EMythicHUDMode::Contextual);
     OnAccessibilityChanged.Broadcast();
+    OnInterfaceChanged.Broadcast();
 }
 
 void UMythicUserSettings::SetNavigationLabels(bool bShow) {
@@ -95,6 +132,7 @@ void UMythicUserSettings::SetInteractionMarkerRange(uint8 Range) {
 }
 
 float UMythicUserSettings::GetInteractionMarkerRangeCentimeters() const {
+    if (HUDMarkers == EMythicHUDMode::Off) return 0.f;
     const auto &Style = FMythicUIStyle::Get();
     switch (static_cast<EMarkerRange>(GetInteractionMarkerRange())) {
     case EMarkerRange::Near: return Style.MarkerNear;
@@ -472,6 +510,20 @@ bool UMythicUserSettings::UseRescueHeartbeat(const UMythicSettingAccess *Draft) 
     return Draft ? Draft->ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bRescueHeartbeat), bRescueHeartbeat) > .5f : bRescueHeartbeat;
 }
 
+FMythicSubtitleStyle UMythicUserSettings::SubtitleStyle(const UMythicSettingAccess *Draft) const {
+    const auto Read = [Draft](FName Name, float Value) {
+        return Draft ? Draft->ReadPreview(Name, Value) : Value;
+    };
+    const float Scale = Read(SubtitleScaleKey(), SubtitleScale);
+    const float Backing = Read(SubtitleBackingKey(), SubtitleBacking);
+    return {
+        FMath::IsFinite(Scale) ? FMath::Clamp(Scale, FMythicUIStyle::Get().SubtitleSizes.X, FMythicUIStyle::Get().SubtitleSizes.Y) : 1.f,
+        FMath::IsFinite(Backing) ? FMath::Clamp(Backing, 0.f, 1.f) : FMythicUIStyle::Get().SubtitleBackingDefault,
+        Read(SpeakersKey(), bSpeakerNames) > .5f,
+        Read(CaptionsKey(), bSoundCaptions) > .5f
+    };
+}
+
 bool UMythicUserSettings::UseFallenColour(const UMythicSettingAccess *Draft) const {
     return Draft ? Draft->ReadPreview(GET_MEMBER_NAME_CHECKED(UMythicUserSettings, bFallenColour), bFallenColour) > .5f : bFallenColour;
 }
@@ -517,6 +569,23 @@ bool UMythicUserSettings::GetClampedPropertyRange(const FName PropertyName, floa
         OutDefault = 1.f;
         return true;
     }
+    if (PropertyName == SubtitleScaleKey()) {
+        OutMin = FMythicUIStyle::Get().SubtitleSizes.X;
+        OutMax = FMythicUIStyle::Get().SubtitleSizes.Y;
+        OutDefault = 1.f;
+        return true;
+    }
+    if (PropertyName == SubtitleBackingKey()) {
+        OutMin = 0.f;
+        OutMax = 1.f;
+        OutDefault = FMythicUIStyle::Get().SubtitleBackingDefault;
+        return true;
+    }
+    if (PropertyName == ScreenInsetKey()) {
+        OutMin = OutDefault = 0.f;
+        OutMax = FMythicUIStyle::Get().ScreenInsetLimit;
+        return true;
+    }
     if (PropertyName == GET_MEMBER_NAME_CHECKED(UMythicUserSettings, UIScale)) {
         OutMin = MinUIScale;
         OutMax = MaxUIScale;
@@ -524,6 +593,10 @@ bool UMythicUserSettings::GetClampedPropertyRange(const FName PropertyName, floa
         return true;
     }
     return false;
+}
+
+float UMythicUserSettings::GetScreenInset() const {
+    return FMath::IsFinite(ScreenInset) ? FMath::Clamp(ScreenInset, 0.f, FMythicUIStyle::Get().ScreenInsetLimit) : 0.f;
 }
 
 void UMythicUserSettings::SetUIScale(float Scale) {
@@ -535,7 +608,12 @@ void UMythicUserSettings::ApplyInterfaceSettings() {
     // Clamped here rather than only in the setter: the settings catalog reaches this property through
     // reflection, which never passes SetUIScale, and a stale ini can hold anything at all.
     UIScale = FMath::Clamp(UIScale, MinUIScale, MaxUIScale);
+    ScreenInset = GetScreenInset();
+    const auto Reading = SubtitleStyle();
+    SubtitleScale = Reading.Scale;
+    SubtitleBacking = Reading.Backing;
     GetMutableDefault<UUserInterfaceSettings>()->ApplicationScale = UIScale;
+    OnAccessibilityChanged.Broadcast();
     OnInterfaceChanged.Broadcast();
 }
 
@@ -678,6 +756,7 @@ void UMythicUserSettings::ApplyNonResolutionSettings() {
 void UMythicUserSettings::LoadSettings(bool bForceReload) {
     CameraShakeIntensity = DefaultCameraShakeIntensity;
     Super::LoadSettings(bForceReload);
+    if (bAlwaysShowHUD) SetHUDGroups(EMythicHUDMode::Always);
     // Config values arrive without going through a setter.
     for (float *Level : {&MasterVolume, &InterfaceVolume, &MusicVolume, &EffectsVolume, &DialogueVolume}) {
         *Level = FMath::IsFinite(*Level) ? FMath::Clamp(*Level, 0.f, 1.f) : 1.f;
@@ -701,7 +780,7 @@ void UMythicUserSettings::SetToDefaults() {
     LookSensitivity = 1.0f;
     AntiAliasingMethod = 4;
     Sharpness = 0.4f;
-    bAlwaysShowHUD = false;
+    SetHUDGroups(EMythicHUDMode::Contextual);
     bNavigationLabels = false;
     bShowHarvestPrompts = true;
     InteractionMarkerRange = static_cast<uint8>(EMarkerRange::Standard);
@@ -722,6 +801,7 @@ void UMythicUserSettings::SetToDefaults() {
     GamepadDeadzoneRight = 0.15f;
     VibrationScale = 1.0f;
     UIScale = DefaultUIScale;
+    ScreenInset = 0.f;
     HUDOpacity = 1.0f;
     DamageNumberMode = 1;
     DamageNumberScale = 1.0f;
@@ -734,8 +814,14 @@ void UMythicUserSettings::SetToDefaults() {
     bHighContrastNameplates = false;
     bReducedNameplateMotion = false;
     bReducedInterfaceMotion = false;
+    bQuietFlashes = false;
+    bOnePressActions = false;
     bRescueHeartbeat = true;
     bFallenColour = true;
+    SubtitleScale = 1.f;
+    SubtitleBacking = FMythicUIStyle::Get().SubtitleBackingDefault;
+    bSpeakerNames = true;
+    bSoundCaptions = false;
     bHighContrastInterface = false;
     FocusColour = 0;
     SignalPalette = 0;

@@ -4,6 +4,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/UserWidgetPool.h"
 #include "Input/MythicCombatUtilityComponent.h"
+#include "UI/MythicHUDSalience.h"
 #include "MythicCombatUtilityOverlay.generated.h"
 
 class UCanvasPanel;
@@ -25,10 +26,13 @@ UCLASS(meta = (DisableNativeTick))
 class MYTHIC_API UMythicPartySignalWidget : public UUserWidget {
     GENERATED_BODY()
 public:
-    void Show(const FMythicPartyPing &Call);
+    void Show(const FMythicPartyPing &Call, bool bAlways);
+    static bool IsUrgent(const FMythicPartyPing &Call);
+    static bool ShouldShow(const FMythicPartyPing &Call, EMythicHUDMode Mode);
     void YieldToAction(bool bCovered);
     void Place(const FMythicSignalPlacement &Layout, float Remaining);
     FGuid Id;
+    int32 LastPalette = INDEX_NONE;
 
 private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> LifeRing;
@@ -41,6 +45,8 @@ private:
     bool bEdge = false;
     bool bTarget = false;
     bool bContact = false;
+    bool bKeepWords = false;
+    bool bWordsVisible = true;
 };
 
 UCLASS(meta = (DisableNativeTick))

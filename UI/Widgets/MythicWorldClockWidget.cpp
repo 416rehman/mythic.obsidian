@@ -178,11 +178,13 @@ void UMythicWorldClockWidget::RefreshPhaseLine(FTimespan Calendar) {
 }
 
 void UMythicWorldClockWidget::HandleRevealChanged(bool bShow) {
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto Mode = Settings ? Settings->HUDMode(EMythicHUDGroup::Clock) : EMythicHUDMode::Contextual;
+    bShow = Mode == EMythicHUDMode::Always || (bShow && Mode != EMythicHUDMode::Off);
     if (FaceMID && bShow && !bRevealed) {
         FaceMID->SetScalarParameterValue(FMythicUIStyle::Get().ClothFocusParameter, float(FPlatformTime::Seconds() - GStartTime));
     }
     bRevealed = bShow;
-    const auto *Settings = UMythicUserSettings::Get();
     const bool bShowCaption = bShow && Settings && Settings->GetNavigationLabels();
     if (bShowCaption == bCaptionVisible) return;
     bCaptionVisible = bShowCaption;

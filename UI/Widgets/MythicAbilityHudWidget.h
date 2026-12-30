@@ -5,6 +5,8 @@
 #include "Stats/MythicStat.h"
 #include "MythicAbilityHudWidget.generated.h"
 
+enum class EMythicSkillRefusal : uint8;
+class UCommonTextBlock;
 class UHorizontalBox;
 class USizeBox;
 class UMythicControlsComponent;
@@ -22,6 +24,8 @@ public:
     UFUNCTION(BlueprintCallable,Category="Mythic|HUD") bool BindToLocalPlayer();
 protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> PreparedSpace;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> RefusalLine;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> RefusalText;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> AbilityRow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicQuickUseHudCell> Remedy;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> CameraAdjustmentHint;
@@ -47,6 +51,12 @@ private:
     void Refresh();
     void AdvanceCooldowns();
     void HandleVitalCostChange();
+    void HandlePress(int32 Index, const class UMythicSkillDefinition *Skill, EMythicSkillRefusal Reason);
+    void ClearRefusal();
+    FTimerHandle RefusalTimer;
+    int32 RefusedSlot = INDEX_NONE;
+    uint32 RefusedBinding = 0;
+    EMythicSkillRefusal Refusal{};
     uint64 CostDeadlineHandle = 0;
     double CostDeadline = 0.;
     void HandleTagChanged(FGameplayTag,int32);

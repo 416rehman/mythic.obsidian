@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Inventory/MythicSocketRowWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "CommonTextBlock.h"
 #include "Components/GridPanel.h"
@@ -68,7 +69,7 @@ bool UMythicSocketRowWidget::NativeOnDragOver(const FGeometry &Geometry, const F
     HoveredWell = Index;
     auto *Well = Wells[Index].Get();
     Well->SetSelected(bFits);
-    Well->SetColorAndOpacity(bFits ? FLinearColor::White : FMythicUIStyle::Get().ComparisonWorse);
+    Well->SetColorAndOpacity(bFits ? FLinearColor::White : FMythicSignalPalette::Signal(EMythicSignalRole::Harm, FMythicUIStyle::Get().ComparisonWorse));
     return true;
 }
 

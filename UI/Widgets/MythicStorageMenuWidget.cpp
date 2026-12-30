@@ -1,4 +1,5 @@
 #include "UI/Widgets/MythicStorageMenuWidget.h"
+#include "UI/MythicSignalPalette.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 
 #include "Components/Image.h"
@@ -24,7 +25,9 @@ void UMythicStorageRowWidget::ShowStack() {
     Img_Icon->SetBrushFromTexture(Stack->GetIcon());
     Txt_Name->SetText(Stack->GetItemName());
     const auto &Style = FMythicUIStyle::Get();
-    Txt_Name->SetColorAndOpacity(FMath::Lerp(Style.Ink, UItemDefinition::GetRarityColor(Stack->GetRarity()), Style.RarityInkMix));
+    const auto StackRarity = Stack->GetRarity();
+    Txt_Name->SetColorAndOpacity(FMath::Lerp(Style.Ink,
+        FMythicSignalPalette::Rank(StackRarity, UItemDefinition::GetRarityColor(StackRarity)), Style.RarityInkMix));
     const auto Quantity = Stack->GetQuantityText();
     Txt_Quantity->SetText(Quantity.IsEmpty() ? FText() : FText::Format(LOCTEXT("Count", "×{0}"), Quantity));
     Txt_Quantity->SetColorAndOpacity(Style.InkSubtle);

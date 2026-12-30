@@ -23,9 +23,8 @@
 
 #define LOCTEXT_NAMESPACE "MythicItemRow"
 
-namespace {
 // Display metadata on a byte enum is editor-only. Keep every tier readable in cooked builds.
-FText RarityName(EItemRarity Tier) {
+FText UMythicItemIdentity::RarityName(int32 Tier) {
     switch (Tier) {
     case EItemRarity::Common: return LOCTEXT("Common", "Common");
     case EItemRarity::Rare: return LOCTEXT("Rare", "Rare");
@@ -36,6 +35,7 @@ FText RarityName(EItemRarity Tier) {
     }
 }
 
+namespace {
 FText ItemKind(const UItemDefinition &Definition) {
     const auto *Socketable = UItemDefinition::GetFragment<UMythicGemFragment>(&Definition);
     if (const auto *Kit = UMythicUIKit::Get()) {
@@ -49,7 +49,7 @@ FText ItemKind(const UItemDefinition &Definition) {
 }
 
 FLinearColor PigmentFor(const UItemDefinition &Definition) {
-    const auto Color = UItemDefinition::GetRarityColor(Definition.Rarity);
+    const auto Color = FMythicSignalPalette::Rank(Definition.Rarity, UItemDefinition::GetRarityColor(Definition.Rarity));
     return (Color / FMath::Max(FMath::Max3(Color.R, Color.G, Color.B), UE_SMALL_NUMBER)).CopyWithNewOpacity(1.f);
 }
 

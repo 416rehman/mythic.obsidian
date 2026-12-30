@@ -232,9 +232,10 @@ private:
     bool MeetsRequirements(const UMythicCombatComponent &System) const;
     bool QuoteCosts(FMythicAbilityPayment &Price, FGameplayTagContainer *Failure = nullptr) const;
     bool CaptureIntent(FMythicAbilityIntentTargetData &Intent) const;
-    bool StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent);
+    EMythicSkillRefusal CheckStart(double *SecondsUntilCostChanges, FGameplayTagContainer *Failure) const;
+    EMythicSkillRefusal StartCast(uint32 Press, const FMythicAbilityIntentTargetData *RemoteIntent);
     void InterruptInput();
-    void FinishCast(bool bCancelled);
+    void FinishCast(bool bCancelled, EMythicSkillRefusal Reason = EMythicSkillRefusal::None);
     TWeakPtr<class FMythicSkillActions> Schedule;
     UE::MassAbilities::FActionHandle ScheduledAction;
     void DeliverStep(int32 Token);

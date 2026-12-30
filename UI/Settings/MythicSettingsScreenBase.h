@@ -206,6 +206,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_DetailBody;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicSubtitleWidget> ReadingSample;
+
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonTextBlock> Text_Status;
 

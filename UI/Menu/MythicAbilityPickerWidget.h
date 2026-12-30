@@ -45,6 +45,9 @@ UCLASS()
 class MYTHIC_API UMythicAbilityPickerWidget : public UMythicActivatableWidget {
     GENERATED_BODY()
 public:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Spacer_L;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> FieldSpace;
+
     void OpenForSlot(int32 SlotIndex,UMythicLoadoutPage* InPage);
     void SetCharacterPage(UMythicLoadoutPage* InPage);
     UFUNCTION(BlueprintCallable) void Close();

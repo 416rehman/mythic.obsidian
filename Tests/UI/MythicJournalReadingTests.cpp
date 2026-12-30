@@ -1,0 +1,107 @@
+// Copyright Stellar Games. All Rights Reserved.
+
+#include "Misc/AutomationTest.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+
+#include "Narrative/MythicQuestDefinition.h"
+#include "Narrative/MythicQuestJournalComponent.h"
+#include "Objectives/ObjectiveDefinition.h"
+#include "Objectives/ObjectiveTracker.h"
+#include "UI/Menu/MythicJournalPageWidget.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicJournalReadingTest, "Mythic.UI.Journal.DisclosedSteps",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
+    const auto NewTask = [] (const TCHAR *Name) {
+        auto *Task = NewObject<UObjectiveDefinition>();
+        Task->DisplayText = FText::AsCultureInvariant(Name);
+        return Task;
+    };
+    auto *Quest = NewObject<UMythicQuestDefinition>();
+    Quest->JournalTitle = FText::AsCultureInvariant(TEXT("The crossing"));
+    auto *Ready = NewTask(TEXT("Mend the ferry"));
+    Ready->RequiredCount = 5;
+    auto *Undisclosed = NewTask(TEXT("Do not disclose this step"));
+    auto *Extra = NewTask(TEXT("Leave a lantern"));
+    Extra->bOptional = true;
+    Quest->Tasks = {Ready, Extra, Undisclosed};
+    TArray<FMythicQuestJournalEntry> Journal;
+    auto &Entry = Journal.AddDefaulted_GetRef();
+    Entry.Quest = Quest;
+    TestTrue(TEXT("An unopened quest has no page"), MythicJournal::Read(Journal, {}).IsEmpty());
+    Entry.State = EMythicQuestState::Active;
+    TArray<FObjectiveProgress> Tasks;
+    auto Add = [&Tasks](UObjectiveDefinition *Task) {
+        auto &Progress = Tasks.AddDefaulted_GetRef();
+        Progress.TrackingId = Tasks.Num();
+        Progress.Definition = Task;
+        Progress.CurrentCount = 1;
+    };
+    Add(Extra);
+    Add(NewTask(TEXT("Mend the ferry")));
+    Add(Ready);
+    Add(NewTask(TEXT("   ")));
+    Add(nullptr);
+    auto Pages = MythicJournal::Read(Journal, Tasks);
+    if (!TestEqual(TEXT("One page for work outside the quest"), Pages.Num(), 2)) return false;
+    if (!TestEqual(TEXT("Steps match confirmed grants"), Pages[1].Lines.Num(), 2)
+        || !TestEqual(TEXT("Unnamed and unresolved grants take no space"), Pages[0].Lines.Num(), 1)) return false;
+    TestTrue(TEXT("Authored order with independent counts and optional status"),
+        Pages[1].Lines[0].Task == 3 && !Pages[1].Lines[0].Detail.IsEmpty()
+        && Pages[1].Lines[1].Task == 1 && Pages[1].Lines[1].bOptional);
+    TestEqual(TEXT("Equal wording outside the quest keeps its tracking id"), Pages[0].Lines[0].Task, 2u);
+    Tasks[1].bCompleted = true;
+    Entry.State = EMythicQuestState::Failed;
+    Pages = MythicJournal::Read(Journal, Tasks);
+    for (const auto &Page : Pages) {
+        for (const auto &Line : Page.Lines) TestEqual(TEXT("Closed work has no action"), Line.Task, 0u);
+    }
+    for (const int32 Count : {10, 100, 1000}) {
+        Tasks.Reset();
+        for (int32 I = 0; I < Count; ++I) Add(NewTask(TEXT("Collect a parcel")));
+        Pages = MythicJournal::Read({}, Tasks);
+        MythicJournal::Paginate(Pages, 6);
+        if (!TestEqual(TEXT("Only as many leaves as needed"), Pages.Num(), (Count + 5) / 6)) return false;
+        int32 Seen = 0;
+        TSet<MythicJournal::FSubject> Subjects;
+        for (const auto &Page : Pages) {
+            Subjects.Add(Page.Subject);
+            if (!TestTrue(TEXT("Each leaf fits the pool and has its place in the book"),
+                !Page.Lines.IsEmpty() && Page.Lines.Num() <= 6 && !Page.Range.IsEmpty())) return false;
+            for (const auto &Line : Page.Lines) {
+                if (Line.Task != static_cast<uint32>(++Seen)) {
+                    AddError(TEXT("Equal captions must not change grant order or identity"));
+                    return false;
+                }
+            }
+        }
+        TestEqual(TEXT("The index keys are unique"), Subjects.Num(), Pages.Num());
+        TestEqual(TEXT("No grant falls off the end"), Seen, Count);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicJournalPressTest, "Mythic.UI.Journal.FollowAfterUpdate",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicJournalPressTest::RunTest(const FString &) {
+    MythicJournal::FTaskPress Button;
+    Button.Display(55);
+    TestEqual(TEXT("Reading alone cannot follow a task"), Button.Take(), 0u);
+    Button.Begin();
+    Button.Display(55);
+    TestEqual(TEXT("A count change keeps the original task"), Button.Take(), 55u);
+    TestEqual(TEXT("The same press cannot clear it again"), Button.Take(), 0u);
+    Button.Begin();
+    Button.Display(56);
+    TestEqual(TEXT("The next grant cannot inherit a press"), Button.Take(), 0u);
+    Button.Begin();
+    Button.Display(0);
+    Button.Display(56);
+    TestEqual(TEXT("Reopening an entry never completes an old gesture"), Button.Take(), 0u);
+    return true;
+}
+
+#endif

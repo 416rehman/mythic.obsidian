@@ -120,7 +120,7 @@ private:
     void BuildPools();
     void UpdateStrip(const FVector &ViewLocation, float ViewYaw, float Width);
     void HandleRevealChanged(bool bShow);
-    void ApplyMotionPreference();
+    void ApplyPreferences();
     void UpdateBearing(float Heading);
 
     UMythicWarMapSubsystem *GetWarMap() const;

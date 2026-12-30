@@ -69,6 +69,7 @@ public class Mythic : ModuleRules
 		AddEngineThirdPartyPrivateStaticDependencies(Target, "OpenSSL");
 		PrivateDependencyModuleNames.AddRange(new[]
 		{
+			"AnimationCore",
 			"CinematicCamera",
 			"MassAbilities", "MassAbilityNet", "MassAbilityRules", "MassActors", "MassMovement", "MassNavigation",
 			"MassNavMeshNavigation", "MassNetwork", "NavCorridor", "ZoneGraph"

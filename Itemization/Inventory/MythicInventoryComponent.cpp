@@ -877,7 +877,7 @@ void UMythicInventoryComponent::NotifyOwnerItemAcquired(const UItemDefinition *I
     if (AMythicPlayerController *OwningPC = Cast<AMythicPlayerController>(GetOwner())) {
         const bool bGold = ItemDef->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)
             && ItemDef == UMythicLootSettings::Get().GetCurrencyItemDefinition();
-        OwningPC->ClientNotifyLootPickup(ItemDef->Name, Quantity, UItemDefinition::GetRarityColor(ItemDef->Rarity), bGold);
+        OwningPC->ClientNotifyLootPickup(ItemDef, Quantity, bGold);
         OwningPC->NotifyItemAcquired(ItemDef, Quantity);
     }
 }

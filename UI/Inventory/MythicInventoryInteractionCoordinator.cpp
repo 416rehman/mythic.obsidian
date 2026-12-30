@@ -232,7 +232,7 @@ void UMythicInventoryInteractionCoordinator::PresentFeedback(
     if (AMythicPlayerController *Controller = BoundController.Get()) {
         FMythicHudNotice Notice;
         Notice.Kind = bIsError
-            ? EMythicNoticeKind::Warning : EMythicNoticeKind::Loot;
+            ? EMythicNoticeKind::Warning : EMythicNoticeKind::Receipt;
         Notice.Text = Message;
         Notice.Accent = bIsError
             ? FMythicUIStyle::Get().Negative

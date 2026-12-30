@@ -12,7 +12,13 @@
 #include "Blueprint/WidgetTree.h"
 #include "CommonLocalPlayer.h"
 #include "UI/MythicTags_UI.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
+
+double FMythicUIStyle::SafeFraction() {
+    const auto *Preferences = UMythicUserSettings::Get();
+    return Preferences ? 1. - 2. * Preferences->GetScreenInset() : 1.;
+}
 
 const UMythicUIStyleSettings &FMythicUIStyle::Get() {
     const UMythicUIStyleSettings *Settings = GetDefault<UMythicUIStyleSettings>();

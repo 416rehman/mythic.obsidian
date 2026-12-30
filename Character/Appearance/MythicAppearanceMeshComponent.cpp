@@ -1,6 +1,7 @@
 #include "MythicAppearanceMeshComponent.h"
 #include "Algo/Unique.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Character/Appearance/MythicStance.h"
 #include "Engine/SkeletalMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Rendering/SkeletalMeshRenderData.h"
@@ -111,4 +112,12 @@ void UMythicAppearanceMeshComponent::GetAdditionalRequiredBonesForLeader(int32 L
         InOutRequiredBones.Sort();
         InOutRequiredBones.SetNum(Algo::Unique(InOutRequiredBones), EAllowShrinking::No);
     }
+}
+
+void UMythicAppearanceMeshComponent::FinalizeBoneTransform() {
+    // The visible parts copy the head pose after the buffers flip. The movement mesh stays untouched.
+    if (bNeedToFlipSpaceBaseBuffers) {
+        if (const auto Support = Stance.Pin()) Support->Fit(GetEditableComponentSpaceTransforms());
+    }
+    Super::FinalizeBoneTransform();
 }

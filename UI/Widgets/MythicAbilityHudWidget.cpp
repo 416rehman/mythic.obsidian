@@ -2,6 +2,7 @@
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/SizeBox.h"
+#include "UI/MythicHUDLayout.h"
 #include "UI/MythicUIStyle.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
@@ -16,6 +17,11 @@
 #include "Player/MythicPlayerController.h"
 #include "Progression/Skills/MythicSkillComponent.h"
 #include "UI/Controls/MythicControlGlyph.h"
+#include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/MythicUIKit.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "CommonTextBlock.h"
+#include "Engine/LocalPlayer.h"
 #include "UI/Controls/MythicQuickUseHudCell.h"
 #include "TimerManager.h"
 #include "World/Clock/MythicClockSubsystem.h"
@@ -80,6 +86,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
     if (ASC.Get()!=NewASC || Skills.Get()!=NewSkills || BoundController.Get()!=PC) {
         Unbind(); ASC=NewASC; Skills=NewSkills; BindController(PC);
         NewSkills->OnSkillsChanged.AddUniqueDynamic(this,&ThisClass::QueueRefresh);
+        NewSkills->OnLocalSkillPress.AddUObject(this, &ThisClass::HandlePress);
         NewSkills->OnCooldownChanged().AddUObject(this, &ThisClass::QueueRefresh);
         TagsChanged=UMythicTagComponent::OnAny(*NewASC).AddUObject(this,&ThisClass::HandleTagChanged);
         NewASC->OnVitalRateChanged.AddUObject(this, &ThisClass::QueueRefresh);
@@ -91,6 +98,7 @@ bool UMythicAbilityHudWidget::BindToLocalPlayer() {
 }
 
 void UMythicAbilityHudWidget::Unbind() {
+    ClearRefusal();
     if (CostDeadlineHandle) {
         if (auto *Clock = UWorld::GetSubsystem<UMythicClockSubsystem>(GetWorld())) Clock->Cancel(CostDeadlineHandle);
         CostDeadlineHandle = 0;
@@ -103,6 +111,7 @@ void UMythicAbilityHudWidget::Unbind() {
     if (auto* PC=BoundController.Get()) PC->OnPossessedPawnChanged.RemoveDynamic(this,&ThisClass::HandlePawnChanged);
     if (auto *Component = Skills.Get()) {
         Component->OnSkillsChanged.RemoveDynamic(this, &ThisClass::QueueRefresh);
+        Component->OnLocalSkillPress.RemoveAll(this);
         Component->OnCooldownChanged().RemoveAll(this);
     }
     if (auto* Component=ASC.Get()) {
@@ -140,6 +149,7 @@ void UMythicAbilityHudWidget::BindController(APlayerController* PC) {
     }
 }
 void UMythicAbilityHudWidget::HandleCameraAdjustmentChanged(bool bOpen) {
+    if (bOpen) ClearRefusal();
     if (CameraAdjustmentHint) CameraAdjustmentHint->SetVisibility(bOpen ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 void UMythicAbilityHudWidget::HandleOwnerChanged() { if (!BindToLocalPlayer()) RetryBinding(); QueueRefresh(); }
@@ -155,6 +165,10 @@ void UMythicAbilityHudWidget::Refresh() {
     const auto* PS=GetOwningPlayer() ? GetOwningPlayer()->GetPlayerState<AMythicPlayerState>() : nullptr;
     if (!Component || !OwnerSkills || !PS || PS->GetCombatComponent()!=Component || PS->GetSkillComponent()!=OwnerSkills) {
         if (!BindToLocalPlayer()) RetryBinding(); return;
+    }
+    const auto &Assigned = OwnerSkills->GetEquippedSkills();
+    if (RefusedSlot != INDEX_NONE && (!Assigned.IsValidIndex(RefusedSlot) || Assigned[RefusedSlot].Binding != RefusedBinding)) {
+        ClearRefusal();
     }
     const FTimespan Now = FTimespan::FromSeconds(UMythicClockSubsystem::ServerSeconds(*GetWorld()));
     bool Timed=false;
@@ -173,12 +187,13 @@ void UMythicAbilityHudWidget::Refresh() {
         else Cell.Cooldown = {};
         const bool Active = Window && Window->IsActive();
         double Delay = 0.;
+        FGameplayTagContainer PaymentFailure;
         const bool Ready = Window && bAcceptsInput && !Active && Remaining <= 0.f
-            && Window->CanStart(bMovingVitals ? &Delay : nullptr);
+            && Window->CanStart(bMovingVitals ? &Delay : nullptr, &PaymentFailure);
         if (Delay > 0. && (CostDelay == 0. || Delay < CostDelay)) CostDelay = Delay;
 
         const bool bAvailable = OwnerSkills->IsSlotUnlocked(Index) && (Ready || (Active && Remaining <= 0.f));
-        Cell.ShowSkill(Skill, bAvailable, Skill && Active);
+        Cell.ShowSkill(Skill, bAvailable, Skill && Active, !PaymentFailure.IsEmpty());
     }
     if (CostDelay > 0.) {
         if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) {
@@ -198,6 +213,53 @@ void UMythicAbilityHudWidget::Refresh() {
 void UMythicAbilityHudWidget::HandleVitalCostChange() {
     CostDeadlineHandle = 0;
     QueueRefresh();
+}
+
+namespace {
+    FText PressReason(EMythicSkillRefusal Reason) {
+        using EReason = EMythicSkillRefusal;
+        switch (Reason) {
+            case EReason::AlreadyActive: return NSLOCTEXT("MythicCombat", "SkillActive", "In use");
+            case EReason::Cooldown: return NSLOCTEXT("MythicCombat", "SkillCooldown", "Cooling down");
+            case EReason::Stamina: return NSLOCTEXT("MythicCombat", "SkillStamina", "Low stamina");
+            case EReason::Health: return NSLOCTEXT("MythicCombat", "SkillHealth", "Low health");
+            case EReason::MissingItem: return NSLOCTEXT("MythicCombat", "SkillItem", "Missing item");
+            case EReason::NoTarget: return NSLOCTEXT("MythicCombat", "SkillTarget", "No target");
+            case EReason::Blocked: return NSLOCTEXT("MythicCombat", "SkillBlocked", "Blocked");
+            case EReason::Unavailable: return NSLOCTEXT("MythicCombat", "SkillUnavailable", "Unavailable");
+            default: return FText::GetEmpty();
+        }
+    }
+}
+
+void UMythicAbilityHudWidget::ClearRefusal() {
+    if (RefusedSlot == INDEX_NONE) return;
+    RefusedSlot = INDEX_NONE;
+    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(RefusalTimer);
+    UMythicUIManagerSubsystem::Transition(RefusalLine, ESlateVisibility::Collapsed);
+}
+
+void UMythicAbilityHudWidget::HandlePress(int32 Index, const UMythicSkillDefinition *Skill, EMythicSkillRefusal Reason) {
+    const auto *Component = Skills.Get();
+    if (!Component || !GetWorld() || !Cells.IsValidIndex(Index) || !Component->GetEquippedSkills().IsValidIndex(Index)) return;
+    const uint32 Binding = Component->GetEquippedSkills()[Index].Binding;
+    if (RefusedSlot == Index && Refusal == Reason && RefusedBinding == Binding) return;
+    const bool bAccepted = Reason == EMythicSkillRefusal::None;
+    if (!Cells[Index]->Respond(Skill, bAccepted)) return;
+    if (auto *Layout = GetTypedOuter<UMythicHUDLayout>()) Layout->PokeElement(AbilityRow);
+    if (bAccepted) {
+        ClearRefusal();
+        return;
+    }
+
+    RefusedSlot = Index;
+    RefusedBinding = Binding;
+    Refusal = Reason;
+    RefusalText->SetText(PressReason(Reason));
+    UMythicUIManagerSubsystem::Transition(RefusalLine, ESlateVisibility::HitTestInvisible);
+    GetWorld()->GetTimerManager().SetTimer(RefusalTimer, this, &ThisClass::ClearRefusal,
+        FMythicUIStyle::Get().SkillRefusalSeconds, false);
+    UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
 }
 
 void UMythicAbilityHudWidget::AdvanceCooldowns() {

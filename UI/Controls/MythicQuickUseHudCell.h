@@ -20,7 +20,8 @@ class MYTHIC_API UMythicQuickUseHudCell : public UUserWidget {
     GENERATED_BODY()
 public:
     void InitializePurpose(EMythicControl Control);
-    void ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive);
+    void ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive, bool bNeedsCost = false);
+    bool Respond(const UMythicSkillDefinition *Skill, bool bAccepted);
     void SetCountdown(int32 Seconds, float Progress);
     static FText StockLabel(int32 Quantity);
     FMassAbilityCooldown Cooldown;
@@ -40,7 +41,9 @@ private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicControlGlyph> ControlHint;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Sweep;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Countdown;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicClothImage> ActiveMark;
+    UPROPERTY(Transient, meta = (BindWidgetAnim)) TObjectPtr<class UWidgetAnimation> Refuse;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Activation;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> CostMark;
 
     /** Scalar on the cooldown sweep, from zero at cast to one when the action is ready. */
     UPROPERTY(EditDefaultsOnly, Category = "Cooldown") FName ProgressParameter;

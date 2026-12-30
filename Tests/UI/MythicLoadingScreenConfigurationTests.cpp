@@ -162,13 +162,12 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
     TestTrue(TEXT("Only a pending handshake reveals the local wash and its command together"),
         Command && Command->GetVisibility() == ESlateVisibility::Collapsed && Socket && Wash
         && Wash->GetBrush().GetResourceObject() && Wash->GetParent() == Command && Socket->GetParent() == Command);
-    const auto *Base = Cast<UImage>(Travel->FindWidget(TEXT("Road")));
-    const auto *Painting = Base ? Cast<UTexture2D>(Base->GetBrush().GetResourceObject()) : nullptr;
-    TestTrue(TEXT("The first frame has a resident mipmapped backing"),
-        Painting && Painting->NeverStream && Painting->GetNumMips() > 1);
-    const UWidget *Road = Travel->FindWidget(TEXT("Landscape"));
+    const auto *Base = Cast<UImage>(Travel->FindWidget(TEXT("FirstLight")));
+    TestTrue(TEXT("The first frame has a resident solid colour"),
+        Base && !Base->GetBrush().GetResourceObject() && Base->GetColorAndOpacity().A == 1.f);
+    const auto *Road = Cast<UImage>(Travel->FindWidget(TEXT("Crossing")));
     const UWidget *Motes = Travel->FindWidget(TEXT("Motes"));
-    TestTrue(TEXT("The landscape and arrival mark are separate"), Road && Motes && Road != Motes);
+    TestTrue(TEXT("The current and arrival mark move separately"), Road && Motes && Road != Motes);
     int32 Layers = 0;
     Travel->ForEachWidget([&](UWidget *Child) {
         TestFalse(TEXT("The blocking view has no user widget ticks or commands"),
@@ -178,6 +177,7 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
         }
         const auto *Image = Cast<UImage>(Child);
         if (!Image) return;
+        TestFalse(TEXT("No static art in the travel cover"), IsValid(Cast<UTexture2D>(Image->GetBrush().GetResourceObject())));
         const auto *Material = Cast<UMaterialInterface>(Image->GetBrush().GetResourceObject());
         if (!Material) return;
         FLinearColor Wind;

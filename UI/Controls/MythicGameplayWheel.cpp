@@ -1,4 +1,5 @@
 #include "MythicGameplayWheel.h"
+#include "UI/MythicSignalPalette.h"
 #include "UI/Controls/MythicModalInputProcessor.h"
 #include "Input/MythicControlsComponent.h"
 #include "Player/MythicPlayerState.h"
@@ -437,7 +438,8 @@ void UMythicGameplayWheel::RefreshPage() {
         Cell.Clear();
         if (!HasChoice(Index)) continue;
         if (bSignals) {
-            Cell.ShowMark(Kit->Signals.FindChecked(static_cast<EMythicPingIntent>(Index)).Symbol);
+            const auto Intent = static_cast<EMythicPingIntent>(Index);
+            Cell.ShowMark(FMythicSignalPalette::PartyMark(Intent, Kit->Signals.FindChecked(Intent).Symbol));
             Cell.SetPinned(Index == LastSignal);
         } else if (Opener == EMythicControl::Inspect) {
             Cell.ShowMark(Road.FindChecked(Index).Symbol);

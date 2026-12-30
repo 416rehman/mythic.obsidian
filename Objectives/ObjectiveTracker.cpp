@@ -244,6 +244,7 @@ FMythicHudNotice UObjectiveTracker::BuildObjectiveNotice(const FText &DisplayTex
                                         : (Reward.bDroppedNearby ? Words.Partial : Words.Failed);
         return Notice;
     }
+    if (DisplayText.IsEmptyOrWhitespace()) return {};
     if (Category == EObjectiveNotifyCategory::Abandoned) {
         Notice.Text = FText::Format(Words.Abandoned, DisplayText);
         return Notice;
@@ -260,9 +261,10 @@ FMythicHudNotice UObjectiveTracker::BuildObjectiveNotice(const FText &DisplayTex
         Notice.Text = FText::Format(bLocked ? Words.Locked : Words.Unavailable, DisplayText);
         return Notice;
     }
+    if (!TrackingId) return {};
     Notice.Kind = EMythicNoticeKind::Objective;
     Notice.ObjectiveId = TrackingId;
-    Notice.Detail = QuestTitle;
+    if (!QuestTitle.IsEmptyOrWhitespace()) Notice.Detail = QuestTitle;
     Notice.Count = Current;
     Notice.Total = Required;
     Notice.bTerminal = Category == EObjectiveNotifyCategory::Completed;
@@ -414,9 +416,10 @@ void UObjectiveTracker::AdvanceObjectiveProgress(FObjectiveProgress &Prog, bool 
     const UObjectiveDefinition &Definition = *Prog.Definition;
     if (Player) {
         const auto Event = bJustCompleted ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress;
-        Player->ClientRaiseHudNotice(BuildObjectiveNotice(Definition.GetCalloutText(bJustCompleted), Event,
+        const auto Notice = BuildObjectiveNotice(Definition.GetCalloutText(bJustCompleted), Event,
             EObjectiveOfferResult::Assigned, Prog.CurrentCount, Definition.RequiredCount, Prog.TrackingId,
-            QuestTitleForTask(Player, &Definition)));
+            QuestTitleForTask(Player, &Definition));
+        if (!Notice.Text.IsEmptyOrWhitespace()) Player->ClientRaiseHudNotice(Notice);
     }
     if (bJustCompleted && Definition.Rewards.HasAny()) {
         if (Player) {
@@ -777,6 +780,25 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
     }
 }
 
+const FObjectiveProgress *UObjectiveTracker::GetFollowedTask() const {
+    return FindTaskToFollow(FollowedTaskId);
+}
+
+const FObjectiveProgress *UObjectiveTracker::FindTaskToFollow(uint32 TrackingId) const {
+    if (!TrackingId) return nullptr;
+    return ActiveObjectives.FindByPredicate([TrackingId](const FObjectiveProgress &Task) {
+        return Task.TrackingId == TrackingId && !Task.bCompleted && Task.Definition
+            && !Task.Definition->DisplayText.IsEmptyOrWhitespace();
+    });
+}
+
+bool UObjectiveTracker::FollowTask(uint32 TrackingId) {
+    if (TrackingId == FollowedTaskId || (TrackingId && !FindTaskToFollow(TrackingId))) return false;
+    FollowedTaskId = TrackingId;
+    OnFollowedTaskChanged.Broadcast();
+    return true;
+}
+
 FMythicHudNotice UObjectiveTracker::DescribeTask(const FObjectiveProgress &Task) const {
     if (!Task.Definition) return {};
     return BuildObjectiveNotice(Task.Definition->GetCalloutText(Task.bCompleted),
@@ -799,7 +821,8 @@ void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, in
     Row->bCompleted = Count == Definition.RequiredCount;
     if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
     if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
-        Player->ClientRaiseHudNotice(DescribeTask(*Row));
+        const auto Notice = DescribeTask(*Row);
+        if (!Notice.Text.IsEmptyOrWhitespace()) Player->ClientRaiseHudNotice(Notice);
     }
     OnObjectivesChanged.Broadcast();
 }

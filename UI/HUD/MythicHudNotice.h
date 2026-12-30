@@ -6,6 +6,7 @@
 #include "Engine/NetSerialization.h"
 #include "MythicHudNotice.generated.h"
 
+class UItemDefinition;
 class UProficiencyDefinition;
 struct FGameplayTag;
 
@@ -59,7 +60,13 @@ struct MYTHIC_API FMythicHudNotice {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     int32 Gold = 0;
 
-    /** Item rarity, objective state, refusal red. The presenter never invents a colour of its own. */
+    /** Receipts keep the actual item so the local player sees their own colours and language. */
+    UPROPERTY(NotReplicated)
+    TObjectPtr<const UItemDefinition> Pickup;
+
+    static FMythicHudNotice ForPickup(const UItemDefinition &Item, int32 Quantity, bool bGold);
+
+    /** Objective state or the tint of a warning. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FLinearColor Accent = FLinearColor::White;
 
@@ -137,9 +144,10 @@ struct MYTHIC_API FMythicHudNoticeRules {
 
     static bool CanMerge(const FMythicHudNotice &Existing, const FMythicHudNotice &Incoming) {
         return Existing.Kind == Incoming.Kind
-               && !Incoming.StackKey.IsNone()
-            && (Existing.Gold == 0) == (Incoming.Gold == 0)
-               && Existing.StackKey == Incoming.StackKey;
+            && !Incoming.StackKey.IsNone()
+            && Existing.StackKey == Incoming.StackKey
+            && Existing.Pickup == Incoming.Pickup
+            && (Existing.Gold == 0) == (Incoming.Gold == 0);
     }
 
     static void QueueBanner(TArray<FMythicHudNotice> &Waiting, const FMythicHudNotice &Notice, int32 Capacity) {

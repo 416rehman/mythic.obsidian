@@ -1,5 +1,6 @@
 #include "MythicQuickUseHudCell.h"
 
+#include "Animation/WidgetAnimation.h"
 #include "CommonTextBlock.h"
 #include "Components/SizeBox.h"
 #include "Engine/AssetManager.h"
@@ -13,7 +14,8 @@
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/MythicUIKit.h"
 #include "UI/MythicUIStyle.h"
-#include "UI/Widgets/MythicClothImage.h"
+#include "Misc/App.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/Widgets/MythicIllustration.h"
 
 void UMythicQuickUseHudCell::InitializePurpose(EMythicControl Control) {
@@ -49,6 +51,10 @@ void UMythicQuickUseHudCell::NativeDestruct() {
     QuickUse.Reset();
     ShownSkill.Reset();
     ClearDefinition();
+    UMythicUIManagerSubsystem::CancelTransition(CostMark);
+    UMythicUIManagerSubsystem::CancelTransition(Countdown);
+    UMythicUIManagerSubsystem::CancelTransition(Sweep);
+    ShownSeconds = INDEX_NONE;
     UMythicUIManagerSubsystem::CancelTransition(this);
     Super::NativeDestruct();
 }
@@ -100,14 +106,41 @@ void UMythicQuickUseHudCell::ResolveSelectedDefinition() {
     }
 }
 
-void UMythicQuickUseHudCell::ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive) {
-    if (ShownSkill.Get() != Skill) {
+void UMythicQuickUseHudCell::ShowSkill(UMythicSkillDefinition *Skill, bool bAvailable, bool bActive, bool bNeedsCost) {
+    const bool bChanged = ShownSkill.Get() != Skill;
+    if (bChanged) {
+        if (Refuse && IsAnimationPlaying(Refuse)) StopAnimation(Refuse);
         ShownSkill = Skill;
         Illustration->SetIcon(Skill ? Skill->Icon : TSoftObjectPtr<UTexture2D>());
+        FMythicUIStyle::Describe(*Illustration, Skill ? Skill->Name : FText::GetEmpty());
+    }
+    if (auto *Paint = Activation->GetDynamicMaterial()) {
+        if (bChanged) Paint->SetScalarParameterValue(TEXT("PressTime"), -10.f);
+        Paint->SetScalarParameterValue(TEXT("Sustained"), bActive ? 1.f : 0.f);
+        const auto *Settings = UMythicUserSettings::Get();
+        Paint->SetScalarParameterValue(TEXT("QuietFlashes"), Settings && Settings->GetQuietFlashes());
+        Paint->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter, Settings && Settings->GetReducedInterfaceMotion() ? 1.f : 0.f);
     }
     UMythicUIManagerSubsystem::Transition(this, Skill ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     Illustration->SetColorAndOpacity(bAvailable ? FLinearColor::White : FMythicUIStyle::Get().InkLabel);
-    UMythicUIManagerSubsystem::Transition(ActiveMark, bActive ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    UMythicUIManagerSubsystem::Transition(CostMark, bNeedsCost ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+bool UMythicQuickUseHudCell::Respond(const UMythicSkillDefinition *Skill, bool bAccepted) {
+    if (!Skill || ShownSkill.Get() != Skill) return false;
+    const auto *Settings = UMythicUserSettings::Get();
+    const bool bStill = Settings && Settings->GetReducedInterfaceMotion();
+    if (Refuse) {
+        if (IsAnimationPlaying(Refuse)) StopAnimation(Refuse);
+        if (!bStill && !bAccepted) PlayAnimation(Refuse, 0.f, 1, EUMGSequencePlayMode::Forward, 1.f, true);
+    }
+    if (auto *Paint = Activation->GetDynamicMaterial()) {
+        Paint->SetScalarParameterValue(TEXT("QuietFlashes"), Settings && Settings->GetQuietFlashes());
+        Paint->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter, bStill ? 1.f : 0.f);
+        Paint->SetScalarParameterValue(TEXT("Accepted"), bAccepted ? 1.f : 0.f);
+        Paint->SetScalarParameterValue(TEXT("PressTime"), static_cast<float>(FApp::GetCurrentTime() - GStartTime));
+    }
+    return true;
 }
 
 void UMythicQuickUseHudCell::SetCountdown(int32 Seconds, float Progress) {

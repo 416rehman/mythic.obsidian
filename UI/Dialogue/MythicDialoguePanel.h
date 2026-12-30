@@ -56,8 +56,7 @@ protected:
     virtual void NativeOnDeactivated() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Speaker;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Line;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicSubtitleWidget> Speech;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Outcome;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Choices;
 

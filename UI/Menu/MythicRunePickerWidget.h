@@ -47,6 +47,9 @@ class MYTHIC_API UMythicRunePickerWidget : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Spacer_L;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> FieldSpace;
+
     /** Keep a destination socket while the player browses the collection. */
     void OpenForSlot(int32 SlotIndex, UMythicLoadoutPage *InPage);
 

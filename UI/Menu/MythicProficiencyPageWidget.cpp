@@ -1,11 +1,9 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicProficiencyPageWidget.h"
-#include "MythicMenuShell.h"
 
 #include "CommonTextBlock.h"
 #include "Algo/BinarySearch.h"
-#include "Blueprint/WidgetTree.h"
 #include "Components/VerticalBox.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -13,8 +11,6 @@
 #include "Components/ListView.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
-#include "Engine/AssetManager.h"
-#include "Engine/StreamableManager.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
@@ -341,15 +337,7 @@ void UMythicProficiencyPageWidget::NativeOnDeactivated() {
     RememberReading();
     if (Stats.IsValid()) Stats->OnStatChanged.RemoveAll(this);
     if (Progression.IsValid()) Progression->OnRosterChanged.RemoveAll(this);
-    if (PaintingLoad) PaintingLoad->CancelHandle();
-    PaintingLoad.Reset();
     UMythicUIManagerSubsystem::CancelTransition(Leaves);
-    UMythicMenuShell::ReleaseWhenHidden(*this, FSimpleDelegate::CreateWeakLambda(this, [this] {
-        if (auto *Paint = Landscape->GetDynamicMaterial()) {
-            Paint->SetTextureParameterValue(PaintingParameter, nullptr);
-            Paint->SetTextureParameterValue(PreviousPaintingParameter, nullptr);
-        }
-    }));
     for (UWidget *Layer : {Lettering.Get(), Headline.Get(), Field.Get(), ArtFit.Get(), Reading.Get()}) {
         UMythicUIManagerSubsystem::CancelTransition(Layer);
     }
@@ -413,8 +401,6 @@ void UMythicProficiencyPageWidget::ReadRoster() {
         ChosenLevel = 0;
         UMythicUIManagerSubsystem::CancelTransition(Field);
         UMythicUIManagerSubsystem::Transition(LeafControls, ESlateVisibility::Collapsed);
-        if (PaintingLoad) PaintingLoad->CancelHandle();
-        PaintingLoad.Reset();
         UMythicUIManagerSubsystem::CancelTransition(Lettering);
         UMythicUIManagerSubsystem::CancelTransition(Headline);
         UMythicUIManagerSubsystem::CancelTransition(ArtFit);
@@ -450,15 +436,10 @@ void UMythicProficiencyPageWidget::SelectTrade(UObject *Object) {
     PendingLevel = 0;
     UMythicUIManagerSubsystem::CancelTransition(Field);
     if (!DisplayedTrade.IsValid()) {
-        LeafShade->Reveal();
-        Paper->Reveal();
-        Landscape->SetVisibility(ESlateVisibility::Collapsed);
         OpenTrade();
         return;
     }
-    if (PaintingLoad) PaintingLoad->CancelHandle();
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::LeafBack);
-    // The old painting stays visible while the next one loads.
     UMythicUIManagerSubsystem::Transition(Reading, ESlateVisibility::Collapsed);
     UMythicUIManagerSubsystem::Transition(ArtFit, ESlateVisibility::Collapsed);
     UMythicUIManagerSubsystem::Transition(Field, ESlateVisibility::Collapsed);
@@ -488,20 +469,15 @@ void UMythicProficiencyPageWidget::OpenTrade() {
     }
     TraceRoad(Progress);
     ShowProgress(Progress, true);
-    ChangePainting();
     UMythicUIManagerSubsystem::Transition(Headline, ESlateVisibility::SelfHitTestInvisible);
     UMythicUIManagerSubsystem::Transition(Lettering, ESlateVisibility::SelfHitTestInvisible);
 }
 
-const FMythicTradeDrawing &UMythicProficiencyPageWidget::CurrentDrawing() const {
-    const auto *Drawing = Drawings.Find(DisplayedTrade);
-    return Drawing && !Drawing->Painting.IsNull() ? *Drawing : CommonLand;
-}
-
 TConstArrayView<FVector2D> UMythicProficiencyPageWidget::CurrentBends() const {
-    const auto &Bends = CurrentDrawing().Bends;
     if (bLong) return LongRoad;
-    return Bends.Num() >= 2 && Bends.Num() <= BendParameters.Num() ? Bends : CommonLand.Bends;
+    const auto *Route = Drawings.Find(DisplayedTrade);
+    return Route && Route->Bends.Num() >= 2 && Route->Bends.Num() <= BendParameters.Num()
+        ? Route->Bends : CommonLand.Bends;
 }
 
 void UMythicProficiencyPageWidget::TraceRoad(const FProficiencySummary &Progress) {
@@ -516,118 +492,12 @@ void UMythicProficiencyPageWidget::TraceRoad(const FProficiencySummary &Progress
         Capacity = Course.Capacity(Spacing);
     }
     const auto Bends = CurrentBends();
-    for (auto *Layer : { Road.Get(), Pennant.Get() }) {
-        auto *Ink = Layer->GetDynamicMaterial();
-        if (!Ink || Bends.Num() > BendParameters.Num()) continue;
-        Ink->SetScalarParameterValue(BendCountParameter, Bends.Num());
-        for (int32 Index = 0; Index < Bends.Num(); ++Index) {
-            const auto &Bend = Bends[Index];
-            Ink->SetVectorParameterValue(BendParameters[Index], FLinearColor(Bend.X, Bend.Y, 0.f, 0.f));
-        }
-    }
-}
-
-void UMythicProficiencyPageWidget::ChangePainting() {
-    if (PaintingLoad) PaintingLoad->CancelHandle();
-    PaintingLoad.Reset();
-    const auto &Drawing = CurrentDrawing();
-    if (auto *Pin = Tack->GetDynamicMaterial()) Pin->SetScalarParameterValue(HarvestParameter, Drawing.bHarvest ? 1.f : 0.f);
-    Tack->Reveal();
-    const auto &Area = Drawing.Tool;
-    if (auto *Art = ToolStudy->GetDynamicMaterial()) {
-        Art->SetVectorParameterValue(RegionParameter, FLinearColor(Area.X, Area.Y, Area.Z, Area.W));
-    }
-    ToolStudy->Reveal();
-    MovingDetail.Reset();
-    WorkingPart->SetVisibility(ESlateVisibility::Collapsed);
-    Accents->SetVisibility(ESlateVisibility::Collapsed);
-    if (Drawing.Painting.IsValid()) {
-        PaintLandscape();
-        return;
-    }
-    TArray<FSoftObjectPath> Images;
-    if (!Drawing.Painting.IsNull()) Images.Add(Drawing.Painting.ToSoftObjectPath());
-    if (!CommonLand.Painting.IsNull()) Images.AddUnique(CommonLand.Painting.ToSoftObjectPath());
-    PaintingLoad = UAssetManager::GetStreamableManager().RequestAsyncLoad(Images,
-        FStreamableDelegate::CreateUObject(this, &ThisClass::PaintLandscape));
-}
-
-void UMythicProficiencyPageWidget::PaintLandscape() {
-    if (!IsActivated() || DisplayedTrade != SelectedTrade) return;
-    const auto &Drawing = CurrentDrawing().Painting.IsValid() ? CurrentDrawing() : CommonLand;
-    auto *Paint = Landscape->GetDynamicMaterial();
-    if (!Paint || !Drawing.Painting.IsValid()) return;
-    UTexture *Outgoing = Landscape->IsVisible() ? Paint->K2_GetTextureParameterValue(PaintingParameter) : nullptr;
-    Paint->SetTextureParameterValue(PreviousPaintingParameter, Outgoing ? Outgoing : Drawing.Painting.Get());
-    Paint->SetTextureParameterValue(PaintingParameter, Drawing.Painting.Get());
-    Landscape->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Landscape->Reveal();
-    const auto &Hub = Drawing.Hub;
-    if (Hub.Z > 0 && Hub.W > 0) {
-        if (auto *Wheel = WorkingPart->GetDynamicMaterial()) {
-            Wheel->SetVectorParameterValue(AxleParameter, FLinearColor(Hub.X, Hub.Y, Hub.Z, Hub.W));
-            WorkingPart->SetVisibility(ESlateVisibility::HitTestInvisible);
-            WorkingPart->Reveal();
-        }
-    }
-    int32 Used = 0;
-    for (const auto &Detail : Drawing.Accents) {
-        if (Detail.Kind == EMythicPenDetail::None || Detail.Size.GetMin() <= 0) continue;
-        auto *Layer = Cast<UMythicClothImage>(Accents->GetChildAt(Used));
-        if (!Layer) {
-            Layer = WidgetTree->ConstructWidget<UMythicClothImage>();
-            Layer->SetBrushFromMaterial(DetailBrush);
-            auto *Spot = Accents->AddChildToCanvas(Layer);
-            Spot->SetAlignment(FVector2D(.5, .5));
-            Spot->SetPosition(FVector2D::ZeroVector);
-        }
-        ++Used;
-        auto *Spot = CastChecked<UCanvasPanelSlot>(Layer->Slot);
-        Spot->SetAnchors(FAnchors(Detail.Centre.X, Detail.Centre.Y));
-        Spot->SetSize(Detail.Size);
-        if (auto *Ink = Layer->GetDynamicMaterial()) {
-            Ink->SetVectorParameterValue(DetailParameter, FLinearColor(.5f, .5f,
-                static_cast<uint8>(Detail.Kind), Detail.Size.X / Detail.Size.Y));
-        }
-        Layer->SetVisibility(ESlateVisibility::HitTestInvisible);
-        Layer->Reveal();
-    }
-    for (int32 Index = Used; Index < Accents->GetChildrenCount(); ++Index) {
-        Accents->GetChildAt(Index)->SetVisibility(ESlateVisibility::Collapsed);
-    }
-    Accents->SetVisibility(ESlateVisibility::HitTestInvisible);
-    StirLandscape(ReadingMark);
-}
-
-void UMythicProficiencyPageWidget::StirLandscape(int32 Index) {
-    if (!Steps.IsValidIndex(Index) || !Landscape->IsVisible()) return;
-    const auto *Cell = CastChecked<UCanvasPanelSlot>(Stops->GetChildAt(Index)->Slot);
-    const FVector2D Extent(MapSize->GetWidthOverride(), MapSize->GetHeightOverride());
-    const FVector2D At = Cell->GetAnchors().Minimum;
-    UMythicClothImage *Near = nullptr;
-    double Best = TNumericLimits<double>::Max();
-    auto Consider = [&](UMythicClothImage *Layer, FVector2D Centre, FVector2D Size) {
-        if (!Layer->IsVisible()) return;
-        const FVector2D Reach = Size * .5 + Cell->GetSize();
-        const double Distance = ((At - Centre) * Extent / Reach).SizeSquared();
-        if (Distance < Best && Distance <= 1.) {
-            Near = Layer;
-            Best = Distance;
-        }
-    };
-    const auto &Hub = CurrentDrawing().Hub;
-    if (WorkingPart->IsVisible()) Consider(WorkingPart, FVector2D(Hub.X, Hub.Y), Extent * FVector2D(Hub.Z, Hub.W));
-    for (int32 I = 0; I < Accents->GetChildrenCount(); ++I) {
-        auto *Layer = CastChecked<UMythicClothImage>(Accents->GetChildAt(I));
-        auto *Spot = CastChecked<UCanvasPanelSlot>(Layer->Slot);
-        Consider(Layer, Spot->GetAnchors().Minimum, Spot->GetSize());
-    }
-    if (MovingDetail.Get() == Near) return;
-    if (MovingDetail.IsValid()) MovingDetail->SetPressed(false);
-    MovingDetail = Near;
-    if (Near) {
-        Near->Reveal();
-        Near->SetPressed(true);
+    auto *Ink = Road->GetDynamicMaterial();
+    if (!Ink || Bends.Num() > BendParameters.Num()) return;
+    Ink->SetScalarParameterValue(BendCountParameter, Bends.Num());
+    for (int32 Index = 0; Index < Bends.Num(); ++Index) {
+        const auto &Bend = Bends[Index];
+        Ink->SetVectorParameterValue(BendParameters[Index], FLinearColor(Bend.X, Bend.Y, 0.f, 0.f));
     }
 }
 
@@ -676,7 +546,7 @@ void UMythicProficiencyPageWidget::ShowProgress(const FProficiencySummary &Progr
         GoToLevel(ChosenLevel, false);
         return;
     }
-    MoveFlag(Progress, false);
+    TraceProgress(Progress, false);
     if (Previous != Progress.Level) {
         for (int32 Index = 0; Index < Steps.Num(); ++Index) {
             const auto &Step = Steps[Index];
@@ -689,17 +559,16 @@ void UMythicProficiencyPageWidget::ShowProgress(const FProficiencySummary &Progr
     }
 }
 
-void UMythicProficiencyPageWidget::MoveFlag(const FProficiencySummary &Progress, bool bFresh) {
+void UMythicProficiencyPageWidget::TraceProgress(const FProficiencySummary &Progress, bool bFresh) {
     const float Start = bFresh ? 0.f : Travelled;
     const float Position = Progress.Level + (Progress.bMastered ? 0.f : Progress.ProgressFraction);
     Travelled = Course.AtFraction(Leaf.Fraction(Position));
-    Pennant->SetVisibility(Leaf.Contains(Progress.Level) ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    for (auto *Layer : { Road.Get(), Pennant.Get() }) {
-        if (auto *Ink = Layer->GetDynamicMaterial()) {
-            Ink->SetScalarParameterValue(PreviousParameter, Start);
-            Ink->SetScalarParameterValue(DistanceParameter, Travelled);
-            Layer->Reveal();
-        }
+    if (auto *Ink = Road->GetDynamicMaterial()) {
+        Ink->SetScalarParameterValue(PreviousParameter, Start);
+        Ink->SetScalarParameterValue(DistanceParameter, Travelled);
+        Ink->SetScalarParameterValue(TEXT("ShowHead"), Leaf.Contains(Progress.Level) ? 1.f : 0.f);
+        Ink->SetScalarParameterValue(TEXT("Tracing"), bFresh ? 1.f : 0.f);
+        Road->Reveal();
     }
 }
 
@@ -746,7 +615,7 @@ void UMythicProficiencyPageWidget::OpenLeaf() {
     Reading->SetVisibility(ESlateVisibility::Collapsed);
     ReadingMark = INDEX_NONE;
     PlaceSeals(Progress);
-    MoveFlag(Progress, true);
+    TraceProgress(Progress, true);
     RefreshControls();
     ReadMark(ChosenLevel - Leaf.First);
     UMythicUIManagerSubsystem::Transition(Field, ESlateVisibility::SelfHitTestInvisible);
@@ -814,20 +683,6 @@ void UMythicProficiencyPageWidget::WriteLabels(const FProficiencySummary &Progre
         const FVector2D Radius = Cell->GetSize() * (Steps[Index].bMilestone ? .5 : .25);
         Occupied.Emplace(Centre - Radius, Centre + Radius);
     }
-    if (Leaf.Contains(Progress.Level)) {
-        const int32 Here = Progress.Level - Leaf.First;
-        const auto &Start = Occupied[Here];
-        const auto &Next = Occupied[FMath::Min(Here + 1, Steps.Num() - 1)];
-        FBox2D Sweep = Start + Next;
-        Sweep.Min -= FlagRoom * Extent;
-        Occupied.Add(Sweep);
-    }
-    const auto &Hub = CurrentDrawing().Hub;
-    if (Hub.Z > 0 && Hub.W > 0) {
-        const FVector2D Centre = Extent * FVector2D(Hub.X, Hub.Y);
-        const FVector2D Radius = Extent * FVector2D(Hub.Z, Hub.W) * .5;
-        Occupied.Emplace(Centre - Radius, Centre + Radius);
-    }
     for (int32 Index = 0; Index < Steps.Num(); ++Index) {
         if (!Steps[Index].bMilestone) continue;
         auto *Line = CastChecked<UMythicMilestoneLine>(Stops->GetChildAt(Index));
@@ -851,7 +706,7 @@ int32 UMythicProficiencyPageWidget::NearestMark(EUINavigation Direction) const {
     if (Direction == EUINavigation::Next) return ChosenMark + 1;
     if (Direction == EUINavigation::Previous) return ChosenMark - 1;
 
-    // Use the seals as targets. Longer names and taller drawings move the button centres.
+    // Use the seals as targets. Long labels can move the button centres.
     const FVector2D Extent = Stops->GetCachedGeometry().GetLocalSize();
     const auto Position = [&](int32 I) {
         return CastChecked<UCanvasPanelSlot>(Stops->GetChildAt(I)->Slot)->GetAnchors().Minimum * Extent;
@@ -950,7 +805,6 @@ void UMythicProficiencyPageWidget::ReadMark(int32 Index) {
         true, bInspecting && ChosenLevel == Leaf.First + Index);
     if (ReadingMark == Index) return;
     ReadingMark = Index;
-    StirLandscape(Index);
     UMythicUIManagerSubsystem::Transition(Reading, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(this, &ThisClass::ShowReward));
 }
@@ -959,12 +813,13 @@ void UMythicProficiencyPageWidget::ShowReward() {
     const auto *Row = Trades->GetSelectedItem<UMythicProficiencyVM>();
     if (!IsActivated() || DisplayedTrade != SelectedTrade || PendingLevel || !Row || !Steps.IsValidIndex(ReadingMark)) return;
     auto &Preview = Steps[ReadingMark];
-    const bool bStudy = Preview.Icon.IsNull() && CurrentDrawing().Tool.Z > 0;
-    ToolStudy->SetVisibility(bStudy ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    RewardIcon->SetVisibility(bStudy ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    if (!bStudy) {
-        RewardIcon->SetBrushFromSoftTexture(Preview.Icon.IsNull() ? Row->Progress.Icon : Preview.Icon, false);
-        RewardIcon->SetColorAndOpacity(Preview.Icon.IsNull() ? ToolInk : FLinearColor::White);
+    const bool bTrackIcon = Preview.Icon.IsNull();
+    RewardIcon->SetBrushFromTexture(nullptr, false);
+    RewardIcon->SetBrushFromSoftTexture(bTrackIcon ? Row->Progress.Icon : Preview.Icon, false);
+    RewardIcon->SetColorAndOpacity(bTrackIcon ? ToolInk : FLinearColor::White);
+    if (auto *Light = RewardLight->GetDynamicMaterial()) {
+        Light->SetScalarParameterValue(TEXT("Earned"), Preview.Level <= Row->Progress.Level ? 1.f : 0.f);
+        RewardLight->Reveal();
     }
     MilestoneName->SetText(Preview.Name.IsEmpty() ? LevelLabel(Preview.Level) : Preview.Name);
     MilestoneLevel->SetText(LevelLabel(Preview.Level));

@@ -192,7 +192,7 @@ void UMythicHUDLayout::BindContextualElements() {
                    *Binding.WidgetName.ToString(), *GetName());
             continue;
         }
-        RegisterHUDElement(Widget, Binding.Rule.Resting);
+        RegisterHUDElement(Widget, Binding.Rule.Resting, Binding.Rule.Group);
         if (FMythicHUDElementState *State = FindElementState(Widget)) {
             State->bHasRule = true;
             State->Rule = Binding.Rule;
@@ -270,7 +270,9 @@ bool UMythicHUDLayout::ApplyRules() {
         else {
             Want = bInCombat ? State.Rule.InCombat : State.Rule.Resting;
         }
-        if (State.Want != Want) {
+        const bool bResponding = State.Rule.Group == EMythicHUDGroup::Skills && Now < State.ActivityUntil;
+        if (State.Want != Want || State.bEssential != bResponding) {
+            State.bEssential = bResponding;
             State.Want = Want;
             SetSalienceTicking(true);
         }
@@ -379,27 +381,29 @@ float UMythicHUDLayout::AccessibilityHUDOpacity() {
     return UserSettings ? UserSettings->GetHUDOpacity() : 1.0f;
 }
 
-float UMythicHUDLayout::TargetOpacityFor(EMythicHUDSalience Want) const {
-    return SalienceTargetAlpha(Want, ShouldRevealEverything()) * AccessibilityHUDOpacity();
+FMythicHUDReading UMythicHUDLayout::ResolveSalience(const FMythicHUDElementState &State) const {
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto Mode = Settings ? Settings->HUDMode(State.Rule.Group) : EMythicHUDMode::Contextual;
+    return State.Rule.Resolve(State.Want, Mode, bHUDRevealed, State.bEssential);
 }
 
-void UMythicHUDLayout::RegisterHUDElement(UWidget *Element, EMythicHUDSalience InitialSalience) {
-    if (!Element) {
+void UMythicHUDLayout::RegisterHUDElement(UWidget *Element, EMythicHUDSalience InitialSalience, EMythicHUDGroup Group) {
+    if (!Element) return;
+    if (auto *Existing = FindElementState(Element)) {
+        Existing->Want = InitialSalience;
+        if (!Existing->bHasRule) Existing->Rule.Group = Group;
+        SetSalienceTicking(true);
         return;
     }
-    for (FMythicHUDElementState &State : HUDElements) {
-        if (State.Widget.Get() == Element) {
-            State.Want = InitialSalience;
-            SetSalienceTicking(true);
-            return;
-        }
-    }
-    const bool bRevealAll = ShouldRevealEverything();
-    const float StartAlpha = SalienceTargetAlpha(InitialSalience, bRevealAll) * AccessibilityHUDOpacity();
+    auto &State = HUDElements.AddDefaulted_GetRef();
+    State.Widget = Element;
+    State.Rule.Group = Group;
+    State.Want = InitialSalience;
+    const auto Start = ResolveSalience(State);
+    const float StartAlpha = SalienceTargetAlpha(Start.Want, Start.bReveal) * AccessibilityHUDOpacity();
     Element->SetRenderOpacity(StartAlpha);
-    SetWidgetTint(Element, SalienceTargetTint(InitialSalience, bRevealAll, DimOpacity));
-    Element->SetVisibility(StartAlpha > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    HUDElements.Add({Element, InitialSalience});
+    SetWidgetTint(Element, SalienceTargetTint(Start.Want, Start.bReveal, DimOpacity));
+    Element->SetVisibility(StartAlpha > 0.f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicHUDLayout::UnregisterHUDElement(UWidget *Element) {
@@ -411,24 +415,25 @@ void UMythicHUDLayout::UnregisterHUDElement(UWidget *Element) {
     }
 }
 
-void UMythicHUDLayout::SetElementSalience(UWidget *Element, EMythicHUDSalience Salience) {
-    for (FMythicHUDElementState &State : HUDElements) {
-        if (State.Widget.Get() == Element) {
-            if (State.Want != Salience) {
-                State.Want = Salience;
-                SetSalienceTicking(true);
-            }
-            return;
-        }
+void UMythicHUDLayout::SetElementSalience(UWidget *Element, EMythicHUDSalience Salience, bool bEssential) {
+    if (!Element) return;
+    auto *State = FindElementState(Element);
+    if (!State) {
+        RegisterHUDElement(Element, Salience);
+        State = FindElementState(Element);
     }
-    RegisterHUDElement(Element, Salience);
+    if (State && (State->Want != Salience || State->bEssential != bEssential)) {
+        State->Want = Salience;
+        State->bEssential = bEssential;
+        SetSalienceTicking(true);
+    }
 }
 
 void UMythicHUDLayout::SetElementDimTint(UWidget *Element, float DimTint) {
     for (FMythicHUDElementState &State : HUDElements) {
         if (State.Widget.Get() == Element) {
             State.DimTintOverride = FMath::Clamp(DimTint, 0.0f, 1.0f);
-            SetWidgetTint(Element, SalienceTargetTint(State.Want, ShouldRevealEverything(), State.DimTintOverride));
+            SetWidgetTint(Element, SalienceTargetTint(ResolveSalience(State).Salience(), false, State.DimTintOverride));
             return;
         }
     }
@@ -443,7 +448,7 @@ EMythicHUDSalience UMythicHUDLayout::GetElementSalience(const UWidget *Element) 
     for (const FMythicHUDElementState &State : HUDElements) {
         if (State.Widget.Get() == Element) {
             if (State.bHasRule && YieldContextualElements()) return EMythicHUDSalience::Hidden;
-            return IsHUDRevealed() && State.Rule.bShowOnRequest ? EMythicHUDSalience::Lit : State.Want;
+            return ResolveSalience(State).Salience();
         }
     }
     return EMythicHUDSalience::Hidden;
@@ -478,7 +483,6 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
     const bool bWindowOpen = ApplyRules();
     const bool bSuppressContext = YieldContextualElements();
     bool bAnyMoving = false;
-    const bool bRevealAll = ShouldRevealEverything();
 
     for (int32 Index = HUDElements.Num() - 1; Index >= 0; --Index) {
         UWidget *Widget = HUDElements[Index].Widget.Get();
@@ -487,8 +491,7 @@ void UMythicHUDLayout::TickSalience(float DeltaSeconds) {
             continue;
         }
 
-        const EMythicHUDSalience Want = HUDElements[Index].Want;
-        const bool bReveal = bRevealAll && HUDElements[Index].Rule.bShowOnRequest;
+        const auto [Want, bReveal] = ResolveSalience(HUDElements[Index]);
         const bool bYield = bSuppressContext && HUDElements[Index].bHasRule;
         const float TargetAlpha = bYield ? 0.f : SalienceTargetAlpha(Want, bReveal) * AccessibilityHUDOpacity();
         const float DimTint = HUDElements[Index].DimTintOverride >= 0.0f ? HUDElements[Index].DimTintOverride : DimOpacity;
@@ -572,11 +575,9 @@ void UMythicHUDLayout::OpenMenuOnPage(FName PageId) {
         }
     }
 
-    UCommonActivatableWidget *Pushed =
-        UCommonUIExtensions::PushContentToLayer_ForPlayer(GetOwningLocalPlayer(), UI_LAYER_MENU, MenuShellClass);
-    if (UMythicMenuShell *Shell = Cast<UMythicMenuShell>(Pushed)) {
-        ActiveMenuShell = Shell;
-        Shell->OpenPage(PageId);
+    if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer())) {
+        ActiveMenuShell = Layout->PushWidgetToLayerStack<UMythicMenuShell>(UI_LAYER_MENU, MenuShellClass,
+            [PageId](UMythicMenuShell &Menu) { Menu.SetOpeningPage(PageId); });
     }
 }
 

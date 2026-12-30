@@ -266,13 +266,11 @@ void UMythicListEntry::PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, F
 void UMythicListEntry::ShowSelection(bool bSelected) {
     bShowingSelection = bSelected;
     UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::Collapsed);
-    const auto MarkVisibility = bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-    UMythicUIManagerSubsystem::Transition(SelectionMark, MarkVisibility);
-    if (RibbonTail) UMythicUIManagerSubsystem::Transition(RibbonTail, MarkVisibility);
+    UMythicUIManagerSubsystem::Transition(SelectionMark,
+        bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicListEntry::Press(bool bPressed) {
-    if (RibbonTail) RibbonTail->SetPressed(bPressed);
     if (auto *Cloth = Cast<UMythicClothImage>(SelectionMark)) Cloth->SetPressed(bPressed);
     if (bPressed) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Press);
 }
@@ -289,10 +287,6 @@ FReply UMythicListEntry::NativeOnMouseButtonUp(const FGeometry &Geometry, const 
 
 void UMythicListEntry::NativeOnEntryReleased() {
     Press(false);
-    if (RibbonTail) {
-        UMythicUIManagerSubsystem::CancelTransition(RibbonTail);
-        RibbonTail->SetVisibility(ESlateVisibility::Collapsed);
-    }
     UMythicUIManagerSubsystem::CancelTransition(SelectionMark);
     UMythicUIManagerSubsystem::CancelTransition(HoverLight);
     SelectionMark->SetVisibility(ESlateVisibility::Collapsed);

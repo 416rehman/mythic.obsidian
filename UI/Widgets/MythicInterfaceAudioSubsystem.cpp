@@ -20,6 +20,7 @@
 #include "Sound/SoundMix.h"
 #include "UI/Settings/MythicSettingAccess.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UI/MythicSignalPalette.h"
 
 namespace {
 using EGesture = EMythicInterfaceSound;
@@ -184,6 +185,7 @@ void UMythicInterfaceAudioSubsystem::SetInputMode(ECommonInputMode Mode) {
 }
 
 void UMythicInterfaceAudioSubsystem::SetFallen(bool bActive) {
+    if (bActive != bFallen) bNamedHeartbeat = false;
     bFallen = bActive;
     UpdateMix();
 }
@@ -194,6 +196,10 @@ double UMythicInterfaceAudioSubsystem::PlayHeartbeat(float ElapsedFraction) {
     const auto *Settings = UMythicUserSettings::Get();
     const auto *Draft = ULocalPlayer::GetSubsystem<UMythicSettingAccess>(GetLocalPlayer());
     if (Settings && Settings->UseRescueHeartbeat(Draft)) {
+        if (!bNamedHeartbeat && Settings->SubtitleStyle().bSounds) {
+            bNamedHeartbeat = true;
+            OnCaption.Broadcast(NSLOCTEXT("MythicReading", "Heartbeat", "[Heartbeat]"), nullptr);
+        }
         const float Volume = InterfaceLevel(GetLocalPlayer());
         if (Volume > 0.f) UGameplayStatics::PlaySound2D(GetWorld(), Audio.Heartbeat, Volume);
     }
@@ -203,6 +209,13 @@ double UMythicInterfaceAudioSubsystem::PlayHeartbeat(float ElapsedFraction) {
 void UMythicInterfaceAudioSubsystem::PlaySignal(const FMythicPartyPing &Ping) {
     const auto *Art = Kit ? Kit->Signals.Find(Ping.Intent) : nullptr;
     if (!Art || !Art->Sound || !GetWorld()) return;
+    const auto *Settings = UMythicUserSettings::Get();
+    if (!Ping.bOwn && Settings && Settings->SubtitleStyle().bSounds) {
+        const auto Icon = FMythicSignalPalette::PartyMark(Ping.Intent, Art->Symbol);
+        const auto Command = Ping.Intent == EMythicPingIntent::Acknowledge
+            ? NSLOCTEXT("Mythic", "SignalAcknowledged", "Acknowledged") : Art->Command;
+        OnCaption.Broadcast(FText::Format(NSLOCTEXT("MythicReading", "PartyCue", "[Party signal] {0}"), Command), &Icon);
+    }
     const float Level = InterfaceLevel(GetLocalPlayer());
     if (Level <= 0.f) return;
     if (Ping.bOwn) UGameplayStatics::PlaySound2D(GetWorld(), Art->Sound, Level);
@@ -235,11 +248,24 @@ void UMythicInterfaceAudioSubsystem::Play(EGesture Gesture) {
         LastInteraction = Interaction;
     }
     if (IsMovement(Gesture) && FPlatformTime::Seconds() < NextMovementTime) return;
+    if (Gesture == EGesture::Quill && FPlatformTime::Seconds() < NextQuillTime) return;
 
+    Queue(Gesture);
+}
+
+void UMythicInterfaceAudioSubsystem::PlayTravelFocus() {
+    if (TravelStarted && Loader.IsValid() && Loader->CanCancelConnection() && GetLocalPlayer()->IsPrimaryPlayer()) {
+        Queue(EGesture::Focus);
+    }
+}
+
+void UMythicInterfaceAudioSubsystem::Queue(EGesture Gesture) {
     // A click, a stack change and its first focused child often arrive in the same frame.
     // A receipt takes precedence over the press and focus events from the same gesture.
     const auto Priority = [](EGesture Sound) {
         switch (Sound) {
+            case EGesture::Quill:
+                return EGesture::Page;
             case EGesture::Adjust:
             case EGesture::Fasten:
             case EGesture::Release:
@@ -260,10 +286,15 @@ void UMythicInterfaceAudioSubsystem::PlayPending() {
     EGesture Gesture = Pending;
     Pending = EGesture::Silent;
     if (!Kit || !GetWorld() || Gesture == EGesture::Silent) return;
+    if (TravelStarted && (!Loader.IsValid() || !Loader->CanCancelConnection())) return;
 
     const FMythicInterfaceAudio &Audio = Kit->Audio;
     const double Now = FPlatformTime::Seconds();
     if (IsMovement(Gesture) && Now < NextMovementTime) return;
+    if (Gesture == EGesture::Denied) {
+        if (Now < NextDenialTime) return;
+        NextDenialTime = Now + Audio.RestoreInterval;
+    }
     NextMovementTime = Now + (IsMovement(Gesture) ? Audio.MovementInterval : Audio.RestoreInterval);
     if (Gesture == EGesture::Focus) {
         static constexpr EGesture Variants[] = {EGesture::Focus, EGesture::FocusSoft, EGesture::FocusLow};
@@ -273,6 +304,9 @@ void UMythicInterfaceAudioSubsystem::PlayPending() {
 
     const float Volume = InterfaceLevel(GetLocalPlayer());
     if (USoundBase *Sound = Audio.Cues.FindRef(Gesture); Sound && Volume > 0.f) {
+        // A single harvest can advance several tasks. Let the nib lift before writing again.
+        if (Gesture == EGesture::Quill || Gesture == EGesture::QuillLift)
+            NextQuillTime = Now + Sound->GetDuration() + Audio.RestoreInterval;
         UGameplayStatics::PlaySound2D(GetWorld(), Sound, Volume);
     }
 }

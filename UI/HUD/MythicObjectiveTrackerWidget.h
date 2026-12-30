@@ -8,6 +8,7 @@
 #include "MythicObjectiveTrackerWidget.generated.h"
 
 class UImage;
+class UMythicClothImage;
 class UPanelWidget;
 class UTextBlock;
 
@@ -17,6 +18,9 @@ struct FMythicTrackedObjective {
 
     UPROPERTY()
     TObjectPtr<UWidget> Row;
+
+    UPROPERTY()
+    TObjectPtr<UMythicClothImage> TaskMark;
 
     UPROPERTY()
     TObjectPtr<UTextBlock> Text;
@@ -32,9 +36,11 @@ struct FMythicTrackedObjective {
 
     FTimerHandle Expiry;
     uint64 LastChange = 0;
+    bool bFollowed = false;
 
     bool ReuseBefore(const FMythicTrackedObjective &Other) const {
         if (!LastChange || !Other.LastChange) return LastChange < Other.LastChange;
+        if (bFollowed != Other.bFollowed) return !bFollowed;
         if (Notice.bTerminal != Other.Notice.bTerminal) return Notice.bTerminal;
         return LastChange < Other.LastChange;
     }
@@ -68,7 +74,7 @@ private:
     UFUNCTION()
     void ReconcileTasks();
 
-    void PresentTask(const FMythicHudNotice &Notice);
+    bool PresentTask(const FMythicHudNotice &Notice);
     void ShowRow(int32 Index);
     void RetireRow(int32 Index);
     void RefreshRoot();
@@ -77,4 +83,7 @@ private:
     TArray<FMythicTrackedObjective> Lines;
 
     uint64 ChangeNumber = 0;
+
+    /** Mirror of the local Journal selection. Other rows are short-lived reports. */
+    uint32 FollowedId = 0;
 };

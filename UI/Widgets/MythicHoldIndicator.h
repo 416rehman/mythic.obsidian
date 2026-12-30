@@ -17,12 +17,22 @@ struct FMythicActionRim {
     static void Fill(UCommonActionWidget &Glyph, const UWidget &Source, float Progress, float Seconds);
 };
 
+/** The rim stays in place while the same button changes from starting an action to cancelling it. */
+struct FMythicHoldWord {
+    void Show(UTextBlock &Widget, const FText &Verb, bool bCanCancel);
+
+private:
+    FText LastVerb;
+    bool bCancelling = false;
+};
+
 /** Keeps the active verb, binding, progress and rejection on the same action. */
 class FMythicHoldIndicator {
 public:
     /** Wraps the glyph and label in their authored order before Slate builds. */
     void Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph, UTextBlock &Label,
                 bool bSupportsFailure = false);
+    FMythicHoldWord Word;
     void SetRequiresHold(bool bRequired);
     void SetProgress(float Percent, float FillDurationSeconds = 0.0f);
     void SetVisible(bool bVisible);

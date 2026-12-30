@@ -2,6 +2,9 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EnhancedInputComponent.h"
+#include "Misc/ScopeExit.h"
+#include "UI/Settings/MythicUserSettings.h"
+#include "UObject/UnrealType.h"
 #include "EnhancedPlayerInput.h"
 #include "Input/MythicControlsComponent.h"
 #include "InputAction.h"
@@ -74,7 +77,7 @@ struct FMythicControlsInteractionTestAccess {
     }
 
     /** Shows what the player can do with Id now. */
-    void Show(const FMythicEntityId &Id) {
+    void Show(const FMythicEntityId &Id, const UMythicContextActionDefinition *ShortAction = nullptr) {
         const auto *Views = Fixture.World->GetSubsystem<UMythicNpcReplicationSubsystem>();
         const auto Subject = Views->Find(Fixture.Living->GetSites()->FindView(Id))->Frame.Instance;
         auto &Grants = *Fixture.Player->GetEntityActionGrantComponent();
@@ -94,6 +97,14 @@ struct FMythicControlsInteractionTestAccess {
             Action.OfferRevision = Grant.OfferRevision;
             Action.HoldDurationSeconds = Offer.Definition->HoldDurationSeconds;
             Action.bAvailable = Grant.State == EMythicContextActionGrantState::Available;
+        }
+        if (ShortAction && !Shown.Actions.IsEmpty()) {
+            // Expose a second verb without granting a second action on the server.
+            auto &Tap = Shown.Actions.AddDefaulted_GetRef();
+            Tap.ActionTag = ShortAction->ActionTag;
+            Tap.ResolvedLabel = ShortAction->DisplayName;
+            Tap.InputActionTag = Shown.Actions[0].InputActionTag;
+            Tap.bAvailable = true;
         }
         Layer->ActionRailInstance = Subject;
         Layer->ActionRailWidget->ApplyProjection(Shown);
@@ -146,6 +157,12 @@ FMythicEntityId PlaceLever(FMythicNpcTestWorld &Fixture, UMythicSwitchComponent 
 }
 
 bool ExerciseInput(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
+    auto *Settings = UMythicUserSettings::Get();
+    const auto *Option = FindFProperty<FBoolProperty>(UMythicUserSettings::StaticClass(), UMythicUserSettings::OnePressKey());
+    if (!Test.TestNotNull(TEXT("Local preferences"), Settings) || !Test.TestNotNull(TEXT("Hold option"), Option)) return false;
+    const bool bSaved = Settings->GetOnePressActions();
+    ON_SCOPE_EXIT { Option->SetPropertyValue_InContainer(Settings, bSaved); };
+    Option->SetPropertyValue_InContainer(Settings, false);
     auto *Action = GetDefault<UMythicControlsSettings>()->InteractAction.LoadSynchronous();
     if (!Test.TestNotNull(TEXT("The project has an Interact input action"), Action) || !Fixture.SpawnPlayer()) return false;
     FMythicControlsInteractionTestAccess Prompt(Fixture, *Action);
@@ -201,6 +218,48 @@ bool ExerciseInput(FAutomationTestBase &Test, FMythicNpcTestWorld &Fixture) {
     Test.TestTrue(TEXT("Keeping the key down does not push it back"), IsOn(*Held, Hold));
     Frame(false);
     Test.TestTrue(TEXT("Neither does letting go"), IsOn(*Held, Hold));
+
+    Option->SetPropertyValue_InContainer(Settings, true);
+    const auto AssistedFrame = [&](bool bDown) {
+        Frame(bDown);
+        Prompt.Controls.AdvanceInput(FrameSeconds);
+    };
+    Prompt.Show(Hold);
+    AssistedFrame(true);
+    AssistedFrame(false);
+    Test.TestTrue(TEXT("Letting go retains an assisted hold and does not complete it"),
+        Prompt.IsHolding() && IsOn(*Held, Hold));
+    AssistedFrame(true);
+    AssistedFrame(false);
+    Test.TestTrue(TEXT("A second press cancels without pulling the lever"), !Prompt.IsHolding() && IsOn(*Held, Hold));
+    AssistedFrame(true);
+    AssistedFrame(false);
+    Prompt.Show(Tap);
+    AssistedFrame(false);
+    Test.TestTrue(TEXT("Moving to another subject breaks the assisted hold"), !Prompt.IsHolding() && IsOn(*Held, Hold));
+
+    Prompt.Show(Hold, Held->UseAction.Get());
+    const FKey Shortcut = Prompt.Controls.GetEffectiveKey(EMythicControl::Inspect, true);
+    if (!Test.TestTrue(TEXT("A pad has a mapped secondary verb"), Shortcut.IsValid())) return false;
+    Prompt.Controls.HandleKey(Shortcut, IE_Pressed);
+    Prompt.Show(Tap);
+    Prompt.Controls.HandleKey(Shortcut, IE_Released);
+    Test.TestFalse(TEXT("A secondary release cannot move to another target"), Prompt.IsHolding());
+    Prompt.Show(Hold, Held->UseAction.Get());
+    Prompt.Controls.HandleKey(Shortcut, IE_Pressed);
+    Prompt.Controls.HandleKey(Shortcut, IE_Released);
+    Test.TestTrue(TEXT("The second verb starts without a chord"), Prompt.IsHolding());
+    Prompt.Controls.CancelHeldInput();
+    Test.TestTrue(TEXT("A menu or loss of focus ends assistance"), !Prompt.IsHolding() && IsOn(*Held, Hold));
+
+    Prompt.Show(Hold);
+    AssistedFrame(true);
+    for (int32 Index = 0; Index < HoldFrames; ++Index) AssistedFrame(false);
+    Test.TestTrue(TEXT("One press lasts the full time and executes once"), !Prompt.IsHolding() && !IsOn(*Held, Hold));
+    Prompt.Show(Tap);
+    AssistedFrame(true);
+    AssistedFrame(false);
+    Test.TestFalse(TEXT("A tap-only action still works immediately"), IsOn(*Tapped, Tap));
 
     const TStrongObjectPtr<UMythicSwitchComponent> Barred(NewObject<UMythicSwitchComponent>());
     Barred->bLocked = true;

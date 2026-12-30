@@ -12,7 +12,6 @@ class UCommonButtonBase;
 class UCommonActionWidget;
 class UCommonTabListWidgetBase;
 class UTexture2D;
-class UCommonTextBlock;
 class USizeBox;
 class UInputAction;
 class UTextBlock;
@@ -58,6 +57,7 @@ public:
     /** Open on a specific page. An unknown or locked id falls back to the first available page. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Menu")
     void OpenPage(FName PageId);
+    void SetOpeningPage(FName PageId) { ActivePageId = PageId; }
 
     static void ReleaseWhenHidden(UWidget &Page, FSimpleDelegate Release);
 
@@ -124,11 +124,6 @@ protected:
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonActivatableWidgetSwitcher> ContentSwitcher;
-
-    /** Big header naming the screen you are on. Reference menus all state the current page loudly; a tab strip alone
-     *  makes you hunt for which one is lit. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_ScreenTitle;
 
     /** Shows the current device binding for the previous tab action. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))

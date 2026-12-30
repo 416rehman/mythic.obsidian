@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "UI/MythicUIStyle.h"
 #include "Engine/Texture2D.h"
@@ -641,10 +642,10 @@ FLinearColor FMythicItemComparisonPresentation::ResolveOutcomeColor(
     const EMythicComparisonVerdict Verdict) {
     const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
     if (Verdict == EMythicComparisonVerdict::Better) {
-        return Style.ComparisonBetter;
+        return FMythicSignalPalette::Signal(EMythicSignalRole::Recovery, Style.ComparisonBetter);
     }
     if (Verdict == EMythicComparisonVerdict::Worse) {
-        return Style.ComparisonWorse;
+        return FMythicSignalPalette::Signal(EMythicSignalRole::Harm, Style.ComparisonWorse);
     }
     return Style.ComparisonNeutral;
 }

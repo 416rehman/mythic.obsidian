@@ -2127,6 +2127,7 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(
     const FMythicEntityPresentationInstance ContextTarget = Layer.GetDisplayedActionRailSubject();
     const float Spacing = Style.MarkerSpacing * PixelScale;
     const FVector PawnLocation = Pawn.GetActorLocation();
+    const bool bFullSize = Settings && Settings->HUDMode(EMythicHUDGroup::Markers) == EMythicHUDMode::Always;
     const float FadeStart = MarkerRange * Style.MarkerFade;
     for (const FInteractableMarkerSource &Marker : InteractableMarkerSources) {
         const FInteractableMarkerVisibility *Visibility = InteractableMarkerVisibility.Find(Marker.Key);
@@ -2179,7 +2180,7 @@ void UMythicNameplateDirector::UpdateInteractableMarkers(
             const float NearFraction = FMath::GetMappedRangeValueClamped(
                 FVector2f(Style.MarkerFullSize, MarkerRange), FVector2f(1.0f, 0.0f), Distance);
             const float Scale = FMath::Lerp(Style.MarkerSmallScale, 1.0f, FMath::Square(NearFraction));
-            InteractableMarkers.Add({ScreenPosition, Opacity, Scale});
+            InteractableMarkers.Add({ScreenPosition, Opacity, bFullSize ? 1.f : Scale});
             if (InteractableMarkers.Num() >= Style.MarkerLimit) break;
         }
     }

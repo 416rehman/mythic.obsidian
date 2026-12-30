@@ -22,6 +22,7 @@ public:
     void FitText(float Width);
 
     /** Shared by actual items and the unrolled product named in a recipe. */
+    static FText RarityName(int32 Tier);
     static FText Category(const class UItemDefinition &Definition);
     static FLinearColor TitleInk(const UItemDefinition &Definition);
 

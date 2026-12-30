@@ -606,7 +606,7 @@ public:
     void ClientNotifyProficiencyLevel(UProficiencyDefinition *Trade, int32 OldLevel, int32 NewLevel);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
-    void ClientNotifyLootPickup(const FText &ItemName, int32 Quantity, FLinearColor RarityColor, bool bGold);
+    void ClientNotifyLootPickup(const UItemDefinition *Item, int32 Quantity, bool bGold);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
     void ClientNotifyRewardCelebration(UItemDefinition *ItemDef, int32 Quantity);

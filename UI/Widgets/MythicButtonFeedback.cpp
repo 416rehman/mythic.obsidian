@@ -11,6 +11,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "UI/MythicUIManagerSubsystem.h"
 
 void UMythicButtonFeedback::SynchronizeProperties() {
@@ -83,7 +84,11 @@ void UMythicButtonFeedback::SetRoutedHover(TOptional<bool> Inside) {
     const bool bOver = Inside.Get(false);
     if (bOver == bPointerOver) return;
     bPointerOver = bOver;
-    if (bOver) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    if (bOver) {
+        if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {
+            Audio->PlayTravelFocus();
+        }
+    }
     RefreshFeedback();
 }
 
@@ -112,6 +117,7 @@ void UMythicButtonFeedback::SelectionChanged(bool) {
 
 void UMythicButtonFeedback::Activated() {
     UMythicInterfaceAudioSubsystem::Respond(this, ActivationSound);
+    if (const auto *Settings = UMythicUserSettings::Get(); Settings && Settings->GetQuietFlashes()) return;
     if (UMaterialInstanceDynamic *Light = GetDynamicMaterial()) {
         Light->SetScalarParameterValue(FMythicUIStyle::Get().ButtonActivationParameter,
             float(FPlatformTime::Seconds() - GStartTime));
@@ -132,7 +138,7 @@ void UMythicButtonFeedback::RefreshFeedback() {
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (UWidget *Indicator = Mark.Get()) {
         UMythicUIManagerSubsystem::Transition(Indicator, bCurrent ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        if (UMythicClothImage *Tail = Cast<UMythicClothImage>(Indicator)) Tail->SetPressed(bPress);
+        if (auto *Point = Cast<UMythicClothImage>(Indicator)) Point->SetPressed(bPress);
     }
     if (UCommonTextBlock *Text = Label.Get()) {
         // CommonUI may report hover under a resting pointer as a new screen opens.

@@ -96,6 +96,40 @@ void UMythicCharacterPageWidget::NativeOnInitialized() {
     Bind(*OneMore, NSLOCTEXT("MythicInventory", "OneMore", "+"), EMythicInventoryUICommand::QuantityIncrease);
 }
 
+namespace {
+bool HasGoods(const UMythicInventoryComponent &Inventory) {
+    return Inventory.GetAllSlots().ContainsByPredicate([](const FMythicInventorySlotEntry &Entry) {
+        return Entry.SlottedItemInstance != nullptr;
+    });
+}
+}
+
+float UMythicCharacterPageWidget::PreparePortrait() {
+    UMythicUIManagerSubsystem::CancelTransition(this);
+    SetRenderOpacity(1.f);
+    const auto *Player = GetOwningPlayer<AMythicPlayerController>();
+    const auto *Inventory = Player ? Player->GetInventoryComponent() : nullptr;
+    bEmptySpread = Inventory && !Inventory->GetAllSlots().IsEmpty() && !HasGoods(*Inventory);
+    return FieldKit->FrameWearer(*InventoryHost->GetParent(), bEmptySpread);
+}
+
+void UMythicCharacterPageWidget::MakeRoomForFirstItem() {
+    if (!bEmptySpread) return;
+    const auto *Inventory = GetInventoryComponent();
+    if (!Inventory || !HasGoods(*Inventory)) return;
+    // Stay in the regular spread if the player drops the last item. The next click still belongs to that cell.
+    bEmptySpread = false;
+    UMythicUIManagerSubsystem::Transition(this, GetVisibility(), FSimpleDelegate::CreateWeakLambda(this, [this] {
+        if (!IsActivated()) return;
+        FieldKit->FrameWearer(*InventoryHost->GetParent(), false);
+        SetRenderOpacity(1.f);
+        auto *Shell = GetParent() ? GetParent()->GetTypedOuter<UMythicMenuShell>() : nullptr;
+        if (auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer()); Player && Shell) {
+            Player->AlignMenuView(*Shell, FMythicUIStyle::Get().PackSubjectX, this);
+        }
+    }), 0.f);
+}
+
 void UMythicCharacterPageWidget::NativeOnActivated() {
     Super::NativeOnActivated();
     BuildDetailsCard();
@@ -344,6 +378,7 @@ void UMythicCharacterPageWidget::ReleaseInventoryEvents() {
 }
 
 void UMythicCharacterPageWidget::NativeOnDeactivated() {
+    UMythicUIManagerSubsystem::CancelTransition(this);
     FinishFitting(false);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnFocusChanging().Remove(DetailsFocusHandle);
     DetailsFocusHandle.Reset();
@@ -373,6 +408,7 @@ void UMythicCharacterPageWidget::ReleaseSlateResources(bool bReleaseChildren) {
 }
 
 void UMythicCharacterPageWidget::NativeDestruct() {
+    UMythicUIManagerSubsystem::CancelTransition(this);
     FinishFitting(false);
     if (FSlateApplication::IsInitialized()) FSlateApplication::Get().OnFocusChanging().Remove(DetailsFocusHandle);
     DetailsFocusHandle.Reset();
@@ -848,6 +884,7 @@ void UMythicCharacterPageWidget::RestoreSelectionByGuid(bool bRestoreFocus) {
         return;
     }
 
+    MakeRoomForFirstItem();
     if (bKitFocus) return;
     UItemSlotVM *SlotToSelect = VM->FindSlotByItemGuid(SelectedItemGuid);
     // An empty pocket has no item identity. Keep its address when changing pages or leaving the socket strip.

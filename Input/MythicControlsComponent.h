@@ -30,6 +30,11 @@ struct MYTHIC_API FMythicControlPress {
     EMythicControl Control = EMythicControl::Count;
     double StartedAt = 0;
     bool bWheelOpened = false;
+
+    // When two actions share a key, an assisted secondary tap belongs to the offer present at press time.
+    FMythicEntityPresentationInstance Subject;
+    FGameplayTag Alternate;
+    uint32 Revision = 0;
 };
 
 /** Exact local physical owner captured before any wheel-opening callback. */
@@ -93,6 +98,9 @@ public:
     FMythicGiveInProgress OnGiveInProgress;
     FMythicCameraAdjustmentChanged OnCameraAdjustmentChanged;
     FMythicInteractionHoldProgress OnInteractionHoldProgress;
+    bool SplitsInteraction(const FMythicNameplateActionRailProjection &Rail) const;
+    bool IsContinuingAction(FGameplayTag Action) const { return AssistedStart.IsSet() && Action.IsValid() && Action == HoldInteractionAction; }
+    bool IsContinuingGiveIn() const { return AssistedStart.IsSet() && FallDeadline > 0.; }
     bool InterruptInteraction(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action, uint32 Revision);
     static bool IsSkill(EMythicControl Control);
     static bool IsMovement(EMythicControl Control);
@@ -128,7 +136,15 @@ private:
     void FinishGivingIn(bool bCompleted);
     void UpdateInteraction(const FInputActionInstance &Instance);
     void TriggerInteraction(const FInputActionInstance &Instance);
+    void ReleaseInteraction();
     void CancelInteraction();
+    void ReportInteraction(float HeldSeconds);
+    void FinishAction(bool bHeld);
+    void CaptureAlternate(FMythicControlPress &Press) const;
+    void StartAlternate(const FMythicControlPress &Press);
+    void AdvanceAssistance();
+    void AskToGiveIn(UMythicLifeComponent &Life);
+    void BeginGivingIn(UMythicLifeComponent *Life);
     UMythicNameplateDirector *GetNameplateDirector() const;
     bool IsCapturedContextActionCurrent(const FMythicNameplateActionRailProjection &Rail) const;
     void RefreshMappings();
@@ -156,6 +172,10 @@ private:
     TWeakObjectPtr<UMythicTraversalComponent> HeldDash;
     TSet<FKey> SuppressedKeys;
     FTimerHandle HoldTimer;
+    TOptional<double> AssistedStart;
+    TWeakObjectPtr<class UMythicConfirmPromptWidget> GiveInQuestion;
+    TWeakObjectPtr<UMythicLifeComponent> AskedLife;
+    double AskedDeadline = 0.;
     FMythicEntityPresentationInstance InteractionSubject;
     FGameplayTag TapInteractionAction;
     FGameplayTag HoldInteractionAction;

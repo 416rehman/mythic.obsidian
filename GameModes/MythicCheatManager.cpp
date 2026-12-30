@@ -1,5 +1,4 @@
 #include "MythicCheatManager.h"
-#include "Objectives/ObjectiveTracker.h"
 #include "Engine/World.h"
 #include "UObject/UObjectIterator.h"
 #include "UI/MythicHUDLayout.h"
@@ -1923,18 +1922,6 @@ void UMythicCheatManager::MythAdvanceWorldTier() {
     GameState->AdvanceWorldTier();
     UE_LOG(Myth, Warning, TEXT(">>> AdvanceWorldTier: WorldTier now %d (highest reached %d)"),
            GameState->WorldTier, GameState->HighestWorldTier);
-}
-
-void UMythicCheatManager::MythObjective(const FString &Text, int32 Have, int32 Need, int32 bDone, const FString &Quest) {
-    AMythicPlayerController *PC = Cast<AMythicPlayerController>(GetOuterAPlayerController());
-    if (!PC) {
-        UE_LOG(Myth, Error, TEXT(">>> MythObjective: no MythicPlayerController"));
-        return;
-    }
-    PC->ClientRaiseHudNotice(UObjectiveTracker::BuildObjectiveNotice(FText::FromString(Text),
-        bDone ? EObjectiveNotifyCategory::Completed : EObjectiveNotifyCategory::Progress,
-        EObjectiveOfferResult::Assigned, Have, Need, 0, FText::FromString(Quest)));
-    UE_LOG(Myth, Warning, TEXT(">>> MythObjective: '%s' %d/%d%s (%s)"), *Text, Have, Need, bDone ? TEXT(" done") : TEXT(""), *Quest);
 }
 
 void UMythicCheatManager::MythOpenMenu(const FString &PageId) {

@@ -54,6 +54,20 @@ bool FMythicSharedObjectiveNoticeTest::RunTest(const FString &Parameters) {
     Task->RequiredCount = 3;
     auto *Feed = NewObject<UMythicCurrencyWalletNoticeListener>(Study.Controller);
     Feed->Bind(Study.Controller);
+    auto *Pending = NewObject<UObjectiveDefinition>(Tracker);
+    Pending->DisplayText = FText::FromString(TEXT(" \t  "));
+    Pending->RequiredCount = 5;
+    Tracker->ShowSharedObjective(*Pending, 0);
+    FObjectiveProgress PendingRow;
+    TestTrue(TEXT("An unnamed task can replicate without a number floating on its own"),
+        Tracker->FindObjectiveProgress(Pending, PendingRow) && PendingRow.TrackingId
+        && Tracker->DescribeTask(PendingRow).Text.IsEmpty() && Feed->NoticeCount == 0);
+    Pending->DisplayText = Task->DisplayText;
+    Pending->CompletedText = FText::FromString(TEXT("   "));
+    TestTrue(TEXT("Resolved text fills the same task and supplies a fallback for a blank ending"),
+        Tracker->DescribeTask(PendingRow).ObjectiveId == PendingRow.TrackingId
+        && !Tracker->DescribeTask(PendingRow).Text.IsEmpty() && Pending->GetCalloutText(true).EqualTo(Pending->DisplayText));
+    Tracker->DropSharedObjective(*Pending);
     Tracker->ShowSharedObjective(*Task, 1);
     Tracker->ShowSharedObjective(*Task, 1);
     const auto First = Feed->LastNotice;
@@ -62,7 +76,13 @@ bool FMythicSharedObjectiveNoticeTest::RunTest(const FString &Parameters) {
         !Tracker->GetActiveObjectives().IsEmpty() && Tracker->DescribeTask(Tracker->GetActiveObjectives()[0]).Text.EqualTo(First.Text));
     FObjectiveProgress Row;
     TestTrue(TEXT("Shared objective has a replicated identity"), Tracker->FindObjectiveProgress(Task, Row) && Row.TrackingId);
+    TestFalse(TEXT("A player cannot follow an undisclosed task"), Tracker->FollowTask(Row.TrackingId + 1));
+    TestTrue(TEXT("A shared task can be followed without a location"),
+        Tracker->FollowTask(Row.TrackingId) && Tracker->GetFollowedTask() &&
+        Tracker->GetFollowedTask()->TrackingId == Row.TrackingId);
     Tracker->ShowSharedObjective(*Task, 4);
+    TestNull(TEXT("A completed task leaves the bearing"), Tracker->GetFollowedTask());
+    TestFalse(TEXT("A completed task cannot be followed"), Tracker->FollowTask(Row.TrackingId));
     Tracker->ShowSharedObjective(*Task, 5);
     const auto Last = Feed->LastNotice;
     TestTrue(TEXT("The completion mark lets the task speak for itself"), Last.Text.EqualTo(Task->CompletedText));
@@ -78,7 +98,12 @@ bool FMythicSharedObjectiveNoticeTest::RunTest(const FString &Parameters) {
     FObjectiveProgress Second;
     TestTrue(TEXT("Identical wording keeps a separate identity"),
         Tracker->FindObjectiveProgress(Other, Second) && Second.TrackingId != Row.TrackingId);
+    TestTrue(TEXT("Identical wording still selects the new task"), Tracker->FollowTask(Second.TrackingId));
+    TestTrue(TEXT("Clearing a mark leaves the objective alone"), Tracker->FollowTask(0)
+        && !Tracker->GetFollowedTask() && Tracker->FindObjectiveProgress(Other, Second));
+    Tracker->FollowTask(Second.TrackingId);
     Tracker->DropSharedObjective(*Other);
+    TestNull(TEXT("Withdrawal removes the bearing"), Tracker->GetFollowedTask());
     TestFalse(TEXT("An expired shared task is removed"), Tracker->FindObjectiveProgress(Other, Second));
     TestTrue(TEXT("The completed task is preserved"), Tracker->FindObjectiveProgress(Task, Row) && Row.bCompleted);
     return true;

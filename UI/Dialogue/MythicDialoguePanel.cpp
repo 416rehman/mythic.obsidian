@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/Dialogue/MythicDialoguePanel.h"
+#include "UI/Dialogue/MythicSubtitleWidget.h"
 
 #include "CommonTextBlock.h"
 #include "Components/ListView.h"
@@ -59,9 +60,7 @@ void UMythicDialoguePanel::ShowNode(UMythicDialogueComponent *Dialogue, const FM
     OpenDialogue = Dialogue;
     PendingRevision = INDEX_NONE;
     if (!bUpdate) {
-        Speaker->SetText(Node.SpeakerName);
-        Speaker->SetVisibility(Node.SpeakerName.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-        Line->SetText(Node.Line);
+        Speech->Say(Node.SpeakerName, Node.Line);
         Outcome->SetText(Node.Feedback);
         Outcome->SetVisibility(Node.Feedback.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
         if (!bOpening) {

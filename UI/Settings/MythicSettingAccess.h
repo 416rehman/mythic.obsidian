@@ -123,6 +123,7 @@ public:
     void RevertStaged();
 
     /** The value before any draft or pointer preview. */
+    int32 HUDPreset(bool bPreview);
     float ReadCommittedValue(const FMythicSettingDefinition &Def);
 
 private:

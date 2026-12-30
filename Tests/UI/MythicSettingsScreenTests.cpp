@@ -14,6 +14,8 @@
 #include "CommonTextBlock.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
+#include "Components/UniformGridPanel.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
 #include "UI/Settings/MythicSettingAccess.h"
@@ -34,6 +36,10 @@
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Settings/MythicSettingsScreenBase.h"
 #include "UI/Settings/MythicUserSettings.h"
+#include "UI/MythicHUDLayout.h"
+#include "UI/HUD/MythicHudFeedWidget.h"
+#include "UI/Widgets/MythicCombatUtilityOverlay.h"
+#include "UI/Dialogue/MythicSubtitleWidget.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UObject/UnrealType.h"
 
@@ -245,8 +251,17 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
         const auto *Row = RowClass ? RowClass->GetWidgetTreeArchetype() : nullptr;
         if (!TestNotNull(TEXT("A field is authored in UMG"), Row)) return false;
         const auto *Fields = Cast<UStackBox>(Row->FindWidget(TEXT("FieldLayout")));
+        const UWidget *Label = Row->FindWidget(TEXT("Text_Label"));
+        if (Kind == EControl::Select) {
+            const auto *Name = Cast<UHorizontalBox>(Row->FindWidget(TEXT("FieldName")));
+            const auto *Mark = Cast<UImage>(Row->FindWidget(TEXT("FieldMark")));
+            TestTrue(TEXT("The group symbol stays beside its label at either width"),
+                Name && Mark && Label && Name->GetChildrenCount() == 2
+                && Name->GetChildAt(0) == Mark && Name->GetChildAt(1) == Label);
+            Label = Name;
+        }
         TestTrue(TEXT("The preview can stack the control below its label"),
-            Fields && Fields->GetChildrenCount() == 2 && Fields->GetChildAt(0) == Row->FindWidget(TEXT("Text_Label"))
+            Label && Fields && Fields->GetChildrenCount() == 2 && Fields->GetChildAt(0) == Label
             && Fields->GetChildAt(1) == Row->FindWidget(TEXT("Cell")));
         const auto Image = [Row](FName Name) { return Cast<UImage>(Row->FindWidget(Name)); };
         const auto *Pointer = Image(TEXT("Img_FocusBar"));
@@ -339,6 +354,181 @@ bool FMythicSettingsPresentationTest::RunTest(const FString &Parameters) {
     const auto *Switch = Row ? Row->FindWidget(TEXT("Btn_Switch")) : nullptr;
     TestTrue(TEXT("The lock fits in the switch's place without shifting the value"),
         Mark && Mark->GetBrush().GetResourceObject() && Switch && Switch->GetParent() == Mark->GetParent());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHUDPresetTest, "Mythic.UI.Settings.HUDPreset",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicHUDPresetTest::RunTest(const FString &) {
+    const auto *Screen = ResolveSettingsScreen();
+    const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
+    const auto *Settings = UMythicUserSettings::Get();
+    if (!TestNotNull(TEXT("Settings"), Settings) || !TestNotNull(TEXT("HUD choices"), Catalog)) return false;
+    const auto Find = [Catalog](FName Key) {
+        return Catalog->Settings.FindByPredicate([Key](const auto &Row) { return Row.SourceName == Key; });
+    };
+    const auto *Preset = Find(Settings->HUDPresetKey());
+    if (!TestNotNull(TEXT("HUD preset"), Preset)) return false;
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    const int32 Original = Draft->ReadOptionIndex(*Preset);
+    TArray<const FMythicSettingDefinition *> Groups;
+    for (FName Key : Settings->HUDKeys()) {
+        const auto *Row = Find(Key);
+        if (!TestNotNull(Key.ToString(), Row)) return false;
+        TestTrue(Key.ToString(), Row->Source == EMythicSettingSource::Property && Row->Group.EqualTo(Preset->Group)
+            && Row->Symbol.GetResourceObject() && Draft->IsSettingAvailable(*Row)
+            && Row->DefaultValue == 0.f && Row->GetOptions().Num() == 3);
+        Groups.Add(Row);
+    }
+    if (!TestEqual(TEXT("Separate groups"), Groups.Num(), 8)) return false;
+    Draft->WriteOptionIndex(*Preset, int32(EMythicHUDMode::Always));
+    for (const auto *Row : Groups) TestEqual(Row->Label.ToString(), Draft->ReadOptionIndex(*Row), 1);
+    Draft->WriteOptionIndex(*Groups[0], int32(EMythicHUDMode::Off));
+    TestEqual(TEXT("A single override reads Custom"), Draft->ReadOptionIndex(*Preset), INDEX_NONE);
+    TestFalse(TEXT("Custom is spelled out"), Draft->GetDisplayText(*Preset).IsEmpty());
+    TestEqual(TEXT("A sibling keeps its choice"), Draft->ReadOptionIndex(*Groups[1]), 1);
+    Draft->WriteOptionIndex(*Preset, int32(EMythicHUDMode::Off));
+    for (const auto *Row : Groups) TestEqual(Row->Label.ToString(), Draft->ReadOptionIndex(*Row), 2);
+    TestEqual(TEXT("The reset prompt counts actual changes"), Draft->ChangedDefaults(Catalog, *Preset,
+        EMythicDefaultScope::Section).Num(), Groups.Num());
+    Draft->RestoreDefaults(Catalog, *Preset, EMythicDefaultScope::Section);
+    TestTrue(TEXT("The full section returns to contextual"), Draft->IsAtDefault(*Preset));
+    Draft->RevertStaged();
+    TestEqual(TEXT("Discard returns to the saved view"), Draft->ReadOptionIndex(*Preset), Original);
+    TestFalse(TEXT("No hidden preset remains in the batch"), Draft->HasStagedChanges());
+
+    auto *Previous = NewObject<UMythicUserSettings>();
+    Previous->SetAlwaysShowHUD(true);
+    TestTrue(TEXT("The previous always command sets all groups"), Previous->GetAlwaysShowHUD());
+    Previous->SetToDefaults();
+    TestFalse(TEXT("Restoring removes the old override"), Previous->GetAlwaysShowHUD());
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicEssentialHUDTest, "Mythic.UI.HUD.EssentialSignals",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicEssentialHUDTest::RunTest(const FString &) {
+    using Mode = EMythicHUDMode;
+    using Light = EMythicHUDSalience;
+    FMythicHUDElementRule Rule;
+    TestEqual(TEXT("Off survives an explicit glance"), Rule.Resolve(Light::Lit, Mode::Off, true, false).Salience(), Light::Hidden);
+    TestEqual(TEXT("A recent hit survives Off"), Rule.Resolve(Light::Lit, Mode::Off, false, true).Salience(), Light::Lit);
+    TestEqual(TEXT("Always raises a quiet group"), Rule.Resolve(Light::Hidden, Mode::Always, false, false).Salience(), Light::Lit);
+    Rule.bShowOnRequest = false;
+    TestEqual(TEXT("A glance cannot aim a skill"), Rule.Resolve(Light::Hidden, Mode::Always, true, false).Salience(), Light::Hidden);
+    FMythicPartyPing Call;
+    Call.Intent = EMythicPingIntent::Loot;
+    TestFalse(TEXT("Optional call retires"), UMythicPartySignalWidget::ShouldShow(Call, Mode::Off));
+    Call.Intent = EMythicPingIntent::Danger;
+    TestTrue(TEXT("Danger remains"), UMythicPartySignalWidget::ShouldShow(Call, Mode::Off));
+    Call.Intent = EMythicPingIntent::NeedHelp;
+    TestTrue(TEXT("A request for help remains"), UMythicPartySignalWidget::ShouldShow(Call, Mode::Off));
+    Call.bRescue = true;
+    Call.bOwn = true;
+    TestFalse(TEXT("Never duplicate the downed receipt"), UMythicPartySignalWidget::ShouldShow(Call, Mode::Always));
+
+    FMythicFeedEntry Entry;
+    FMythicHudNotice Pickup;
+    Pickup.Count = 4;
+    Entry.Update(Pickup, 10., false);
+    TestTrue(TEXT("Off suppresses passive loot"), Entry.ShouldRetire(10., Mode::Off, true));
+    const double Later = Entry.ExpiresAt + 1.;
+    TestFalse(TEXT("Only the latest pickup stays"), Entry.ShouldRetire(Later, Mode::Always, true));
+    TestTrue(TEXT("Older pickups expire"), Entry.ShouldRetire(Later, Mode::Always, false));
+    Entry.Update(Pickup, Later, Entry.ExpiresAt > Later);
+    TestEqual(TEXT("Keeping a receipt cannot extend its stack"), Entry.Notice.Count, 4);
+    Entry.Notice.Kind = EMythicNoticeKind::Receipt;
+    TestFalse(TEXT("A real transaction survives Off"), Entry.ShouldRetire(Later, Mode::Off, false));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicReadingPreviewTest, "Mythic.UI.Settings.SubtitlePreview",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicReadingPreviewTest::RunTest(const FString &) {
+    const auto *Screen = ResolveSettingsScreen();
+    const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
+    const auto *Settings = UMythicUserSettings::Get();
+    if (!TestNotNull(TEXT("Settings"), Settings) || !TestNotNull(TEXT("Reading choices"), Catalog)) return false;
+    const auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
+    const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+    TestTrue(TEXT("The preview uses the dialogue widget"), Tree && Cast<UMythicSubtitleWidget>(Tree->FindWidget(TEXT("ReadingSample"))));
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    const auto Saved = Settings->SubtitleStyle();
+    for (FName Key : {Settings->SubtitleScaleKey(), Settings->SubtitleBackingKey(), Settings->SpeakersKey(), Settings->CaptionsKey()}) {
+        const auto *Option = Catalog->Settings.FindByPredicate([Key](const FMythicSettingDefinition &Row) {
+            return Row.SourceName == Key && Row.Source == EMythicSettingSource::Property;
+        });
+        if (!TestNotNull(Key.ToString(), Option)) return false;
+        TestTrue(Key.ToString(), UMythicSubtitleWidget::IsReadingOption(Key));
+        if (Option->Control == EMythicSettingControl::Slider) {
+            float Min, Max, Reset;
+            if (!TestTrue(TEXT("The slider is bounded"), Settings->GetClampedPropertyRange(Key, Min, Max, Reset))) return false;
+            TestTrue(TEXT("The slider covers the saved range"), Option->MinValue == Min && Option->MaxValue == Max && Option->DefaultValue == Reset);
+            Draft->WriteValue(*Option, Max);
+        } else {
+            TestTrue(TEXT("Two-state switch"), Option->Control == EMythicSettingControl::Toggle);
+            Draft->WriteValue(*Option, Draft->ReadCommittedValue(*Option) > .5f ? 0.f : 1.f);
+        }
+    }
+    const auto Proposed = Settings->SubtitleStyle(Draft);
+    TestTrue(TEXT("A line can grow while the menu stays put"), Proposed.Scale > 1.f && Proposed.Backing == 1.f);
+    TestTrue(TEXT("Sound descriptions and speaker names can both change"),
+        Proposed.bShowSpeaker != Saved.bShowSpeaker && Proposed.bSounds != Saved.bSounds);
+    Draft->PreviewDrag(Settings->SubtitleBackingKey(), 0.f);
+    TestEqual(TEXT("A held drag reaches clear paper"), Settings->SubtitleStyle(Draft).Backing, 0.f);
+    TestEqual(TEXT("No saved line changes during a preview"), Settings->SubtitleStyle().Scale, Saved.Scale);
+    Draft->RevertStaged();
+    const auto Returned = Settings->SubtitleStyle(Draft);
+    TestTrue(TEXT("Discard restores all four choices during a drag"), Returned.Scale == Saved.Scale && Returned.Backing == Saved.Backing
+        && Returned.bShowSpeaker == Saved.bShowSpeaker && Returned.bSounds == Saved.bSounds);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicPalettePreviewTest,
+    "Mythic.UI.Settings.SignalPreview",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicPalettePreviewTest::RunTest(const FString &Parameters) {
+    const auto *Screen = ResolveSettingsScreen();
+    const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
+    const auto *Kit = UMythicUIKit::Get();
+    if (!TestNotNull(TEXT("The settings catalog is available"), Catalog) || !TestNotNull(TEXT("There is a UI kit"), Kit)) return false;
+    const auto *Choice = Catalog->Settings.FindByPredicate([](const FMythicSettingDefinition &Def) {
+        return Def.SourceName == UMythicUserSettings::SignalPaletteKey();
+    });
+    if (!TestNotNull(TEXT("Signal colour is selectable"), Choice)) return false;
+    const auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Choice->Control).Get());
+    const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+    TestTrue(TEXT("The same choice field can show the ten real samples"),
+        Tree && Cast<UUniformGridPanel>(Tree->FindWidget(TEXT("PaletteGuide"))));
+    auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    const int32 Saved = FMythicSignalPalette::Selected();
+    const auto Options = Draft->GetAvailableOptions(*Choice);
+    TestTrue(TEXT("Original plus a choice of palettes"), Kit->SignalPalettes.Num() >= 2 && Options.Num() == 1 + Kit->SignalPalettes.Num());
+    TestNull(TEXT("Original respects the authored colours"), FMythicSignalPalette::Find(0));
+    TestNull(TEXT("A retired option preserves the authored colours"), FMythicSignalPalette::Find(Options.Num()));
+    for (int32 Index = 1; Index < Options.Num(); ++Index) {
+        Draft->WriteOptionIndex(*Choice, Index);
+        const auto *Scheme = FMythicSignalPalette::Find(Index);
+        if (!TestNotNull(Options[Index].Label.ToString(), Scheme)) return false;
+        TestEqual(TEXT("Preview reads this player's draft"), Draft->ReadValue(*Choice), float(Index));
+        TestEqual(TEXT("Preview does not commit"), FMythicSignalPalette::Selected(), Saved);
+        TestEqual(TEXT("All five tiers have ink"), Scheme->Ranks.Num(), 5);
+        const FLinearColor Sample(1.f, 1.f, 1.f, .37f);
+        TestTrue(TEXT("A missing tier falls back"), Scheme->Grade(INDEX_NONE, Sample).Equals(Sample));
+        for (auto Role : {EMythicSignalRole::Harm, EMythicSignalRole::Recovery, EMythicSignalRole::Ward,
+                          EMythicSignalRole::Ally, EMythicSignalRole::Danger}) {
+            TestTrue(TEXT("Role can be previewed and retains fade"), Scheme->Marks.Contains(Role) && Scheme->Ink(Role, Sample).A == Sample.A);
+        }
+    }
+    Draft->StageDefault(*Choice);
+    TestEqual(TEXT("Reset stages the original colours"), Draft->ReadValue(*Choice), 0.f);
+    Draft->RevertStaged();
+    TestEqual(TEXT("Back restores the saved choice"), Draft->ReadValue(*Choice), float(Saved));
     return true;
 }
 

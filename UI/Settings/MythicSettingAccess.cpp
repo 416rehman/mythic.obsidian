@@ -255,7 +255,21 @@ TArray<FMythicSettingOption> UMythicSettingAccess::GetAvailableOptions(const FMy
     return Options;
 }
 
+int32 UMythicSettingAccess::HUDPreset(bool bPreview) {
+    FMythicSettingDefinition Field;
+    Field.Source = EMythicSettingSource::Property;
+    int32 Preset = INDEX_NONE;
+    for (FName Key : UMythicUserSettings::HUDKeys()) {
+        Field.SourceName = Key;
+        const int32 Value = FMath::RoundToInt(bPreview ? ReadValue(Field) : ReadCommittedValue(Field));
+        if (Preset != INDEX_NONE && Preset != Value) return INDEX_NONE;
+        Preset = Value;
+    }
+    return Preset;
+}
+
 float UMythicSettingAccess::ReadValue(const FMythicSettingDefinition &Def) {
+    if (Def.SourceName == UMythicUserSettings::HUDPresetKey()) return HUDPreset(true);
     // A buffered change is what the player asked for, so it is what the row shows. Reading past it would
     // make every edit appear to do nothing until Apply.
     if (const FPending *Change = PendingChanges.Find(Def.SourceName)) {
@@ -370,6 +384,7 @@ bool UMythicSettingAccess::EndDisplayTrial(bool bKeep) {
 float UMythicSettingAccess::ReadCommittedValue(const FMythicSettingDefinition &Def) {
     switch (Def.Source) {
         case EMythicSettingSource::Special: {
+        if (Def.SourceName == UMythicUserSettings::HUDPresetKey()) return HUDPreset(false);
             const auto Live = BeforeDisplay.Get(FMythicDisplayMode::Read(GetWorld()));
             if (Def.SourceName == FMythicDisplayMode::WindowMode) return static_cast<float>(Live.Mode);
             if (Def.SourceName == FMythicDisplayMode::Resolution) {
@@ -455,8 +470,9 @@ bool UMythicSettingAccess::OnlyCameraAndScaleChanged() {
     for (const auto &Change : PendingChanges) {
         const auto &Def = Change.Value.Def;
         if (Def.Source == EMythicSettingSource::SessionRule) continue;
-        if (Def.Category != SETTINGS_CATEGORY_CAMERA &&
-            (Def.Source != EMythicSettingSource::Property || Def.SourceName != UMythicUserSettings::UIScaleKey())) return false;
+        if (Def.Category == SETTINGS_CATEGORY_CAMERA) continue;
+        if (Def.Source != EMythicSettingSource::Property) return false;
+        if (Def.SourceName != UMythicUserSettings::UIScaleKey() && Def.SourceName != UMythicUserSettings::ScreenInsetKey()) return false;
     }
     return !PendingChanges.IsEmpty();
 }
@@ -492,6 +508,18 @@ void UMythicSettingAccess::RevertStaged() {
 
 void UMythicSettingAccess::WriteValue(const FMythicSettingDefinition &Def, float Value) {
     if (Def.SourceName.IsNone()) return;
+    if (Def.SourceName == UMythicUserSettings::HUDPresetKey()) {
+        if (Value != float(EMythicHUDMode::Contextual) && Value != float(EMythicHUDMode::Always)
+            && Value != float(EMythicHUDMode::Off)) return;
+        // Only real preferences enter the batch. A later edit to any one replaces exactly that entry.
+        FMythicSettingDefinition Field = Def;
+        Field.Source = EMythicSettingSource::Property;
+        for (FName Key : UMythicUserSettings::HUDKeys()) {
+            Field.SourceName = Key;
+            WriteValue(Field, Value);
+        }
+        return;
+    }
     if (FMath::IsNearlyEqual(Value, ReadCommittedValue(Def), 0.001f)) {
         PendingChanges.Remove(Def.SourceName);
     } else {
@@ -580,7 +608,7 @@ int32 UMythicSettingAccess::ReadOptionIndex(const FMythicSettingDefinition &Def)
             return OptionPayloadsEqual(Option, Change->Option);
         });
     }
-    const float Value = Change ? Change->Value : ReadCommittedValue(Def);
+    const float Value = ReadValue(Def);
     return ResolveOptionIndex(Options, Value, /*bAllowValueOnlyFallback*/ true);
 }
 
@@ -590,6 +618,10 @@ void UMythicSettingAccess::WriteOptionIndex(const FMythicSettingDefinition &Def,
         return;
     }
 
+    if (Def.SourceName == UMythicUserSettings::HUDPresetKey()) {
+        WriteValue(Def, Options[Index].Value);
+        return;
+    }
     if (Def.SourceName == FMythicDisplayMode::Resolution && !IsSettingAvailable(Def)) return;
     if (Def.SourceName == FMythicDisplayMode::WindowMode &&
         FMath::RoundToInt(Options[Index].Value) == EWindowMode::WindowedFullscreen) {
@@ -614,6 +646,9 @@ FText UMythicSettingAccess::GetDisplayText(const FMythicSettingDefinition &Def) 
     if (Def.Control == EMythicSettingControl::Select || Def.Control == EMythicSettingControl::Toggle) {
         const TArray<FMythicSettingOption> Options = GetAvailableOptions(Def);
         const int32 Index = ReadOptionIndex(Def);
+        if (Index == INDEX_NONE && Def.SourceName == UMythicUserSettings::HUDPresetKey()) {
+            return NSLOCTEXT("Mythic.Settings", "HUDPreset.Custom", "Custom");
+        }
         return Options.IsValidIndex(Index) ? Options[Index].Label : FText::GetEmpty();
     }
 
@@ -686,6 +721,7 @@ TOptional<float> UMythicSettingAccess::ParseNumber(const FMythicSettingDefinitio
 }
 
 bool UMythicSettingAccess::IsAtDefault(const FMythicSettingDefinition &Def) {
+    if (Def.SourceName == UMythicUserSettings::HUDPresetKey()) return HUDPreset(true) == int32(EMythicHUDMode::Contextual);
     if (Def.Control == EMythicSettingControl::Select ||
         Def.Control == EMythicSettingControl::Toggle) {
         const auto Options = GetAvailableOptions(Def);
@@ -734,6 +770,8 @@ FText UMythicSettingAccess::DefaultText(const FMythicSettingDefinition &Def) {
 
 bool UMythicSettingAccess::CanRestore(const FMythicSettingDefinition &Row, const FMythicSettingDefinition &Selection,
                                       EMythicDefaultScope Scope) {
+    // Restore and count individual choices once, even when a preset changed all of them.
+    if (Row.SourceName == UMythicUserSettings::HUDPresetKey()) return false;
     constexpr auto Rule = EMythicSettingSource::SessionRule;
     if (Row.Category != Selection.Category || (Row.Source == Rule) != (Selection.Source == Rule)) return false;
     if (Scope == EMythicDefaultScope::Section && !Row.Group.EqualTo(Selection.Group)) return false;

@@ -3,159 +3,208 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "CommonActivatableWidget.h"
-#include "Narrative/MythicQuestJournalComponent.h"
+#include "Blueprint/UserWidgetPool.h"
+#include "CommonButtonBase.h"
+#include "MVVMViewModelBase.h"
+#include "UI/MythicActivatableWidget.h"
+#include "UI/Widgets/MythicListEntry.h"
 #include "World/LivingWorld/LivingWorldTypes.h"
 #include "MythicJournalPageWidget.generated.h"
 
-class UButton;
 class UCommonTextBlock;
-class UMythicJournalPageWidget;
+class UMythicClothImage;
 class UMythicQuestDefinition;
 class UMythicQuestJournalComponent;
 class UMythicReputationComponent;
 class UObjectiveTracker;
 class UPanelWidget;
+class UScrollBox;
+struct FMythicQuestJournalEntry;
+struct FObjectiveProgress;
+
+namespace MythicJournal {
+    enum class EMark : uint8 { Quill, Pin, Complete, Faction, Lost, Gain, Optional };
+
+    struct FLine {
+        FText Caption;
+        FText Detail;
+        EMark Mark = EMark::Quill;
+        uint32 Task = 0;
+        int32 Coins = 0;
+        bool bOptional = false;
+    };
+
+    /** A task without a quest or faction belongs to the shared list. */
+    struct FSubject {
+        TWeakObjectPtr<UMythicQuestDefinition> Quest;
+        FMythicFactionId Faction;
+        int32 Sheet = 0;
+        bool operator==(const FSubject &) const = default;
+        friend uint32 GetTypeHash(const FSubject &Value) {
+            return HashCombine(HashCombine(GetTypeHash(Value.Quest), GetTypeHash(Value.Faction)), ::GetTypeHash(Value.Sheet));
+        }
+    };
+
+    struct FTaskPress {
+        uint32 Task = 0;
+        uint32 Pressed = 0;
+
+        void Display(uint32 Id) {
+            if (Task != Id) Pressed = 0;
+            Task = Id;
+        }
+
+        void Begin() { Pressed = Task; }
+
+        uint32 Take() {
+            const uint32 Result = Task == Pressed ? Task : 0;
+            Pressed = 0;
+            return Result;
+        }
+    };
+
+    struct FPage {
+        FSubject Subject;
+        FLine Title;
+        FText Story;
+        FText Range;
+        TArray<FLine> Lines;
+    };
+
+    void Paginate(TArray<FPage> &Book, int32 PerSheet);
+    TArray<FPage> Read(TConstArrayView<FMythicQuestJournalEntry> Journal, TConstArrayView<FObjectiveProgress> Tasks);
+}
 
 UCLASS()
-class MYTHIC_API UMythicQuestClickProxy : public UObject {
+class MYTHIC_API UMythicJournalLeaf : public UMVVMViewModelBase {
     GENERATED_BODY()
 
 public:
-    UPROPERTY()
-    TWeakObjectPtr<UMythicJournalPageWidget> Page;
-
-    /** Null for a row that shows a faction. */
-    UPROPERTY()
-    TObjectPtr<UMythicQuestDefinition> Quest;
-
-    FMythicFactionId Faction;
-
-    UFUNCTION()
-    void HandleClicked();
+    MythicJournal::FSubject Subject;
+    MythicJournal::FLine Heading;
+    int32 Page = INDEX_NONE;
+    bool bStartsStanding = false;
 };
 
-USTRUCT()
-struct FMythicJournalQuestRow {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UWidget> Button;
-
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> Title;
-
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> State;
-
-    UPROPERTY()
-    TObjectPtr<UMythicQuestClickProxy> Proxy;
-};
-
-USTRUCT()
-struct FMythicJournalTaskRow {
-    GENERATED_BODY()
-
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> Text;
-};
-
-UCLASS()
-class MYTHIC_API UMythicJournalPageWidget : public UCommonActivatableWidget {
+UCLASS(Abstract)
+class MYTHIC_API UMythicJournalIndexRow : public UMythicListEntry {
     GENERATED_BODY()
 
 public:
-    /** Show a quest in the detail pane. Called by a row's click proxy. */
+    void Write(const UMythicJournalLeaf &Leaf);
+
+protected:
+    virtual void NativeOnListItemObjectSet(UObject *Object) override;
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Caption;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Detail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Mark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> StandingHeading;
+};
+
+UCLASS(Abstract)
+class MYTHIC_API UMythicJournalLine : public UCommonButtonBase {
+    GENERATED_BODY()
+
+public:
+    void Write(const MythicJournal::FLine &Line);
+    uint32 TaskId() const { return Press.Task; }
+    uint32 TakeTask() { return Press.Take(); }
+    void Retire();
+
+protected:
+    virtual void NativeOnInitialized() override;
+    virtual void NativeOnPressed() override;
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Caption;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Detail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Mark;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Optional;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Coins;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> CoinGroup;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonActionWidget> Glyph;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Verb;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> KeyRoom;
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> Command;
+
+    MythicJournal::FTaskPress Press;
+
+    void RefreshCommand(bool bFocused);
+};
+
+UCLASS()
+class MYTHIC_API UMythicJournalPageWidget : public UMythicReadingPage {
+    GENERATED_BODY()
+
+public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Journal")
     void SelectQuest(UMythicQuestDefinition *Quest);
 
-    /** Shows what a faction thinks of the player, and why. */
     void SelectFaction(FMythicFactionId Faction);
 
 protected:
-    virtual void NativeConstruct() override;
+    virtual void NativeOnInitialized() override;
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
+    virtual bool NativeOnHandleBackAction() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual void NativeDestruct() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
+    virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
-    /** Quest rows go here, followed by a row for each faction that knows the player. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> QuestList;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UPanelWidget> TaskList;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Hdr_Quests;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Hdr_Tasks;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_QuestTitle;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_QuestBody;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_QuestState;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Txt_Empty;
 
-    /** Stands above the quests and hides when there are none. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Hdr_Quests;
+    /** Start a new group after this many entries. Long text still wraps in the reading column. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal", meta = (ClampMin = "1", ClampMax = "12"))
+    int32 LinesPerLeaf = 6;
 
-    /** Says what the lines below it are. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Hdr_Tasks;
-
-    /** Task lines for the selected quest go here, or the deeds that a faction remembers. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UPanelWidget> TaskList;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_QuestTitle;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_QuestBody;
-
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_QuestState;
-
-    /** Shown when the player has no quests at all. */
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UCommonTextBlock> Txt_Empty;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal", meta = (ClampMin = "0"))
-    int32 PrewarmQuestCount = 24;
-
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal", meta = (ClampMin = "0"))
-    int32 PrewarmTaskCount = 12;
+    /** Task or deed on the right, with room for a count, coins and a follow command. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal") TSubclassOf<UMythicJournalLine> StepClass;
 
 private:
-    UMythicQuestJournalComponent *GetJournal() const;
-    UObjectiveTracker *GetTracker() const;
-    UMythicReputationComponent *GetReputation() const;
-    FText NameFaction(FMythicFactionId Faction) const;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UListView> Index;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> Find;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> SheetNumber;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Title_Journal;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> IndexCount;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> EmptyState_Journal;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DetailRail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Chapter;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Debt;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Bounty;
 
-    void Bind();
-    void Unbind();
+    UPROPERTY(Transient) FUserWidgetPool LinePool{*this};
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicJournalLeaf>> Leaves;
+    UPROPERTY(Transient) TArray<TObjectPtr<UMythicJournalLine>> Steps;
+
+    TArray<MythicJournal::FPage> Pages;
+    TOptional<MythicJournal::FSubject> Selection;
+    int32 Current = INDEX_NONE;
+    TWeakObjectPtr<UMythicQuestJournalComponent> Journal;
+    TWeakObjectPtr<UMythicReputationComponent> Reputation;
+    TWeakObjectPtr<UObjectiveTracker> Tracker;
+    bool bUpdating = false;
 
     UFUNCTION()
     void HandleJournalChanged();
 
-    void RefreshQuestList();
-    /** Adds the faction rows after the first Used rows and returns how many are in use then. */
-    int32 AddFactionRows(int32 Used);
-    void RefreshDetail();
-    void ShowFaction();
-    void ShowLine(int32 Index, const FText &Line, const FLinearColor &Colour);
-    void HideLinesFrom(int32 Index);
-
-    FMythicJournalQuestRow &GetOrCreateQuestRow(int32 Index);
-    FMythicJournalTaskRow &GetOrCreateTaskRow(int32 Index);
-
-    static FText DescribeState(EMythicQuestState State);
-
-    UPROPERTY()
-    TArray<FMythicJournalQuestRow> QuestPool;
-
-    UPROPERTY()
-    TArray<FMythicJournalTaskRow> TaskPool;
-
-    UPROPERTY()
-    TObjectPtr<UMythicQuestDefinition> SelectedQuest;
-
-    /** Valid while the detail pane shows a faction instead of a quest. */
-    FMythicFactionId SelectedFaction;
-
-    /** Stands between the quests and the factions. */
-    UPROPERTY()
-    TObjectPtr<UCommonTextBlock> StandingHeading;
-
-    FDelegateHandle ReputationHandle;
-
-    bool bBound = false;
-    bool bPoolsBuilt = false;
+    void Unbind();
+    void AppendStanding();
+    int32 FindPage(const MythicJournal::FSubject &Subject) const;
+    void BuildIndex();
+    void RefreshMatches(bool bRebuilt);
+    void OnPageSelected(UObject *Item);
+    void TurnTo(int32 Page);
+    void ShowEntry(bool bTurning);
+    void Follow(UMythicJournalLine *Line);
+    void OpenSubject(UObject *Item);
+    UMythicJournalLine &LineAt(int32 Position);
 };

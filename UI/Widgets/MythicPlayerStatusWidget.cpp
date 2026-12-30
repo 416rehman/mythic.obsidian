@@ -1,8 +1,10 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicPlayerStatusWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "CommonTextBlock.h"
+#include "UI/Settings/MythicUserSettings.h"
 
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Life/MythicLifeComponent.h"
@@ -14,16 +16,12 @@
 #include "Input/MythicControlsComponent.h"
 #include "Input/MythicCombatUtilityComponent.h"
 #include "World/Clock/MythicClockSubsystem.h"
-#include "Blueprint/WidgetTree.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "Materials/MaterialInstanceDynamic.h"
-#include "Materials/MaterialInterface.h"
 #include "Misc/App.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
@@ -60,7 +58,6 @@ const FName Vitals_ChipAlpha(TEXT("ChipAlpha"));
 const FName Vitals_HealFrom(TEXT("HealFrom"));
 const FName Vitals_HealColor(TEXT("HealColor"));
 const FName Vitals_LowPulse(TEXT("LowPulse"));
-const FName Vitals_Pulse(TEXT("Pulse"));
 const FName Vitals_PulseStart(TEXT("PulseStart"));
 
 constexpr float StateEpsilon = 0.01f;
@@ -76,66 +73,18 @@ constexpr float HealHoldSeconds = 0.26f;
 constexpr float LowHealthFraction = 0.25f;
 constexpr float LowHealthClearFraction = 0.30f;
 
-constexpr float FillEdgeValue = 0.42f;
-constexpr float FillStartValue = 0.20f;
-constexpr float ChipValue = 0.19f;
-constexpr float TrackValue = 0.008f;
-constexpr float HealthDepth = 1.0f;
-constexpr float StaminaDepth = 0.60f;
-constexpr float ShieldDepth = 0.80f;
-
 constexpr float VitalsDimTint = 0.78f;
 
-
-UMaterialInstanceDynamic *FindImageMID(UUserWidget *Owner, const FName &WidgetName) {
-    if (!Owner) {
-        return nullptr;
-    }
-    if (UImage *Img = Cast<UImage>(Owner->GetWidgetFromName(WidgetName))) {
-        return Img->GetDynamicMaterial();
-    }
-    return nullptr;
+void SetVitalInk(const FMythicVitalBar &Bar, const FLinearColor &Ink, const UMythicUserSettings *Settings) {
+    if (!Bar.Material) return;
+    Bar.Material->SetVectorParameterValue(Vitals_Background, FLinearColor(.042f, .018f, .009f, .80f));
+    Bar.Material->SetVectorParameterValue(Vitals_ChipColor, FMath::Lerp(Ink, FLinearColor(.95f, .56f, .18f), .46f));
+    Bar.Material->SetVectorParameterValue(Vitals_FillStart, Ink);
+    Bar.Material->SetVectorParameterValue(Vitals_FillEnd, FLinearColor(Ink.R * .62f, Ink.G * .52f, Ink.B * .55f));
+    Bar.Material->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter, Settings && Settings->GetReducedInterfaceMotion());
+    Bar.Material->SetScalarParameterValue(TEXT("QuietFlashes"), Settings && Settings->GetQuietFlashes());
 }
 
-void Vitals_EnsureCap(UUserWidget *Owner, const FName &GroupName, const FName &CapName, float SizePx, EHorizontalAlignment HAlign,
-                      float Tint) {
-    if (!Owner || Owner->GetWidgetFromName(CapName)) {
-        return;
-    }
-    UOverlay *Group = Cast<UOverlay>(Owner->GetWidgetFromName(GroupName));
-    if (!Group || !Owner->WidgetTree) {
-        return;
-    }
-    static const FSoftObjectPath GemPath(TEXT("/Game/Mythic/UI/Globals/materials/kit/MI_UI_Gem_Terminal.MI_UI_Gem_Terminal"));
-    UMaterialInterface *Gem = Cast<UMaterialInterface>(GemPath.TryLoad());
-    if (!Gem) {
-        return;
-    }
-    UImage *Cap = Owner->WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), CapName);
-    FSlateBrush Brush;
-    Brush.SetResourceObject(Gem);
-    Brush.ImageSize = FVector2D(SizePx, SizePx);
-    Cap->SetBrush(Brush);
-    Cap->SetColorAndOpacity(FLinearColor(Tint, Tint, Tint, 1.0f));
-    Cap->SetVisibility(ESlateVisibility::HitTestInvisible);
-    if (UOverlaySlot *Slot = Group->AddChildToOverlay(Cap)) {
-        Slot->SetHorizontalAlignment(HAlign);
-        Slot->SetVerticalAlignment(VAlign_Center);
-        const float Half = -SizePx * 0.5f;
-        Slot->SetPadding(HAlign == HAlign_Left ? FMargin(Half, 0.0f, 0.0f, 0.0f) : FMargin(0.0f, 0.0f, Half, 0.0f));
-    }
-}
-
-void Vitals_PlaceReadout(UCommonTextBlock *Text, float InsetPx) {
-    if (!Text) {
-        return;
-    }
-    if (UOverlaySlot *Slot = Cast<UOverlaySlot>(Text->Slot)) {
-        Slot->SetHorizontalAlignment(HAlign_Right);
-        Slot->SetVerticalAlignment(VAlign_Center);
-        Slot->SetPadding(FMargin(0.0f, 0.0f, InsetPx, 1.0f));
-    }
-}
 }
 
 void UMythicPlayerStatusWidget::NativeConstruct() {
@@ -144,12 +93,12 @@ void UMythicPlayerStatusWidget::NativeConstruct() {
     HelpButton->SetControl(EMythicControl::Ping);
     GiveInButton->SetControl(EMythicControl::Interact);
     GiveInButton->SetGesture(true, false);
-    GiveInWord->SetText(NSLOCTEXT("Mythic", "GiveIn", "Give in"));
+    ShowGiveInProgress(0.f, 0.f);
     GiveInWord->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().InkSubtle));
     if (auto *PC = GetOwningPlayer()) {
         RescueInput = PC->FindComponentByClass<UMythicControlsComponent>();
         if (auto *Controls = RescueInput.Get()) {
-            GiveInHandle = Controls->OnGiveInProgress.AddUObject(GiveInButton.Get(), &UMythicControlGlyph::SetHoldProgress);
+            GiveInHandle = Controls->OnGiveInProgress.AddUObject(this, &ThisClass::ShowGiveInProgress);
         }
         Signals = PC->FindComponentByClass<UMythicCombatUtilityComponent>();
         if (auto *Utility = Signals.Get()) {
@@ -157,42 +106,25 @@ void UMythicPlayerStatusWidget::NativeConstruct() {
         }
     }
 
-    Vitals_EnsureCap(this, TEXT("HealthBarGroup"), TEXT("Terminal_Health_R"), 14.0f, HAlign_Right, 0.80f);
-    Vitals_EnsureCap(this, TEXT("StaminaBarGroup"), TEXT("Terminal_Stamina"), 12.0f, HAlign_Left, 0.70f);
-    if (StaminaBar) {
-        StaminaBar->SetDesiredSizeOverride(FVector2D(430.0f, 6.0f));
-    }
-    if (UImage *StaminaFrame = Cast<UImage>(GetWidgetFromName(TEXT("Frame_StaminaBar")))) {
-        StaminaFrame->SetDesiredSizeOverride(FVector2D(430.0f, 12.0f));
-    }
-    Vitals_PlaceReadout(Txt_Health, 10.0f);
     if (Txt_Health) {
         Txt_Health->SetColorAndOpacity(FSlateColor(FMythicUIStyle::Get().Ink));
     }
 
-    InitBar(Health, HealthBar, HealthStart, HealthEnd, HealthDepth);
-    InitBar(Stamina, StaminaBar, StaminaStart, StaminaEnd, StaminaDepth);
-    InitBar(Shield, ShieldBar, ShieldStart, ShieldEnd, ShieldDepth);
+    InitBar(Health, HealthBar);
+    InitBar(Stamina, StaminaBar);
+    InitBar(Shield, ShieldBar);
+    if (auto *Settings = UMythicUserSettings::Get()) {
+        Settings->OnInterfaceChanged.AddUObject(this, &ThisClass::RefreshVitalColours);
+    }
+    RefreshVitalColours();
 
     if (Health.Material) {
         Health.Material->SetScalarParameterValue(Vitals_ChipAlpha, 1.0f);
         Health.Material->SetScalarParameterValue(Vitals_HealFrom, 1.0f);
         Health.Material->SetScalarParameterValue(Vitals_LowPulse, 0.0f);
     }
-    if (UMaterialInstanceDynamic *Plate = FindImageMID(this, TEXT("VitalsPlate"))) {
-        Plate->SetScalarParameterValue(Vitals_HitFlash, 0.0f);
-    }
-    if (UMaterialInstanceDynamic *Gem = FindImageMID(this, TEXT("Terminal_Health"))) {
-        Gem->SetScalarParameterValue(Vitals_Pulse, 0.0f);
-    }
-    for (const TCHAR *Cap : {TEXT("Terminal_Health_R"), TEXT("Terminal_Stamina")}) {
-        if (UMaterialInstanceDynamic *Gem = FindImageMID(this, Cap)) {
-            Gem->SetScalarParameterValue(Vitals_Pulse, 0.0f);
-        }
-    }
-
     if (UMythicHUDLayout *Layout = FindHUDLayout()) {
-        Layout->RegisterHUDElement(this, EMythicHUDSalience::Hidden);
+        Layout->RegisterHUDElement(this, EMythicHUDSalience::Hidden, EMythicHUDGroup::Vitals);
         Layout->SetElementDimTint(this, VitalsDimTint);
     }
 
@@ -202,11 +134,14 @@ void UMythicPlayerStatusWidget::NativeConstruct() {
 }
 
 void UMythicPlayerStatusWidget::NativeDestruct() {
+    if (auto *Settings = UMythicUserSettings::Get()) Settings->OnInterfaceChanged.RemoveAll(this);
     if (auto *Owner = GetOwningPlayer()) Owner->OnPossessedPawnChanged.RemoveDynamic(this, &ThisClass::FollowPawn);
     if (Life.IsValid()) Life->OnLifePhaseChanged.RemoveAll(this);
     Life.Reset();
     if (auto *Controls = RescueInput.Get()) Controls->OnGiveInProgress.Remove(GiveInHandle);
     if (auto *Utility = Signals.Get()) Utility->OnUtilityProjectionChanged.RemoveDynamic(this, &ThisClass::RefreshHelp);
+    UMythicUIManagerSubsystem::CancelTransition(GiveInWord);
+    GiveInLabel = {};
     GiveInButton->SetHoldProgress(0.f, 0.f);
     UMythicUIManagerSubsystem::CancelTransition(HelpWord);
     UMythicUIManagerSubsystem::CancelTransition(HelpButton);
@@ -215,6 +150,8 @@ void UMythicPlayerStatusWidget::NativeDestruct() {
     UMythicUIManagerSubsystem::CancelTransition(RescueActions);
     UMythicUIManagerSubsystem::CancelTransition(RescueRow);
     UMythicUIManagerSubsystem::CancelTransition(VitalsStack);
+    UMythicUIManagerSubsystem::CancelTransition(ShieldGroup);
+    UMythicUIManagerSubsystem::CancelTransition(Txt_Stamina);
     UMythicUIManagerSubsystem::CancelTransition(RescueTime);
     if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) Audio->SetFallen(false);
     if (const UWorld *World = GetWorld()) {
@@ -243,8 +180,7 @@ void UMythicPlayerStatusWidget::ReleaseSlateResources(bool bReleaseChildren) {
     StatusPool.ReleaseAllSlateResources();
 }
 
-void UMythicPlayerStatusWidget::InitBar(FMythicVitalBar &Bar, UImage *Image, const FLinearColor &Start, const FLinearColor &End,
-                                        float Depth) {
+void UMythicPlayerStatusWidget::InitBar(FMythicVitalBar &Bar, UImage *Image) {
     Bar.Image = Image;
     if (!Image) {
         return;
@@ -255,25 +191,21 @@ void UMythicPlayerStatusWidget::InitBar(FMythicVitalBar &Bar, UImage *Image, con
     if (!Bar.Material) {
         return;
     }
-    const FLinearColor Base = Start.LinearRGBToHSV();
-    const float Hue = Base.R;
-    const float Sat = FMath::Clamp(Base.G, 0.55f, 1.0f);
-    const float D = FMath::Clamp(Depth, 0.2f, 1.0f);
-    auto Shade = [Hue](float S, float V, float A) {
-        FLinearColor C = FLinearColor(Hue, S, V).HSVToLinearRGB();
-        C.A = A;
-        return C;
-    };
-
-    Bar.Material->SetVectorParameterValue(Vitals_Background, Shade(Sat * 0.90f, TrackValue, 0.85f));
-    Bar.Material->SetVectorParameterValue(Vitals_ChipColor, Shade(Sat * 0.90f, ChipValue * D, 1.0f));
-    Bar.Material->SetVectorParameterValue(Vitals_FillStart, Shade(Sat, FillStartValue * D, 1.0f));
-    Bar.Material->SetVectorParameterValue(Vitals_FillEnd, Shade(Sat, FillEdgeValue * D, 1.0f));
-    Bar.Material->SetVectorParameterValue(Vitals_HealColor, Shade(Sat * 0.72f, FMath::Min(0.72f * D + 0.1f, 0.9f), 1.0f));
     Bar.Material->SetScalarParameterValue(Vitals_Percent, 1.0f);
     Bar.Material->SetScalarParameterValue(Vitals_ChipPercent, 1.0f);
     Bar.Material->SetScalarParameterValue(Vitals_HitFlash, 0.0f);
     Bar.Material->SetScalarParameterValue(Vitals_HealGlow, 0.0f);
+}
+
+void UMythicPlayerStatusWidget::RefreshVitalColours() {
+    const auto *Settings = UMythicUserSettings::Get();
+    SetVitalInk(Health, FMythicSignalPalette::Signal(EMythicSignalRole::Harm, HealthStart), Settings);
+    SetVitalInk(Stamina, StaminaStart, Settings);
+    SetVitalInk(Shield, FMythicSignalPalette::Signal(EMythicSignalRole::Ward, ShieldStart), Settings);
+    if (Health.Material) {
+        Health.Material->SetVectorParameterValue(Vitals_HealColor,
+            FMythicSignalPalette::Signal(EMythicSignalRole::Recovery, Recovery));
+    }
 }
 
 void UMythicPlayerStatusWidget::SetBarPercent(FMythicVitalBar &Bar, float Percent) {
@@ -364,7 +296,32 @@ bool UMythicPlayerStatusWidget::BindToLocalPlayer() {
     ViewModel->OnVitalProjectionStarted.AddUObject(this, &ThisClass::SetChipTicking, true);
     ViewModel->OnHealthDamaged.AddDynamic(this, &UMythicPlayerStatusWidget::HandleHealthDamaged);
 
-    Health.Chip = ViewModel->GetHealthPercent();
+    // Fading from full on possession would look like a hit.
+    const auto Snapshot = [](FMythicVitalBar &Bar, float Value) {
+        Bar.Target = Bar.Chip = FMath::Clamp(Value, 0.f, 1.f);
+        Bar.HitFlash = Bar.HealGlow = 0.f;
+        if (!Bar.Material) return;
+        Bar.Material->SetScalarParameterValue(Vitals_Percent, Bar.Target);
+        Bar.Material->SetScalarParameterValue(Vitals_ChipPercent, Bar.Target);
+        Bar.Material->SetScalarParameterValue(Vitals_HitFlash, 0.f);
+        Bar.Material->SetScalarParameterValue(Vitals_HealGlow, 0.f);
+    };
+    Snapshot(Health, ViewModel->GetHealthPercent());
+    Snapshot(Stamina, ViewModel->GetStaminaPercent());
+    Snapshot(Shield, ViewModel->GetShieldPercent());
+    ChipHoldRemaining = 0.f;
+    bLowHealth = false;
+    if (Health.Material) Health.Material->SetScalarParameterValue(Vitals_LowPulse, 0.f);
+    bShowingWard = Shield.Target > 0.f;
+    const auto StartVisible = [](UWidget *Part, bool bShow) {
+        if (!Part) return;
+        UMythicUIManagerSubsystem::CancelTransition(Part);
+        Part->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        Part->SetRenderOpacity(bShow ? 1.f : 0.f);
+    };
+    bShowStaminaNumber = Stamina.Target < UrgentVitalFraction || ViewModel->GetExhausted();
+    StartVisible(ShieldGroup, bShowingWard);
+    StartVisible(Txt_Stamina, bShowStaminaNumber);
     RefreshAll();
     RefreshRuneBadges();
     return true;
@@ -399,7 +356,7 @@ void UMythicPlayerStatusWidget::RefreshLife() {
 void UMythicPlayerStatusWidget::ShowLife() {
     if (!bFallen) return;
     const auto &Style = FMythicUIStyle::Get();
-    DownMark->SetColorAndOpacity(Style.Negative);
+    DownMark->SetColorAndOpacity(FMythicSignalPalette::Signal(EMythicSignalRole::Danger, Style.Negative));
     DeathMark->SetColorAndOpacity(Style.InkSubtle);
     LifeWord->SetColorAndOpacity(FSlateColor(Style.Ink));
     RescueTime->SetColorAndOpacity(FSlateColor(Style.InkSubtle));
@@ -424,6 +381,12 @@ void UMythicPlayerStatusWidget::ShowLife() {
     UMythicUIManagerSubsystem::Transition(RescueRow, ESlateVisibility::HitTestInvisible);
 }
 
+void UMythicPlayerStatusWidget::ShowGiveInProgress(float Progress, float Duration) {
+    GiveInButton->SetHoldProgress(Progress, Duration);
+    GiveInLabel.Show(*GiveInWord, NSLOCTEXT("Mythic", "GiveIn", "Give in"),
+        Progress > 0.f && RescueInput.IsValid() && RescueInput->IsContinuingGiveIn());
+}
+
 void UMythicPlayerStatusWidget::RefreshHelp() {
     if (bDowned && Life.IsValid()) UpdateHelp(Life->GetReviveProgress01(), false);
 }
@@ -446,7 +409,8 @@ void UMythicPlayerStatusWidget::ShowHelp() {
     const auto &Style = FMythicUIStyle::Get();
     const bool bHelping = Help == EHelp::InProgress;
     const bool bCanCall = Help == EHelp::Available;
-    DownMark->SetColorAndOpacity(bHelping ? Style.Positive : Style.Negative);
+    DownMark->SetColorAndOpacity(bHelping ? FMythicSignalPalette::Signal(EMythicSignalRole::Ally, Style.Positive)
+        : FMythicSignalPalette::Signal(EMythicSignalRole::Danger, Style.Negative));
     HelpWord->SetText(bHelping ? NSLOCTEXT("Mythic", "RevivingPlayer", "Being helped")
         : bCanCall ? NSLOCTEXT("Mythic", "PingHelp", "Need help") : NSLOCTEXT("Mythic", "HelpSent", "Help sent"));
     HelpWord->SetColorAndOpacity(FSlateColor(bCanCall ? Style.Ink : Style.Positive));
@@ -518,9 +482,6 @@ void UMythicPlayerStatusWidget::HandleHealthDamaged(float Delta, float NewPercen
         Health.Material->SetScalarParameterValue(Vitals_HitFlash, 1.0f);
         Health.Material->SetScalarParameterValue(Vitals_HealGlow, 0.0f);
     }
-    if (UMaterialInstanceDynamic *Plate = FindImageMID(this, TEXT("VitalsPlate"))) {
-        Plate->SetScalarParameterValue(Vitals_HitFlash, 1.0f);
-    }
     SetChipTicking(true);
     OnHealthDamaged(Delta, NewPercent);
 }
@@ -552,11 +513,6 @@ bool UMythicPlayerStatusWidget::DecayStates(FMythicVitalBar &Bar, float DeltaSec
     if (Bar.HitFlash > 0.0f) {
         Bar.HitFlash = FMath::Max(0.0f, Bar.HitFlash - HitFlashDecayPerSecond * DeltaSeconds);
         Bar.Material->SetScalarParameterValue(Vitals_HitFlash, Bar.HitFlash);
-        if (&Bar == &Health) {
-            if (UMaterialInstanceDynamic *Plate = FindImageMID(this, TEXT("VitalsPlate"))) {
-                Plate->SetScalarParameterValue(Vitals_HitFlash, Bar.HitFlash);
-            }
-        }
         bAlive |= Bar.HitFlash > StateEpsilon;
     }
     if (Bar.HealGlow > 0.0f) {
@@ -664,38 +620,26 @@ void UMythicPlayerStatusWidget::RefreshAll() {
 
 void UMythicPlayerStatusWidget::RefreshBars() {
     const float HealthPct = ViewModel->GetHealthPercent();
-    const bool bRefreshPulse = !bUpdatingProjection
-        || (Health.Target >= LowHealthFraction && HealthPct < LowHealthFraction)
-        || (Health.Target < LowHealthClearFraction && HealthPct >= LowHealthClearFraction);
     SetBarPercent(Health, HealthPct);
     SetBarPercent(Stamina, ViewModel->GetStaminaPercent());
+    SetBarPercent(Shield, ViewModel->GetShieldPercent());
 
-    if (UMaterialInstanceDynamic *Gem = bRefreshPulse ? FindImageMID(this, TEXT("Terminal_Health")) : nullptr) {
-        float Pulsing = 0.0f;
-        Gem->GetScalarParameterValue(FMaterialParameterInfo(Vitals_Pulse), Pulsing);
-        if (Pulsing < 0.5f && HealthPct < LowHealthFraction) {
-            Gem->SetScalarParameterValue(Vitals_PulseStart, static_cast<float>(FApp::GetCurrentTime() - GStartTime));
-            Gem->SetScalarParameterValue(Vitals_Pulse, 1.0f);
-            if (Health.Material) {
-                Health.Material->SetScalarParameterValue(Vitals_LowPulse, 1.0f);
-            }
-        }
-        else if (Pulsing >= 0.5f && HealthPct >= LowHealthClearFraction) {
-            Gem->SetScalarParameterValue(Vitals_Pulse, 0.0f);
-            if (Health.Material) {
-                Health.Material->SetScalarParameterValue(Vitals_LowPulse, 0.0f);
-            }
-        }
+    const bool bLow = HealthPct < (bLowHealth ? LowHealthClearFraction : LowHealthFraction);
+    if (bLow != bLowHealth && Health.Material) {
+        bLowHealth = bLow;
+        if (bLow) Health.Material->SetScalarParameterValue(Vitals_PulseStart, static_cast<float>(FApp::GetCurrentTime() - GStartTime));
+        Health.Material->SetScalarParameterValue(Vitals_LowPulse, bLow ? 1.f : 0.f);
+    }
+    if (ShieldGroup && (Shield.Target > 0.f) != bShowingWard) {
+        bShowingWard = Shield.Target > 0.f;
+        UMythicUIManagerSubsystem::Transition(ShieldGroup, bShowingWard ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 
-    const float ShieldPct = ViewModel->GetShieldPercent();
-    SetBarPercent(Shield, ShieldPct);
-    const ESlateVisibility ShieldVis = ShieldPct > 0.0f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-    if (ShieldGroup) {
-        ShieldGroup->SetVisibility(ShieldVis);
-    }
-    else if (Shield.Image) {
-        Shield.Image->SetVisibility(ShieldVis);
+    const float StaminaThreshold = bShowStaminaNumber ? UrgentVitalFraction + .08f : UrgentVitalFraction;
+    const bool bNeedNumber = Stamina.Target < FMath::Min(StaminaThreshold, 1.f) || ViewModel->GetExhausted();
+    if (bShowStaminaNumber != bNeedNumber) {
+        bShowStaminaNumber = bNeedNumber;
+        UMythicUIManagerSubsystem::Transition(Txt_Stamina, bNeedNumber ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }
 
     const auto Readout = [this](UCommonTextBlock *Text, FMythicVitalBar &Bar, float Current) {
@@ -889,13 +833,15 @@ void UMythicPlayerStatusWidget::RefreshSalience() {
     const float LowestVital = FMath::Min(ViewModel->GetHealthPercent(), ViewModel->GetStaminaPercent());
     const bool bAfflicted = ViewModel->GetExhausted() || bStatusesShown;
 
+    const bool bUrgent = bFallen || LowestVital < UrgentVitalFraction || bAfflicted;
+    const bool bRecovering = GetWorld() && GetWorld()->GetTimerManager().GetTimerRemaining(RecoveryTimer) > 0.f;
     EMythicHUDSalience Want = EMythicHUDSalience::Hidden;
-    if (bFallen || ViewModel->GetInCombat() || LowestVital < UrgentVitalFraction || bAfflicted) {
+    if (bUrgent || ViewModel->GetInCombat()) {
         Want = EMythicHUDSalience::Lit;
     }
-    else if (ViewModel->GetStaminaPercent() < 0.999f || (GetWorld() && GetWorld()->GetTimerManager().GetTimerRemaining(RecoveryTimer) > 0.f)) {
+    else if (ViewModel->GetStaminaPercent() < 0.999f || bRecovering) {
         Want = EMythicHUDSalience::Dim;
     }
 
-    Layout->SetElementSalience(this, Want);
+    Layout->SetElementSalience(this, Want, bUrgent || bRecovering);
 }

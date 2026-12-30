@@ -68,6 +68,11 @@ void UMythicNameplateActionRailWidget::HandleInteractionHold(
     const float FillDurationSeconds) {
     if (Projection.Instance == Subject) {
         if (FMythicHoldIndicator *Indicator = FindIndicator(Action)) {
+            const bool bContinuing = BoundControls.IsValid() && BoundControls->IsContinuingAction(Action);
+            if (bContinuing != (ContinuingAction == Action)) {
+                ContinuingAction = bContinuing ? Action : FGameplayTag();
+                RefreshEntries();
+            }
             Indicator->SetProgress(Progress, FillDurationSeconds);
         }
     }
@@ -143,6 +148,7 @@ void UMythicNameplateActionRailWidget::ApplyProjection(
         ClearFailure();
     }
     if (!FMythicNameplateRules::AreActionRailProjectionsEquivalent(Projection, InProjection)) {
+        ContinuingAction = {};
         PrimaryIndicator.SetProgress(0.0f);
         SecondaryIndicator.SetProgress(0.0f);
     }
@@ -220,6 +226,7 @@ bool UMythicNameplateActionRailWidget::HasVisibleInteractionActions() const {
 
 void UMythicNameplateActionRailWidget::ResetForPool() {
     ClearFailure();
+    ContinuingAction = {};
     Projection.Instance.Reset();
     Projection.Actions.Reset();
     Projection.bInspectAvailable = false;
@@ -245,7 +252,8 @@ void UMythicNameplateActionRailWidget::ApplyEntry(
         const UInputAction *InputAction = nullptr;
         if (bActionable && BoundControls.IsValid()) {
             if (InputTag.MatchesTagExact(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.ContextPrimary"), false))) {
-                InputAction = BoundControls->GetInputAction(EMythicControl::Interact);
+                const bool bAlternate = bRequiresHold && BoundControls->SplitsInteraction(Projection);
+                InputAction = BoundControls->GetInputAction(bAlternate ? EMythicControl::Inspect : EMythicControl::Interact);
             }
             else if (InputTag.MatchesTagExact(FGameplayTag::RequestGameplayTag(TEXT("UI.Action.InspectEntity"), false))) {
                 InputAction = BoundControls->GetInputAction(EMythicControl::Inspect);
@@ -256,7 +264,9 @@ void UMythicNameplateActionRailWidget::ApplyEntry(
                                       : ESlateVisibility::Collapsed);
     }
     if (Text) {
-        Text->SetText(bVisible ? Label : FText::GetEmpty());
+        const bool bCanCancel = bActionable && bRequiresHold && ContinuingAction.IsValid()
+            && FindIndicator(ContinuingAction) == &Indicator;
+        Indicator.Word.Show(*Text, bVisible ? Label : FText::GetEmpty(), bCanCancel);
         const UMythicUIStyleSettings &Style = FMythicUIStyle::Get();
         const FLinearColor Color = VisualStyle ? VisualStyle->PrimaryTextColor : Style.Ink;
         Text->SetColorAndOpacity(FSlateColor(bAvailable ? Color : Style.InkSubtle));

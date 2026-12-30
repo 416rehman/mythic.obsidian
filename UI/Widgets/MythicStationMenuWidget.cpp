@@ -1,4 +1,5 @@
 #include "UI/Widgets/MythicStationMenuWidget.h"
+#include "UI/MythicSignalPalette.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
@@ -76,7 +77,8 @@ void UMythicStationRowWidget::Show(const FMythicStationRow &Row) {
     if (!bPainted) Img_Icon->SetIcon(Row.Icon);
     Img_Icon->SetVisibility(bPainted || !Row.Icon.IsNull() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (Pocket && TierMarks) {
-        PaintPocket(*Pocket, *TierMarks, UItemDefinition::GetRarityColor(static_cast<EItemRarity>(Row.Tier)),
+        const auto Ink = UItemDefinition::GetRarityColor(static_cast<EItemRarity>(Row.Tier));
+        PaintPocket(*Pocket, *TierMarks, FMythicSignalPalette::Rank(Row.Tier, Ink),
                     Row.Tier, Row.Slot);
         Img_Icon->SetRenderOpacity(Row.bAvailable ? 1.f : UnavailableOpacity);
 #if WITH_ACCESSIBILITY
@@ -394,7 +396,9 @@ void UMythicStationMenuWidget::ListTray() {
         const auto *Item = Stack->TryGetItemInstance();
         Line->Row.Portrait = Item ? FSoftObjectPath(Item->GetItemDefinition()) : FSoftObjectPath();
         Line->Row.Name = Stack->GetItemName();
-        Line->Row.NameColor = FMath::Lerp(Style.Ink, UItemDefinition::GetRarityColor(Stack->GetRarity()), Style.RarityInkMix);
+        const auto StackRarity = Stack->GetRarity();
+        Line->Row.NameColor = FMath::Lerp(Style.Ink,
+            FMythicSignalPalette::Rank(StackRarity, UItemDefinition::GetRarityColor(StackRarity)), Style.RarityInkMix);
         Line->Row.Detail = Stack->GetQuantityText();
         Line->Row.DetailColor = Style.InkSubtle;
         Tray.Add(Line);

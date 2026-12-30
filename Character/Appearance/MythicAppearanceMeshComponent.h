@@ -6,6 +6,7 @@
 
 class UMaterialInstanceDynamic;
 class UMythicAppearanceCatalog;
+class FMythicPortraitStance;
 struct FMythicAppearancePartState;
 struct FMythicBodyShape;
 
@@ -20,7 +21,12 @@ public:
     void Paint(const UMythicAppearanceCatalog& Catalog, const FMythicAppearancePartState& Look, const FMythicBodyShape& Body);
     bool ShareAmbientPoseWith(USkeletalMeshComponent& Leader);
     virtual void GetAdditionalRequiredBonesForLeader(int32 LODIndex, TArray<FBoneIndexType>& InOutRequiredBones) const override;
+    void SetStance(const TSharedPtr<FMythicPortraitStance>& Pose) { Stance = Pose; }
+    virtual void FinalizeBoneTransform() override;
+
 private:
+    TWeakPtr<FMythicPortraitStance> Stance;
+
     // Outer alone is not a GC reference. GameplayCameras retains original materials
     // as raw pointers while occluded, so mesh lifetime must retain these instances.
     UPROPERTY(Transient) TMap<int32,TObjectPtr<UMaterialInstanceDynamic>> PaletteMaterials;

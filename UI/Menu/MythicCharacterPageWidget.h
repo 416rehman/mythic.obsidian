@@ -61,6 +61,9 @@ public:
     /** Closes the character page's active inventory modal; browsing declines so the menu shell handles Back. */
     virtual bool TryHandleNestedBackAction() override;
 
+    /** An empty pack can use the space normally reserved for item details. */
+    float PreparePortrait();
+
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
@@ -320,6 +323,8 @@ private:
     FGuid SelectedItemGuid;
     FGuid ActionSourceGuid;
     int32 LastSelectedSlotIndex = INDEX_NONE;
+    bool bEmptySpread = false;
+    void MakeRoomForFirstItem();
     int32 ActionSourceSlotIndex = INDEX_NONE;
     TWeakObjectPtr<UListViewBase> SelectedList;
 

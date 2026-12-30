@@ -6,6 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "GameplayTagContainer.h"
 #include "Styling/SlateBrush.h"
+#include "UI/MythicSignalPalette.h"
 #include "MythicUIKit.generated.h"
 
 class UMaterialInterface;
@@ -62,7 +63,9 @@ enum class EMythicInterfaceSound : uint8 {
     Fasten,
     Release,
     Departure,
-    Arrival
+    Arrival,
+    Quill,
+    QuillLift
 };
 
 /** One player level for one or more sound classes. The preview belongs to the interface. */
@@ -224,6 +227,10 @@ public:
     /** The party's shared commands. Set one mark, label and quiet sound per intent. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TMap<EMythicPingIntent, FMythicSignalArt> Signals;
+
+    /** The Original choice keeps the authored colours. Alternatives start at setting value 1. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Signals")
+    TArray<FMythicSignalPalette> SignalPalettes;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TArray<FMythicUIComponent> Components;

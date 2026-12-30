@@ -5,7 +5,10 @@
 #include "Components/Image.h"
 #include "Components/PanelWidget.h"
 #include "Components/TextBlock.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Objectives/ObjectiveDefinition.h"
 #include "Objectives/ObjectiveTracker.h"
+#include "UI/Widgets/MythicClothImage.h"
 #include "Player/MythicPlayerController.h"
 #include "TimerManager.h"
 #include "UI/MythicHUDLayout.h"
@@ -21,7 +24,8 @@ void UMythicObjectiveTrackerWidget::NativeOnInitialized() {
         Line.Text = Cast<UTextBlock>(GetWidgetFromName(*FString::Printf(TEXT("Txt_Line_%d"), Index)));
         Line.Count = Cast<UTextBlock>(GetWidgetFromName(*FString::Printf(TEXT("Txt_Count_%d"), Index)));
         Line.Completed = Cast<UImage>(GetWidgetFromName(*FString::Printf(TEXT("Img_Done_%d"), Index)));
-        if (!ensure(Line.Row && Line.Text && Line.Count && Line.Completed)) continue;
+        Line.TaskMark = Cast<UMythicClothImage>(GetWidgetFromName(*FString::Printf(TEXT("TaskMark_%d"), Index)));
+        if (!ensure(Line.Row && Line.Text && Line.Count && Line.Completed && Line.TaskMark)) continue;
         Line.Row->SetVisibility(ESlateVisibility::Collapsed);
         Lines.Add(MoveTemp(Line));
     }
@@ -33,6 +37,7 @@ void UMythicObjectiveTrackerWidget::NativeConstruct() {
         Player->OnHudNotice.AddUniqueDynamic(this, &ThisClass::HandleNotice);
         if (auto *Tracker = Player->GetObjectiveTracker()) {
             Tracker->OnObjectivesChanged.AddUniqueDynamic(this, &ThisClass::ReconcileTasks);
+            Tracker->OnFollowedTaskChanged.AddUObject(this, &ThisClass::ReconcileTasks);
             ReconcileTasks();
         }
     }
@@ -44,6 +49,7 @@ void UMythicObjectiveTrackerWidget::NativeDestruct() {
         Player->OnHudNotice.RemoveDynamic(this, &ThisClass::HandleNotice);
         if (auto *Tracker = Player->GetObjectiveTracker()) {
             Tracker->OnObjectivesChanged.RemoveDynamic(this, &ThisClass::ReconcileTasks);
+            Tracker->OnFollowedTaskChanged.RemoveAll(this);
         }
     }
     for (auto &Line : Lines) {
@@ -52,7 +58,9 @@ void UMythicObjectiveTrackerWidget::NativeDestruct() {
         Line.Row->SetVisibility(ESlateVisibility::Collapsed);
         Line.Notice = {};
         Line.LastChange = 0;
+        Line.bFollowed = false;
     }
+    FollowedId = 0;
     Super::NativeDestruct();
 }
 
@@ -61,31 +69,46 @@ void UMythicObjectiveTrackerWidget::ReconcileTasks() {
     const auto *Tracker = Player ? Player->GetObjectiveTracker() : nullptr;
     if (!Tracker) return;
     const auto &Tasks = Tracker->GetActiveObjectives();
+    const auto *Followed = Tracker->GetFollowedTask();
+    FollowedId = Followed ? Followed->TrackingId : 0;
+    bool bFound = false;
+    const bool bEmpty = !Lines.ContainsByPredicate([](const auto &Line) { return Line.LastChange != 0; });
     for (int32 Index = 0; Index < Lines.Num(); ++Index) {
-        const auto &Notice = Lines[Index].Notice;
-        if (Notice.ObjectiveId && !Notice.bTerminal && !Tasks.ContainsByPredicate([&](const auto &Task) {
-            return Task.TrackingId == Notice.ObjectiveId;
-        })) RetireRow(Index);
+        const auto &Line = Lines[Index];
+        if (!Line.LastChange || Line.Notice.bTerminal) continue;
+        const auto *Current = Tasks.FindByPredicate([&Line](const auto &Task) {
+            return Task.TrackingId == Line.Notice.ObjectiveId;
+        });
+        if (!Current || Current->bCompleted || (Line.bFollowed && Line.Notice.ObjectiveId != FollowedId)) {
+            RetireRow(Index);
+            continue;
+        }
+        const bool bFollowing = Current->TrackingId == FollowedId;
+        bFound |= bFollowing;
+        if (Current->Definition && (bFollowing != Line.bFollowed || Current->CurrentCount != Line.Notice.Count)) {
+            PresentTask(Tracker->DescribeTask(*Current));
+        }
     }
 
-    // Replication can precede the HUD on entry. Fill the gaps without replaying announcements.
-    for (const auto &Task : Tasks) {
-        if (!Lines.ContainsByPredicate([](const auto &Line) { return !Line.LastChange; })) break;
-        if (!Task.Definition || Task.bCompleted || Lines.ContainsByPredicate([&](const auto &Line) {
-            return Line.LastChange && Line.Notice.ObjectiveId == Task.TrackingId;
-        })) continue;
-        PresentTask(Tracker->DescribeTask(Task));
+    if (Followed && !bFound) {
+        PresentTask(Tracker->DescribeTask(*Followed));
+    } else if (!Followed && bEmpty) {
+        // A late join may have missed the live notice. Restore one disclosed step without announcing it again.
+        for (int32 Index = Tasks.Num() - 1; Index >= 0; --Index) {
+            const auto &Task = Tasks[Index];
+            if (!Task.bCompleted && Task.Definition && PresentTask(Tracker->DescribeTask(Task))) break;
+        }
     }
 }
 
 void UMythicObjectiveTrackerWidget::HandleNotice(const FMythicHudNotice &Notice) {
-    if (!FMythicHudNoticeRules::GoesToObjectiveTracker(Notice.Kind) || Lines.IsEmpty()) return;
-    PresentTask(Notice);
+    if (!PresentTask(Notice)) return;
     if (auto *Layout = GetTypedOuter<UMythicHUDLayout>()) Layout->PokeElement(this);
 }
 
-void UMythicObjectiveTrackerWidget::PresentTask(const FMythicHudNotice &Notice) {
-    if (Lines.IsEmpty()) return;
+bool UMythicObjectiveTrackerWidget::PresentTask(const FMythicHudNotice &Notice) {
+    if (!FMythicHudNoticeRules::GoesToObjectiveTracker(Notice.Kind) || !Notice.ObjectiveId
+        || Notice.Text.IsEmptyOrWhitespace() || Lines.IsEmpty()) return false;
     int32 Target = 0;
     for (int32 Index = 0; Index < Lines.Num(); ++Index) {
         const auto &Candidate = Lines[Index];
@@ -100,6 +123,7 @@ void UMythicObjectiveTrackerWidget::PresentTask(const FMythicHudNotice &Notice) 
     GetWorld()->GetTimerManager().ClearTimer(Line.Expiry);
     const bool bReplacing = Line.Row->IsVisible() && (!Line.LastChange || Line.Notice.ObjectiveId != Notice.ObjectiveId);
     Line.Notice = Notice;
+    Line.bFollowed = !Notice.bTerminal && Notice.ObjectiveId == FollowedId;
     Line.LastChange = ++ChangeNumber;
     if (bReplacing) {
         UMythicUIManagerSubsystem::Transition(Line.Row, ESlateVisibility::Collapsed,
@@ -107,12 +131,18 @@ void UMythicObjectiveTrackerWidget::PresentTask(const FMythicHudNotice &Notice) 
     } else {
         ShowRow(Target);
     }
+    return true;
 }
 
 void UMythicObjectiveTrackerWidget::ShowRow(int32 Index) {
     auto &Line = Lines[Index];
     const auto &Notice = Line.Notice;
     const auto &Style = FMythicUIStyle::Get();
+    Line.TaskMark->SetVisibility(Notice.bTerminal ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    if (!Notice.bTerminal) {
+        if (auto *Ink = Line.TaskMark->GetDynamicMaterial()) Ink->SetScalarParameterValue(TEXT("Sign"), Line.bFollowed);
+        Line.TaskMark->Reveal();
+    }
     Line.Text->SetText(Notice.Text);
     Line.Text->SetColorAndOpacity(FSlateColor(Style.Ink));
     if (!Notice.bTerminal && Notice.Total > 1) {
@@ -124,7 +154,7 @@ void UMythicObjectiveTrackerWidget::ShowRow(int32 Index) {
         Line.Count->SetVisibility(ESlateVisibility::Collapsed);
     }
     Line.Completed->SetVisibility(Notice.bTerminal ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    if (Notice.bTerminal) {
+    if (!Line.bFollowed) {
         GetWorld()->GetTimerManager().SetTimer(Line.Expiry,
             FTimerDelegate::CreateUObject(this, &ThisClass::RetireRow, Index),
             FMythicHudNoticeRules::LifetimeFor(Notice.Kind), false);
@@ -135,7 +165,9 @@ void UMythicObjectiveTrackerWidget::ShowRow(int32 Index) {
 
 void UMythicObjectiveTrackerWidget::RetireRow(int32 Index) {
     auto &Line = Lines[Index];
+    GetWorld()->GetTimerManager().ClearTimer(Line.Expiry);
     Line.Notice = {};
+    Line.bFollowed = false;
     Line.LastChange = 0;
     UMythicUIManagerSubsystem::Transition(Line.Row, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(this, &ThisClass::RefreshRoot));
