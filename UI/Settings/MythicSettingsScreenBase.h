@@ -247,6 +247,7 @@ protected:
     TObjectPtr<UPanelWidget> RowList;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Backdrop;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> OpenSky;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CameraWashes;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> StandardColumns;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ListScroll;

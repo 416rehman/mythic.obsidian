@@ -20,6 +20,8 @@
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Components/ScrollBox.h"
+#include "Components/HorizontalBox.h"
+#include "Components/HorizontalBoxSlot.h"
 #include "Components/Spacer.h"
 #include "Components/StackBox.h"
 #include "Components/ScaleBox.h"
@@ -292,7 +294,30 @@ bool FMythicSettingsPresentationTest::RunTest(const FString &Parameters) {
     auto *Type = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass());
     const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
     if (!TestNotNull(TEXT("Settings is authored in UMG"), Tree)) return false;
-    TestNotNull(TEXT("An unpainted opening for the player"), Cast<USpacer>(Tree->FindWidget(TEXT("LiveView"))));
+    const auto *Columns = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("CameraColumns")));
+    const auto *Spacer = Columns ? Cast<USpacer>(Columns->GetChildAt(0)) : nullptr;
+    const auto *Room = Spacer ? Cast<UHorizontalBoxSlot>(Spacer->Slot) : nullptr;
+    TestTrue(TEXT("Camera controls leave a growing space for the player"),
+        Room && Room->GetSize().SizeRule == ESlateSizeRule::Fill && Room->GetSize().Value > 0.f
+        && Columns->GetChildAt(1) == Tree->FindWidget(TEXT("LensOptions")));
+
+    const auto *Washes = Cast<UHorizontalBox>(Tree->FindWidget(TEXT("CameraWashes")));
+    const auto *Space = Washes ? Cast<USpacer>(Washes->GetChildAt(1)) : nullptr;
+    const auto *Opening = Space ? Cast<UHorizontalBoxSlot>(Space->Slot) : nullptr;
+    const auto *Sky = Cast<UImage>(Tree->FindWidget(TEXT("OpenSky")));
+    const auto *Roof = Sky ? Cast<UMythicMenuFrame>(Sky->GetParent()) : nullptr;
+    const auto *Ground = Sky ? Cast<UMaterialInterface>(Sky->GetBrush().GetResourceObject()) : nullptr;
+    TestTrue(TEXT("The camera reads the opening between the two wings"),
+        Opening && Opening->GetSize().SizeRule == ESlateSizeRule::Fill && Opening->GetSize().Value > 0.f
+        && Washes->GetChildrenCount() == 3);
+    TestTrue(TEXT("The shade extends past both sides of the reading frame on ultrawide displays"),
+        Roof && Roof->bExtendBackdrop && !Roof->bAnchorLeft && Washes && Roof->GetParent() == Washes->GetParent());
+    if (!TestNotNull(TEXT("The camera opening has a separate shade for tabs and commands"), Ground)) return false;
+    float Shade = 0.f;
+    TestTrue(TEXT("The tabs have backing in daylight"), Ground->GetScalarParameterValue(FName(TEXT("Canopy")), Shade) && Shade > 0.f);
+    for (const FName Parameter : {FName(TEXT("Edge")), FName(TEXT("Body")), FName(TEXT("Veil"))}) {
+        TestTrue(Parameter.ToString(), Ground->GetScalarParameterValue(Parameter, Shade) && FMath::IsNearlyZero(Shade));
+    }
     for (const FString &Side : {FString(TEXT("Left")), FString(TEXT("Right"))}) {
         const auto *Frame = Cast<UMythicMenuFrame>(Tree->FindWidget(FName(TEXT("Edge") + Side)));
         const auto *Wing = Frame ? Frame->GetParent() : nullptr;

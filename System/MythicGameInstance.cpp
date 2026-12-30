@@ -3,6 +3,9 @@
 #include "MythicGameInstance.h"
 
 #include "GameMapsSettings.h"
+#include "LoadingScreenManager.h"
+#include "UI/MythicUIKit.h"
+#include "UI/Settings/MythicUserSettings.h"
 #include "System/MythicAssetManager.h"
 #include "TimerManager.h"
 #include "Engine/AssetManager.h"
@@ -22,6 +25,22 @@
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameInstance)
 
+namespace {
+void BeginLocalTravel(UMythicGameInstance &Game, FSimpleDelegate Travel) {
+    auto *Loader = Game.GetSubsystem<ULoadingScreenManager>();
+    if (!Loader) {
+        Travel.ExecuteIfBound();
+        return;
+    }
+    const auto *Settings = UMythicUserSettings::Get();
+    const auto *Kit = UMythicUIKit::Get();
+    const auto &Style = FMythicUIStyle::Get();
+    const float Duration = Kit ? Kit->DepartureSeconds : Style.RevealSeconds;
+    const bool bReduced = Settings && Settings->GetReducedInterfaceMotion();
+    Loader->BeginDeparture(bReduced ? FMath::Min(Style.ReducedFadeSeconds, Duration) : Duration, MoveTemp(Travel));
+}
+}
+
 FPrimaryAssetId UMythicGameInstance::GetPlayMapId() {
     return FPrimaryAssetId(UAssetManager::MapType, FName(*UGameMapsSettings::GetGameDefaultMap(EDefaultMapRequestType::Server)));
 }
@@ -30,7 +49,9 @@ void UMythicGameInstance::ContinueGame() {
     UWorld *World = GetWorld();
     if (!World || World->IsNetMode(NM_Client) || UMythicAuthorityWorldSubsystem::IsPlayMap(*World)) return;
     // CommonLoadingScreen owns travel and the character's grounding task holds it through arrival.
-    UGameplayStatics::OpenLevel(World, GetPlayMapId().PrimaryAssetName);
+    BeginLocalTravel(*this, FSimpleDelegate::CreateWeakLambda(World, [World] {
+        UGameplayStatics::OpenLevel(World, GetPlayMapId().PrimaryAssetName);
+    }));
 }
 
 void UMythicGameInstance::ResetGameAndJoinRequestedSession() {
@@ -49,16 +70,16 @@ void UMythicGameInstance::ResetGameAndJoinRequestedSession() {
     }
 }
 
-FText UMythicGameInstance::TakeJourneyError() {
-    FText Result = JourneyError;
-    JourneyError = FText();
+UMythicGameInstance::FTravelProblem UMythicGameInstance::TakeJourneyError() {
+    auto Result = MoveTemp(JourneyError);
+    JourneyError = {};
     return Result;
 }
 
-void UMythicGameInstance::ReportJourneyError(UWorld *World, const FText &Reason) {
+void UMythicGameInstance::ReportJourneyError(UWorld *World, const FTravelProblem &Problem) {
     if (!World || World->GetGameInstance() != this || World->GetNetMode() == NM_DedicatedServer) return;
-    if (OnJourneyError.IsBound()) OnJourneyError.Broadcast(Reason);
-    else JourneyError = Reason;
+    if (OnJourneyError.IsBound()) OnJourneyError.Broadcast(Problem);
+    else JourneyError = Problem;
 }
 
 void UMythicGameInstance::Init() {
@@ -68,14 +89,29 @@ void UMythicGameInstance::Init() {
     UMythicAssetManager::Get().ForgetStatRules();
 #endif
     if (GEngine) {
-        GEngine->OnTravelFailure().AddWeakLambda(this, [this](UWorld *World, ETravelFailure::Type, const FString &) {
-            ReportJourneyError(World, NSLOCTEXT("Mythic", "TravelError", "Could not open the world. Check that it is installed."));
+        GEngine->OnTravelFailure().AddWeakLambda(this, [this](UWorld *World, ETravelFailure::Type Kind, const FString &) {
+            const bool bConnecting = Kind == ETravelFailure::PendingNetGameCreateFailure;
+            const auto Reason = bConnecting ? NSLOCTEXT("Mythic", "ConnectionStartError", "Could not start a connection.")
+                : NSLOCTEXT("Mythic", "TravelError", "Could not open the world. Check that it is installed.");
+            ReportJourneyError(World, {Reason, bConnecting});
         });
-        GEngine->OnNetworkFailure().AddWeakLambda(this, [this](UWorld *World, UNetDriver *, ENetworkFailure::Type Kind,
+        GEngine->OnNetworkFailure().AddWeakLambda(this, [this](UWorld *World, UNetDriver *Driver, ENetworkFailure::Type Kind,
                                                              const FString &) {
-            const bool bBuild = Kind == ENetworkFailure::OutdatedClient || Kind == ENetworkFailure::OutdatedServer;
-            ReportJourneyError(World, bBuild ? NSLOCTEXT("Mythic", "NetworkVersion", "Everyone needs the same game version.")
-                : NSLOCTEXT("Mythic", "NetworkLost", "Connection lost. Check your connection and look for the game again."));
+            // The pending driver can time out before it has a world. Route it to only its own game.
+            const FWorldContext *Pending = Driver ? GEngine->GetWorldContextFromPendingNetGameNetDriver(Driver) : nullptr;
+            if (Pending && Pending->OwningGameInstance != this) return;
+            FText Reason;
+            if (Kind == ENetworkFailure::OutdatedClient || Kind == ENetworkFailure::OutdatedServer) {
+                Reason = NSLOCTEXT("Mythic", "NetworkVersion", "Everyone needs the same game version.");
+            } else if (Pending || Kind == ENetworkFailure::PendingConnectionFailure) {
+                Reason = NSLOCTEXT("Mythic", "JoinFailed", "Game unreachable.");
+            } else {
+                Reason = NSLOCTEXT("Mythic", "NetworkLost", "Connection lost. Check your connection.");
+            }
+
+            // HandleDisconnect replaces the standalone title. The outgoing widget would lose this message.
+            if (Pending && Pending->WorldType == EWorldType::Game) JourneyError = {Reason, true};
+            else ReportJourneyError(Pending ? Pending->World() : World, {Reason, true});
         });
     }
     FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &ThisClass::OnWorldBeginTearDown);
@@ -181,8 +217,11 @@ void UMythicGameInstance::SaveAndLeave(ELeaveDestination Destination) {
 
 void UMythicGameInstance::FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestination Destination) {
     if (Outcome != EMythicWorldLeave::Failed) {
-        if (Destination == ELeaveDestination::Title) ReturnToMainMenu();
-        else QuitToDesktop();
+        if (Destination == ELeaveDestination::Title) {
+            BeginLocalTravel(*this, FSimpleDelegate::CreateUObject(this, &ThisClass::ReturnToMainMenu));
+        } else {
+            QuitToDesktop();
+        }
         return;
     }
     bSaveFailed = Destination == ELeaveDestination::Desktop;

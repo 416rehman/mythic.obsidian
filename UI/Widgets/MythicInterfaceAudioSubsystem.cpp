@@ -6,7 +6,9 @@
 
 #include "Components/AudioComponent.h"
 #include "Components/Widget.h"
+#include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
+#include "LoadingScreenManager.h"
 #include "Sound/SoundWave.h"
 #include "GameFramework/PlayerController.h"
 #include "Sound/SoundClass.h"
@@ -38,6 +40,11 @@ bool IsMovement(EGesture Gesture) {
 void UMythicInterfaceAudioSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
     Kit = UMythicUIKit::Get();
+    Loader = UGameInstance::GetSubsystem<ULoadingScreenManager>(GetLocalPlayer()->GetGameInstance());
+    if (Loader.IsValid()) {
+        Loader->OnLoadingScreenVisibilityChangedDelegate().AddUObject(this, &ThisClass::OnTravelVisibilityChanged);
+        Loader->OnConnectionCancelled.AddWeakLambda(this, [this] { TravelResult = EGesture::Back; });
+    }
     Collection.InitializeDependency<UMythicSettingAccess>();
     Preferences = GetLocalPlayer()->GetSubsystem<UMythicSettingAccess>();
     if (Preferences.IsValid()) Preferences->OnPreviewChanged.AddUObject(this, &ThisClass::UpdateLevels);
@@ -49,7 +56,42 @@ void UMythicInterfaceAudioSubsystem::Initialize(FSubsystemCollectionBase &Collec
     }
 }
 
+void UMythicInterfaceAudioSubsystem::PlayTravelError() {
+    // A failed connection can return to the title while the outgoing scene is still covered.
+    if (TravelStarted) TravelResult = EGesture::Denied;
+    else Play(EGesture::Denied);
+}
+
+void UMythicInterfaceAudioSubsystem::OnTravelVisibilityChanged(bool bVisible) {
+    if (Loader.IsValid() && Loader->IsStartupCover()) return;
+    const double Now = FPlatformTime::Seconds();
+    EGesture Cue = EGesture::Departure;
+    if (bVisible) {
+        if (TravelStarted) return;
+        TravelStarted = Now;
+        TravelResult = EGesture::Arrival;
+        Pending = EGesture::Silent;
+    } else {
+        if (!TravelStarted) return;
+        const double Elapsed = Now - *TravelStarted;
+        TravelStarted.Reset();
+        if (TravelResult == EGesture::Arrival && Kit && Elapsed < Kit->Audio.ArrivalAfter) return;
+        Cue = TravelResult;
+    }
+    auto *Player = GetLocalPlayer();
+    if (!Kit || !Player->IsPrimaryPlayer()) return;
+    USoundBase *Sound = Kit->Audio.Cues.FindRef(Cue);
+    const float Volume = InterfaceLevel(Player);
+    if (Sound && Volume > 0.f && GetWorld()) {
+        UGameplayStatics::SpawnSound2D(GetWorld(), Sound, Volume, 1.f, 0.f, nullptr, bVisible);
+    }
+}
+
 void UMythicInterfaceAudioSubsystem::Deinitialize() {
+    if (Loader.IsValid()) {
+        Loader->OnLoadingScreenVisibilityChangedDelegate().RemoveAll(this);
+        Loader->OnConnectionCancelled.RemoveAll(this);
+    }
     if (Router.IsValid()) Router->OnActiveInputModeChanged().RemoveAll(this);
     bFallen = false;
     SetInputMode(ECommonInputMode::All);
@@ -185,7 +227,7 @@ void UMythicInterfaceAudioSubsystem::Respond(const UWidget *Source, EGesture Ges
 }
 
 void UMythicInterfaceAudioSubsystem::Play(EGesture Gesture) {
-    if (!Kit || Gesture == EGesture::Silent || !GetWorld()) return;
+    if (!Kit || TravelStarted || Gesture == EGesture::Silent || !GetWorld()) return;
     if (FSlateApplication::IsInitialized()) {
         const double Interaction = FSlateApplication::Get().GetLastUserInteractionTime();
         // A new page can focus its first row several frames after its opening sound.
@@ -217,7 +259,7 @@ void UMythicInterfaceAudioSubsystem::PlayPending() {
     PendingPlayback.Reset();
     EGesture Gesture = Pending;
     Pending = EGesture::Silent;
-    if (!Kit || !GetWorld()) return;
+    if (!Kit || !GetWorld() || Gesture == EGesture::Silent) return;
 
     const FMythicInterfaceAudio &Audio = Kit->Audio;
     const double Now = FPlatformTime::Seconds();

@@ -9,8 +9,17 @@
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/NamedSlot.h"
+#include "Engine/Texture2D.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Materials/MaterialInterface.h"
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "Materials/Material.h"
+#include "MaterialShared.h"
+#include "Misc/App.h"
+#include "RHIGlobals.h"
+#endif
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerController.h"
@@ -53,6 +62,11 @@ bool FMythicLoadingScreenConfigurationTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("The configured loading screen is the project-owned presentation"), ConfiguredWidgetClass,
 		FString(ExpectedWidgetClass));
+
+	int32 RedrawDuringPause = 1;
+	TestTrue(TEXT("A blocking cell request preserves the painted viewport"), GConfig->GetInt(
+		TEXT("ConsoleVariables"), TEXT("r.StreamingPauseWhenWorldRenderingDisabled"), RedrawDuringPause, GEngineIni)
+		&& RedrawDuringPause == 0);
 
 	const FSoftClassPath ConfiguredClassPath(ConfiguredWidgetClass);
 	UClass* LoadedWidgetClass = ConfiguredClassPath.TryLoadClass<UUserWidget>();
@@ -141,9 +155,24 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
         const auto *Slot = Cast<UVerticalBoxSlot>(Line->Slot);
         TestTrue(TEXT("a short stage cannot squeeze the next one"), Slot && Slot->GetHorizontalAlignment() == HAlign_Fill);
     }
-    int32 Lights = 0;
+    const auto *Socket = Cast<UNamedSlot>(Travel->FindWidget(TEXT("ConnectionSlot")));
+    TestTrue(TEXT("The handshake command has an empty slot during a blocking load"), Socket && !Socket->HasAnyChildren());
+    const auto *Command = Cast<UPanelWidget>(Travel->FindWidget(TEXT("ConnectionArea")));
+    const auto *Wash = Cast<UImage>(Travel->FindWidget(TEXT("ConnectionWash")));
+    TestTrue(TEXT("Only a pending handshake reveals the local wash and its command together"),
+        Command && Command->GetVisibility() == ESlateVisibility::Collapsed && Socket && Wash
+        && Wash->GetBrush().GetResourceObject() && Wash->GetParent() == Command && Socket->GetParent() == Command);
+    const auto *Base = Cast<UImage>(Travel->FindWidget(TEXT("Road")));
+    const auto *Painting = Base ? Cast<UTexture2D>(Base->GetBrush().GetResourceObject()) : nullptr;
+    TestTrue(TEXT("The first frame has a resident mipmapped backing"),
+        Painting && Painting->NeverStream && Painting->GetNumMips() > 1);
+    const UWidget *Road = Travel->FindWidget(TEXT("Landscape"));
+    const UWidget *Motes = Travel->FindWidget(TEXT("Motes"));
+    TestTrue(TEXT("The landscape and arrival mark are separate"), Road && Motes && Road != Motes);
+    int32 Layers = 0;
     Travel->ForEachWidget([&](UWidget *Child) {
-        TestFalse(TEXT("loading offers no commands"), Child->IsA<UCommonButtonBase>() || Child->IsA<UButton>());
+        TestFalse(TEXT("The blocking view has no user widget ticks or commands"),
+            Child->IsA<UUserWidget>() || Child->IsA<UButton>());
         if (const auto *Text = Cast<UTextBlock>(Child)) {
             TestTrue(TEXT("only a destination and a phase"), Text == Status || Text == Destination);
         }
@@ -155,9 +184,13 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
         TestFalse(TEXT("a travel status never carries a wind-driven hanging panel or ribbon"),
             Material->GetVectorParameterValue(Style.ClothWindViewParameter, Wind));
         float Motion;
-        if (Material->GetScalarParameterValue(Style.ClothMotionParameter, Motion)) ++Lights;
+        if (Child == Road || Child == Motes) {
+            TestTrue(TEXT("Each moving layer honours reduced motion"),
+                Material->GetScalarParameterValue(Style.ClothMotionParameter, Motion));
+            ++Layers;
+        }
     });
-    TestEqual(TEXT("a single motion-aware loading mark"), Lights, 1);
+    TestEqual(TEXT("both layers are material images"), Layers, 2);
     return true;
 }
 
@@ -273,5 +306,44 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
         Bank.Attack > 0 && Bank.Release > 0 && Bank.Tail > 0);
     return true;
 }
+
+#if WITH_EDITOR
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicInterfaceMaterialsTest, "Mythic.UI.Rendering.AuthoredMaterials",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicInterfaceMaterialsTest::RunTest(const FString &) {
+    if (!FApp::CanEverRender() || GUsingNullRHI) {
+        AddInfo(TEXT("No rendering device. Run this test in a rendering editor to check Slate shaders."));
+        return true;
+    }
+
+    FARFilter Filter;
+    Filter.PackagePaths.Add(TEXT("/Game/Mythic/UI"));
+    Filter.ClassPaths.Add(UMaterialInterface::StaticClass()->GetClassPathName());
+    Filter.bRecursivePaths = true;
+    Filter.bRecursiveClasses = true;
+    TArray<FAssetData> Assets;
+    FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssets(Filter, Assets);
+    int32 Checked = 0;
+    for (const FAssetData &Asset : Assets) {
+        const FString Name = Asset.PackageName.ToString();
+        auto *Interface = Cast<UMaterialInterface>(Asset.GetAsset());
+        if (!TestNotNull(Name, Interface)) continue;
+        const UMaterial *Base = Interface->GetMaterial();
+        if (!TestNotNull(Name, Base) || Base->MaterialDomain != MD_UI) continue;
+
+        // A good graph can still fail to compile a Slate permutation and silently show a still image.
+        Interface->EnsureIsComplete();
+        auto *Resource = Interface->GetMaterialResource(GMaxRHIShaderPlatform);
+        if (!TestNotNull(Name, Resource)) continue;
+        Resource->FinishCompilation();
+        for (const FString &Error : Resource->GetCompileErrors()) AddError(Name + TEXT("  ") + Error);
+        TestTrue(Name + TEXT(" has a complete shader map"), Resource->IsGameThreadShaderMapComplete());
+        ++Checked;
+    }
+    AddInfo(FString::Printf(TEXT("Checked %d interface materials on the current device"), Checked));
+    return TestTrue(TEXT("Found authored interface materials"), Checked > 0);
+}
+#endif
 
 #endif // WITH_DEV_AUTOMATION_TESTS

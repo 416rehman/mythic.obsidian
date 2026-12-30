@@ -35,7 +35,7 @@ void UMythicButtonFeedback::SynchronizeProperties() {
         Button->OnClicked().AddUObject(this, &ThisClass::Activated);
     }
     bFocused = Button->HasAnyUserFocus() || Button->HasFocusedDescendants();
-    bPointerOver = bPointerOver && Button->IsHovered();
+    if (!bRouted) bPointerOver = bPointerOver && Button->IsHovered();
     bDown = Button->IsPressed();
     RefreshFeedback();
 }
@@ -60,7 +60,7 @@ void UMythicButtonFeedback::ReleaseSlateResources(bool bReleaseChildren) {
 
 void UMythicButtonFeedback::FocusChanged(bool bInFocus) {
     bFocused = bInFocus;
-    if (!bFocused) {
+    if (!bFocused && !bRouted) {
         // A parked pointer must not leave a second highlighted row after gamepad navigation.
         bPointerOver = false;
         bDown = false;
@@ -78,14 +78,25 @@ void UMythicButtonFeedback::FocusChanged(bool bInFocus) {
     }
 }
 
+void UMythicButtonFeedback::SetRoutedHover(TOptional<bool> Inside) {
+    bRouted = Inside.IsSet();
+    const bool bOver = Inside.Get(false);
+    if (bOver == bPointerOver) return;
+    bPointerOver = bOver;
+    if (bOver) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+    RefreshFeedback();
+}
+
 void UMythicButtonFeedback::HoverChanged(bool bInHover) {
     UCommonButtonBase *Button = OwnerButton.Get();
+    if (!Button || bRouted) return;
     bPointerOver = bInHover && UMythicUIActionRouter::IsPointerMoving(GetOwningLocalPlayer());
-    if (bPointerOver && Button && !bFocused && Button->IsInteractionEnabled() && !Button->GetIsFocusable()) {
-        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
-    }
-    if (bPointerOver && Button && !bFocused && Button->IsInteractionEnabled() && Button->GetIsFocusable()) {
-        if (APlayerController *Player = Button->GetOwningPlayer()) Button->SetUserFocus(Player);
+    if (bPointerOver && !bFocused && Button->IsInteractionEnabled()) {
+        if (!Button->GetIsFocusable()) {
+            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Focus);
+        } else if (APlayerController *Player = Button->GetOwningPlayer()) {
+            Button->SetUserFocus(Player);
+        }
     }
     RefreshFeedback();
 }
@@ -114,7 +125,7 @@ void UMythicButtonFeedback::RefreshFeedback() {
     // CommonUI can focus a locked choice so the player can read its explanation.
     const bool bCurrent = bFocused && Button->GetIsEnabled() && (bEnabled || Button->GetLocked());
     const bool bHover = bPointerOver && bEnabled;
-    const bool bPress = bDown && bEnabled;
+    const bool bPress = bDown && bEnabled && (!bRouted || bPointerOver);
     const bool bSelected = Button->GetSelected();
     const bool bLit = bSelected || (!bSelectionOnly && (bCurrent || bHover || bPress));
     UMythicUIManagerSubsystem::Transition(this, bLit

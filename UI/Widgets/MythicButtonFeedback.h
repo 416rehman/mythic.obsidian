@@ -42,6 +42,9 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|Button")
     void RefreshFeedback();
 
+    /** A loading overlay routes physical pointer events before CommonUI can move the cursor. */
+    void SetRoutedHover(TOptional<bool> Inside);
+
 private:
     void FocusChanged(bool bInFocus);
     void HoverChanged(bool bInHover);
@@ -55,5 +58,6 @@ private:
     TWeakObjectPtr<UMythicClothImage> Picture;
     bool bFocused = false;
     bool bPointerOver = false;
+    bool bRouted = false;
     bool bDown = false;
 };

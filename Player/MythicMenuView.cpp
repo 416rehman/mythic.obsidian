@@ -204,7 +204,7 @@ struct FMythicMenuView {
     }
 
     // A separate landscape bit for each local view prevents one player's grass mask from affecting another.
-    void LowerGrass(FSceneView &View, const ACharacter &Body, int32 LocalIndex) const {
+    static void LowerGrass(FSceneView &View, const ACharacter &Body, int32 LocalIndex, float Progress) {
         const auto &Style = FMythicUIStyle::Get();
         auto *Positions = Style.PortraitPositions.Get();
         if (!Positions || Style.PortraitGrass.IsNull() || !Positions->VectorParameters.IsValidIndex(LocalIndex)) return;
@@ -215,7 +215,7 @@ struct FMythicMenuView {
         const auto *Capsule = Body.GetCapsuleComponent();
         const float Height = Capsule->GetScaledCapsuleHalfHeight();
         const FVector Base = Capsule->GetComponentLocation() - FVector(0., 0., Height);
-        const float Eased = FMath::SmoothStep(0.f, Style.MenuClearFraction, Position);
+        const float Eased = FMath::SmoothStep(0.f, Style.MenuClearFraction, Progress);
         auto *Data = Body.GetWorld()->GetParameterCollectionInstance(Positions);
         if (!Data || !Data->SetVectorParameterValue(Foot, FLinearColor(Base.X, Base.Y, Base.Z, Height * Eased))) return;
         View.FinalPostProcessSettings.UserFlags |= 1 << Bit;
@@ -690,7 +690,7 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
         }
     }
     if (MenuView) MenuView->RevealPanel(MenuView->Position);
-    if (View && (MenuView || CameraPreview.IsValid())) {
+    if (View && (MenuView || CameraPreview.IsValid() || PreviewBlend > 0.f)) {
         // The loot beams share one effect that can extend far beyond the picked item.
         const auto *Loot = GetWorld()->GetSubsystem<UMythicWorldItemVisualSubsystem>();
         if (const auto *Glow = Loot ? Loot->GetLootGlows() : nullptr) {
@@ -700,7 +700,8 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
         const auto *Body = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
         if (Body && PC->GetViewTarget() == Body && Body->GetCharacterMovement()
             && FVector::DistSquared(Location, Body->GetActorLocation()) > FMath::Square(Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())) {
-            if (MenuView) MenuView->LowerGrass(*View, *Body, GetLocalPlayerIndex());
+            const float Reveal = MenuView ? FMath::Max(MenuView->Position, PreviewBlend) : PreviewBlend;
+            FMythicMenuView::LowerGrass(*View, *Body, GetLocalPlayerIndex(), Reveal);
             const auto *Terrain = MenuView ? MenuView->Terrain.Get()
                 : Cast<ALandscapeProxy>(Body->GetCharacterMovement()->CurrentFloor.HitResult.GetActor());
             Family->ViewExtensions.Add(MakeShared<FMythicFigureVisibility, ESPMode::ThreadSafe>(*View, *Body, Location, Terrain));
@@ -745,11 +746,16 @@ void UMythicLocalPlayer::FramePreview(FMinimalViewInfo &View) const {
         // A close-up can fill the screen. Do not chase the feet if it would cut off the head.
         const FVector Down = -View.Rotation.RotateVector(FVector::UpVector);
         const auto Y = [&](const FVector &Point) {
-            return FVector::DotProduct(Point, Down) * Data.ProjectionMatrix.M[1][1] / FVector::DotProduct(Point, Forward);
+            const double Z = FMath::Max(UE_DOUBLE_SMALL_NUMBER, FVector::DotProduct(Point, Forward));
+            return FVector::DotProduct(Point, Down) * Data.ProjectionMatrix.M[1][1] / Z;
         };
         const FVector Crown = FVector::UpVector * HalfHeight;
-        const double Above = FMath::Max(0., 1. + Y(ToBody + Crown));
-        const double Below = FMath::Max(0., Y(ToBody - Crown) - FootLine);
+        // A planted foot can project below the centre of the capsule on a slope.
+        const FVector Stance = Forward.GetSafeNormal2D() * Radius;
+        const FVector Base = ToBody - Crown;
+        const double Lowest = FMath::Max(Y(Base - Stance), Y(Base + Stance));
+        const double Above = FMath::Max(0., FootLine + Y(ToBody + Crown));
+        const double Below = FMath::Max(0., Lowest - FootLine);
         Pan.Y -= FMath::Min(Above, Below) * Clear;
     }
     View.OffCenterProjectionOffset += Pan * FMath::SmoothStep(0.f, 1.f, PreviewBlend);

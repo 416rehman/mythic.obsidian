@@ -22,9 +22,14 @@ public:
     void ContinueGame();
 
     FSimpleMulticastDelegate OnInvitation;
-    DECLARE_MULTICAST_DELEGATE_OneParam(FJourneyError, const FText &);
+    struct FTravelProblem {
+        FText Reason;
+        bool bReturnToJoin = false;
+    };
+    DECLARE_MULTICAST_DELEGATE_OneParam(FJourneyError, const FTravelProblem &);
     FJourneyError OnJourneyError;
-    FText TakeJourneyError();
+    FTravelProblem TakeJourneyError();
+    bool IsReturningToJoin() const { return JourneyError.bReturnToJoin; }
 
     // An accepted invite opens a reviewable destination. Travel requires a saved exit first.
     virtual bool CanJoinRequestedSession() const override { return false; }
@@ -65,7 +70,7 @@ private:
     void SaveAndLeave(ELeaveDestination Destination);
     void FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestination Destination);
     TWeakObjectPtr<UMythicConfirmPromptWidget> LeavePrompt;
-    void ReportJourneyError(UWorld *World, const FText &Reason);
-    FText JourneyError;
+    void ReportJourneyError(UWorld *World, const FTravelProblem &Problem);
+    FTravelProblem JourneyError;
     bool bSaveFailed = false;
 };

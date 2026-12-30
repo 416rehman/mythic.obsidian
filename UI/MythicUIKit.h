@@ -60,7 +60,9 @@ enum class EMythicInterfaceSound : uint8 {
     HoldLong,
     Adjust,
     Fasten,
-    Release
+    Release,
+    Departure,
+    Arrival
 };
 
 /** One player level for one or more sound classes. The preview belongs to the interface. */
@@ -117,6 +119,10 @@ struct FMythicInterfaceAudio {
     /** Shortest gap between movement cues in seconds. Raise to soften rapid scanning. */
     UPROPERTY(EditAnywhere, Category = "Sound", meta = (ClampMin = "0", Units = "s"))
     float MovementInterval = 0.f;
+
+    /** Shortest trip in seconds with a separate arrival sound. Raise to keep quick trips to a single cue. */
+    UPROPERTY(EditAnywhere, Category = "Sound", meta = (ClampMin = "0", Units = "s"))
+    float ArrivalAfter = 0.65f;
 
     /** Quiet navigation for this many seconds after switching layers or hearing a result. */
     UPROPERTY(EditAnywhere, Category = "Sound", meta = (ClampMin = "0", Units = "s"))
@@ -202,6 +208,10 @@ public:
     /** Local feedback for all screens, menus, prompts and receipts. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     FMythicInterfaceAudio Audio;
+
+    /** Seconds to bring the travel painting up before loading. Raise for a gentler change. Zero starts loading immediately. */
+    UPROPERTY(EditAnywhere, Category = "Journey", meta = (ClampMin = "0", Units = "s"))
+    float DepartureSeconds = 0.25f;
 
     /** The highest unit that fits the quantity supplies its short label. Use {0} for the whole part. Larger positive keys delay shortening. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")

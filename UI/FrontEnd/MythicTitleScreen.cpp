@@ -22,6 +22,8 @@
 #include "ICommonInputModule.h"
 #include "Input/CommonUIInputTypes.h"
 #include "Layout/WidgetPath.h"
+#include "LoadingProcessTask.h"
+#include "LoadingScreenManager.h"
 #include "UI/Controls/MythicInputStep.h"
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -100,6 +102,10 @@ void UMythicJourneyButton::NativePreConstruct() {
     ShowPrint(*Pictogram, bShowShortcut ? nullptr : Print.Get());
 }
 
+void UMythicJourneyButton::MuteClick() {
+    ChoiceLight->ActivationSound = ESound::Silent;
+}
+
 void UMythicJourneyButton::ShowShortcut() {
     if (!Shortcut) return;
     bShowShortcut = true;
@@ -146,6 +152,8 @@ void UMythicTitleScreen::NativeOnInitialized() {
             Callback();
         });
     };
+    // Opening the roster, creating a character and travelling each have their own response.
+    ContinueBtn->MuteClick();
     Bind(ContinueBtn, [this] { Continue(); });
     Bind(CharactersBtn, [this] { Show(EPage::Characters); });
     Bind(HostBtn, [this] { Show(EPage::Host); });
@@ -210,6 +218,19 @@ void UMythicTitleScreen::NativeOnFocusChanging(const FWeakWidgetPath &Previous, 
     }
 }
 
+FReply UMythicTitleScreen::NativeOnMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) {
+    if (Page == EPage::Title && Event.GetEffectingButton() == EKeys::LeftMouseButton) {
+        // Slate can refocus the viewport after a handled click unless the reply names the target.
+        if (!bWaiting && !TurningTo) {
+            if (UWidget *Target = NativeGetDesiredFocusTarget()) {
+                return FReply::Handled().SetUserFocus(Target->TakeWidget(), EFocusCause::Mouse);
+            }
+        }
+        return FReply::Handled();
+    }
+    return Super::NativeOnMouseButtonDown(Geometry, Event);
+}
+
 FReply UMythicTitleScreen::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
     // The text box normally keeps Escape for itself, leaving focus on its outer frame.
     if (CharacterName->IsVisible() && HasFocus(CharacterName, GetOwningPlayer())
@@ -250,9 +271,32 @@ UWidget *UMythicTitleScreen::NativeGetDesiredFocusTarget() const {
 
 void UMythicTitleScreen::NativeOnActivated() {
     Super::NativeOnActivated();
+    SetVisibility(ESlateVisibility::Visible);
     auto *Game = GetGameInstance<UMythicGameInstance>();
     Game->OnInvitation.AddUObject(this, &ThisClass::ShowInvitation);
-    Game->OnJourneyError.AddUObject(this, &ThisClass::HandleError);
+    const auto Report = [this](const UMythicGameInstance::FTravelProblem &Problem) {
+        if (Problem.Reason.IsEmpty()) return;
+        const bool bRetry = Problem.bReturnToJoin && Page == EPage::Title && !TurningTo;
+        HandleError(Problem.Reason, bRetry);
+        if (bRetry) {
+            // CommonUI may still have Continue as its leaf when the loading layer releases input.
+            ClearFocusRestorationTarget();
+            JoinBtn->SetUserFocus(GetOwningPlayer());
+        }
+    };
+    Game->OnJourneyError.AddWeakLambda(this, Report);
+    if (auto *Loader = Game->GetSubsystem<ULoadingScreenManager>()) {
+        Loader->OnConnectionCancelled.AddWeakLambda(this, [this] {
+            if (bWaiting) {
+                SetPending(false);
+                // By the time the net driver is connecting, the platform has already joined the session.
+                if (auto *Sessions = GetGameInstance()->GetSubsystem<UCommonSessionSubsystem>()) Sessions->CleanUpSessions();
+            }
+            Note(Notice(), FText());
+            RefreshButtons();
+            RequestRefreshFocus();
+        });
+    }
     if (const auto Sessions = Game->GetSubsystem<UCommonSessionSubsystem>()) {
         Sessions->OnCreateSessionCompleteEvent.AddUObject(this, &ThisClass::SessionFinished);
         Sessions->OnJoinSessionCompleteEvent.AddUObject(this, &ThisClass::SessionFinished);
@@ -260,6 +304,7 @@ void UMythicTitleScreen::NativeOnActivated() {
     if (auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) {
         Player->OnLoginResult.AddWeakLambda(this, [this](bool bSucceeded) {
             if (!IsActivated()) return;
+            ReleaseStartupProfile();
             if (!bSucceeded && (Page == EPage::Host || Page == EPage::Join)) {
                 RefreshButtons();
                 Explain(LOCTEXT("SignInUnavailable", "Could not sign in. Check your connection and try again."));
@@ -275,8 +320,12 @@ void UMythicTitleScreen::NativeOnActivated() {
             }));
     }
 
+    const auto JourneyError = Game->TakeJourneyError();
+    if (JourneyError.bReturnToJoin) TitleFocus = JoinBtn.Get();
     if (bFirstActivation) {
         bFirstActivation = false;
+        // The title can activate before GameInstance::OnStart requests the platform identity.
+        GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::ReadStartupProfile);
         const auto *Settings = UMythicUserSettings::Get();
         const bool bWelcome = Settings && !Settings->HasSeenComfort();
         Choices->SetVisibility(ESlateVisibility::Collapsed);
@@ -288,11 +337,32 @@ void UMythicTitleScreen::NativeOnActivated() {
         RefreshButtons();
         if (Game->GetRequestedSession()) ShowInvitation();
     }
-    if (FText Error = Game->TakeJourneyError(); !Error.IsEmpty()) HandleError(Error);
+    Report(JourneyError);
     RequestRefreshFocus();
 }
 
+void UMythicTitleScreen::ReadStartupProfile() {
+    const auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    if (!IsActivated() || !Player || !Player->IsSigningIn()) return;
+    UpdateTitle();
+    const auto *Loader = GetGameInstance()->GetSubsystem<ULoadingScreenManager>();
+    if (Page != EPage::Title || !Loader || !Loader->IsStartupCover()
+        || !Player->IsRestoringLogin() || RosterWaitSeconds <= 0.f) return;
+
+    // Don't wait for a portal or make an offline player wait for the network timeout.
+    StartupProfile = ULoadingProcessTask::CreateLoadingScreenProcessTask(this, TEXT("Reading the returning player's roster"));
+    GetWorld()->GetTimerManager().SetTimer(ProfileDeadline, this, &ThisClass::ReleaseStartupProfile, RosterWaitSeconds);
+}
+
+void UMythicTitleScreen::ReleaseStartupProfile() {
+    if (!StartupProfile) return;
+    StartupProfile->Unregister();
+    StartupProfile = nullptr;
+    if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(ProfileDeadline);
+}
+
 void UMythicTitleScreen::NativeOnDeactivated() {
+    ReleaseStartupProfile();
     ++TitleRevision;
     ++OpenRevision;
     ReleaseRecordAction();
@@ -305,6 +375,7 @@ void UMythicTitleScreen::NativeOnDeactivated() {
     if (auto *Game = GetGameInstance<UMythicGameInstance>()) {
         Game->OnInvitation.RemoveAll(this);
         Game->OnJourneyError.RemoveAll(this);
+        if (auto *Loader = Game->GetSubsystem<ULoadingScreenManager>()) Loader->OnConnectionCancelled.RemoveAll(this);
         if (auto *Sessions = Game->GetSubsystem<UCommonSessionSubsystem>()) {
             Sessions->OnCreateSessionCompleteEvent.RemoveAll(this);
             Sessions->OnJoinSessionCompleteEvent.RemoveAll(this);
@@ -396,13 +467,17 @@ void UMythicTitleScreen::UpdateTitle() {
     const uint32 Revision = ++TitleRevision;
     const FText Name = Chosen ? FText::FromString(Chosen->DisplayName) : FText();
     const auto ShowCurrent = [this, Name](const FText &Status) {
-        Note(LastCharacter, Name.IsEmpty() ? FText() : FText::Format(LOCTEXT("ReturnTo", "{0}  ·  {1}"), Name, Status));
+        Note(LastCharacter, Name.IsEmpty() ? FText() : FText::Format(LOCTEXT("ReturnTo", "{0}    {1}"), Name, Status));
     };
     const auto Pick = [this] {
         ContinueBtn->SetChoice(LOCTEXT("ChooseCharacter", "Choose character"), CharactersBtn->Print);
     };
+    const auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
+    const bool bSigningIn = Player && Player->IsSigningIn();
     if (Characters.IsEmpty()) {
-        ContinueBtn->SetChoice(LOCTEXT("Begin", "New game"), CommandPrints.FindRef(ECommand::Create));
+        // A local profile can acquire its saved roster when platform sign-in completes.
+        if (bSigningIn) ContinueBtn->SetChoice(LOCTEXT("Play", "Play"), CommandPrints.FindRef(ECommand::Play));
+        else ContinueBtn->SetChoice(LOCTEXT("Begin", "New game"), CommandPrints.FindRef(ECommand::Create));
         Note(LastCharacter, FText());
     } else if (!Chosen || Chosen->bIsDead) {
         Pick();
@@ -418,10 +493,9 @@ void UMythicTitleScreen::UpdateTitle() {
             }));
     }
     if (Page != EPage::Title) return;
-    const auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer());
-    const bool bSigningIn = Player && Player->IsSigningIn();
     const bool bOnline = !bSigningIn && CanUseOnlinePlay();
-    Note(Connection, bSigningIn ? LOCTEXT("SigningIn", "Signing in…")
+    Note(Connection, !JoinProblem.IsEmpty() ? JoinProblem
+        : bSigningIn ? LOCTEXT("SigningIn", "Signing in…")
         : bOnline ? LOCTEXT("Online", "Online") : LOCTEXT("Offline", "Offline"));
     if (auto *Glass = Lamp->GetDynamicMaterial()) {
         Glass->SetVectorParameterValue(ServiceParameter, FLinearColor(bOnline, bSigningIn, 0.f));
@@ -595,6 +669,7 @@ void UMythicTitleScreen::Present(EPage Target, FText Reason) {
     Records->ClearSelection();
     Records->ClearListItems();
     Note(Notice(), FText());
+    JoinProblem = FText();
     Note(Connection, FText());
     Note(JourneyNote, FText());
 
@@ -1171,9 +1246,14 @@ void UMythicTitleScreen::ShowInvitation() {
     }
 }
 
-void UMythicTitleScreen::HandleError(const FText &Reason) {
+void UMythicTitleScreen::HandleError(const FText &Reason, bool bAtJoin) {
     SetPending(false);
-    Explain(Reason);
+    // Identity callbacks can refresh the lamp while the player reads the reason beside Join.
+    JoinProblem = bAtJoin ? Reason : FText();
+    Note(bAtJoin ? Connection.Get() : Notice(), Reason);
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {
+        Audio->PlayTravelError();
+    }
     RequestRefreshFocus();
 }
 

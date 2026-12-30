@@ -534,6 +534,7 @@ void UMythicSettingsScreenBase::ApplyCategoryVisibility() {
         UMythicUIManagerSubsystem::Transition(Panel, bVisible ? Visible : ESlateVisibility::Collapsed);
     };
     Show(Backdrop, !bPreview, ESlateVisibility::HitTestInvisible);
+    Show(OpenSky, bPreview, ESlateVisibility::HitTestInvisible);
     Show(CameraWashes, bPreview, ESlateVisibility::HitTestInvisible);
     Show(LensHelp, bPreview, ESlateVisibility::HitTestInvisible);
     Show(StandardColumns, !bPreview, ESlateVisibility::SelfHitTestInvisible);

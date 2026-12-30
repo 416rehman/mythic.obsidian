@@ -1,19 +1,34 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "UI/FrontEnd/MythicArrivalScreen.h"
+#include "Blueprint/WidgetLayoutLibrary.h"
+#include "Blueprint/WidgetTree.h"
 #include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
+#include "Components/NamedSlot.h"
 #include "Components/VerticalBox.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "ICommonInputModule.h"
+#include "Input/CommonUIInputTypes.h"
 #include "LoadingScreenManager.h"
+#include "MoviePlayer.h"
 #include "Player/MythicCharacter_Player.h"
 #include "Player/MythicPlayerState.h"
 #include "Settings/MythicSessionSettings.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
+#include "System/MythicGameInstance.h"
+#include "UI/Controls/MythicUIActionRouter.h"
 #include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicBoundActionButton.h"
+#include "UObject/ObjectInstancingGraph.h"
 
 bool UMythicArrivalScreen::ShouldShowLoadingScreen(FString &Reason) const {
     if (bRevealed) return false;
@@ -55,16 +70,201 @@ FText UMythicArrivalScreen::GetLoadingScreenStatus() const {
         : NSLOCTEXT("MythicArrival", "Restore", "Restoring character");
 }
 
+// World Partition can synchronously flush the first cells after MoviePlayer hands back the window.
+// Own the engine's pause delegates only while this viewport has its travel layer.
+struct FMythicTravelPause {
+    explicit FMythicTravelPause(UGameViewportClient &Client)
+        : Viewport(&Client), PreviousBegin(GEngine->BeginStreamingPauseDelegate), PreviousEnd(GEngine->EndStreamingPauseDelegate) {
+        Begin.BindRaw(this, &FMythicTravelPause::Start);
+        End.BindRaw(this, &FMythicTravelPause::Finish);
+        GEngine->RegisterBeginStreamingPauseRenderingDelegate(&Begin);
+        GEngine->RegisterEndStreamingPauseRenderingDelegate(&End);
+    }
+
+    ~FMythicTravelPause() {
+        if (!GEngine) return;
+        if (GEngine->BeginStreamingPauseDelegate == &Begin) GEngine->RegisterBeginStreamingPauseRenderingDelegate(PreviousBegin);
+        if (GEngine->EndStreamingPauseDelegate == &End) GEngine->RegisterEndStreamingPauseRenderingDelegate(PreviousEnd);
+    }
+
+private:
+    void Start(FViewport *Target) {
+        if (++Depth > 1) return;
+        bUseDefault = !Viewport.IsValid() || Viewport->Viewport != Target || !Viewport->bDisableWorldRendering;
+        if (bUseDefault) {
+            if (PreviousBegin) PreviousBegin->ExecuteIfBound(Target);
+            return;
+        }
+
+        // PlayMovie asks PrepareBlockingView for the current phase. Do not interrupt a movie already in progress.
+        auto *Movies = GetMoviePlayer();
+        bStarted = Movies && Movies->IsInitialized() && !Movies->IsMovieCurrentlyPlaying()
+            && !Movies->LoadingScreenIsPrepared() && Movies->PlayMovie();
+    }
+
+    void Finish() {
+        if (Depth == 0 || --Depth > 0) return;
+        if (bUseDefault) {
+            if (PreviousEnd) PreviousEnd->ExecuteIfBound();
+        } else if (bStarted) {
+            bStarted = false;
+            GetMoviePlayerRef().WaitForMovieToFinish();
+        }
+    }
+
+    TWeakObjectPtr<UGameViewportClient> Viewport;
+    FBeginStreamingPauseDelegate *PreviousBegin;
+    FEndStreamingPauseDelegate *PreviousEnd;
+    FBeginStreamingPauseDelegate Begin;
+    FEndStreamingPauseDelegate End;
+    int32 Depth = 0;
+    bool bUseDefault = false;
+    bool bStarted = false;
+};
+
 void UMythicTravelScreen::NativeConstruct() {
     Super::NativeConstruct();
     if (DefaultStatus.IsEmpty()) DefaultStatus = TravelState->GetText();
     Loader = UGameInstance::GetSubsystem<ULoadingScreenManager>(GetGameInstance());
-    if (Loader.IsValid()) Loader->OnLoadingStatusChanged.AddUObject(this, &ThisClass::ChangeStatus);
+    if (Loader.IsValid()) {
+        Loader->OnLoadingStatusChanged.AddUObject(this, &ThisClass::ChangeStatus);
+        Loader->OnConnectionAvailabilityChanged.AddUObject(this, &ThisClass::UpdateCancel);
+    }
     PresentStatus();
+    UpdateCancel();
+    if (IsMoviePlayerEnabled()) {
+        GetMoviePlayerRef().OnPrepareLoadingScreen().AddUObject(this, &ThisClass::PrepareBlockingView);
+        if (!GIsEditor && GEngine && GEngine->GameViewport && GEngine->GameViewport == GetGameInstance()->GetGameViewportClient()) {
+            StreamingPause = MakeShared<FMythicTravelPause>(*GEngine->GameViewport);
+        }
+    }
+}
+
+void UMythicTravelScreen::UpdateCancel() {
+    if (!Loader.IsValid() || !Loader->CanCancelConnection()) {
+        if (CancelButton) {
+            CancelButton->SetIsEnabled(false);
+            UMythicUIManagerSubsystem::Transition(ConnectionArea, ESlateVisibility::Collapsed,
+                FSimpleDelegate::CreateUObject(this, &ThisClass::ReleaseCancel));
+        }
+        return;
+    }
+    if (CancelButton) {
+        CancelButton->SetIsEnabled(true);
+        UMythicUIManagerSubsystem::Transition(ConnectionArea, ESlateVisibility::SelfHitTestInvisible);
+        return;
+    }
+    auto *Controller = GetGameInstance()->GetFirstLocalPlayerController();
+    if (!Controller) return;
+    // CommonLoadingScreen belongs to the game instance, before the destination has a local player.
+    CommandPool.SetWorld(Controller->GetWorld());
+    CommandPool.SetDefaultPlayerController(Controller);
+    const auto ButtonClass = FMythicUIStyle::Get().ActionButtonClass.LoadSynchronous();
+    CancelButton = CommandPool.GetOrCreateInstance<UMythicBoundActionButton>(ButtonClass);
+    if (!CancelButton) return;
+
+    ConnectionSlot->SetContent(CancelButton);
+    CancelButton->SetIsEnabled(true);
+    CancelButton->SetPrimaryVerb(true);
+    CancelButton->SetActionBarPromptOnly(false);
+    CancelButton->SetLabelOverride(NSLOCTEXT("MythicArrival", "Cancel", "Cancel"));
+    CancelButton->SetGlyphEnhancedAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
+    // The loading input processor owns Back. Pointer focus must not latch after dragging off the only command.
+    CancelButton->SetIsFocusable(false);
+    CancelButton->OnClicked().AddUObject(Loader.Get(), &ULoadingScreenManager::CancelConnection);
+    Loader->ConnectionControl = CancelButton->TakeWidget();
+    // After a gamepad warp, the first real move can reach the loader without a CommonUI hover.
+    CancelButton->SetRoutedHover(false);
+    Loader->OnConnectionPointer.BindWeakLambda(this, [this](bool bInside) {
+        if (!CancelButton || !CancelButton->GetIsEnabled()) return;
+        if (bInside) {
+            if (auto *Input = UCommonInputSubsystem::Get(CancelButton->GetOwningLocalPlayer())) {
+                Input->SetCurrentInputType(ECommonInputType::MouseAndKeyboard);
+            }
+        }
+        CancelButton->SetRoutedHover(bInside);
+    });
+    Loader->OnLoadingKey.BindWeakLambda(this, [this](const FKey &Key) {
+        if (CancelButton) CancelButton->SetRoutedHover(false);
+        auto *Player = GetGameInstance()->GetFirstGamePlayer();
+        const auto *Router = ULocalPlayer::GetSubsystem<UMythicUIActionRouter>(Player);
+        if (Loader.IsValid() && (Key == EKeys::Escape || (Router && Router->IsBackKey(Key)))) Loader->CancelConnection();
+    });
+    UMythicUIManagerSubsystem::Transition(ConnectionArea, ESlateVisibility::SelfHitTestInvisible);
+}
+
+void UMythicTravelScreen::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    CommandPool.ReleaseAllSlateResources();
+}
+
+void UMythicTravelScreen::ReleaseCancel() {
+    if (!CancelButton) return;
+    if (Loader.IsValid()) {
+        Loader->ConnectionControl.Reset();
+        Loader->OnLoadingKey.Unbind();
+        Loader->OnConnectionPointer.Unbind();
+        CancelButton->OnClicked().RemoveAll(Loader.Get());
+    }
+    UMythicUIManagerSubsystem::CancelTransition(ConnectionArea);
+    ConnectionArea->SetVisibility(ESlateVisibility::Collapsed);
+    CancelButton->SetRoutedHover({});
+    ConnectionSlot->SetContent(nullptr);
+    CommandPool.Release(CancelButton, true);
+    CancelButton = nullptr;
+}
+
+void UMythicTravelScreen::PrepareBlockingView() {
+    // The loading thread can paint material time while LoadMap owns the game thread.
+    // Give it an independent root without a UUserWidget tick or the live status fade.
+    if (!IsInGameThread() || !WidgetTree || !WidgetTree->RootWidget) return;
+    ReleaseCancel();
+    if (const auto *Game = Cast<UMythicGameInstance>(GetGameInstance()); Game && Game->IsReturningToJoin()) {
+        // The title consumes the reason when it reopens. Keep this fallback for the rest of this load.
+        DefaultStatus = NSLOCTEXT("MythicArrival", "Returning", "Returning");
+        TravelState->SetText(DefaultStatus);
+        TravelDestination->SetVisibility(ESlateVisibility::Collapsed);
+    }
+    if (!BlockingView) {
+        FObjectInstancingGraph Graph;
+        BlockingView = NewObject<UWidgetTree>(this, WidgetTree->GetClass(), NAME_None, RF_Transient,
+            WidgetTree, false, &Graph);
+    }
+    // A later flush reuses this tree after the destination and phase may have changed.
+    const FText Status = Loader.IsValid() ? Loader->GetLoadingStatus() : FText();
+    if (auto *Label = Cast<UCommonTextBlock>(BlockingView->FindWidget(TravelState->GetFName()))) {
+        Label->SetText(Status.IsEmpty() ? DefaultStatus : Status);
+    }
+    if (auto *Name = Cast<UCommonTextBlock>(BlockingView->FindWidget(TravelDestination->GetFName()))) {
+        Name->SetText(TravelDestination->GetText());
+        Name->SetVisibility(Status.IsEmpty() ? ESlateVisibility::Collapsed : TravelDestination->GetVisibility());
+    }
+    if (auto *Block = BlockingView->FindWidget(StatusBlock->GetFName())) {
+        Block->SetRenderOpacity(1.f);
+        Block->SetVisibility(Status.IsEmpty() && Loader.IsValid() && Loader->IsStartupCover()
+            ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    }
+    FLoadingScreenAttributes Screen;
+    Screen.WidgetLoadingScreen = BlockingView->RootWidget->TakeWidget();
+    auto &Movies = GetMoviePlayerRef();
+    Movies.SetViewportDPIScale(UWidgetLayoutLibrary::GetViewportScale(this));
+    Movies.SetupLoadingScreen(Screen);
 }
 
 void UMythicTravelScreen::NativeDestruct() {
-    if (Loader.IsValid()) Loader->OnLoadingStatusChanged.RemoveAll(this);
+    StreamingPause.Reset();
+    ReleaseCancel();
+    if (auto *Movies = IsMoviePlayerEnabled() ? GetMoviePlayer() : nullptr) {
+        Movies->OnPrepareLoadingScreen().RemoveAll(this);
+    }
+    if (BlockingView) {
+        BlockingView->RootWidget->ReleaseSlateResources(true);
+        BlockingView = nullptr;
+    }
+    if (Loader.IsValid()) {
+        Loader->OnLoadingStatusChanged.RemoveAll(this);
+        Loader->OnConnectionAvailabilityChanged.RemoveAll(this);
+    }
     Loader.Reset();
     UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
     Super::NativeDestruct();
@@ -78,6 +278,10 @@ void UMythicTravelScreen::ChangeStatus() {
 void UMythicTravelScreen::PresentStatus() {
     // Skip any stages that finished during the fade.
     const FText Status = Loader.IsValid() ? Loader->GetLoadingStatus() : FText::GetEmpty();
+    if (Status.IsEmpty() && Loader.IsValid() && Loader->IsStartupCover()) {
+        StatusBlock->SetVisibility(ESlateVisibility::Collapsed);
+        return;
+    }
     TravelState->SetText(Status.IsEmpty() ? DefaultStatus : Status);
     const UWorld *World = GetWorld();
     const FText &Name = GetDefault<UMythicSessionSettings>()->StartingWorldName;

@@ -7,6 +7,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "ICommonInputModule.h"
 #include "Rendering/SlateRenderer.h"
+#include "UI/Widgets/MythicButtonFeedback.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "CommonTextBlock.h"
@@ -92,6 +93,15 @@ void UMythicBoundActionButton::RefreshLegend() {
 
 void UMythicBoundActionButton::NativeOnCurrentTextStyleChanged() {
     Super::NativeOnCurrentTextStyleChanged();
+    RefreshVerbStyle();
+}
+
+void UMythicBoundActionButton::SetRoutedHover(TOptional<bool> Inside) {
+    if (ChoiceLight) ChoiceLight->SetRoutedHover(Inside);
+}
+
+void UMythicBoundActionButton::SetPrimaryVerb(bool bPrimary) {
+    bPrimaryVerb = bPrimary;
     RefreshVerbStyle();
 }
 

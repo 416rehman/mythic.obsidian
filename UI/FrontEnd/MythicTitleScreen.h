@@ -55,6 +55,7 @@ public:
 
     void SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled = true);
     void ShowShortcut();
+    void MuteClick();
 
     /** Optional device hint next to a choice with a direct shortcut. */
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonActionWidget> Shortcut;
@@ -137,6 +138,7 @@ protected:
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
+    virtual FReply NativeOnMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) override;
     virtual void NativeOnFocusChanging(const FWeakWidgetPath &Previous, const FWidgetPath &Next, const FFocusEvent &Event) override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
@@ -195,6 +197,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
     TMap<EMythicJourneyCommand, TObjectPtr<UMaterialInterface>> CommandPrints;
 
+    /** Maximum seconds on the opening painting while the platform restores a roster. Zero reveals the title immediately. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey", meta = (ClampMin = "0", Units = "s"))
+    float RosterWaitSeconds = 2.f;
+
     /** Settings used by both first launch and the title. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
     TSubclassOf<UCommonActivatableWidget> SettingsScreen;
@@ -205,6 +211,9 @@ private:
     void Present(EMythicJourneyPage Target, FText Reason);
     UWidget *ChapterBody() const;
     void UpdateTitle();
+    void ReadStartupProfile();
+    void ReleaseStartupProfile();
+
     void PrepareComfort();
     void ApplyComfort();
     UCommonTextBlock *Notice() const;
@@ -251,9 +260,13 @@ private:
     UMythicSaveGameSubsystem *Saves() const;
     bool CanUseOnlinePlay() const;
     void ShowInvitation();
-    void HandleError(const FText &Reason);
+    void HandleError(const FText &Reason, bool bAtJoin = false);
     void RefreshIdentity();
     FDelegateHandle IdentityChange;
+
+    UPROPERTY(Transient)
+    TObjectPtr<class ULoadingProcessTask> StartupProfile;
+    FTimerHandle ProfileDeadline;
 
     UPROPERTY(Transient)
     TObjectPtr<UCommonSession_SearchSessionRequest> ActiveListing;
@@ -263,6 +276,7 @@ private:
     TWeakObjectPtr<UWidget> TitleFocus;
     TWeakObjectPtr<UWidget> PageFocus;
     FUIActionBindingHandle RecordAction;
+    FText JoinProblem;
     FString BeforeCreation;
     bool bChoosingHost = false;
     uint32 TitleRevision = 0;

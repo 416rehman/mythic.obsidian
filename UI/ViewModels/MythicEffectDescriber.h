@@ -46,8 +46,6 @@ struct MYTHIC_API FMythicEffectLine {
 };
 
 namespace MythicEffectDescriber {
-MYTHIC_API FText MakeRollMarkup(const FText &FormattedValue, float Min, float Max, EMythicStatFormat Format);
-
 MYTHIC_API FMythicEffectLine DescribeModifier(const FMythicStat &Attribute, float Magnitude,
                                               EMassAbilityOperation Op = EMassAbilityOperation::AddBase);
 
@@ -61,6 +59,4 @@ MYTHIC_API FMythicEffectLine DescribeRolledModifier(const FMythicStat &Attribute
 MYTHIC_API TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UMythicEffect> EffectClass);
 
 MYTHIC_API FText SummariseEffect(TSubclassOf<UMythicEffect> EffectClass);
-
-MYTHIC_API FText SummariseEffectPlain(TSubclassOf<UMythicEffect> EffectClass);
 }

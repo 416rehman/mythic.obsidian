@@ -45,6 +45,8 @@ public:
      */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Input")
     void SetActionBarPromptOnly(bool bInPromptOnly);
+    void SetPrimaryVerb(bool bPrimary);
+    void SetRoutedHover(TOptional<bool> Inside);
 
     /** Shows the current device glyph for an Enhanced Input action without creating a second UI binding. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Input")
@@ -69,6 +71,8 @@ protected:
     /** Optional: a button that only wants a label simply leaves this out. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonActionWidget> Glyph;
+
+    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
 
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicGoldAmount> ActionCost;
 

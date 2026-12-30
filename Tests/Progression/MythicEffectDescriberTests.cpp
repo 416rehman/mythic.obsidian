@@ -58,6 +58,12 @@ bool FMythicEffectDescriberTest::RunTest(const FString &Parameters) {
         TestFalse(TEXT("a rolled affix shows its range"), Line.Range.IsEmpty());
         TestTrue(TEXT("the range is wrapped in Context markup"), Line.RichText.ToString().Contains(TEXT("<Context>")));
         TestTrue(TEXT("the range names both ends"), Line.Range.ToString().Contains(TEXT("-")));
+        TArray<FHistoricTextFormatData> History;
+        FTextInspector::GetHistoricFormatData(Line.Range, History);
+        TestFalse(TEXT("range bounds survive a culture change"), History.IsEmpty());
+        History.Reset();
+        FTextInspector::GetHistoricFormatData(Line.RichText, History);
+        TestFalse(TEXT("stat and value keep their localized order"), History.IsEmpty());
     }
 
     {

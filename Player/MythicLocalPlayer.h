@@ -39,6 +39,7 @@ class MYTHIC_API UMythicLocalPlayer : public UCommonLocalPlayer
 public:
 	void LoginToOnlineService();
 	bool IsSigningIn() const { return LoginHandle.IsValid(); }
+	bool IsRestoringLogin() const { return IsSigningIn() && PendingRoute != EMythicLoginRoute::AccountPortal; }
 	FMythicLoginResult OnLoginResult;
     FMythicComparisonChoice GearComparison;
 

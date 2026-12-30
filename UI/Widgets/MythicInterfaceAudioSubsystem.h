@@ -25,6 +25,7 @@ public:
     static void Respond(const UWidget *Source, EMythicInterfaceSound Gesture);
 
     void Play(EMythicInterfaceSound Gesture);
+    void PlayTravelError();
     /** Preview this level using one interface sound. Never play a voice or song when a control moves. */
     bool Audition(FName Setting);
     void StopAudition(FName Except = NAME_None);
@@ -34,6 +35,7 @@ public:
     void SetProgress(const UWidget &Source, float Progress, float FillDurationSeconds);
 
 private:
+    void OnTravelVisibilityChanged(bool bVisible);
     void SetInputMode(ECommonInputMode Mode);
     void UpdateMix();
     void SetListeningWorld(UWorld *Next);
@@ -41,6 +43,9 @@ private:
     float ListeningLevel(FName Setting) const;
 
     TWeakObjectPtr<class UMythicSettingAccess> Preferences;
+    TWeakObjectPtr<class ULoadingScreenManager> Loader;
+    TOptional<double> TravelStarted;
+    EMythicInterfaceSound TravelResult = EMythicInterfaceSound::Arrival;
     TWeakObjectPtr<UWorld> ListeningWorld;
     TWeakObjectPtr<UAudioComponent> Sample;
     FName SampleKey;

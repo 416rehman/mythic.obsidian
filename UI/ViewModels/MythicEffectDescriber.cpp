@@ -28,23 +28,14 @@ bool IsBeneficial(const UMythicStatDefinition& Definition, float Magnitude,
 }
 
 void BuildRichText(FMythicEffectLine &Line) {
-    const FString Roll = FString::Printf(TEXT("<Roll>%s</>"), *Line.Value.ToString());
-    const FString Context = Line.Range.IsEmpty() ? FString() : FString::Printf(TEXT("<Context>%s</>"), *Line.Range.ToString());
-    Line.RichText = FText::FromString(FString::Printf(TEXT("%s%s %s"), *Roll, *Context, *Line.Label.ToString()));
+    Line.RichText = Line.Range.IsEmpty()
+        ? FText::Format(NSLOCTEXT("MythicEffect", "Stat", "<Roll>{0}</> {1}"), Line.Value, Line.Label)
+        : FText::Format(NSLOCTEXT("MythicEffect", "RolledStat", "<Roll>{0}</><Context>{1}</> {2}"),
+            Line.Value, Line.Range, Line.Label);
 }
 }
 
 namespace MythicEffectDescriber {
-FText MakeRollMarkup(const FText &FormattedValue, float Min, float Max, EMythicStatFormat Format) {
-    const FString Roll = FString::Printf(TEXT("<Roll>%s</>"), *FormattedValue.ToString());
-    if (FMath::IsNearlyEqual(Min, Max, 0.0001f)) {
-        return FText::FromString(Roll);
-    }
-    const FText MinText = MythicStatDisplay::FormatValue(Min, Format);
-    const FText MaxText = MythicStatDisplay::FormatValue(Max, Format);
-    return FText::FromString(FString::Printf(TEXT("%s<Context>[%s-%s]</>"), *Roll, *MinText.ToString(), *MaxText.ToString()));
-}
-
 FMythicEffectLine DescribeModifier(const FMythicStat &Attribute, float Magnitude,
                                    EMassAbilityOperation Op) {
     FMythicEffectLine Line;
@@ -101,16 +92,13 @@ FMythicEffectLine DescribeRolledModifier(const FMythicStat &Attribute, float Val
     if (!FMath::IsNearlyEqual(ScaledMin, ScaledMax, 0.0001f)) {
         const FText MinText = MythicStatDisplay::FormatValue(ScaledMin, Presentation);
         const FText MaxText = MythicStatDisplay::FormatValue(ScaledMax, Presentation);
-        Line.Range = FText::FromString(FString::Printf(TEXT("[%s-%s]"), *MinText.ToString(), *MaxText.ToString()));
+        Line.Range = FText::Format(NSLOCTEXT("MythicEffect", "RollRange", "[{0}-{1}]"), MinText, MaxText);
     }
 
     // A roll may invert the stat's own polarity: a cooldown authored -10%..-2% is a reduction, and on a
     // lower-is-better roll the reduction is the good outcome the player wants to read as a gain.
     if (Roll.bLowerIsBetter) {
-        const bool bScalesAroundOne = Roll.Modifier == EMassAbilityOperation::MultiplyAdditive
-            || Roll.Modifier == EMassAbilityOperation::MultiplyAdditive
-            || Roll.Modifier == EMassAbilityOperation::MultiplyCompound;
-        Line.bPositive = bScalesAroundOne ? Value < 1.0f : Value < 0.0f;
+        Line.bPositive = IsEffectDescriberMultiplyOperation(Roll.Modifier) ? Value < 1.0f : Value < 0.0f;
     }
 
     BuildRichText(Line);
@@ -149,29 +137,11 @@ TArray<FMythicEffectLine> DescribeEffect(TSubclassOf<UMythicEffect> EffectClass)
 
 FText SummariseEffect(TSubclassOf<UMythicEffect> EffectClass) {
     const TArray<FMythicEffectLine> Lines = DescribeEffect(EffectClass);
-    if (Lines.Num() == 0) {
-        return FText::GetEmpty();
-    }
-
-    TArray<FString> Parts;
+    TArray<FText> Parts;
     Parts.Reserve(Lines.Num());
     for (const FMythicEffectLine &Line : Lines) {
-        Parts.Add(Line.RichText.ToString());
+        Parts.Add(Line.RichText);
     }
-    return FText::FromString(FString::Join(Parts, TEXT("  ")));
-}
-
-FText SummariseEffectPlain(TSubclassOf<UMythicEffect> EffectClass) {
-    const TArray<FMythicEffectLine> Lines = DescribeEffect(EffectClass);
-    if (Lines.Num() == 0) {
-        return FText::GetEmpty();
-    }
-
-    TArray<FString> Parts;
-    Parts.Reserve(Lines.Num());
-    for (const FMythicEffectLine &Line : Lines) {
-        Parts.Add(FString::Printf(TEXT("%s %s"), *Line.Value.ToString(), *Line.Label.ToString()));
-    }
-    return FText::FromString(FString::Join(Parts, TEXT(", ")));
+    return FText::Join(INVTEXT("  "), Parts);
 }
 }

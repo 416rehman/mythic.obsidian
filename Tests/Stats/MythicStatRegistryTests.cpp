@@ -3,8 +3,6 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "GAS/Effects/MythicEffect.h"
@@ -16,6 +14,7 @@
 #include "Stats/MythicStatDefinition.h"
 #include "Stats/MythicStatRegistry.h"
 #include "Tests/Combat/MythicTestBody.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/ViewModels/MythicStatSheetViewModel.h"
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_StatRegistryTestCategory, "Stat.Category.RegistryTest");
@@ -196,19 +195,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) {
-    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
-    UGameInstance* GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    UWorld* World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        GameInstance->Shutdown();
-        return false;
-    }
-
-    AActor* Owner = World->SpawnActor<AActor>();
+    AActor* Owner = Fixture.World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("the stat sheet has a combat owner"), Owner)) return false;
     UMythicCombatComponent* ASC = FMythicTestBody::Give(*Owner);
     FMythicTestBody::Join(*ASC);
 
@@ -303,7 +294,6 @@ bool FMythicStatSheetReadsGASAggregatesTest::RunTest(const FString& Parameters) 
     }
 
     ViewModel->Shutdown();
-    GameInstance->Shutdown();
     return true;
 }
 
