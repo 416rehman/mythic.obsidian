@@ -4,11 +4,12 @@
 
 #include "CoreMinimal.h"
 #include "Engine/NetSerialization.h"
+#include "Player/Proficiency/ProficiencyAward.h"
 #include "MythicHudNotice.generated.h"
 
 class UItemDefinition;
 class UProficiencyDefinition;
-struct FGameplayTag;
+class UDataAsset;
 
 UENUM(BlueprintType)
 enum class EMythicNoticeKind : uint8 {
@@ -40,21 +41,23 @@ struct MYTHIC_API FMythicHudNotice {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
     FText Detail;
 
-    // Only the owner needs the levels. They arrive together in the proficiency message.
+    /** The owning client reads the level and reward names from its copy of the track. */
     UPROPERTY(NotReplicated)
     TObjectPtr<UProficiencyDefinition> Proficiency;
 
+    /** Identifies a single level or grant even if several arrive together. */
     UPROPERTY(NotReplicated)
-    int32 PreviousLevel = 0;
+    FProficiencyAward Award;
 
+    /** A rule, achievement or learned recipe. */
     UPROPERTY(NotReplicated)
-    int32 NewLevel = 0;
+    TObjectPtr<const UDataAsset> Discovery;
 
-    UPROPERTY(Transient, NotReplicated)
-    FText LatestTitle;
+    /** A nearby drop must stay separate from items delivered into the pack. */
+    UPROPERTY(NotReplicated)
+    bool bDroppedNearby = false;
 
-    UPROPERTY(Transient, NotReplicated)
-    int32 TitleCount = 0;
+    bool IsAward() const { return Kind == EMythicNoticeKind::Celebration; }
 
     /** A receipt or till balance, or a signed change on a pickup or spend. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|HUD")
@@ -109,13 +112,22 @@ struct MYTHIC_API FMythicHudNotice {
     UPROPERTY()
     FVector_NetQuantize10 VisitPoint = FVector::ZeroVector;
 
-    void SetLevels(UProficiencyDefinition &Trade, int32 Before, int32 After);
-    /** Use the most recent title and a count when the full list would obscure play. */
-    FText BannerDetail(int32 TitleLimit) const;
-    bool CombineLevels(const FMythicHudNotice &Other);
-    bool RetireReadLevels(FGameplayTag Track, int32 Through);
-
     bool EndsAt(const FVector &Place) const { return bUntilVisit && VisitPoint == Place; }
+};
+
+/** The owner can earn rewards before the HUD is ready. Drain one at a time in delivery order. */
+USTRUCT()
+struct MYTHIC_API FMythicAwardQueue {
+    GENERATED_BODY()
+
+    void Add(const FMythicHudNotice &Award);
+    bool Take(FMythicHudNotice &Out);
+    void Restore(FMythicHudNotice &&Interrupted);
+
+private:
+    UPROPERTY(Transient)
+    TArray<FMythicHudNotice> Pending;
+    int32 Next = 0;
 };
 
 struct MYTHIC_API FMythicHudNoticeRules {
@@ -126,7 +138,7 @@ struct MYTHIC_API FMythicHudNoticeRules {
                 // A sentence to read mid-fight, not a number to glance at.
                 return 6.0f;
             case EMythicNoticeKind::Celebration:
-                return 4.5f;
+                return 2.65f;
             case EMythicNoticeKind::Receipt:
             case EMythicNoticeKind::Progression:
                 return 3.5f;
@@ -151,10 +163,9 @@ struct MYTHIC_API FMythicHudNoticeRules {
     }
 
     static void QueueBanner(TArray<FMythicHudNotice> &Waiting, const FMythicHudNotice &Notice, int32 Capacity) {
-        if (Notice.bUntilVisit || Notice.Proficiency) {
+        if (Notice.bUntilVisit) {
             for (auto &Earlier : Waiting) {
-                if (Earlier.CombineLevels(Notice)) return;
-                if (Notice.bUntilVisit && Earlier.EndsAt(Notice.VisitPoint)) {
+                if (Earlier.EndsAt(Notice.VisitPoint)) {
                     Earlier = Notice;
                     return;
                 }

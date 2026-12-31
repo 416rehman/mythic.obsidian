@@ -603,17 +603,19 @@ public:
     void ClientNotifyExhausted(bool bExhausted);
 
     UFUNCTION(Client, Reliable, Category = "Progression")
-    void ClientNotifyProficiencyLevel(UProficiencyDefinition *Trade, int32 OldLevel, int32 NewLevel);
+    void ClientNotifyProficiencyLevel(UProficiencyDefinition *Trade, const TArray<FProficiencyAward> &Awards);
+
+    UFUNCTION(Client, Reliable, Category = "Progression")
+    void ClientNotifyDiscovery(const UDataAsset *Definition, int32 Capacity);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
     void ClientNotifyLootPickup(const UItemDefinition *Item, int32 Quantity, bool bGold);
 
     UFUNCTION(Client, Reliable, Category = "Itemization")
-    void ClientNotifyRewardCelebration(UItemDefinition *ItemDef, int32 Quantity);
+    void ClientNotifyRewardCelebration(UItemDefinition *ItemDef, int32 Quantity, bool bDroppedNearby);
 
-    /** Blueprint event raised on the owning client to present an item-reward celebration. */
-    UFUNCTION(BlueprintImplementableEvent, Category = "Itemization")
-    void OnRewardCelebration(UItemDefinition *ItemDef, int32 Quantity);
+    bool TakeNextAward(FMythicHudNotice &Out) { return WaitingAwards.Take(Out); }
+    void RestoreAward(FMythicHudNotice &&Interrupted) { WaitingAwards.Restore(MoveTemp(Interrupted)); }
 
     // ---- HUD notices ----
     /**
@@ -692,6 +694,9 @@ public:
     bool IsOverloadedForFastTravel() const;
 
 private:
+    UPROPERTY(Transient)
+    FMythicAwardQueue WaitingAwards;
+
     void HandleAbilityInputModeChanged(ECommonInputMode Mode);
     void HandleAbilityApplicationActivation(bool bActive);
     FDelegateHandle AbilityInputModeHandle;

@@ -65,7 +65,9 @@ enum class EMythicInterfaceSound : uint8 {
     Departure,
     Arrival,
     Quill,
-    QuillLift
+    QuillLift,
+    Knot,
+    Gilt
 };
 
 /** One player level for one or more sound classes. The preview belongs to the interface. */
@@ -212,7 +214,7 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     FMythicInterfaceAudio Audio;
 
-    /** Seconds to bring the travel painting up before loading. Raise for a gentler change. Zero starts loading immediately. */
+    /** Seconds to bring up the travelling lights before loading. Raise for a gentler change. Zero starts loading immediately. */
     UPROPERTY(EditAnywhere, Category = "Journey", meta = (ClampMin = "0", Units = "s"))
     float DepartureSeconds = 0.25f;
 
@@ -242,6 +244,10 @@ public:
     /** Paintings for named items that share their source texture with another member of the family. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TMap<TSoftObjectPtr<UItemDefinition>, FSlateBrush> ItemPortraits;
+
+    /** The same small impression accompanies a gain in the book and on the HUD. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Stat.Attribute"))
+    TMap<FGameplayTag, FSlateBrush> StatMarks;
 
     /** Localised nouns for item types and socketable families. A more specific tag takes priority. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Itemization.Type,Itemization.Gem"))

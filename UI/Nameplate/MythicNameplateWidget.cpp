@@ -207,11 +207,7 @@ void UMythicNameplateWidget::RefreshNativeBindings() {
     ApplyOptionalText(LevelText, Projection.ResolvedLevelText);
 
     if (HealthBar) {
-        HealthBar->SetPercent(FMath::Clamp(Projection.HealthFraction,
-                                          0.0f, 1.0f));
-        HealthBar->SetVisibility(Projection.bShowHealth
-            ? ESlateVisibility::SelfHitTestInvisible
-            : ESlateVisibility::Collapsed);
+        HealthBar->PresentHealth(Projection.HealthFraction, Projection.bShowHealth, RenderPreferences.bReducedMotion);
     }
     if (HealthSizeBox) {
         HealthSizeBox->SetVisibility(Projection.bShowHealth
@@ -242,8 +238,7 @@ void UMythicNameplateWidget::ResetNativeBindings() {
     ApplyOptionalText(StatusText, FText::GetEmpty());
     ResetStatusBadges();
     if (HealthBar) {
-        HealthBar->SetPercent(0.0f);
-        HealthBar->SetVisibility(ESlateVisibility::Collapsed);
+        HealthBar->PresentHealth(0.f, false, RenderPreferences.bReducedMotion);
     }
     if (HealthSizeBox) {
         HealthSizeBox->SetVisibility(ESlateVisibility::Collapsed);

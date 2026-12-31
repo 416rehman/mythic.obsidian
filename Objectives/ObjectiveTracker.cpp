@@ -57,7 +57,7 @@ void UObjectiveTracker::BeginPlay() {
 
     BoundASC = ASC;
     for (const FObjectiveProgress &Prog : ActiveObjectives) {
-        if (Prog.Definition && !Prog.Definition->IsHarvestObjective()) {
+        if (!Prog.bShared && Prog.Definition && !Prog.Definition->IsHarvestObjective()) {
             EnsureSubscribedToTag(Prog.Definition->TriggerEventTag);
         }
     }
@@ -297,7 +297,7 @@ void UObjectiveTracker::HandleGameplayEvent(const FMythicEventData *Payload) {
     const UMythicQuestJournalComponent *Journal = Player ? Player->GetQuestJournal() : nullptr;
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     for (FObjectiveProgress &Prog : ActiveObjectives) {
-        if (Prog.bCompleted || !Prog.Definition
+        if (Prog.bShared || Prog.bCompleted || !Prog.Definition
             || Prog.Definition->IsHarvestObjective()) {
             continue;
         }
@@ -366,7 +366,7 @@ UObjectiveTracker::ConsumeHarvestCompletionCredit(
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     bool bAdvancedAny = false;
     for (FObjectiveProgress &Progress : ActiveObjectives) {
-        if (Progress.bCompleted
+        if (Progress.bShared || Progress.bCompleted
             || !MatchesHarvestableDefinition(
                 Progress.Definition, &HarvestableDefinition)) {
             continue;
@@ -483,7 +483,7 @@ void UObjectiveTracker::ServerTurnInDeliveriesTo(const FGameplayTag &NpcTag, UMy
 
     TArray<FMythicPendingObjectiveCompletion> PendingCompletions;
     for (FObjectiveProgress &Prog : ActiveObjectives) {
-        if (Prog.bCompleted || !Prog.Definition || !Prog.Definition->IsDeliveryObjective()) {
+        if (Prog.bShared || Prog.bCompleted || !Prog.Definition || !Prog.Definition->IsDeliveryObjective()) {
             continue;
         }
         if (!NpcTag.MatchesTag(Prog.Definition->DeliverToNpcTag)) {
@@ -536,7 +536,7 @@ void UObjectiveTracker::SaveObjectives(TArray<FSerializedObjectiveData> &OutData
     OutData.Reset();
     for (const FObjectiveProgress &Prog : ActiveObjectives) {
         // A task that was made while playing belongs to whoever made it, who shows it again after loading.
-        if (!Prog.Definition || (Prog.Definition->NarrativeTaskId.IsEmpty() && !Prog.Definition->IsFullNameStableForNetworking())) {
+        if (Prog.bShared || !Prog.Definition || (Prog.Definition->NarrativeTaskId.IsEmpty() && !Prog.Definition->IsFullNameStableForNetworking())) {
             continue;
         }
         FSerializedObjectiveData Data;
@@ -688,7 +688,7 @@ bool UObjectiveTracker::CanAdvanceNpcInteraction(
 
     for (const FObjectiveProgress &Progress : ActiveObjectives) {
         const UObjectiveDefinition *Definition = Progress.Definition;
-        if (Progress.bCompleted || !Definition
+        if (Progress.bShared || Progress.bCompleted || !Definition
             || Definition->IsHarvestObjective()) {
             continue;
         }
@@ -749,7 +749,7 @@ void UObjectiveTracker::AbandonTrackedObjective(uint32 TrackingId, bool bPlayerA
 
     bool bTagStillUsed = false;
     for (const FObjectiveProgress &Prog : ActiveObjectives) {
-        if (Prog.Definition && Prog.Definition->TriggerEventTag == Tag) {
+        if (!Prog.bShared && Prog.Definition && Prog.Definition->TriggerEventTag == Tag) {
             bTagStillUsed = true;
             break;
         }
@@ -808,19 +808,30 @@ FMythicHudNotice UObjectiveTracker::DescribeTask(const FObjectiveProgress &Task)
 }
 
 void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, int32 Done) {
-    if (!GetOwner() || !GetOwner()->HasAuthority() || Declined.Contains(&Definition)) return;
+    if (!GetOwner() || !GetOwner()->HasAuthority() || Definition.RequiredCount <= 0 || Declined.Contains(&Definition)) return;
     auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
     const int32 Count = FMath::Clamp(Done, 0, Definition.RequiredCount);
-    if (Row && (Row->bCompleted || Row->CurrentCount == Count)) return;
-    if (!Row) {
+    bool bAnnounce = true;
+    if (Row) {
+        if (!Row->bShared) return;
+        auto &Display = Row->RuntimeDisplay;
+        const bool bWaitingForWords = Display.DisplayText.IsEmptyOrWhitespace();
+        const bool bRevised = Display.RequiredCount > 0 && Display.Refresh(Definition);
+        const bool bProgress = !Row->bCompleted && (Row->CurrentCount != Count || Count == Definition.RequiredCount);
+        if (!bProgress && !bRevised) return;
+        bAnnounce = bProgress || bWaitingForWords;
+    } else {
         Row = &ActiveObjectives.AddDefaulted_GetRef();
         Row->Definition = &Definition;
+        Row->bShared = true;
         SetObjectiveReplicationFields(*Row);
     }
-    Row->CurrentCount = Count;
-    Row->bCompleted = Count == Definition.RequiredCount;
-    if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
-    if (auto *Player = Cast<AMythicPlayerController>(GetOwner())) {
+    if (!Row->bCompleted) {
+        Row->CurrentCount = Count;
+        Row->bCompleted = Count == Definition.RequiredCount;
+        if (Row->bCompleted) Row->CompletedTimeSeconds = GetWorld()->GetTimeSeconds();
+    }
+    if (auto *Player = Cast<AMythicPlayerController>(GetOwner()); bAnnounce && Player) {
         const auto Notice = DescribeTask(*Row);
         if (!Notice.Text.IsEmptyOrWhitespace()) Player->ClientRaiseHudNotice(Notice);
     }
@@ -830,7 +841,7 @@ void UObjectiveTracker::ShowSharedObjective(UObjectiveDefinition &Definition, in
 void UObjectiveTracker::DropSharedObjective(const UObjectiveDefinition &Definition) {
     Declined.Remove(&Definition);
     const auto *Row = ActiveObjectives.FindByPredicate([&](const auto &Known) { return Known.Definition == &Definition; });
-    if (!Row || Row->bCompleted) return;
+    if (!Row || !Row->bShared || Row->bCompleted) return;
     AbandonTrackedObjective(Row->TrackingId, false);
     OnObjectivesChanged.Broadcast();
 }
@@ -896,6 +907,7 @@ void UObjectiveTracker::OnRep_ActiveObjectives() {
         if (!Display) {
             Display = NewObject<UObjectiveDefinition>(this);
         }
+        Display->TriggerEventTag = Progress.RuntimeDisplay.Activity;
         Display->DisplayText = Progress.RuntimeDisplay.DisplayText;
         Display->CompletedText = Progress.RuntimeDisplay.CompletedText;
         Display->QuestName = Progress.RuntimeDisplay.QuestName;
@@ -921,12 +933,24 @@ void UObjectiveTracker::SetObjectiveReplicationFields(FObjectiveProgress &Progre
         Progress.AuthoredAsset = Progress.Definition;
         return;
     }
-    FMythicRuntimeObjectiveDisplay &Display = Progress.RuntimeDisplay;
-    Display.DisplayText = Definition.DisplayText;
-    Display.CompletedText = Definition.CompletedText;
-    Display.QuestName = Definition.QuestName;
-    Display.RequiredCount = Definition.RequiredCount;
-    Display.bOptional = Definition.bOptional;
-    Display.bShowOnMap = Definition.bShowOnMap;
-    Display.WorldMarkerLocation = Definition.WorldMarkerLocation;
+    Progress.RuntimeDisplay.Refresh(Definition);
+}
+
+bool FMythicRuntimeObjectiveDisplay::Refresh(const UObjectiveDefinition &Definition) {
+    const FGameplayTag NewActivity = Definition.GetActivityTag();
+    const auto Match = ETextIdenticalModeFlags::DeepCompare | ETextIdenticalModeFlags::LexicalCompareInvariants;
+    if (Activity == NewActivity && RequiredCount == Definition.RequiredCount && bOptional == Definition.bOptional
+        && bShowOnMap == Definition.bShowOnMap && WorldMarkerLocation == Definition.WorldMarkerLocation
+        && DisplayText.IdenticalTo(Definition.DisplayText, Match) && CompletedText.IdenticalTo(Definition.CompletedText, Match)
+        && QuestName.IdenticalTo(Definition.QuestName, Match)) return false;
+
+    Activity = NewActivity;
+    DisplayText = Definition.DisplayText;
+    CompletedText = Definition.CompletedText;
+    QuestName = Definition.QuestName;
+    RequiredCount = Definition.RequiredCount;
+    bOptional = Definition.bOptional;
+    bShowOnMap = Definition.bShowOnMap;
+    WorldMarkerLocation = Definition.WorldMarkerLocation;
+    return true;
 }

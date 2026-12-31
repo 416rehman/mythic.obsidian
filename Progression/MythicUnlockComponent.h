@@ -8,6 +8,7 @@
 #include "MythicUnlockComponent.generated.h"
 
 class UMythicUnlockRuleSet;
+class UDataAsset;
 class UMythicUnlockRule;
 class UMythicNarrativeStateComponent;
 class UMythicAchievementComponent;
@@ -41,7 +42,7 @@ public:
     // discovery side-effects like codex pages / Stat.Cooking.RecipesDiscovered fire exactly once). Callers: the
     // UnlockRecipe rule effect (schematic items / achievements) and cooking's experiment discovery.
     UFUNCTION(BlueprintCallable, Category = "Progression|Unlocks")
-    bool ServerLearnRecipe(FGameplayTag SchematicTag);
+    bool ServerLearnRecipe(FGameplayTag SchematicTag, const UDataAsset *Source = nullptr);
 
     static bool ShouldGrantLearn(const FGameplayTagContainer &AlreadyGranted, FGameplayTag SchematicTag) {
         return SchematicTag.IsValid() && !AlreadyGranted.HasTagExact(SchematicTag);
@@ -91,6 +92,7 @@ private:
     void EnqueueAndDrain(const FGameplayTag &Tag);
     bool EvaluatePass();
     bool ApplyRule(const UMythicUnlockRule &Rule);
+    void NotifyDiscovery(const UDataAsset &Definition, int32 Capacity = 1) const;
 
     UFUNCTION()
     void HandleStoryTagEarned(FGameplayTag Tag);

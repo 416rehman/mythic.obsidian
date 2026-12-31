@@ -217,6 +217,7 @@ UObjectiveDefinition &UMythicEmergentQuestSubsystem::MakeObjective(const FMythic
     Words.Add(TEXT("Count"), Offer.Count);
     Words.Add(TEXT("Goods"), StaticEnum<EMythicResourceType>()->GetDisplayNameTextByValue(static_cast<int64>(Rule.Goods)));
     Words.Add(TEXT("Coins"), Offer.Coins);
+    if (Rule.Task == EMythicQuestTask::Bring) Objective->TriggerEventTag = GAS_EVENT_ITEM_ACQUIRED;
     Objective->RequiredCount = Offer.Count;
     Objective->DisplayText = FText::Format(Rule.Line, Words);
     Objective->CompletedText = FText::Format(Rule.DoneLine, Words);

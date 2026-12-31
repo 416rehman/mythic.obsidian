@@ -26,7 +26,7 @@ bool UItemReward::Give(FRewardContext &Context) const {
         const auto Delivery = MythicLootManager->CreateAndGive(ItemDef, this->Quantity, ItemContext->InventoryProvider, TargetPlayer, ItemContext->ItemLevel);
         if (Delivery == EMythicItemDelivery::Refused) return false;
         ItemContext->bDropped = Delivery == EMythicItemDelivery::Dropped;
-        NotifyCelebration(ItemContext->PlayerController);
+        NotifyCelebration(*ItemContext);
         return true;
     }
 
@@ -46,17 +46,15 @@ bool UItemReward::Give(FRewardContext &Context) const {
     const bool bGranted = MythicLootManager->CreateAndSpawn(ItemDef, SpawnLoc, TargetPlayer, ItemLvl, this->Quantity);
     ItemContext->bDropped = bGranted;
     if (bGranted) {
-        NotifyCelebration(ItemContext->PlayerController);
+        NotifyCelebration(*ItemContext);
     }
     return bGranted;
 }
 
-void UItemReward::NotifyCelebration(APlayerController *PC) const {
-    if (!bCelebrate || !Item) {
-        return;
-    }
-    if (AMythicPlayerController *MythicPC = Cast<AMythicPlayerController>(PC)) {
-        MythicPC->ClientNotifyRewardCelebration(Item, this->Quantity);
+void UItemReward::NotifyCelebration(const FItemRewardContext &Context) const {
+    if (!bCelebrate || Context.bAnnouncedByMilestone || !Item) return;
+    if (auto *Player = Cast<AMythicPlayerController>(Context.PlayerController)) {
+        Player->ClientNotifyRewardCelebration(Item, Quantity, Context.bDropped);
     }
 }
 

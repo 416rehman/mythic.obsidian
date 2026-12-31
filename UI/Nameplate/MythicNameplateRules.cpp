@@ -233,13 +233,13 @@ EMythicNameplateLane FMythicNameplateRules::ResolveLane(const EMythicNameplatePr
 
 bool FMythicNameplateRules::ShouldShowHealth(
     const EMythicNameplateDisclosureTier Tier,
-                                             const FMythicNameplateHealthContext &Context) {
-    if (!Context.bHealthPresentationPermitted
+    const FMythicNameplateHealthContext &Context) {
+    if (!Context.bHealthPresentationPermitted || Context.bDownedOrDying
         || TierOrdinal(Tier)
                < TierOrdinal(EMythicNameplateDisclosureTier::Context)) {
         return false;
     }
-    if (Context.bCurrentCombatTarget || Context.bBoss || Context.bDownedOrDying) {
+    if (Context.bCurrentCombatTarget || Context.bBoss) {
         return true;
     }
     if (!Context.bInjured) {

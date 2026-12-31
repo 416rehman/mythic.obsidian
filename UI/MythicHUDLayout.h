@@ -139,6 +139,9 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Menu", meta = (BindWidgetOptional))
     TObjectPtr<UNamedSlot> InventorySlot;
 
+    UPROPERTY(meta = (BindWidget))
+    TObjectPtr<class UMythicHudBannerWidget> HudBanner;
+
     /**
      * Optional HUD-owned slot for the one local-player nameplate layer. The Blueprint supplies layout/z-order; C++
      * creates at most one configured layer after the HUD exists. Null safely disables nameplates for that HUD.

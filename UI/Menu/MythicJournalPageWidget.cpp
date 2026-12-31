@@ -42,10 +42,11 @@ namespace MythicJournal {
             Line.Mark = EMark::Complete;
         } else if (bActive) {
             Line.Task = Progress.TrackingId;
+            Line.Activity = Task.GetActivityTag();
             if (Task.bOptional) Line.Mark = EMark::Optional;
             if (Task.RequiredCount > 1) {
-                Line.Detail = FText::Format(LOCTEXT("Count", "{0} / {1}"),
-                    FText::AsNumber(Progress.CurrentCount), FText::AsNumber(Task.RequiredCount));
+                Line.Detail = FText::AsNumber(Progress.CurrentCount);
+                Line.Goal = FText::Format(LOCTEXT("Goal", "/ {0}"), FText::AsNumber(Task.RequiredCount));
             }
         } else {
             Line.Mark = EMark::Lost;
@@ -147,6 +148,38 @@ namespace {
     }
 }
 
+bool UMythicJournalLeaf::Match(const FPage &Source, TConstArrayView<FString> Words) {
+    MatchingLine = INDEX_NONE;
+    Heading = Source.Title;
+    if (!Source.Range.IsEmpty()) {
+        Heading.Detail = Source.Range;
+        if (!Subject.Quest.IsValid() && !Subject.Faction.IsValid()) Heading.Caption = Source.Lines[0].Caption;
+    }
+    if (Words.IsEmpty()) return true;
+
+    // The quest name can qualify a step. Adjacent steps may have nothing to do with each other.
+    const auto &Title = Source.Title;
+    TArray<FStringView, TInlineAllocator<4>> Required;
+    for (const FString &Word : Words) {
+        if (!Title.Caption.ToString().Contains(Word) && !Title.Detail.ToString().Contains(Word)
+            && !Source.Story.ToString().Contains(Word)) Required.Add(Word);
+    }
+    if (Required.IsEmpty()) return true;
+
+    MatchingLine = Source.Lines.IndexOfByPredicate([&Required](const FLine &Line) {
+        const FStringView Text(Line.Caption.ToString());
+        for (FStringView Word : Required) {
+            if (!Text.Contains(Word, ESearchCase::IgnoreCase)) return false;
+        }
+        return true;
+    });
+    if (MatchingLine == INDEX_NONE) return false;
+    const FText &Caption = Source.Lines[MatchingLine].Caption;
+    if (Subject.Quest.IsValid() || Subject.Faction.IsValid()) Heading.Detail = Caption;
+    else Heading.Caption = Caption;
+    return true;
+}
+
 void UMythicJournalIndexRow::NativeOnListItemObjectSet(UObject *Object) {
     Super::NativeOnListItemObjectSet(Object);
     Write(*CastChecked<UMythicJournalLeaf>(Object));
@@ -189,6 +222,7 @@ void UMythicJournalLine::Write(const FLine &Line) {
     Press.Display(Line.Task);
     Caption->SetText(Line.Caption);
     Note(*Detail, Line.Detail);
+    Note(*Goal, Line.Goal);
     if (Optional) Optional->SetVisibility(Line.bOptional ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (CoinGroup) {
         CoinGroup->SetVisibility(Line.Coins > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -200,6 +234,8 @@ void UMythicJournalLine::Write(const FLine &Line) {
         RefreshCommand(HasUserFocus(GetOwningPlayer()));
     }
     if (auto *Ink = Mark->GetDynamicMaterial()) {
+        const auto *Cell = ActivityCells.Find(Line.Activity);
+        Ink->SetScalarParameterValue(TEXT("Activity"), Cell ? static_cast<float>(*Cell) : -1.f);
         Ink->SetScalarParameterValue(TEXT("Sign"), static_cast<float>(Line.Mark));
     }
     SetVisibility(ESlateVisibility::Visible);
@@ -208,6 +244,10 @@ void UMythicJournalLine::Write(const FLine &Line) {
 void UMythicJournalPageWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     Find->Connect(*Index);
+    Find->MatchEntry.BindWeakLambda(this, [this](UObject *Item, TConstArrayView<FString> Words) {
+        auto &Leaf = *CastChecked<UMythicJournalLeaf>(Item);
+        return Pages.IsValidIndex(Leaf.Page) && Leaf.Match(Pages[Leaf.Page], Words);
+    });
     Find->OnFilterChanged.BindUObject(this, &ThisClass::RefreshMatches, false);
     Find->PageSource.BindWeakLambda(this, [this]() -> UListView * {
         return IsActivated() && Find->IsVisible() ? Index.Get() : nullptr;
@@ -244,10 +284,11 @@ void UMythicJournalPageWidget::NativeOnActivated() {
         Tracker->OnObjectivesChanged.AddDynamic(this, &ThisClass::HandleJournalChanged);
         Tracker->OnFollowedTaskChanged.AddUObject(this, &ThisClass::HandleJournalChanged);
     }
-    HandleJournalChanged();
+    ReadJournal();
 }
 
 void UMythicJournalPageWidget::Unbind() {
+    bReadPending = false;
     if (Journal.IsValid()) Journal->OnQuestsChanged.RemoveDynamic(this, &ThisClass::HandleJournalChanged);
     if (Reputation.IsValid()) Reputation->OnChanged.RemoveAll(this);
     if (Tracker.IsValid()) {
@@ -322,7 +363,6 @@ UMythicJournalLine &UMythicJournalPageWidget::LineAt(int32 Position) {
         Transcript->ScrollWidgetIntoView(Row, !Settings || !Settings->GetReducedInterfaceMotion());
     });
     Row->OnClicked().AddUObject(this, &ThisClass::Follow, Row);
-    Row->SetNavigationRuleExplicit(EUINavigation::Left, Index);
     return *Row;
 }
 
@@ -332,7 +372,10 @@ int32 UMythicJournalPageWidget::FindPage(const FSubject &Subject) const {
 
 UWidget *UMythicJournalPageWidget::NativeGetDesiredFocusTarget() const {
     if (Find->IsVisible() && Find->HasControlsFocus()) return Find->FocusedControl();
-    if (Pages.IsValidIndex(Current)) return Index;
+    if (Pages.IsValidIndex(Current)) {
+        if (Card_Quests->IsVisible()) return Index;
+        if (auto *Step = FirstStep()) return Step;
+    }
     if (Find->IsVisible()) return Find->EmptyTarget();
     return Super::NativeGetDesiredFocusTarget();
 }
@@ -351,15 +394,8 @@ void UMythicJournalPageWidget::BuildIndex() {
         Leaves.Add(Leaf);
         Leaf->Subject = Page.Subject;
         Leaf->Page = I;
-        Leaf->Heading = Page.Title;
         Leaf->bStartsStanding = I && Page.Subject.Faction.IsValid() && !Pages[I - 1].Subject.Faction.IsValid();
-        if (!Page.Range.IsEmpty()) {
-            bLong = true;
-            if (!Page.Subject.Quest.IsValid() && !Page.Subject.Faction.IsValid()) {
-                Leaf->Heading.Caption = Page.Lines[0].Caption;
-            }
-            Leaf->Heading.Detail = Page.Range;
-        }
+        bLong |= !Page.Range.IsEmpty();
         auto &Choice = Choices.Emplace_GetRef(Leaf, Page.Title.Caption);
         Choice.Include(Page.Title.Detail);
         Choice.Include(Page.Story);
@@ -368,16 +404,22 @@ void UMythicJournalPageWidget::BuildIndex() {
     Find->SetVisibility(bLong || Pages.Num() > LinesPerLeaf || Find->IsFiltered() || Find->HasControlsFocus()
         ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     Find->Present(MoveTemp(Choices));
-    if (!Find->IsVisible()) Index->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Stop);
-    for (const auto &Leaf : Leaves) {
-        if (auto *Row = Cast<UMythicJournalIndexRow>(Index->GetEntryWidgetFromItem(Leaf))) Row->Write(*Leaf);
-    }
+    Index->SetNavigationRuleBase(EUINavigation::Up, Find->IsVisible() ? EUINavigationRule::Escape : EUINavigationRule::Stop);
+    const bool bIndex = Pages.Num() > 1 || Find->IsVisible() || (Pages.Num() == 1 && Pages[0].Lines.IsEmpty());
+    Card_Quests->SetVisibility(bIndex ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    const auto Margin = bIndex ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
+    LeadingSpace->SetVisibility(Margin);
+    TrailingSpace->SetVisibility(Margin);
 }
 
 void UMythicJournalPageWidget::RefreshMatches(bool bRebuilt) {
     if (bUpdating && !bRebuilt) return;
     TGuardValue<bool> Updating(bUpdating, true);
     const auto &Matches = Find->Matches();
+    for (auto *Entry : Index->GetDisplayedEntryWidgets()) {
+        auto *Row = CastChecked<UMythicJournalIndexRow>(Entry);
+        if (const auto *Leaf = Row->GetListItem<UMythicJournalLeaf>()) Row->Write(*Leaf);
+    }
     if (Index->GetListItems() != Matches) Index->SetListItems(Matches);
     const bool bEmpty = Matches.IsEmpty();
     EmptyState_Journal->SetVisibility(bEmpty ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -398,10 +440,20 @@ void UMythicJournalPageWidget::RefreshMatches(bool bRebuilt) {
     const bool bTurn = Current != Leaf->Page || (bRebuilt && (!Selection || *Selection != Leaf->Subject));
     Current = Leaf->Page;
     if (Index->GetSelectedItem() != Leaf) Find->Reveal(Leaf);
-    ShowEntry(bTurn);
+    ShowEntry(bTurn, !bRebuilt || Find->IsSearching());
 }
 
 void UMythicJournalPageWidget::HandleJournalChanged() {
+    // One host action can update a quest, its steps and standing in the same frame.
+    if (bReadPending || !IsActivated()) return;
+    bReadPending = true;
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this] {
+        if (bReadPending) ReadJournal();
+    }));
+}
+
+void UMythicJournalPageWidget::ReadJournal() {
+    bReadPending = false;
     if (bUpdating || !IsActivated() || !StepClass) return;
     TGuardValue<bool> Updating(bUpdating, true);
     auto *Player = GetOwningPlayer();
@@ -436,7 +488,7 @@ void UMythicJournalPageWidget::HandleJournalChanged() {
     if (!Subjects) Selection.Reset();
     BuildIndex();
     Hdr_Quests->SetText(!Work && Subjects ? LOCTEXT("Standing", "Standing") : LOCTEXT("Index", "Entries"));
-    Note(*IndexCount, !Subjects || Find->IsVisible() ? FText::GetEmpty() : FText::AsNumber(Subjects));
+    Note(*IndexCount, Subjects <= 1 || Find->IsVisible() ? FText::GetEmpty() : FText::AsNumber(Subjects));
     RefreshMatches(true);
 
     if (bAtLine && Pages.IsValidIndex(Current)) {
@@ -455,7 +507,7 @@ void UMythicJournalPageWidget::HandleJournalChanged() {
     }
 }
 
-void UMythicJournalPageWidget::ShowEntry(bool bTurning) {
+void UMythicJournalPageWidget::ShowEntry(bool bTurning, bool bSearching) {
     const auto &Page = Pages[Current];
     if (!Find->IsFiltered()) Selection = Page.Subject;
     const bool bFaction = Page.Subject.Faction.IsValid();
@@ -470,12 +522,19 @@ void UMythicJournalPageWidget::ShowEntry(bool bTurning) {
     Note(*Hdr_Tasks, !Total || (!bFaction && !Page.Subject.Quest.IsValid()) ? FText::GetEmpty()
         : bFaction ? LOCTEXT("Deeds", "What they remember") : LOCTEXT("Steps", "Tasks"));
     for (int32 I = 0; I < Total; ++I) {
-        LineAt(I).Write(Page.Lines[I]);
+        auto &Row = LineAt(I);
+        Row.Write(Page.Lines[I]);
+        if (Card_Quests->IsVisible()) Row.SetNavigationRuleExplicit(EUINavigation::Left, Index);
+        else Row.SetNavigationRuleBase(EUINavigation::Left, EUINavigationRule::Stop);
     }
     for (int32 I = Total; I < Steps.Num(); ++I) Steps[I]->Retire();
-    if (Total) Index->SetNavigationRuleExplicit(EUINavigation::Right, Steps[0]);
+    if (auto *Step = FirstStep()) Index->SetNavigationRuleExplicit(EUINavigation::Right, Step);
+    if (bTurning || bSearching) {
+        const int32 Match = Leaves[Current]->MatchingLine;
+        if (Match != INDEX_NONE) Transcript->ScrollWidgetIntoView(Steps[Match], false);
+        else Transcript->ScrollToStart();
+    }
     if (bTurning) {
-        Transcript->ScrollToStart();
         UMythicUIManagerSubsystem::CancelTransition(Chapter);
         Chapter->SetRenderOpacity(0.f);
         UMythicUIManagerSubsystem::Transition(Chapter, ESlateVisibility::SelfHitTestInvisible);
@@ -502,10 +561,17 @@ void UMythicJournalPageWidget::TurnTo(int32 Page) {
 void UMythicJournalPageWidget::OpenSubject(UObject *Item) {
     OnPageSelected(Item);
     if (bUpdating || !Leaves.IsValidIndex(Current) || Leaves[Current] != Item) return;
+    if (auto *Step = FirstStep()) Step->SetUserFocus(GetOwningPlayer());
+}
+
+UMythicJournalLine *UMythicJournalPageWidget::FirstStep() const {
     const auto &Lines = Pages[Current].Lines;
-    if (Lines.IsEmpty()) return;
+    if (Lines.IsEmpty()) return nullptr;
+    const int32 Match = Leaves[Current]->MatchingLine;
+    if (Steps.IsValidIndex(Match)) return Steps[Match];
     const int32 First = Lines.IndexOfByPredicate([](const FLine &Line) { return Line.Task != 0; });
-    Steps[First == INDEX_NONE ? 0 : First]->SetUserFocus(GetOwningPlayer());
+    const int32 Position = First == INDEX_NONE ? 0 : First;
+    return Steps.IsValidIndex(Position) ? Steps[Position].Get() : nullptr;
 }
 
 void UMythicJournalPageWidget::Follow(UMythicJournalLine *Line) {

@@ -72,7 +72,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UCommonActionWidget> Glyph;
 
-    UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
+    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
+    TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
 
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicGoldAmount> ActionCost;
 

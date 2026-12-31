@@ -101,7 +101,7 @@ bool UMythicCookingRecipe::GrantDiscovery(AController *Instigator) const {
         return false;
     }
     UMythicUnlockComponent *Unlocks = PS->GetUnlockComponent();
-    const bool bNewlyLearned = Unlocks && Unlocks->ServerLearnRecipe(TaughtSchematicTag);
+    const bool bNewlyLearned = Unlocks && Unlocks->ServerLearnRecipe(TaughtSchematicTag, this);
     if (bNewlyLearned) {
         if (CodexTermKey.IsValid()) {
             if (UMythicCodexComponent *Codex = PS->GetCodexComponent()) {

@@ -12,6 +12,7 @@
 #include "Narrative/MythicQuestDefinition.h"
 #include "Narrative/MythicQuestJournalComponent.h"
 #include "Objectives/ObjectiveDefinition.h"
+#include "Objectives/ObjectiveTracker.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Settings/MythicClockSettings.h"
@@ -139,6 +140,11 @@ void CheckRelief(FStorageStudy &Storage) {
     if (!Test.TestTrue(TEXT("a famine leads to one request"), Study.Report(TAG_LIVINGWORLD_EVENT_FACTION_FAMINE) && Study.GetOffers().Num() == 1)) return;
     const FMythicQuestOffer Asked = Study.GetOffers()[0];
     const auto &Rule = *UMythicDirectorSettings::Get().EmergentQuests.Find(Asked.Kind);
+    const auto &Requests = Study.Player->GetObjectiveTracker()->GetActiveObjectives();
+    Test.TestTrue(TEXT("A request for supplies reaches the Journal as goods"),
+                  Requests.ContainsByPredicate([](const auto &Row) {
+                      return Row.bShared && Row.RuntimeDisplay.Activity == GAS_EVENT_ITEM_ACQUIRED;
+                  }));
     Test.TestTrue(TEXT("a hungry faction asks for food"), Asked.Giver == Study.Side && Rule.Task == EMythicQuestTask::Bring && Rule.Goods == EMythicResourceType::Food);
     Test.TestTrue(TEXT("it can never offer more than its share"), Asked.Coins > 0
         && Asked.Coins <= FMath::FloorToInt32(Before * UMythicDirectorSettings::Get().EmergentQuests.RewardShare));
@@ -209,7 +215,16 @@ void CheckHunt(FStorageStudy &Storage) {
 
     if (!Test.TestTrue(TEXT("a hunt that nobody joins"), Study.Report(TAG_LIVINGWORLD_EVENT_CRIME_CONFIRMED_MURDER, Study.Meet(Study.Rival))
             && Study.GetOffers().Num() == 1)) return;
+    auto *Tracker = Study.Player->GetObjectiveTracker();
+    const auto *Hunt = Tracker->GetActiveObjectives().FindByPredicate([](const auto &Row) {
+        return Row.bShared && !Row.bCompleted && Row.RuntimeDisplay.Activity == GAS_EVENT_KILL;
+    });
+    if (!Test.TestTrue(TEXT("The hunt can be marked before its deadline"), Hunt && Tracker->FollowTask(Hunt->TrackingId))) return;
+    const uint32 Pinned = Hunt->TrackingId;
     Study.Outwait();
+    Test.TestTrue(TEXT("Expiration removes the pinned request from both the Journal and the HUD"),
+                  !Tracker->GetFollowedTask() && !Tracker->GetActiveObjectives().ContainsByPredicate(
+                      [Pinned](const auto &Row) { return Row.TrackingId == Pinned; }));
     Test.TestTrue(TEXT("it lapses and the reward goes back"), Study.GetOffers().IsEmpty() && Study.CountCoins() == Before - Reward);
 }
 

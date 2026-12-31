@@ -112,6 +112,12 @@ public:
 
     bool IsDeliveryObjective() const { return DeliverItem != nullptr && DeliverToNpcTag.IsValid(); }
 
+    FGameplayTag GetActivityTag() const {
+        if (IsHarvestObjective()) return GAS_EVENT_HARVEST_STRUCK;
+        if (IsDeliveryObjective()) return GAS_EVENT_ITEM_ACQUIRED;
+        return TriggerEventTag;
+    }
+
     // Rewards granted (server-side) on completion. Reuses the canonical one-of-each reward holder so the derived
     // contexts (XP level / item level) are built correctly — a bare TArray<URewardBase*> would zero those.
     /** Server-authoritative rewards granted exactly once when this objective completes. */

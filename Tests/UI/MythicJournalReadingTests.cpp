@@ -23,6 +23,7 @@ bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
     Quest->JournalTitle = FText::AsCultureInvariant(TEXT("The crossing"));
     auto *Ready = NewTask(TEXT("Mend the ferry"));
     Ready->RequiredCount = 5;
+    Ready->TriggerEventTag = GAS_EVENT_ITEM_ACQUIRED;
     auto *Undisclosed = NewTask(TEXT("Do not disclose this step"));
     auto *Extra = NewTask(TEXT("Leave a lantern"));
     Extra->bOptional = true;
@@ -52,11 +53,19 @@ bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
         Pages[1].Lines[0].Task == 3 && !Pages[1].Lines[0].Detail.IsEmpty()
         && Pages[1].Lines[1].Task == 1 && Pages[1].Lines[1].bOptional);
     TestEqual(TEXT("Equal wording outside the quest keeps its tracking id"), Pages[0].Lines[0].Task, 2u);
+    const auto &OpenLine = Pages[1].Lines[0];
+    TestTrue(TEXT("Equal words may describe different actions"),
+        OpenLine.Activity == GAS_EVENT_ITEM_ACQUIRED && Pages[0].Lines[0].Activity == GAS_EVENT_KILL);
+    TestTrue(TEXT("A separate goal only accompanies a quantity"),
+        OpenLine.Detail.EqualTo(FText::AsNumber(1)) && !OpenLine.Goal.IsEmpty() && Pages[1].Lines[1].Goal.IsEmpty());
     Tasks[1].bCompleted = true;
     Entry.State = EMythicQuestState::Failed;
     Pages = MythicJournal::Read(Journal, Tasks);
     for (const auto &Page : Pages) {
-        for (const auto &Line : Page.Lines) TestEqual(TEXT("Closed work has no action"), Line.Task, 0u);
+        for (const auto &Line : Page.Lines) {
+            TestEqual(TEXT("Closed work has no action"), Line.Task, 0u);
+            TestTrue(TEXT("The result replaces the old symbol and count"), !Line.Activity.IsValid() && Line.Goal.IsEmpty());
+        }
     }
     for (const int32 Count : {10, 100, 1000}) {
         Tasks.Reset();
@@ -80,6 +89,32 @@ bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("The index keys are unique"), Subjects.Num(), Pages.Num());
         TestEqual(TEXT("No grant falls off the end"), Seen, Count);
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicJournalSearchTest, "Mythic.UI.Journal.FindStep",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicJournalSearchTest::RunTest(const FString &) {
+    MythicJournal::FPage Sheet;
+    Sheet.Title.Caption = FText::AsCultureInvariant(TEXT("Tasks"));
+    Sheet.Range = FText::AsCultureInvariant(TEXT("1–3 / 5"));
+    auto *Leaf = NewObject<UMythicJournalLeaf>();
+    for (const TCHAR *Text : {TEXT("Deliver the wax"), TEXT("Find the crossing"), TEXT("Gather blue wax")}) {
+        Sheet.Lines.AddDefaulted_GetRef().Caption = FText::AsCultureInvariant(Text);
+    }
+    const TArray<FString> Query{TEXT("wax"), TEXT("BLUE")};
+    const TArray<FString> Split{TEXT("gather"), TEXT("crossing")};
+    const TArray<FString> WithHeading{TEXT("tasks"), TEXT("crossing")};
+    TestTrue(TEXT("The exact task supplies the index caption and first focus target"),
+        Leaf->Match(Sheet, Query) && Leaf->MatchingLine == 2 && Leaf->Heading.Caption.EqualTo(Sheet.Lines[2].Caption));
+    TestFalse(TEXT("Unrelated tasks cannot supply half of the phrase each"), Leaf->Match(Sheet, Split));
+    TestTrue(TEXT("A heading can qualify the task"), Leaf->Match(Sheet, WithHeading) && Leaf->MatchingLine == 1);
+    Sheet.Lines.RemoveAt(1);
+    TestFalse(TEXT("Withdrawing a step while searching removes the result"), Leaf->Match(Sheet, WithHeading));
+    TestTrue(TEXT("A surviving match follows the task"), Leaf->Match(Sheet, Query) && Leaf->MatchingLine == 1);
+    TestTrue(TEXT("Clearing restores the page without a forced destination"), Leaf->Match(Sheet, {})
+        && Leaf->MatchingLine == INDEX_NONE && Leaf->Heading.Caption.EqualTo(Sheet.Lines[0].Caption));
     return true;
 }
 

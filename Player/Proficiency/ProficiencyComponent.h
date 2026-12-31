@@ -7,6 +7,7 @@
 #include "Stats/MythicStat.h"
 #include "GAS/MythicEffectContext.h"
 #include "Components/ActorComponent.h"
+#include "ProficiencyAward.h"
 #include "ProficiencyComponent.generated.h"
 
 struct FMilestone;
@@ -29,6 +30,14 @@ struct FProficiencyGrantPreview {
     /** The item, skill or trade, if it has its own illustration. */
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
     TSoftObjectPtr<UTexture2D> Icon;
+
+    /** Some items share a category icon but have different paintings in the pack. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    FSoftObjectPath Portrait;
+
+    /** Identifies a stat award even when several grants share the same wording. */
+    UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
+    FGameplayTag Stat;
 };
 
 USTRUCT(BlueprintType)
@@ -43,9 +52,12 @@ struct FProficiencyMilestonePreview {
     UPROPERTY(BlueprintReadOnly, Category = "Proficiency")
     FText Name;
 
-    /** Ordinary gain at this level for a mark that grants its title alone. */
+    /** The ordinary gain still applies on a level with special rewards. */
     UPROPERTY(BlueprintReadOnly, Category = "Progression")
     FText RegularGain;
+
+    UPROPERTY(BlueprintReadOnly, Category = "Progression")
+    FGameplayTag GainStat;
 
     /** Whole XP to reach the title, rounded up. Zero once earned. */
     UPROPERTY(BlueprintReadOnly, Category = "Progression")
@@ -182,8 +194,10 @@ public:
     TArray<FProficiency> Proficiencies;
 
     FSimpleMulticastDelegate OnRosterChanged;
-    DECLARE_MULTICAST_DELEGATE_TwoParams(FOnTradeRead, FGameplayTag, int32);
-    FOnTradeRead OnTradeRead;
+
+    /** Use the same units as the chapter. Only granted benefits appear in the award. */
+    static FProficiencyGrantPreview ReadAward(const UProficiencyDefinition &Trade,
+        const FProficiencyAward &Award, FText &Title, TSoftObjectPtr<UTexture2D> &Emblem);
 
     UPROPERTY()
     TObjectPtr<UMythicCombatComponent> ASC;

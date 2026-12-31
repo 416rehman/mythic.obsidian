@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidgetPool.h"
 #include "CommonButtonBase.h"
+#include "GameplayTagContainer.h"
 #include "MVVMViewModelBase.h"
 #include "UI/MythicActivatableWidget.h"
 #include "UI/Widgets/MythicListEntry.h"
@@ -28,6 +29,8 @@ namespace MythicJournal {
     struct FLine {
         FText Caption;
         FText Detail;
+        FText Goal;
+        FGameplayTag Activity;
         EMark Mark = EMark::Quill;
         uint32 Task = 0;
         int32 Coins = 0;
@@ -83,7 +86,10 @@ public:
     MythicJournal::FSubject Subject;
     MythicJournal::FLine Heading;
     int32 Page = INDEX_NONE;
+    int32 MatchingLine = INDEX_NONE;
     bool bStartsStanding = false;
+
+    bool Match(const MythicJournal::FPage &Source, TConstArrayView<FString> Words);
 };
 
 UCLASS(Abstract)
@@ -121,6 +127,7 @@ private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Caption;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Detail;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Mark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Goal;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Optional;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Coins;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> CoinGroup;
@@ -128,6 +135,10 @@ private:
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UCommonTextBlock> Verb;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> KeyRoom;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> Command;
+
+    /** Read across the action sheet from zero. Leave an event unmapped for the open task mark. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal", meta = (Categories = "GAS.Event", ClampMin = "0", ClampMax = "15"))
+    TMap<FGameplayTag, int32> ActivityCells;
 
     MythicJournal::FTaskPress Press;
 
@@ -170,6 +181,9 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Journal") TSubclassOf<UMythicJournalLine> StepClass;
 
 private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Card_Quests;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> LeadingSpace;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TrailingSpace;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UListView> Index;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> Find;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> SheetNumber;
@@ -192,18 +206,22 @@ private:
     TWeakObjectPtr<UMythicReputationComponent> Reputation;
     TWeakObjectPtr<UObjectiveTracker> Tracker;
     bool bUpdating = false;
+    bool bReadPending = false;
 
     UFUNCTION()
     void HandleJournalChanged();
+
+    void ReadJournal();
 
     void Unbind();
     void AppendStanding();
     int32 FindPage(const MythicJournal::FSubject &Subject) const;
     void BuildIndex();
+    UMythicJournalLine *FirstStep() const;
     void RefreshMatches(bool bRebuilt);
     void OnPageSelected(UObject *Item);
     void TurnTo(int32 Page);
-    void ShowEntry(bool bTurning);
+    void ShowEntry(bool bTurning, bool bSearching = false);
     void Follow(UMythicJournalLine *Line);
     void OpenSubject(UObject *Item);
     UMythicJournalLine &LineAt(int32 Position);

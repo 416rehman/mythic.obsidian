@@ -16,6 +16,9 @@ struct FItemRewardContext : public FRewardContext {
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(AllowPrivateAccess=true))
     int32 ItemLevel = 0;
 
+    /** A milestone queues this item after the level and any earlier grants. */
+    bool bAnnouncedByMilestone = false;
+
     /** Whether a world drop is visible and interactable only for the receiving player. */
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(AllowPrivateAccess=true))
     bool bIsPrivate = true;
@@ -59,5 +62,5 @@ public:
     static bool GiveItemReward(UItemReward *Reward, FItemRewardContext Context);
 
 private:
-    void NotifyCelebration(APlayerController *PC) const;
+    void NotifyCelebration(const FItemRewardContext &Context) const;
 };

@@ -173,7 +173,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency")
     TMap<TSubclassOf<URewardBase>, TSoftObjectPtr<UTexture2D>> Symbols;
 
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Picture;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicIllustration> Picture;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Wording;
 };
 
@@ -209,7 +209,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> NextLevel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Gain;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Reading;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> RewardIcon;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> RewardIcon;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> RewardLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> Grants;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> LeafControls;
@@ -258,7 +258,6 @@ protected:
 
 private:
     void ReadRoster();
-    void RememberReading();
     void SelectTrade(UObject *Object);
     void OpenTrade();
     void ShowProgress(const FProficiencySummary &Progress, bool bNewTrade);

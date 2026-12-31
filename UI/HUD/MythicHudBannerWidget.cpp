@@ -11,8 +11,14 @@
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "UI/MythicUIStyle.h"
 #include "Player/MythicPlayerController.h"
-#include "Player/Proficiency/ProficiencyDefinition.h"
+#include "UI/Menu/MythicProficiencyPageWidget.h"
+#include "GameFramework/Pawn.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "UI/Widgets/MythicClothImage.h"
+#include "UI/Widgets/MythicIllustration.h"
 #include "TimerManager.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Settings/MythicUserSettings.h"
@@ -32,7 +38,6 @@ void UMythicHudBannerWidget::NativeConstruct() {
     auto *PC = GetOwningPlayer<AMythicPlayerController>();
     if (bBound || !PC) return;
     PC->OnHudNotice.AddDynamic(this, &ThisClass::HandleNotice);
-    PC->GetProficiencyComponent()->OnTradeRead.AddUObject(this, &ThisClass::ReadTrade);
     PC->OnContainerVisitChanged.AddUObject(this, &ThisClass::RefreshFocus);
     if (auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
         Menu = Layout->GetLayerWidget(UI_LAYER_MENU);
@@ -43,12 +48,12 @@ void UMythicHudBannerWidget::NativeConstruct() {
     }
     bBound = true;
     RefreshFocus();
+    if (!bDeferred && !bShowing) PlayNext();
 }
 
 void UMythicHudBannerWidget::NativeDestruct() {
     if (auto *PC = GetOwningPlayer<AMythicPlayerController>()) {
         PC->OnHudNotice.RemoveDynamic(this, &ThisClass::HandleNotice);
-        PC->GetProficiencyComponent()->OnTradeRead.RemoveAll(this);
         PC->OnContainerVisitChanged.RemoveAll(this);
     }
     for (auto *Layer : {Menu.Get(), Modal.Get()}) {
@@ -58,31 +63,27 @@ void UMythicHudBannerWidget::NativeDestruct() {
     Modal.Reset();
     bBound = false;
     bDeferred = false;
-    Current = {};
     if (const UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(BannerTimer);
+        auto &Timers = World->GetTimerManager();
+        if (bShowing && Current.IsAward() && Timers.TimerExists(BannerTimer)) {
+            if (auto *PC = GetOwningPlayer<AMythicPlayerController>()) PC->RestoreAward(MoveTemp(Current));
+        }
+        Timers.ClearTimer(BannerTimer);
     }
+    Current = {};
     UMythicUIManagerSubsystem::CancelTransition(BannerRoot);
     bShowing = false;
-    ReadThrough.Reset();
     Queue.Reset();
+    StopSparks();
     Super::NativeDestruct();
 }
 
-void UMythicHudBannerWidget::ReadTrade(FGameplayTag Track, int32 Level) {
-    // The reliable notice and the owner's XP can arrive in either order.
-    int32 &Read = ReadThrough.FindOrAdd(Track);
-    if (Read >= Level) return;
-    Read = Level;
-    Queue.RemoveAll([Track, Level](auto &Entry) { return Entry.RetireReadLevels(Track, Level); });
-    if (!bShowing || !Current.Proficiency || Current.Proficiency->TrackTag != Track) return;
-    if (Current.PreviousLevel >= Level) return;
-    if (Current.RetireReadLevels(Track, Level)) {
-        GetWorld()->GetTimerManager().ClearTimer(BannerTimer);
-        HideCurrent();
-    } else {
-        PresentCurrent();
-    }
+void UMythicHudBannerWidget::SetInDanger(bool bDanger) {
+    if (bInDanger == bDanger) return;
+    bInDanger = bDanger;
+    if (!bBound) return;
+    RefreshFocus();
+    if (!bInDanger && !bShowing && !bDeferred) PlayNext();
 }
 
 void UMythicHudBannerWidget::RefreshFocus() {
@@ -90,7 +91,8 @@ void UMythicHudBannerWidget::RefreshFocus() {
     if (!PC || !GetWorld()) return;
     const auto &Visit = PC->GetContainerVisit();
     const bool bWasDeferred = bDeferred;
-    bDeferred = Visit.Container || (Menu.IsValid() && Menu->GetActiveWidget()) || (Modal.IsValid() && Modal->GetActiveWidget());
+    bDeferred = Visit.Container || (bInDanger && bShowing && Current.IsAward())
+        || (Menu.IsValid() && Menu->GetActiveWidget()) || (Modal.IsValid() && Modal->GetActiveWidget());
     auto &Timers = GetWorld()->GetTimerManager();
     if (Visit.Container) {
         Queue.RemoveAll([&Visit](const auto &Notice) { return Notice.EndsAt(Visit.Anchor); });
@@ -100,6 +102,7 @@ void UMythicHudBannerWidget::RefreshFocus() {
         }
     }
     if (bDeferred && Timers.IsTimerActive(BannerTimer)) {
+        StopSparks();
         Timers.PauseTimer(BannerTimer);
         UMythicUIManagerSubsystem::Transition(BannerRoot, ESlateVisibility::Collapsed);
     } else if (!bDeferred && bWasDeferred) {
@@ -121,10 +124,18 @@ void UMythicHudBannerWidget::HandleNotice(const FMythicHudNotice &Notice) {
     if (!FMythicHudNoticeRules::GoesToBanner(Notice.Kind)) {
         return;
     }
+    if (Notice.IsAward()) {
+        if (!bShowing && !bDeferred && !bInDanger) PlayNext();
+        return;
+    }
     ShowBanner(Notice);
 }
 
 void UMythicHudBannerWidget::ShowBanner(const FMythicHudNotice &Notice) {
+    if (Notice.IsAward()) {
+        if (auto *Player = GetOwningPlayer<AMythicPlayerController>()) Player->RaiseHudNotice(Notice);
+        return;
+    }
     if (Notice.bFirstSighting) {
         const auto *Preferences = UMythicUserSettings::Get();
         if (!Preferences || !Preferences->GetAnnounceSightings()) return;
@@ -138,22 +149,12 @@ void UMythicHudBannerWidget::ShowBanner(const FMythicHudNotice &Notice) {
             HideCurrent();
         }
     }
-    if (Notice.Proficiency) {
-        const auto Track = Notice.Proficiency->TrackTag;
-        auto Gain = Notice;
-        if (Gain.RetireReadLevels(Track, ReadThrough.FindRef(Track))) return;
-        if (bShowing && GetWorld()->GetTimerManager().TimerExists(BannerTimer) && Current.CombineLevels(Gain)) {
-            PresentCurrent();
-            return;
-        }
-        FMythicHudNoticeRules::QueueBanner(Queue, Gain, MaxQueued);
-    } else {
-        FMythicHudNoticeRules::QueueBanner(Queue, Notice, MaxQueued);
-    }
+    FMythicHudNoticeRules::QueueBanner(Queue, Notice, MaxQueued);
     if (!bShowing && !bDeferred) PlayNext();
 }
 
 void UMythicHudBannerWidget::PlayNext() {
+    if (!bBound) return;
     if (bShowing) {
         bShowing = false;
         Current = {};
@@ -163,9 +164,12 @@ void UMythicHudBannerWidget::PlayNext() {
     if (const auto *Settings = UMythicUserSettings::Get(); Settings && !Settings->GetAnnounceSightings()) {
         Queue.RemoveAll([](const auto &Notice) { return Notice.bFirstSighting; });
     }
-    if (Queue.IsEmpty()) return;
-    Current = MoveTemp(Queue[0]);
-    Queue.RemoveAt(0);
+    auto *Player = GetOwningPlayer<AMythicPlayerController>();
+    if (bInDanger || !Player || !Player->TakeNextAward(Current)) {
+        if (Queue.IsEmpty()) return;
+        Current = MoveTemp(Queue[0]);
+        Queue.RemoveAt(0);
+    }
     bShowing = true;
     const auto &Notice = Current;
 
@@ -176,11 +180,8 @@ void UMythicHudBannerWidget::PlayNext() {
     using ESound = EMythicInterfaceSound;
     switch (Notice.Kind) {
     case EMythicNoticeKind::Progression:
-        UMythicInterfaceAudioSubsystem::Respond(this, Notice.Proficiency
-            ? (Notice.Detail.IsEmpty() ? ESound::Stroke : ESound::Seal)
-            : (Notice.bFirstSighting ? ESound::Page : ESound::Equip));
+        UMythicInterfaceAudioSubsystem::Respond(this, Notice.bFirstSighting ? ESound::Page : ESound::Equip);
         break;
-    case EMythicNoticeKind::Celebration: UMythicInterfaceAudioSubsystem::Respond(this, ESound::Receipt); break;
     case EMythicNoticeKind::Status: UMythicInterfaceAudioSubsystem::Respond(this, ESound::Change); break;
     default: break;
     }
@@ -189,37 +190,79 @@ void UMythicHudBannerWidget::PlayNext() {
 
 void UMythicHudBannerWidget::PresentCurrent() {
     const auto &Style = FMythicUIStyle::Get();
-    const auto *Trade = Current.Proficiency.Get();
-    const bool bMilestone = Trade && !Current.Detail.IsEmpty();
+    const bool bAward = Current.IsAward();
     const auto Visible = ESlateVisibility::HitTestInvisible;
     const auto Hidden = ESlateVisibility::Collapsed;
-    const auto Align = Trade ? ETextJustify::Left : ETextJustify::Center;
-    TradeMark->SetVisibility(Trade ? Visible : Hidden);
-    UMythicUIManagerSubsystem::Transition(Wax, bMilestone ? Visible : Hidden);
-    Rank->SetVisibility(Trade ? Visible : Hidden);
-    if (Trade) {
-        Rank->SetText(FText::Format(NSLOCTEXT("MythicProficiencies", "Level", "Level {0}"), FText::AsNumber(Current.NewLevel)));
-        Rank->SetColorAndOpacity(Style.Caution);
-        TradeTool->SetBrushFromSoftTexture(Trade->Icon, false);
-        TradeTool->SetColorAndOpacity(bMilestone ? Style.Caution : Style.Ink);
-    }
-    const auto &Ink = Current.Accent.Equals(FLinearColor::White) ? Style.Ink : Current.Accent;
-    FMythicUIStyle::SetOptionalText(Txt_Title, Current.Text, Ink);
-    Txt_Title->SetWrapTextAt(Trade ? TradeNameWidth : Rich_Detail->GetWrapTextAt());
-    Txt_Title->SetJustification(Align);
+    TradeMark->SetVisibility(bAward ? Visible : Hidden);
+    Sparks->SetVisibility(bAward ? Visible : Hidden);
+    Txt_Title->SetWrapTextAt(bAward ? TradeNameWidth : Rich_Detail->GetWrapTextAt());
+    Txt_Title->SetJustification(bAward ? ETextJustify::Left : ETextJustify::Center);
     CastChecked<UHorizontalBoxSlot>(Txt_Title->Slot)->SetSize(
-        FSlateChildSize(Trade ? ESlateSizeRule::Automatic : ESlateSizeRule::Fill));
+        FSlateChildSize(bAward ? ESlateSizeRule::Automatic : ESlateSizeRule::Fill));
     BannerGold->SetPrice(Current.Gold);
-    Rich_Detail->SetJustification(Align);
-    Rich_Detail->SetText(Current.BannerDetail(TitleLimit));
-    Rich_Detail->SetVisibility(Current.Detail.IsEmpty() ? Hidden : Visible);
+    if (bAward) {
+        Rich_Detail->SetVisibility(Hidden);
+        PresentAward(FMythicAwardReading(Current));
+    } else {
+        Rank->SetVisibility(Hidden);
+        AwardDetail->SetVisibility(Hidden);
+        Grant->SetVisibility(Hidden);
+        const auto &Ink = Current.Accent.Equals(FLinearColor::White) ? Style.Ink : Current.Accent;
+        FMythicUIStyle::SetOptionalText(Txt_Title, Current.Text, Ink);
+        Rich_Detail->SetJustification(ETextJustify::Center);
+        Rich_Detail->SetText(Current.Detail);
+        Rich_Detail->SetVisibility(Current.Detail.IsEmpty() ? Hidden : Visible);
+    }
 
     auto &Timers = GetWorld()->GetTimerManager();
     Timers.SetTimer(BannerTimer, this, &ThisClass::HideCurrent, FMythicHudNoticeRules::LifetimeFor(Current.Kind), false);
     if (bDeferred) Timers.PauseTimer(BannerTimer);
 }
 
+void UMythicHudBannerWidget::PresentAward(const FMythicAwardReading &Reading) {
+    const auto &Style = FMythicUIStyle::Get();
+    FMythicUIStyle::SetOptionalText(Txt_Title, Reading.Title, Style.Ink);
+    FMythicUIStyle::SetOptionalText(Rank, Reading.Rank, Style.Caution);
+    FMythicUIStyle::SetOptionalText(AwardDetail, Reading.Detail, Style.Caution);
+    const bool bGrant = !Reading.Grant.Description.IsEmptyOrWhitespace();
+    Grant->SetVisibility(bGrant ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bGrant) Grant->Present(Reading.Grant);
+
+    const bool bBonus = Current.Proficiency && Current.Award.Grant != INDEX_NONE;
+    const auto Symbol = bBonus ? Grant->SymbolFor(Reading.Grant) : Reading.Icon;
+    const bool bPortrait = (bBonus && TradeTool->SetStat(Reading.Grant.Stat))
+        || UMythicIllustration::Paint(TradeTool, Reading.Portrait);
+    if (!bPortrait) {
+        TradeTool->SetBrushFromTexture(Marks.FindRef(Reading.Mark), false);
+        if (!Symbol.IsNull()) TradeTool->SetBrushFromSoftTexture(Symbol, false);
+    }
+    const bool bGild = !bPortrait && (Symbol.IsNull() || (Current.Proficiency && !bBonus && !Reading.bMajor));
+    TradeTool->SetColorAndOpacity(bGild ? Style.Caution : FLinearColor::White);
+
+    const auto *Settings = UMythicUserSettings::Get();
+    const bool bQuiet = Settings && (Settings->GetReducedInterfaceMotion() || Settings->GetQuietFlashes());
+    Wax->SetVisibility(ESlateVisibility::HitTestInvisible);
+    Wax->Reveal();
+    Sparks->Reveal();
+    if (auto *Ink = Sparks->GetDynamicMaterial()) {
+        Ink->SetScalarParameterValue(TEXT("QuietFlashes"), bQuiet ? 1.f : 0.f);
+        Ink->SetScalarParameterValue(TEXT("Major"), Reading.bMajor ? 1.f : 0.f);
+    }
+    UMythicInterfaceAudioSubsystem::Respond(this, Reading.bMajor ? EMythicInterfaceSound::Gilt : EMythicInterfaceSound::Knot);
+    APawn *Pawn = GetOwningPlayerPawn();
+    if (!bQuiet && Celebration && Pawn && Pawn->IsLocallyControlled() && Pawn->GetRootComponent()) {
+        PlayerSparks = UNiagaraFunctionLibrary::SpawnSystemAttached(Celebration, Pawn->GetRootComponent(),
+            NAME_None, FVector(0.f, 0.f, -58.f), FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true);
+    }
+}
+
+void UMythicHudBannerWidget::StopSparks() {
+    if (auto *Effect = PlayerSparks.Get()) Effect->Deactivate();
+    PlayerSparks.Reset();
+}
+
 void UMythicHudBannerWidget::HideCurrent() {
+    StopSparks();
     UMythicUIManagerSubsystem::Transition(BannerRoot, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(this, &ThisClass::PlayNext));
 }

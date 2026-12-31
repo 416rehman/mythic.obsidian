@@ -8,6 +8,7 @@
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
+#include "UI/Widgets/MythicIllustration.h"
 #include "Components/ListView.h"
 #include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
@@ -173,9 +174,9 @@ TSoftObjectPtr<UTexture2D> UMythicGrantLine::SymbolFor(const FProficiencyGrantPr
 }
 
 void UMythicGrantLine::Present(const FProficiencyGrantPreview &Grant) {
-    // The previous reward can still be on this recycled line while the new drawing streams.
-    Picture->SetBrushFromTexture(nullptr, false);
-    Picture->SetBrushFromSoftTexture(SymbolFor(Grant), false);
+    if (!Picture->SetStat(Grant.Stat) && !UMythicIllustration::Paint(Picture, Grant.Portrait)) {
+        Picture->SetIcon(SymbolFor(Grant));
+    }
     Wording->SetText(Grant.Description);
 }
 
@@ -334,7 +335,6 @@ void UMythicProficiencyPageWidget::NativeOnActivated() {
 }
 
 void UMythicProficiencyPageWidget::NativeOnDeactivated() {
-    RememberReading();
     if (Stats.IsValid()) Stats->OnStatChanged.RemoveAll(this);
     if (Progression.IsValid()) Progression->OnRosterChanged.RemoveAll(this);
     UMythicUIManagerSubsystem::CancelTransition(Leaves);
@@ -415,18 +415,8 @@ void UMythicProficiencyPageWidget::ReadRoster() {
     if (IsActivated()) RequestRefreshFocus();
 }
 
-void UMythicProficiencyPageWidget::RememberReading() {
-    // A quick turn can skip a trade before its name appears.
-    if (DisplayedTrade.IsValid() && Progression.IsValid() && GetRenderOpacity() > 0.f
-        && Lettering->IsVisible() && Lettering->GetRenderOpacity() > 0.f
-        && Headline->IsVisible() && Headline->GetRenderOpacity() > 0.f) {
-        Progression->OnTradeRead.Broadcast(DisplayedTrade, DisplayedLevel);
-    }
-}
-
 void UMythicProficiencyPageWidget::SelectTrade(UObject *Object) {
     if (!Object || !IsActivated()) return;
-    RememberReading();
     SelectedTrade = CastChecked<UMythicProficiencyVM>(Object)->Progress.TrackTag;
     bInspecting = bKeepPlace && SelectedTrade == DisplayedTrade;
     bKeepPlace = false;
@@ -813,9 +803,9 @@ void UMythicProficiencyPageWidget::ShowReward() {
     const auto *Row = Trades->GetSelectedItem<UMythicProficiencyVM>();
     if (!IsActivated() || DisplayedTrade != SelectedTrade || PendingLevel || !Row || !Steps.IsValidIndex(ReadingMark)) return;
     auto &Preview = Steps[ReadingMark];
-    const bool bTrackIcon = Preview.Icon.IsNull();
-    RewardIcon->SetBrushFromTexture(nullptr, false);
-    RewardIcon->SetBrushFromSoftTexture(bTrackIcon ? Row->Progress.Icon : Preview.Icon, false);
+    const bool bGain = Preview.Icon.IsNull() && RewardIcon->SetStat(Preview.GainStat);
+    const bool bTrackIcon = !bGain && Preview.Icon.IsNull();
+    if (!bGain) RewardIcon->SetIcon(bTrackIcon ? Row->Progress.Icon : Preview.Icon);
     RewardIcon->SetColorAndOpacity(bTrackIcon ? ToolInk : FLinearColor::White);
     if (auto *Light = RewardLight->GetDynamicMaterial()) {
         Light->SetScalarParameterValue(TEXT("Earned"), Preview.Level <= Row->Progress.Level ? 1.f : 0.f);

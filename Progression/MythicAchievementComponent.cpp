@@ -8,6 +8,7 @@
 
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Player/MythicPlayerState.h"
+#include "Player/MythicPlayerController.h"
 #include "Mythic/Settings/MythicValuesSettings.h"
 #include "Mythic/Mythic.h"
 
@@ -228,6 +229,10 @@ void UMythicAchievementComponent::EvaluateBatch(const TSet<int32> &Indices) {
 
 void UMythicAchievementComponent::UnlockAchievement(const UMythicAchievementDefinition &Def) {
     UnlockedAchievements.AddTag(Def.AchievementTag);
+    // The story tag can synchronously open another rule. Show its cause first.
+    if (!bIsRestoring) {
+        if (auto *Player = Cast<AMythicPlayerController>(ResolvePC())) Player->ClientNotifyDiscovery(&Def, 1);
+    }
     UE_LOG(Myth, Log, TEXT("Achievements: %s unlocked '%s'"), *GetNameSafe(GetOwner()), *Def.AchievementTag.ToString());
 
     if (UMythicNarrativeStateComponent *Narrative = ResolveNarrative()) {

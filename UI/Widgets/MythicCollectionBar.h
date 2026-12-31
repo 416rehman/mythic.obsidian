@@ -76,6 +76,8 @@ public:
     static bool IsInView(const UListView &List, UObject *Item);
     void UpdatePageHints();
     const TArray<UObject *> &Matches() const { return Results; }
+    /** A result may contain several entries. Check that one entry matches before counting the whole result. */
+    TDelegate<bool(UObject *, TConstArrayView<FString>)> MatchEntry;
     FSimpleDelegate OnFilterChanged;
     FSimpleDelegate OnControlsFocusChanged;
     TDelegate<UListView *()> PageSource;

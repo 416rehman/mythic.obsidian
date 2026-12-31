@@ -30,9 +30,10 @@ bool FRewardsToGive::Give(APlayerController *PlayerController, bool IsPrivateIte
     return GiveAll(Items, Loot);
 }
 
-FMythicRewardReceipt FRewardsToGive::GiveToPack(AMythicPlayerController &Player) const {
+FMythicRewardReceipt FRewardsToGive::GiveToPack(AMythicPlayerController &Player, bool bAnnouncedByMilestone) const {
     FItemRewardContext Items(&Player);
     Items.InventoryProvider = &Player;
+    Items.bAnnouncedByMilestone = bAnnouncedByMilestone;
     FLootRewardContext Loot(&Player);
     Loot.PutInInventory = Player.GetInventoryComponent();
     if ((ItemReward || LootReward) && !IsValid(Loot.PutInInventory)) return {};
@@ -40,7 +41,7 @@ FMythicRewardReceipt FRewardsToGive::GiveToPack(AMythicPlayerController &Player)
     return {bSucceeded, Items.bDropped || Loot.bDropped};
 }
 
-FMythicRewardReceipt FRewardsToGive::GiveSingleToPack(URewardBase &Reward, AMythicPlayerController &Player) {
+FMythicRewardReceipt FRewardsToGive::GiveMilestoneGrant(URewardBase &Reward, AMythicPlayerController &Player) {
     if (!Player.HasAuthority()) return {};
     // Item, loot and XP rewards each read fields beyond the base context.
     FRewardsToGive Grant;
@@ -51,7 +52,7 @@ FMythicRewardReceipt FRewardsToGive::GiveSingleToPack(URewardBase &Reward, AMyth
         FRewardContext Context(&Player);
         return {Reward.Give(Context), Context.bDropped};
     }
-    return Grant.GiveToPack(Player);
+    return Grant.GiveToPack(Player, true);
 }
 
 bool FRewardsToGive::GiveAll(FItemRewardContext& Items, FLootRewardContext& Loot) const {

@@ -85,8 +85,12 @@ void UMythicObjectiveTrackerWidget::ReconcileTasks() {
         }
         const bool bFollowing = Current->TrackingId == FollowedId;
         bFound |= bFollowing;
-        if (Current->Definition && (bFollowing != Line.bFollowed || Current->CurrentCount != Line.Notice.Count)) {
-            PresentTask(Tracker->DescribeTask(*Current));
+        const auto Updated = Tracker->DescribeTask(*Current);
+        if (Updated.Text.IsEmptyOrWhitespace()) {
+            RetireRow(Index);
+        } else if (bFollowing != Line.bFollowed || Updated.Count != Line.Notice.Count || Updated.Total != Line.Notice.Total
+                   || !Updated.Text.EqualTo(Line.Notice.Text) || !Updated.Detail.EqualTo(Line.Notice.Detail)) {
+            PresentTask(Updated);
         }
     }
 

@@ -8,18 +8,21 @@
 
 class UImage;
 class UMaterialInstanceDynamic;
+class UMaterialInterface;
 
 UCLASS()
 class MYTHIC_API UMythicBarWidget : public UUserWidget {
     GENERATED_BODY()
 
 public:
-    /** Set the fill directly. Clamped to 0-1. Cheap enough to call as often as you like. */
+    /** Accepts a fraction of the full amount. Values outside zero to one are clamped. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Bar")
     void SetPercent(float InPercent);
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Bar")
     float GetPercent() const { return Percent; }
+
+    void PresentHealth(float Amount, bool bShow, bool bReducedMotion);
 
 protected:
     virtual void NativeConstruct() override;
@@ -29,7 +32,11 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Fill;
 
-    /** Scalar parameter to write. "Percent" matches M_UI_BarHand, which the vitals bars already use. */
+    /** Optional liquid fill for a nameplate. Other uses keep the brush on the image. */
+    UPROPERTY(EditAnywhere, Category = "Mythic|Bar")
+    TObjectPtr<UMaterialInterface> HealthMaterial;
+
+    /** Material input for the amount shown. Zero is empty and one is full. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Bar")
     FName PercentParameter = FName("Percent");
 
@@ -40,4 +47,5 @@ private:
     TObjectPtr<UMaterialInstanceDynamic> FillMID;
 
     float Percent = 0.0f;
+    bool bReadingHealth = false;
 };

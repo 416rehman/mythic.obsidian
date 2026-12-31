@@ -1,6 +1,7 @@
 
 
 #include "MythicHUDLayout.h"
+#include "UI/HUD/MythicHudBannerWidget.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "CommonUIExtensions.h"
@@ -227,6 +228,7 @@ void UMythicHUDLayout::BindCombatState() {
     bInCombat = UMythicTagComponent::Has(ASC, GAS_STATE_INCOMBAT);
     bDowned = UMythicTagComponent::Has(ASC, GAS_STATE_DOWNED);
     bDead = UMythicTagComponent::Has(ASC, GAS_STATE_DEAD);
+    if (HudBanner) HudBanner->SetInDanger(bInCombat || bDowned || bDead);
     for (const auto *State : HudCombatStates) {
         UMythicTagComponent::OnHeld(*ASC, *State).AddUObject(this, &UMythicHUDLayout::HandleCombatTagChanged);
     }
@@ -238,6 +240,7 @@ void UMythicHUDLayout::HandleCombatTagChanged(const FGameplayTag Tag, int32 NewC
     if (Tag == GAS_STATE_DOWNED) bDowned = bHeld;
     else if (Tag == GAS_STATE_DEAD) bDead = bHeld;
     else bInCombat = bHeld;
+    if (HudBanner) HudBanner->SetInDanger(bInCombat || bDowned || bDead);
     if (bHeld) InterruptReading();
     SetSalienceTicking(true);
 }

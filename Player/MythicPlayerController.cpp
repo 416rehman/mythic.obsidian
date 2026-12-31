@@ -2758,10 +2758,25 @@ void AMythicPlayerController::ClientReceiveHarvestFeedback_Implementation(
     RaiseHudNotice(Notice);
 }
 
-void AMythicPlayerController::ClientNotifyProficiencyLevel_Implementation(UProficiencyDefinition *Trade, int32 OldLevel, int32 NewLevel) {
-    if (!Trade || NewLevel <= OldLevel) return;
+void AMythicPlayerController::ClientNotifyProficiencyLevel_Implementation(
+    UProficiencyDefinition *Trade, const TArray<FProficiencyAward> &Awards) {
+    if (!Trade) return;
     FMythicHudNotice Notice;
-    Notice.SetLevels(*Trade, OldLevel, NewLevel);
+    Notice.Kind = EMythicNoticeKind::Celebration;
+    Notice.Proficiency = Trade;
+    Notice.Text = Trade->Name;
+    for (const auto &Award : Awards) {
+        Notice.Award = Award;
+        RaiseHudNotice(Notice);
+    }
+}
+
+void AMythicPlayerController::ClientNotifyDiscovery_Implementation(const UDataAsset *Definition, int32 Capacity) {
+    if (!Definition) return;
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Celebration;
+    Notice.Discovery = Definition;
+    Notice.Count = Capacity;
     RaiseHudNotice(Notice);
 }
 
@@ -2780,7 +2795,11 @@ void AMythicPlayerController::ClientNotifyCompanionBetrayed_Implementation(const
 }
 
 void AMythicPlayerController::RaiseHudNotice(const FMythicHudNotice &Notice) {
-    if (Notice.Text.IsEmpty() && Notice.Detail.IsEmpty() && !Notice.Gold) return;
+    if (Notice.IsAward()) {
+        WaitingAwards.Add(Notice);
+    } else if (Notice.Text.IsEmpty() && Notice.Detail.IsEmpty() && !Notice.Gold) {
+        return;
+    }
     OnHudNotice.Broadcast(Notice);
     if (auto *Local = GetLocalPlayer()) {
         if (auto *Audio = Local->GetSubsystem<UMythicInterfaceAudioSubsystem>()) {
@@ -2833,8 +2852,16 @@ void AMythicPlayerController::ClientNotifyLootPickup_Implementation(const UItemD
     if (Item && Quantity > 0) RaiseHudNotice(FMythicHudNotice::ForPickup(*Item, Quantity, bGold));
 }
 
-void AMythicPlayerController::ClientNotifyRewardCelebration_Implementation(UItemDefinition *ItemDef, int32 Quantity) {
-    OnRewardCelebration(ItemDef, Quantity);
+void AMythicPlayerController::ClientNotifyRewardCelebration_Implementation(
+    UItemDefinition *ItemDef, int32 Quantity, bool bDroppedNearby) {
+    if (!ItemDef || Quantity <= 0) return;
+    FMythicHudNotice Notice;
+    Notice.Kind = EMythicNoticeKind::Celebration;
+    Notice.Text = ItemDef->Name;
+    Notice.Pickup = ItemDef;
+    Notice.Count = Quantity;
+    Notice.bDroppedNearby = bDroppedNearby;
+    RaiseHudNotice(Notice);
 }
 
 void AMythicPlayerController::ClientNotifyTradeResult_Implementation(EMythicTradeResult Result) {

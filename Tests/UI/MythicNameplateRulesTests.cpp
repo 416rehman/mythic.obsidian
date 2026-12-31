@@ -253,12 +253,22 @@ bool FMythicNameplateHealthAndTimingRulesTest::RunTest(const FString &Parameters
     Health.bCurrentCombatTarget = true;
     TestTrue(TEXT("current target shows a full health bar"),
              FMythicNameplateRules::ShouldShowHealth(EMythicNameplateDisclosureTier::Context, Health));
-    Health.bCurrentCombatTarget = false;
     Health.bDownedOrDying = true;
-    TestTrue(TEXT("downed subject remains a safety read"),
+    TestFalse(TEXT("The downed mark replaces an empty band on a target"),
+              FMythicNameplateRules::ShouldShowHealth(EMythicNameplateDisclosureTier::Context, Health));
+    Health.bCurrentCombatTarget = false;
+    Health.bCanAssist = true;
+    Health.bInjured = true;
+    TestFalse(TEXT("A rescuer sees the rescue state without a second gauge"),
+              FMythicNameplateRules::ShouldShowHealth(EMythicNameplateDisclosureTier::Focus, Health));
+    TestEqual(TEXT("A downed ally keeps priority over ambient plates"),
+              FMythicNameplateRules::ResolveLane(EMythicNameplatePrimaryCue::Downed, false),
+              EMythicNameplateLane::Safety);
+    Health.bDownedOrDying = false;
+    TestTrue(TEXT("Health returns when the ally stands"),
              FMythicNameplateRules::ShouldShowHealth(EMythicNameplateDisclosureTier::Context, Health));
     Health.bHealthPresentationPermitted = false;
-    TestFalse(TEXT("health permission fails closed despite safety state"),
+    TestFalse(TEXT("An assist cannot reveal private health"),
               FMythicNameplateRules::ShouldShowHealth(EMythicNameplateDisclosureTier::Focus, Health));
 
     FMythicNameplateLevelContext Level;

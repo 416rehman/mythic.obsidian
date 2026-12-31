@@ -2,7 +2,6 @@
 
 #include "MythicHudNotice.h"
 #include "Itemization/Inventory/ItemDefinition.h"
-#include "Player/Proficiency/ProficiencyDefinition.h"
 
 FMythicHudNotice FMythicHudNotice::ForPickup(const UItemDefinition &Item, int32 Quantity, bool bGold) {
     FMythicHudNotice Notice;
@@ -19,40 +18,34 @@ FMythicHudNotice FMythicHudNotice::ForPickup(const UItemDefinition &Item, int32 
     return Notice;
 }
 
-void FMythicHudNotice::SetLevels(UProficiencyDefinition &Trade, int32 Before, int32 After) {
-    Kind = EMythicNoticeKind::Progression;
-    Proficiency = &Trade;
-    PreviousLevel = Before;
-    NewLevel = After;
-    Text = Trade.Name;
-
-    TArray<FText> Titles;
-    for (int32 Index = Trade.FirstMarkAt(Before); Index < Trade.KeyMilestones.Num(); ++Index) {
-        const int32 Level = Trade.GetMilestoneLevel(Index);
-        if (Level > After) break;
-        const auto &Title = Trade.KeyMilestones[Index].Name;
-        if (Before < Level && !Title.IsEmpty()) Titles.Add(Title);
+void FMythicAwardQueue::Add(const FMythicHudNotice &Award) {
+    if (!Award.IsAward()) return;
+    if (Award.Pickup && Award.Count > 0 && !Pending.IsEmpty()) {
+        auto &Last = Pending.Last();
+        if (Last.Pickup == Award.Pickup && Last.bDroppedNearby == Award.bDroppedNearby
+            && Last.Count <= MAX_int32 - Award.Count) {
+            Last.Count += Award.Count;
+            return;
+        }
     }
-    TitleCount = Titles.Num();
-    LatestTitle = Titles.IsEmpty() ? FText::GetEmpty() : Titles.Last();
-    Detail = FText::Join(NSLOCTEXT("MythicProficiencies", "BetweenTitles", ", "), Titles);
+    Pending.Add(Award);
 }
 
-FText FMythicHudNotice::BannerDetail(int32 TitleLimit) const {
-    if (!Proficiency || TitleCount <= FMath::Max(1, TitleLimit)) return Detail;
-    return FText::Format(NSLOCTEXT("MythicProficiencies", "OtherTitles", "{0}  ·  {1} more"),
-        LatestTitle, FText::AsNumber(TitleCount - 1));
-}
-
-bool FMythicHudNotice::CombineLevels(const FMythicHudNotice &Other) {
-    if (!Proficiency || Proficiency != Other.Proficiency) return false;
-    SetLevels(*Proficiency, FMath::Min(PreviousLevel, Other.PreviousLevel), FMath::Max(NewLevel, Other.NewLevel));
+bool FMythicAwardQueue::Take(FMythicHudNotice &Out) {
+    if (!Pending.IsValidIndex(Next)) return false;
+    Out = MoveTemp(Pending[Next++]);
+    if (Next == Pending.Num()) {
+        Pending.Reset();
+        Next = 0;
+    } else if (Next >= Pending.Num() - Next) {
+        Pending.RemoveAt(0, Next, EAllowShrinking::No);
+        Next = 0;
+    }
     return true;
 }
 
-bool FMythicHudNotice::RetireReadLevels(FGameplayTag Track, int32 Through) {
-    if (!Proficiency || Proficiency->TrackTag != Track) return false;
-    if (NewLevel <= Through) return true;
-    if (PreviousLevel < Through) SetLevels(*Proficiency, Through, NewLevel);
-    return false;
+void FMythicAwardQueue::Restore(FMythicHudNotice &&Interrupted) {
+    if (!Interrupted.IsAward()) return;
+    if (Next > 0) Pending[--Next] = MoveTemp(Interrupted);
+    else Pending.Insert(MoveTemp(Interrupted), 0);
 }

@@ -10,12 +10,16 @@
 
 #include "Mythic/Narrative/MythicNarrativeStateComponent.h"
 #include "Mythic/Player/MythicPlayerState.h"
+#include "Player/MythicPlayerController.h"
 #include "Mythic/Settings/MythicValuesSettings.h"
 #include "Mythic/Rewards/RewardBase.h"
 #include "Mythic/Mythic.h"
 
 #include "Mythic/Itemization/InventoryProviderInterface.h"
 #include "Mythic/Itemization/MythicTags_Conversion.h"
+#include "Engine/GameInstance.h"
+#include "Itemization/Conversion/ConversionRecipe.h"
+#include "Itemization/Conversion/ConversionSubsystem.h"
 
 #include "GAS/MythicCombatComponent.h"
 #include "GameFramework/PlayerState.h"
@@ -199,6 +203,13 @@ bool UMythicUnlockComponent::EvaluatePass() {
     return bAppliedAny;
 }
 
+void UMythicUnlockComponent::NotifyDiscovery(const UDataAsset &Definition, int32 Capacity) const {
+    if (bIsRestoring) return;
+    if (auto *Player = Cast<AMythicPlayerController>(ResolvePC())) {
+        Player->ClientNotifyDiscovery(&Definition, Capacity);
+    }
+}
+
 bool UMythicUnlockComponent::ApplyRule(const UMythicUnlockRule &Rule) {
     const AMythicPlayerState* OwnerPS = Cast<AMythicPlayerState>(GetOwner());
     if (!OwnerPS) return false;
@@ -209,43 +220,44 @@ bool UMythicUnlockComponent::ApplyRule(const UMythicUnlockRule &Rule) {
         APlayerController* PC = ResolvePC();
         if (!PC || !Rule.OptionalReward.Give(PC)) return false;
     }
+    auto *Skills = OwnerPS->GetSkillComponent();
+    auto *Runes = OwnerPS->GetRuneComponent();
     switch (Rule.Effect) {
-        case EMythicUnlockEffect::UnlockSkill:
-        case EMythicUnlockEffect::UnlockPerk:
-            GrantedUnlockTags.AddTag(Rule.EffectPayloadTag);
-            if (UMythicSkillComponent* Skills = OwnerPS->GetSkillComponent()) Skills->HandlePermanentTag(Rule.EffectPayloadTag);
-            break;
-        case EMythicUnlockEffect::GrantSkillSlot:
-            if (const AMythicPlayerState *PS = Cast<AMythicPlayerState>(GetOwner())) {
-                if (UMythicSkillComponent *SkillComp = PS->GetSkillComponent()) {
-                    SkillComp->GrantSlot();
-                }
-            }
-            break;
-        case EMythicUnlockEffect::GrantSkillModifierSlot:
-            if (const AMythicPlayerState *PS = Cast<AMythicPlayerState>(GetOwner())) {
-                if (UMythicSkillComponent *SkillComp = PS->GetSkillComponent()) {
-                    SkillComp->GrantModifierCapacity();
-                }
-            }
-            break;
-        case EMythicUnlockEffect::GrantPerkSlot:
-            if (const AMythicPlayerState *PS = Cast<AMythicPlayerState>(GetOwner())) {
-                if (UMythicRuneComponent *Runes = PS->GetRuneComponent()) {
-                    Runes->GrantSlot();
-                }
-            }
-            break;
-        case EMythicUnlockEffect::GrantTitle:
-        case EMythicUnlockEffect::GrantCosmetic:
-            if (Rule.EffectPayloadTag.IsValid() && !GrantedUnlockTags.HasTagExact(Rule.EffectPayloadTag)) {
-                GrantedUnlockTags.AddTag(Rule.EffectPayloadTag);
-            }
-            break;
-        case EMythicUnlockEffect::UnlockRecipe:
-            ServerLearnRecipe(Rule.EffectPayloadTag);
-            break;
-        case EMythicUnlockEffect::UnlockFastTravel:
+    case EMythicUnlockEffect::UnlockSkill:
+    case EMythicUnlockEffect::UnlockPerk:
+    case EMythicUnlockEffect::GrantTitle:
+    case EMythicUnlockEffect::GrantCosmetic: {
+        if (!Rule.EffectPayloadTag.IsValid()) break;
+        const bool bNew = !GrantedUnlockTags.HasTagExact(Rule.EffectPayloadTag);
+        GrantedUnlockTags.AddTag(Rule.EffectPayloadTag);
+        if (Skills && (Rule.Effect == EMythicUnlockEffect::UnlockSkill || Rule.Effect == EMythicUnlockEffect::UnlockPerk)) {
+            Skills->HandlePermanentTag(Rule.EffectPayloadTag);
+        }
+        if (bNew) NotifyDiscovery(Rule);
+        break;
+    }
+    case EMythicUnlockEffect::GrantSkillSlot: {
+        const int32 Before = Skills->GetUnlockedSlots();
+        Skills->GrantSlot();
+        if (Skills->GetUnlockedSlots() > Before) NotifyDiscovery(Rule, Skills->GetUnlockedSlots());
+        break;
+    }
+    case EMythicUnlockEffect::GrantSkillModifierSlot: {
+        const int32 Before = Skills->GetModifierCapacity();
+        Skills->GrantModifierCapacity();
+        if (Skills->GetModifierCapacity() > Before) NotifyDiscovery(Rule, Skills->GetModifierCapacity());
+        break;
+    }
+    case EMythicUnlockEffect::GrantPerkSlot: {
+        const int32 Before = Runes->GetUnlockedSlots();
+        Runes->GrantSlot();
+        if (Runes->GetUnlockedSlots() > Before) NotifyDiscovery(Rule, Runes->GetUnlockedSlots());
+        break;
+    }
+    case EMythicUnlockEffect::UnlockRecipe:
+        ServerLearnRecipe(Rule.EffectPayloadTag, &Rule);
+        break;
+    case EMythicUnlockEffect::UnlockFastTravel:
             UE_LOG(Myth, Log, TEXT("Unlocks: UnlockFastTravel %s (integration point — wire the fast-travel graph here)"),
                    *Rule.EffectPayloadTag.ToString());
             break;
@@ -267,7 +279,7 @@ void UMythicUnlockComponent::EnsureSchematicTagOnASC(const FGameplayTag &Schemat
     if (ASC) UMythicTagComponent::Set(*ASC, SchematicTag, true);
 }
 
-bool UMythicUnlockComponent::ServerLearnRecipe(FGameplayTag SchematicTag) {
+bool UMythicUnlockComponent::ServerLearnRecipe(FGameplayTag SchematicTag, const UDataAsset *Source) {
     const AActor *Owner = GetOwner();
     if (!Owner || !Owner->HasAuthority()) {
         return false;
@@ -278,6 +290,10 @@ bool UMythicUnlockComponent::ServerLearnRecipe(FGameplayTag SchematicTag) {
     }
     GrantedUnlockTags.AddTag(SchematicTag);
     EnsureSchematicTagOnASC(SchematicTag);
+    const auto *Conversions = UGameInstance::GetSubsystem<UConversionSubsystem>(Owner->GetGameInstance());
+    const auto *Recipe = Conversions ? Conversions->GetRecipeById(SchematicTag) : nullptr;
+    if (Recipe) NotifyDiscovery(*Recipe);
+    else if (Source) NotifyDiscovery(*Source);
     EnqueueAndDrain(SchematicTag);
     return true;
 }

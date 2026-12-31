@@ -14,6 +14,14 @@ bool UMythicIllustration::Paint(UImage *Image, const FSoftObjectPath &Definition
     return true;
 }
 
+bool UMythicIllustration::SetStat(FGameplayTag Stat) {
+    const auto *Kit = Stat.IsValid() ? UMythicUIKit::Get() : nullptr;
+    const auto *Mark = Kit ? Kit->StatMarks.Find(Stat) : nullptr;
+    if (!Mark || !Mark->GetResourceObject()) return false;
+    SetBrush(*Mark);
+    return true;
+}
+
 void UMythicIllustration::SetItem(const UItemDefinition *Definition) {
     if (Definition && Paint(this, FSoftObjectPath(Definition))) return;
     SetBrush(FSlateBrush());

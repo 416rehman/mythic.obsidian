@@ -6,6 +6,8 @@
 #include "ProficiencyDefinition.h"
 #include "Net/UnrealNetwork.h"
 #include "Rewards/AttributeReward.h"
+#include "Rewards/ItemReward.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "GAS/MythicStatComponent.h"
@@ -201,6 +203,34 @@ FMythicStat FProficiency::GetProgressCapacityAttribute() const {
     return Definition ? Definition->GetProgressCapacityAttribute() : FMythicStat();
 }
 
+void FProficiencyAward::Record(TArray<FProficiencyAward> &Out, int32 First, const FMilestone &Step,
+    int32 Index, const FMythicRewardReceipt &Receipt) {
+    // GenerateTrack appends the ordinary stat to the authored rewards.
+    if (Index == Step.Rewards.Num() - 1) {
+        Out[First].Count = Receipt.bSucceeded ? 1 : 0;
+        return;
+    }
+    if (!Receipt.bSucceeded) return;
+    const auto *Item = Cast<UItemReward>(Step.Rewards[Index]);
+    if (Item) {
+        if (!Item->bCelebrate || !Item->Item || Item->Quantity <= 0) return;
+        for (int32 Earlier = First + 1; Earlier < Out.Num(); ++Earlier) {
+            auto &Prior = Out[Earlier];
+            if (Prior.bDroppedNearby != Receipt.bDroppedNearby) continue;
+            const auto *Other = Cast<UItemReward>(Step.Rewards[Prior.Grant]);
+            if (Other && Other->Item == Item->Item && Prior.Count <= MAX_int32 - Item->Quantity) {
+                Prior.Count += Item->Quantity;
+                return;
+            }
+        }
+    }
+    auto &Grant = Out.AddDefaulted_GetRef();
+    Grant.Level = Step.Level;
+    Grant.Grant = Index;
+    Grant.Count = Item ? Item->Quantity : 1;
+    Grant.bDroppedNearby = Receipt.bDroppedNearby;
+}
+
 void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttributeChangeData) {
     auto NewValue = OnAttributeChangeData.NewValue;
     auto OldValue = OnAttributeChangeData.OldValue;
@@ -223,13 +253,21 @@ void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttrib
     auto *Player = Cast<AMythicPlayerController>(GetOwner());
     if (!Player || !Player->HasAuthority()) return;
 
+    TArray<FProficiencyAward> Awards;
+    Awards.Reserve(NewLevel - OldLevel);
     for (int32 Level = OldLevel; Level < NewLevel && Level < Proficiency->Track.Num(); ++Level) {
         auto &Milestone = Proficiency->Track[Level];
         UE_LOG(Myth, Log, TEXT("%s Proficiency Reward: Level %d: %s"),
                *Proficiency->Definition->Name.ToString(), Level + 1, *Milestone.Name.ToString());
 
-        for (auto Reward : Milestone.Rewards) {
-            if (Reward && !FRewardsToGive::GiveSingleToPack(*Reward, *Player).bSucceeded) {
+        const int32 First = Awards.AddDefaulted();
+        Awards[First].Level = Milestone.Level;
+        for (int32 Index = 0; Index < Milestone.Rewards.Num(); ++Index) {
+            auto *Reward = Milestone.Rewards[Index];
+            if (!Reward) continue;
+            const auto Receipt = FRewardsToGive::GiveMilestoneGrant(*Reward, *Player);
+            FProficiencyAward::Record(Awards, First, Milestone, Index, Receipt);
+            if (!Receipt.bSucceeded) {
                 UE_LOG(Myth, Warning, TEXT("Unable to deliver %s at %s level %d"),
                     *GetNameSafe(Reward), *GetNameSafe(Proficiency->Definition), Level + 1);
             }
@@ -239,7 +277,7 @@ void UProficiencyComponent::OnAttributeChanged(const FMythicStatChange &OnAttrib
     UE_LOG(Myth, Log, TEXT("%s Proficiency: XP: %.0f -> %.0f (Level %d -> %d)"),
            *Proficiency->Definition->Name.ToString(), OldValue, NewValue, OldLevel, NewLevel);
 
-    Player->ClientNotifyProficiencyLevel(Proficiency->Definition, OldLevel, NewLevel);
+    if (!Awards.IsEmpty()) Player->ClientNotifyProficiencyLevel(Proficiency->Definition, Awards);
 }
 
 bool UProficiencyComponent::ConfigureProgressionAttribute(FProficiency &Proficiency) {
@@ -600,11 +638,30 @@ void FProficiencyMilestonePreview::UpdateDistance(float CurrentXP) {
 }
 
 namespace {
-FText DescribeLevel(const UProficiencyDefinition &Definition, int32 Level) {
+FGameplayTag StatOf(const FMythicStatDefinitionHandle &Handle) {
+    const auto *Stat = Handle.GetAsset();
+    return Stat ? Stat->StatTag : FGameplayTag();
+}
+
+FText DescribeLevel(const UProficiencyDefinition &Definition, int32 Level, FGameplayTag *OutStat = nullptr) {
     if (Level <= 1 || Definition.AttributeGoals.IsEmpty()) return FText::GetEmpty();
     float Amount;
     const auto &Gain = LevelGain(Definition, Level - 1, Amount);
+    if (OutStat) *OutStat = StatOf(Gain.TargetStat);
     return UAttributeReward::DescribeChange(Gain.TargetStat, Gain.Modifier, Amount);
+}
+
+FProficiencyGrantPreview DescribeGrant(const URewardBase &Reward) {
+    FProficiencyGrantPreview Entry;
+    Entry.Description = Reward.GetPreviewText();
+    Entry.Kind = Reward.GetClass();
+    Entry.Icon = Reward.GetPreviewIcon();
+    if (const auto *Item = Cast<UItemReward>(&Reward); Item && Item->Item) {
+        Entry.Portrait = FSoftObjectPath(Item->Item);
+    } else if (const auto *Gain = Cast<UAttributeReward>(&Reward); Gain && Entry.Icon.IsNull()) {
+        Entry.Stat = StatOf(Gain->TargetStat);
+    }
+    return Entry;
 }
 
 FProficiencyMilestonePreview DescribeStep(const UProficiencyDefinition &Definition, int32 Level, float CurrentXP,
@@ -619,20 +676,49 @@ FProficiencyMilestonePreview DescribeStep(const UProficiencyDefinition &Definiti
         TArray<FText> Spoken;
         for (const URewardBase *Reward : Mark->Rewards) {
             if (!Reward) continue;
-            const FText Grant = Reward->GetPreviewText();
-            if (Grant.IsEmpty()) continue;
-            auto &Entry = Preview.Grants.AddDefaulted_GetRef();
-            Entry.Description = Grant;
-            Entry.Kind = Reward->GetClass();
-            Entry.Icon = Reward->GetPreviewIcon();
-            Spoken.Add(Grant);
+            auto Grant = DescribeGrant(*Reward);
+            if (Grant.Description.IsEmptyOrWhitespace()) continue;
+            Spoken.Add(Grant.Description);
+            Preview.Grants.Add(MoveTemp(Grant));
         }
         Preview.Benefits = FText::Join(FText::FromString(TEXT("\n")), Spoken);
         Preview.bMilestone = !Preview.Name.IsEmpty() || !Preview.Grants.IsEmpty();
     }
-    Preview.RegularGain = DescribeLevel(Definition, Level);
+    Preview.RegularGain = DescribeLevel(Definition, Level, &Preview.GainStat);
     return Preview;
 }
+}
+
+FProficiencyGrantPreview UProficiencyComponent::ReadAward(const UProficiencyDefinition &Trade,
+    const FProficiencyAward &Award, FText &Title, TSoftObjectPtr<UTexture2D> &Emblem) {
+    Title = FText::GetEmpty();
+    Emblem = Trade.Icon;
+    FProficiencyGrantPreview Grant;
+    if (Award.Level < 1 || Award.Level > Trade.MaxLevel) return Grant;
+    const int32 Index = Trade.FirstMarkAt(Award.Level);
+    const auto *Mark = Trade.GetMilestoneLevel(Index) == Award.Level ? &Trade.KeyMilestones[Index] : nullptr;
+    if (Mark) {
+        Title = Mark->Name;
+        if (!Mark->Icon.IsNull()) Emblem = Mark->Icon;
+    }
+    if (Award.Count < 1) return Grant;
+    if (Award.Grant == INDEX_NONE) {
+        Grant.Kind = UAttributeReward::StaticClass();
+        Grant.Description = DescribeLevel(Trade, Award.Level, &Grant.Stat);
+        return Grant;
+    }
+    if (!Mark || !Mark->Rewards.IsValidIndex(Award.Grant)) return Grant;
+    const URewardBase *Reward = Mark->Rewards[Award.Grant];
+    if (!Reward) return Grant;
+    Grant = DescribeGrant(*Reward);
+    if (const auto *Item = Cast<UItemReward>(Reward); Item && Item->Item && Item->Quantity != Award.Count) {
+        Grant.Description = FText::Format(NSLOCTEXT("Mythic", "ItemRewardQuantity", "{0} × {1}"),
+            FText::AsNumber(Award.Count), Item->Item->Name);
+    }
+    if (Award.bDroppedNearby && !Grant.Description.IsEmpty()) {
+        Grant.Description = FText::Format(NSLOCTEXT("MythicProficiencies", "Nearby", "{0} · Dropped nearby"), Grant.Description);
+    }
+    return Grant;
 }
 
 FProficiencySummary UProficiencyComponent::GetStanding(int32 Index) const {

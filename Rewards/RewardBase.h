@@ -80,10 +80,10 @@ struct FRewardsToGive {
     bool Give(APlayerController *PlayerController, bool IsPrivateItem = true, int32 ItemLevel = 0, FVector SpawnLocation = FVector::ZeroVector) const;
 
     /** Items go into the player's pack. What does not fit drops beside the player. */
-    FMythicRewardReceipt GiveToPack(AMythicPlayerController &Player) const;
+    FMythicRewardReceipt GiveToPack(AMythicPlayerController &Player, bool bAnnouncedByMilestone = false) const;
 
-    /** Preserve the authored order of a list of single grants, including repeated types. */
-    static FMythicRewardReceipt GiveSingleToPack(URewardBase &Reward, AMythicPlayerController &Player);
+    /** The level announces its own items. A separate item notice would celebrate them twice. */
+    static FMythicRewardReceipt GiveMilestoneGrant(URewardBase &Reward, AMythicPlayerController &Player);
 
     FText GetPreviewText() const;
 

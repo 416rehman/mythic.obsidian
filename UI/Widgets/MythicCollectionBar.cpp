@@ -234,9 +234,9 @@ void UMythicCollectionBar::Update(bool bNotify, bool bContinuingQuery) {
     if (bNotify && !bContinuingQuery && Grid.IsValid() && Grid->GetSelectedItem()) LastMatch = Grid->GetSelectedItem();
     Results.Reset(Source.Num());
     for (const FMythicCollectionChoice &Choice : Source) {
-        if (Filter.Accepts(Choice, Groups)) {
-            if (auto *Item = Choice.Item.Get()) Results.Add(Item);
-        }
+        if (!Filter.Accepts(Choice, Groups)) continue;
+        auto *Item = Choice.Item.Get();
+        if (Item && (!MatchEntry.IsBound() || MatchEntry.Execute(Item, Filter.Words))) Results.Add(Item);
     }
     auto *Tab = Tabs[Filter.Group + 1].Get();
     GroupName->SetText(Tab->GetTabName());

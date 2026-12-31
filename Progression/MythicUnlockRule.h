@@ -31,6 +31,14 @@ public:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unlock")
     FGameplayTag EffectPayloadTag;
 
+    /** Short name in the celebration. A registered title can supply its own name. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+    FText DisplayName;
+
+    /** When empty the interface uses the symbol for this type of unlock. */
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Presentation")
+    TSoftObjectPtr<class UTexture2D> Icon;
+
     // Reward given when the rule fires. Required for GrantReward; a permitted bonus for any other effect. NOT re-given on
     // reload (the component gates on the persisted applied-rule set + a restore guard).
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Unlock")

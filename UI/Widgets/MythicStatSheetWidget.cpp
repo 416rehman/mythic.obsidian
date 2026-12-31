@@ -30,8 +30,6 @@
 
 namespace {
 const FName Sheet_Bar_Percent(TEXT("Percent"));
-const FName Sheet_Bar_ChipPercent(TEXT("ChipPercent"));
-const FName Sheet_Bar_ChipAlpha(TEXT("ChipAlpha"));
 const FName Sheet_Bar_FillStart(TEXT("FillColorStart"));
 const FName Sheet_Bar_FillEnd(TEXT("FillColorEnd"));
 const FName Sheet_Bar_Background(TEXT("BackgroundColor"));
@@ -56,11 +54,8 @@ void UMythicStatReading::SetGauge(float Fraction) {
     if (auto *MID = Gauge->GetDynamicMaterial()) {
         const auto &Style = FMythicUIStyle::Get();
         MID->SetScalarParameterValue(Sheet_Bar_Percent, Fraction);
-        MID->SetScalarParameterValue(Sheet_Bar_ChipPercent, Fraction);
-        MID->SetScalarParameterValue(Sheet_Bar_ChipAlpha, 0.f);
-        // The soft paint edge still covers a fragment at zero.
-        MID->SetVectorParameterValue(Sheet_Bar_FillStart, Fraction > 0.f ? Style.Accent : Style.Trough);
-        MID->SetVectorParameterValue(Sheet_Bar_FillEnd, Fraction > 0.f ? Style.AccentBright : Style.Trough);
+        MID->SetVectorParameterValue(Sheet_Bar_FillStart, Style.Accent);
+        MID->SetVectorParameterValue(Sheet_Bar_FillEnd, Style.AccentBright);
         MID->SetVectorParameterValue(Sheet_Bar_Background, Style.Trough);
     }
 }

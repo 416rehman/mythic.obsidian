@@ -122,6 +122,12 @@ struct FMythicRuntimeObjectiveDisplay {
 
     UPROPERTY()
     FVector_NetQuantize WorldMarkerLocation = FVector::ZeroVector;
+
+    /** Identifies the activity without disclosing the server's targets or event filters. */
+    UPROPERTY()
+    FGameplayTag Activity;
+
+    bool Refresh(const UObjectiveDefinition &Definition);
 };
 
 USTRUCT(BlueprintType)
@@ -161,6 +167,10 @@ struct FObjectiveProgress {
     /** Filled only when neither AuthoredAsset nor NarrativeTaskId can identify the definition on the client. */
     UPROPERTY()
     FMythicRuntimeObjectiveDisplay RuntimeDisplay;
+
+    /** Only the shared offer can advance this row. Personal events must leave its count alone. */
+    UPROPERTY(NotReplicated)
+    bool bShared = false;
 };
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent))

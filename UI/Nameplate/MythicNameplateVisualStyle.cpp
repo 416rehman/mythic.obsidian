@@ -1,5 +1,6 @@
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
 
+#include "CommonTextBlock.h"
 #include "Components/RichTextBlockImageDecorator.h"
 #include "Engine/DataTable.h"
 #include "Engine/Texture2D.h"
@@ -36,10 +37,6 @@ UMythicNameplateVisualStyle::UMythicNameplateVisualStyle() {
     if (IsRunningDedicatedServer()) {
         return;
     }
-    static ConstructorHelpers::FObjectFinder<UObject> IdentityFontObject(
-        TEXT("/Game/Mythic/UI/Fonts/LeagueSpartan/LeagueSpartan-SemiBold_Font.LeagueSpartan-SemiBold_Font"));
-    static ConstructorHelpers::FObjectFinder<UObject> SecondaryFontObject(
-        TEXT("/Game/Mythic/UI/Fonts/LeagueSpartan/LeagueSpartan-Medium_Font.LeagueSpartan-Medium_Font"));
     static ConstructorHelpers::FObjectFinder<UTexture2D> FactionShieldIcon(
         TEXT("/Game/Mythic/UI/Icons/Semantic/T_Sem_Cue_Faction.T_Sem_Cue_Faction"));
     static ConstructorHelpers::FObjectFinder<UTexture2D> CharacterIcon(
@@ -85,14 +82,17 @@ UMythicNameplateVisualStyle::UMythicNameplateVisualStyle() {
     static ConstructorHelpers::FObjectFinder<UDataTable> GlobalRichTextImageSet(
         TEXT("/Game/Mythic/UI/DT_ImageRow.DT_ImageRow"));
     RichTextImageSet = GlobalRichTextImageSet.Object;
-    IdentityFont.FontObject = IdentityFontObject.Object;
-    IdentityFont.TypefaceFontName = TEXT("Default");
+    const auto &Style = FMythicUIStyle::Get();
+    if (const UClass *Heading = Style.HeadingStyle.LoadSynchronous()) {
+        IdentityFont = Heading->GetDefaultObject<UCommonTextStyle>()->Font;
+    }
     IdentityFont.Size = 17;
     IdentityFont.OutlineSettings.OutlineSize = 1;
     IdentityFont.OutlineSettings.OutlineColor = FLinearColor(0.005f, 0.004f, 0.004f, 0.92f);
 
-    SecondaryFont.FontObject = SecondaryFontObject.Object;
-    SecondaryFont.TypefaceFontName = TEXT("Default");
+    if (const UClass *Body = Style.BodyStyle.LoadSynchronous()) {
+        SecondaryFont = Body->GetDefaultObject<UCommonTextStyle>()->Font;
+    }
     SecondaryFont.Size = 12;
     SecondaryFont.OutlineSettings.OutlineSize = 1;
     SecondaryFont.OutlineSettings.OutlineColor = FLinearColor(0.005f, 0.004f, 0.004f, 0.88f);
@@ -123,8 +123,8 @@ UMythicNameplateVisualStyle::UMythicNameplateVisualStyle() {
     BossProfile.HealthBandWidth = 304.0f;
     BossProfile.HealthBandHeight = 8.0f;
 
-    const FLinearColor Neutral(0.88f, 0.90f, 0.92f, 1.0f);
-    const FLinearColor Interaction(0.37f, 0.72f, 0.95f, 1.0f);
+    const FLinearColor Neutral = Style.Ink;
+    const FLinearColor Interaction = Style.Caution;
     const FLinearColor Quest(0.98f, 0.73f, 0.20f, 1.0f);
     const FLinearColor QuestComplete(0.35f, 0.86f, 0.54f, 1.0f);
     const FLinearColor Warning(0.96f, 0.59f, 0.16f, 1.0f);

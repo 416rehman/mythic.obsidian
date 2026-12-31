@@ -21,6 +21,10 @@
 #include "Itemization/Inventory/ItemDefinition.h"
 #include "UI/Widgets/MythicSignalSample.h"
 #include "UI/HUD/MythicHudBannerWidget.h"
+#include "Rewards/ItemReward.h"
+#include "Progression/MythicAchievementDefinition.h"
+#include "Progression/MythicUnlockRule.h"
+#include "Itemization/Conversion/ConversionRecipe.h"
 #include "UI/HUD/MythicHudNotice.h"
 #include "UI/HUD/MythicObjectiveTrackerWidget.h"
 #include "UI/Widgets/MythicCollectionBar.h"
@@ -63,6 +67,7 @@
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Sockets/MythicTags_Sockets.h"
 #include "UI/MythicUIKit.h"
+#include "UI/Widgets/MythicBarWidget.h"
 #include "UI/Widgets/MythicClothImage.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
 #include "CommonButtonBase.h"
@@ -268,36 +273,132 @@ bool FMythicTradeNoticeTest::RunTest(const FString &) {
     TArray<FAssetData> Assets;
     FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get()
         .GetAssetsByPath(TEXT("/Game/Mythic/Proficiencies"), Assets, true);
-    TArray<FMythicHudNotice> Waiting;
+    TestNotNull(TEXT("Grants borrow the same row as the chapter"), Cast<UMythicGrantLine>(Tree->FindWidget(TEXT("Grant"))));
+    const auto *Sparks = Cast<UMythicClothImage>(Tree->FindWidget(TEXT("Sparks")));
+    const auto *Light = Sparks ? Cast<UMaterialInterface>(Sparks->GetBrush().GetResourceObject()) : nullptr;
+    float Quiet = 0.f;
+    TestTrue(TEXT("The burst can suppress flashes"), Light && Light->GetScalarParameterValue(TEXT("QuietFlashes"), Quiet));
+    const auto *Effect = FindFProperty<FObjectProperty>(Banners[0]->GetClass(), TEXT("Celebration"));
+    TestTrue(TEXT("The owning player has a local effect"), Effect && Effect->GetObjectPropertyValue_InContainer(Banners[0]));
+
+    FMythicAwardQueue Queue;
+    FMythicHudNotice Out;
+    int32 Tracks = 0;
     for (const auto &Asset : Assets) {
         auto *Trade = Cast<UProficiencyDefinition>(Asset.GetAsset());
         if (!Trade) continue;
         if (!TestTrue(Trade->Name.ToString(), !Trade->Icon.IsNull() && Trade->HasOrderedMilestones())) continue;
-        const int32 First = Trade->KeyMilestones.IsEmpty() ? Trade->MaxLevel : Trade->GetMilestoneLevel(0);
-        FMythicHudNotice Early;
-        Early.SetLevels(*Trade, 0, First);
-        FMythicHudNotice Late;
-        Late.SetLevels(*Trade, First, Trade->MaxLevel);
-        const int32 Index = Waiting.Num();
-        FMythicHudNoticeRules::QueueBanner(Waiting, Late, Assets.Num());
-        FMythicHudNoticeRules::QueueBanner(Waiting, Early, Waiting.Num());
-        if (!TestEqual(TEXT("One place per trade in either arrival order"), Waiting.Num(), Index + 1)) return false;
-        auto &Merged = Waiting[Index];
-        TestEqual(TEXT("A late message cannot roll back the level"), Merged.NewLevel, Trade->MaxLevel);
-        FMythicHudNotice Jump;
-        Jump.SetLevels(*Trade, 0, Trade->MaxLevel);
-        TestTrue(TEXT("A jump and a burst keep the same names"), Merged.Detail.EqualTo(Jump.Detail));
-        for (const auto &Mark : Trade->KeyMilestones) {
-            if (!Mark.Name.IsEmpty()) TestTrue(Trade->Name.ToString(), Merged.Detail.ToString().Contains(Mark.Name.ToString()));
+        ++Tracks;
+        FMythicHudNotice LevelNotice;
+        LevelNotice.Kind = EMythicNoticeKind::Celebration;
+        LevelNotice.Proficiency = Trade;
+        LevelNotice.Award.Count = 1;
+        for (int32 Level = 2; Level <= Trade->MaxLevel; ++Level) {
+            LevelNotice.Award.Level = Level;
+            Queue.Add(LevelNotice);
         }
-        TestTrue(TEXT("Reading retires a late arrival"), Early.RetireReadLevels(Trade->TrackTag, First));
-        if (Trade->MaxLevel > First) {
-            TestFalse(TEXT("Retain an unseen level"), Merged.RetireReadLevels(Trade->TrackTag, First));
-            TestTrue(TEXT("Omit titles already read"), Merged.Detail.EqualTo(Late.Detail));
+        for (int32 Level = 2; Level <= Trade->MaxLevel; ++Level) {
+            if (!TestTrue(TEXT("Every earned level gets a turn"), Queue.Take(Out) && Out.Award.Level == Level)) return false;
+            const FMythicAwardReading Reading(Out);
+            TestTrue(Trade->Name.ToString(), Reading.Title.EqualTo(Trade->Name) && !Reading.Rank.IsEmpty()
+                && !Reading.Icon.IsNull() && !Reading.Grant.Description.IsEmptyOrWhitespace());
+            const int32 Index = Trade->FirstMarkAt(Level);
+            if (Trade->GetMilestoneLevel(Index) == Level) {
+                TestTrue(TEXT("A milestone retains its own name"), Reading.Detail.EqualTo(Trade->KeyMilestones[Index].Name));
+            }
         }
-        if (Index) TestFalse(TEXT("A neighbouring page remains unread"), Waiting[0].RetireReadLevels(Trade->TrackTag, Trade->MaxLevel));
+        TestFalse(TEXT("No second reading"), Queue.Take(Out));
     }
-    return TestFalse(TEXT("Checked the current roster"), Waiting.IsEmpty());
+    TestTrue(TEXT("Checked the current roster"), Tracks > 0);
+
+    auto *Goods = NewObject<UItemDefinition>();
+    auto *Gift = NewObject<UItemReward>();
+    Gift->Item = Goods;
+    Gift->Quantity = 3;
+    FMilestone Step;
+    Step.Level = 5;
+    Step.Rewards = {Gift, Gift, Gift, Gift, nullptr};
+    TArray<FProficiencyAward> Awards;
+    Awards.AddDefaulted();
+    Awards[0].Level = Step.Level;
+    FProficiencyAward::Record(Awards, 0, Step, 0, {true, false});
+    FProficiencyAward::Record(Awards, 0, Step, 1, {true, false});
+    FProficiencyAward::Record(Awards, 0, Step, 2, {true, true});
+    FProficiencyAward::Record(Awards, 0, Step, 3, {false, false});
+    FProficiencyAward::Record(Awards, 0, Step, 4, {false, false});
+    TestTrue(TEXT("One level, six received, three dropped and no promise of failed grants"),
+        Awards.Num() == 3 && Awards[0].Count == 0 && Awards[1].Count == 6 && !Awards[1].bDroppedNearby
+        && Awards[2].Count == 3 && Awards[2].bDroppedNearby);
+
+    auto *Craft = NewObject<UProficiencyDefinition>();
+    Craft->MaxLevel = Step.Level;
+    auto &Last = Craft->KeyMilestones.AddDefaulted_GetRef();
+    Last.Level = Step.Level;
+    Last.Rewards.Add(Gift);
+    FMythicHudNotice Bonus;
+    Bonus.Kind = EMythicNoticeKind::Celebration;
+    Bonus.Proficiency = Craft;
+    Bonus.Award.Level = Step.Level;
+    Bonus.Award.Grant = 0;
+    Bonus.Award.Count = Gift->Quantity;
+    TestTrue(TEXT("A milestone item keeps the same painting as a separate gift"),
+        FMythicAwardReading(Bonus).Portrait == FSoftObjectPath(Goods));
+
+    FMythicHudNotice Item;
+    Item.Kind = EMythicNoticeKind::Celebration;
+    Item.Pickup = Goods;
+    Item.Count = 2;
+    Queue.Add(Item);
+    Queue.Add(Item);
+    Item.bDroppedNearby = true;
+    Queue.Add(Item);
+    auto *Rule = NewObject<UMythicUnlockRule>();
+    Rule->Effect = EMythicUnlockEffect::GrantPerkSlot;
+    FMythicHudNotice NewSlot;
+    NewSlot.Kind = EMythicNoticeKind::Celebration;
+    NewSlot.Discovery = Rule;
+    NewSlot.Count = 3;
+    Queue.Add(NewSlot);
+    TestTrue(TEXT("Identical gifts share a quantity"), Queue.Take(Out) && Out.Count == 4 && Out.Pickup == Goods);
+    TestTrue(TEXT("The award uses the pack's item portrait"), FMythicAwardReading(Out).Portrait == FSoftObjectPath(Goods));
+    TestTrue(TEXT("A drop is separate"), Queue.Take(Out) && Out.Count == 2 && Out.bDroppedNearby);
+
+    auto *Recipe = NewObject<UConversionRecipe>();
+    Recipe->DisplayName = NSLOCTEXT("MythicTests", "GiftSchematic", "Forge Obsidian Blade");
+    auto &Product = Recipe->Products.AddDefaulted_GetRef();
+    Product.ItemDefinition = Goods;
+    FMythicHudNotice Learned;
+    Learned.Kind = EMythicNoticeKind::Celebration;
+    Learned.Discovery = Recipe;
+    const FMythicAwardReading Forged(Learned);
+    TestTrue(TEXT("A known output keeps its name and painting"), Forged.Title.EqualTo(Recipe->DisplayName)
+        && Forged.Portrait == FSoftObjectPath(Goods));
+    Product.Probability = .5f;
+    TestTrue(TEXT("Chance products keep the recipe art"), FMythicAwardReading(Learned).Portrait.IsNull());
+    Product.Probability = 1.f;
+    Recipe->Products.AddDefaulted();
+    TestTrue(TEXT("Several possible items keep the recipe art"), FMythicAwardReading(Learned).Portrait.IsNull());
+    TestTrue(TEXT("A rune slot uses its own symbol"), Queue.Take(Out)
+        && FMythicAwardReading(Out).Mark == EMythicAwardMark::Rune);
+    auto *Achievement = NewObject<UMythicAchievementDefinition>();
+    NewSlot.Discovery = Achievement;
+    Queue.Add(NewSlot);
+    TestTrue(TEXT("An unnamed achievement is never blank"), Queue.Take(Out)
+        && !FMythicAwardReading(Out).Title.IsEmptyOrWhitespace());
+    Queue.Restore(MoveTemp(Out));
+    TestTrue(TEXT("A rebuild resumes a paused award"), Queue.Take(Out) && Out.Discovery == Achievement);
+    for (int32 i = 1; i <= 96; ++i) {
+        NewSlot.Count = i;
+        Queue.Add(NewSlot);
+    }
+    for (int32 i = 1; i <= 96; ++i) {
+        if (!TestTrue(TEXT("A long award queue keeps its order"), Queue.Take(Out) && Out.Count == i)) return false;
+        if (i == 17 || i == 48) {
+            Queue.Restore(MoveTemp(Out));
+            TestTrue(TEXT("Resume before the next entry"), Queue.Take(Out) && Out.Count == i);
+        }
+    }
+    return TestFalse(TEXT("The last reward retires"), Queue.Take(Out));
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSkyHudTest,
@@ -364,6 +465,34 @@ bool FMythicSkyHudTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicMeasureTest, "Mythic.Arch.UI.ProgressReadings",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicMeasureTest::RunTest(const FString &) {
+    auto *Bar = NewObject<UMythicBarWidget>();
+    for (const float Value : {.99998f, 1.f, .00002f, 0.f, .75f, .08f}) {
+        Bar->SetPercent(Value);
+        TestTrue(TEXT("Reused progress reaches the exact amount, including empty and full"), Bar->GetPercent() == Value);
+    }
+
+    TArray<const UMythicBarWidget *> Bars;
+    GatherAuthoredDefaults(Bars);
+    bool bWork = false;
+    bool bExperience = false;
+    for (const auto *Default : Bars) {
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Default->GetClass())->GetWidgetTreeArchetype();
+        const auto *Fill = Cast<UMythicClothImage>(Tree->FindWidget(TEXT("Fill")));
+        const auto *Material = Fill ? Cast<UMaterialInterface>(Fill->GetBrush().GetResourceObject()) : nullptr;
+        float Value = 0.f;
+        if (!TestTrue(Default->GetName(), Material && Material->GetScalarParameterValue(TEXT("Percent"), Value)
+            && Material->GetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter, Value)
+            && Material->GetScalarParameterValue(FMythicUIStyle::Get().ClothFocusParameter, Value))) return false;
+        if (Material->GetScalarParameterValue(TEXT("Working"), Value) && Value > 0.f) bWork = true;
+        else bExperience = true;
+    }
+    return TestTrue(TEXT("An active job and a settled level have distinct fills"), bWork && bExperience);
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCombatHudTest,
     "Mythic.Arch.UI.CombatRow", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -428,7 +557,15 @@ bool FMythicChapterFeedbackTest::RunTest(const FString &) {
     GatherAuthoredDefaults(Shells);
     TSet<const UClass *> Seen;
     for (const auto *Shell : Shells) {
-        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Shell->GetClass())->GetWidgetTreeArchetype();
+        const auto *Class = CastChecked<UWidgetBlueprintGeneratedClass>(Shell->GetClass());
+        const auto *Tree = Class->GetWidgetTreeArchetype();
+        for (const UWidgetAnimation *Animation : Class->Animations) {
+            if (!Animation->GetName().StartsWith(TEXT("IntroAnim"))) continue;
+            for (const auto &Binding : Animation->GetBindings()) {
+                TestFalse(TEXT("The camera reveals Gear when the player is clear of the equipment"),
+                    Binding.bIsRootWidget || Tree->FindWidget(Binding.WidgetName) == Tree->RootWidget);
+            }
+        }
         const auto *Turn = Cast<UCommonActivatableWidgetSwitcher>(Tree->FindWidget(TEXT("ContentSwitcher")));
         const auto *Duration = FindFProperty<FFloatProperty>(UCommonAnimatedSwitcher::StaticClass(), TEXT("TransitionDuration"));
         // CommonUI divides its duration equally between the outgoing and incoming pages.
@@ -668,6 +805,8 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
         }
     }
 
+    const auto *Kit = UMythicUIKit::Get();
+    if (!TestNotNull(TEXT("The proficiency book has an interface kit"), Kit)) return false;
     TArray<FAssetData> Tracks;
     FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get()
         .GetAssetsByPath(TEXT("/Game/Mythic/Proficiencies"), Tracks, true);
@@ -703,6 +842,18 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
             for (const auto &Step : Visible) {
                 const auto &Compiled = Trade.Track[Step.Level - 1];
                 TestTrue(TEXT("The seal uses the name on the server"), Compiled.Name.EqualTo(Step.Name));
+                if (Step.Level > 1 && !Step.RegularGain.IsEmpty()) {
+                    FProficiencyAward Award;
+                    Award.Level = Step.Level;
+                    Award.Count = 1;
+                    FText Title;
+                    TSoftObjectPtr<UTexture2D> Emblem;
+                    const auto Grant = UProficiencyComponent::ReadAward(*Track, Award, Title, Emblem);
+                    TestTrue(TEXT("The gain carries the same stat in the book and in play"),
+                             Step.GainStat.IsValid() && Grant.Stat == Step.GainStat && Grant.Description.EqualTo(Step.RegularGain));
+                    const auto *Mark = Kit->StatMarks.Find(Step.GainStat);
+                    TestTrue(Step.GainStat.ToString(), Mark && Mark->GetResourceObject());
+                }
                 if (Step.bMilestone) ++Named;
                 int32 Grants = 0;
                 for (int32 Slot = 0; Slot + 1 < Compiled.Rewards.Num(); ++Slot) {
@@ -801,9 +952,10 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
     TestTrue(TEXT("Look up only the marks that fit on the page or the notice"),
         Edited->FirstMarkAt(Middle) == Middle - 1 && Edited->FirstMarkAt(Edited->MaxLevel + 1) == Edited->KeyMilestones.Num());
     FMythicHudNotice Late;
-    Late.SetLevels(*Edited, Middle, Edited->MaxLevel);
-    TestTrue(TEXT("The notice reads just the new half and never prints the whole book"),
-        Late.TitleCount == Edited->MaxLevel - Middle && Late.BannerDetail(1).ToString().Len() < Late.Detail.ToString().Len());
+    Late.Kind = EMythicNoticeKind::Celebration;
+    Late.Proficiency = Edited;
+    Late.Award.Level = Edited->MaxLevel;
+    TestTrue(TEXT("The last title has an independent reading"), FMythicAwardReading(Late).Detail.EqualTo(Edited->Name));
     Edited->GrowthRate = 2.f;
     TestFalse(TEXT("An overflowing XP curve is caught during authoring"), Edited->HasReachableMastery());
 
