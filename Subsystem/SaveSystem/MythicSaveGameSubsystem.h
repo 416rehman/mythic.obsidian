@@ -167,6 +167,9 @@ public:
     UPROPERTY(BlueprintAssignable, Category = "Save System | Events")
     FOnSaveGameActionFinished OnSaveGameActionFinished;
 
+    /** A LAN connection ID changes on restart. It cannot identify a returning player. */
+    static bool HasAccount(const FUniqueNetIdRepl &Id);
+
     static FString ResolveAccountCharacterSlot(const FString &AccountId);
 
     static FString ResolveGuestCharacterSlot(const FGuid &VerifiedProfile);

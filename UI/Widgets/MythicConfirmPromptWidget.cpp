@@ -2,6 +2,7 @@
 
 #include "CommonActionWidget.h"
 #include "Components/VerticalBox.h"
+#include "Components/SizeBox.h"
 #include "Components/Image.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIStyle.h"
@@ -26,12 +27,13 @@ void UMythicConfirmPromptWidget::Ask(const FText &Title, const FText &Body, cons
 
 void UMythicConfirmPromptWidget::AwaitSave(FText Title, FText Body, FText Stay, FMythicPromptAnswered Cancel) {
     if (bSaving && bAsking) return;
+    bDeparting = false;
     bSaving = true;
     bAsking = true;
     OnAnswered = MoveTemp(Cancel);
     OnConfirm.Clear();
     ClearDeadline();
-    auto *Panel = GetRootWidget();
+    auto *Panel = PromptWidth.Get();
     // Closing the window can start a save without a preceding question.
     if (!IsActivated() || ConfirmText.IsEmpty()) Panel->SetRenderOpacity(0.f);
     ConfirmText = FText();
@@ -45,24 +47,29 @@ void UMythicConfirmPromptWidget::ShowSave(FText Title, FText Body) {
     TitleTextWidget->SetText(Title);
     DescriptionTextWidget->SetText(Body);
     ShowButtons();
-    UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::HitTestInvisible,
+    UMythicUIManagerSubsystem::Transition(PromptWidth, ESlateVisibility::HitTestInvisible,
         FSimpleDelegate::CreateUObject(this, &ThisClass::OfferStay), 1.f, FMythicUIStyle::Get().RevealSeconds);
 }
 
 void UMythicConfirmPromptWidget::OfferStay() {
-    GetRootWidget()->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    PromptWidth->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
     if (IsActivated()) RequestRefreshFocus();
 }
 
 void UMythicConfirmPromptWidget::CommitDeparture() {
-    if (!bSaving) return;
-    // Keep the menu covered until travel takes over. The checkpoint can no longer be cancelled.
+    if (!bSaving && !IsActivated()) return;
+    // A guest has no local checkpoint. Keep the prompt active over the menu on that path too.
+    bDeparting = true;
     bAsking = false;
     OnAnswered.Unbind();
-    UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::Collapsed);
+    // The shade would lose its width when the last button disappears.
+    const float Width = MenuWash->GetCachedGeometry().GetLocalSize().X;
+    MenuWash->SetMinDesiredWidth(FMath::Max(Width, PromptWidth->GetWidthOverride()));
+    UMythicUIManagerSubsystem::Transition(PromptWidth, ESlateVisibility::Collapsed);
 }
 
 bool UMythicConfirmPromptWidget::NativeOnHandleBackAction() {
+    if (bDeparting) return true;
     if (!bSaving) return Super::NativeOnHandleBackAction();
     Answer(EMythicPromptAnswer::Dismissed);
     return true;
@@ -104,9 +111,10 @@ void UMythicConfirmPromptWidget::Choose(UMythicJourneyButton *Button) {
 }
 
 void UMythicConfirmPromptWidget::SetQuestion(FText Title, FText Body, FText Confirm, FText Decline) {
-    if (bSaving) {
+    if (bSaving || bDeparting) {
         bSaving = false;
-        UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::SelfHitTestInvisible);
+        bDeparting = false;
+        UMythicUIManagerSubsystem::Transition(PromptWidth, ESlateVisibility::SelfHitTestInvisible);
     }
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     OnAnswered.Unbind();
@@ -181,7 +189,7 @@ void UMythicConfirmPromptWidget::Answer(EMythicPromptAnswer Given) {
     if (!bAsking || (bSaving && Given == EMythicPromptAnswer::Confirmed)) return;
     if (Deadline > 0. && FPlatformTime::Seconds() >= Deadline) Given = EMythicPromptAnswer::Dismissed;
     Report(Given);
-    if (!bAsking) DeactivateWidget();
+    if (!bAsking && !bDeparting) DeactivateWidget();
 }
 
 void UMythicConfirmPromptWidget::Report(const EMythicPromptAnswer Given) {
@@ -247,7 +255,8 @@ void UMythicConfirmPromptWidget::NativeOnDeactivated() {
     Super::NativeOnDeactivated();
     if (bAsking) Report(EMythicPromptAnswer::Dismissed);
     ConfirmText = FText();
-    if (bSaving) UMythicUIManagerSubsystem::CancelTransition(GetRootWidget());
+    if (bSaving || bDeparting) UMythicUIManagerSubsystem::CancelTransition(PromptWidth);
+    if (bDeparting) MenuWash->ClearMinDesiredWidth();
 }
 
 UWidget *UMythicConfirmPromptWidget::NativeGetDesiredFocusTarget() const {

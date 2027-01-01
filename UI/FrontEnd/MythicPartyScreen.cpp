@@ -46,7 +46,8 @@ bool ActiveSession(const FNamedOnlineSession *Lobby) {
 }
 
 bool AcceptsInvites(const FNamedOnlineSession *Lobby) {
-    return ActiveSession(Lobby) && Lobby->SessionSettings.bAllowJoinInProgress && Lobby->SessionSettings.bAllowInvites;
+    return ActiveSession(Lobby) && !Lobby->SessionSettings.bIsLANMatch
+        && Lobby->SessionSettings.bAllowJoinInProgress && Lobby->SessionSettings.bAllowInvites;
 }
 
 FText PartyDetail(const AMythicPlayerState &Player, bool bLocal) {
@@ -254,9 +255,10 @@ void UMythicPartyScreen::RefreshSession() {
     const auto *Player = GetOwningPlayerState<AMythicPlayerState>();
     const bool bActive = ActiveSession(Lobby);
     const bool bHosting = bActive && Lobby->bHosting && GetWorld()->GetNetMode() == NM_ListenServer;
-    const bool bAdmin = bHosting && Player && Player->IsSessionAdmin();
+    const bool bLocal = bActive && Lobby->SessionSettings.bIsLANMatch;
+    const bool bAdmin = bHosting && !bLocal && Player && Player->IsSessionAdmin();
     const bool bInvite = !Update.IsValid() && AcceptsInvites(Lobby) && Online::GetExternalUIInterface(GetWorld()).IsValid();
-    const bool bCode = bActive && !Update.IsValid() && Lobby->SessionSettings.bAllowJoinInProgress
+    const bool bCode = bActive && !bLocal && !Update.IsValid() && Lobby->SessionSettings.bAllowJoinInProgress
         && UCommonSessionSubsystem::GetVisibility(Lobby->SessionSettings) == ECommonSessionVisibility::Public;
     const bool bWasVisible = bShowCode;
     SessionCode = bCode ? Lobby->GetSessionIdStr() : FString();
@@ -270,12 +272,18 @@ void UMythicPartyScreen::RefreshSession() {
         AccessChoice->ShowAccess(AccessPolicy == ECommonSessionVisibility::Invitation ? EMythicHostAccess::Invitation
             : AccessPolicy == ECommonSessionVisibility::Friends ? EMythicHostAccess::Friends : EMythicHostAccess::Public);
     }
-    PartyNote->SetText(bAdmin ? LOCTEXT("Access", "Who can join?") :
-        bActive ? LOCTEXT("InSession", "Online") :
-        GetWorld()->GetNetMode() == NM_Standalone ? LOCTEXT("Private", "Private game. Choose Host at the title screen to invite friends.")
-                                                : LOCTEXT("Direct", "Connected directly"));
-    AccessNote->SetVisibility(bAdmin ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    if (bAdmin) {
+    PartyNote->SetText(bLocal ? LOCTEXT("LocalNetwork", "Local network")
+        : bAdmin ? LOCTEXT("Access", "Who can join?")
+        : bActive ? LOCTEXT("InSession", "Online")
+        : GetWorld()->GetNetMode() != NM_Standalone ? LOCTEXT("Direct", "Connected directly")
+        : UCommonSessionSubsystem::UsesLocalNetwork(GetWorld()) ? LOCTEXT("Alone", "Private game")
+        : LOCTEXT("Private", "Private game. Choose Host at the title screen to invite friends."));
+    const bool bShowAccess = bAdmin || bLocal;
+    AccessNote->SetVisibility(bShowAccess ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (bLocal) {
+        AccessNote->SetText(bHosting ? LOCTEXT("LocalHost", "Anyone on this network can join. Leaving closes the game.")
+            : LOCTEXT("LocalGuest", "The game closes when the host leaves."));
+    } else if (bAdmin) {
         AccessNote->SetText(Update.IsValid() ? LOCTEXT("Updating", "Updating access…")
                                              : LOCTEXT("Closes", "When you leave, this world closes."));
     }
@@ -341,7 +349,7 @@ void UMythicPartyScreen::ChangeAccess(int32 Value, bool) {
     const auto Service = Online::GetSessionInterface(GetWorld());
     const auto *Lobby = Service ? Service->GetNamedSession(NAME_GameSession) : nullptr;
     const auto *Player = GetOwningPlayerState<AMythicPlayerState>();
-    if (!ActiveSession(Lobby) || !Lobby->bHosting || !Player || !Player->IsSessionAdmin() || Update.IsValid()
+    if (!ActiveSession(Lobby) || Lobby->SessionSettings.bIsLANMatch || !Lobby->bHosting || !Player || !Player->IsSessionAdmin() || Update.IsValid()
         || GetWorld()->GetNetMode() != NM_ListenServer) {
         RefreshSession();
         return;

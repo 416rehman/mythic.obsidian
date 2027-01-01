@@ -12,7 +12,6 @@ class UCommonTextBlock;
 class ULoadingScreenManager;
 class UMythicBoundActionButton;
 class UNamedSlot;
-class UVerticalBox;
 class UWidgetTree;
 
 /** Keeps CommonLoadingScreen up between travel, possession and the local player's first outfit. */
@@ -39,7 +38,7 @@ protected:
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
 private:
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> StatusBlock;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Marker;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TravelDestination;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TravelState;
     TWeakObjectPtr<ULoadingScreenManager> Loader;

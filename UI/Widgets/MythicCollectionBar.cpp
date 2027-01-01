@@ -212,6 +212,12 @@ void UMythicCollectionBar::Reset() {
     Filter = {};
     LastMatch.Reset();
     ChoiceByGroup.Reset();
+    // A running fade can leave Clear visible on the next page.
+    ClearButton->SetVisibility(ESlateVisibility::Collapsed);
+    for (UWidget *Part : {static_cast<UWidget *>(ResetLabel.Get()), ClearLight.Get()}) {
+        UMythicUIManagerSubsystem::CancelTransition(Part);
+        Part->SetVisibility(ESlateVisibility::Collapsed);
+    }
     bPointingAtClear = false;
     PendingReveal.Reset();
     bSubmitting = false;

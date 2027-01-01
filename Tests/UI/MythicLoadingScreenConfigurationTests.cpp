@@ -178,6 +178,18 @@ bool FMythicButtonStateContract::RunTest(const FString &) {
     const auto *Road = Cast<UImage>(Travel->FindWidget(TEXT("Crossing")));
     const UWidget *Motes = Travel->FindWidget(TEXT("Motes"));
     TestTrue(TEXT("The current and arrival mark move separately"), Road && Motes && Road != Motes);
+    const auto *Marker = Travel->FindWidget(TEXT("Marker"));
+    TestTrue(TEXT("Arrival dots leave with the caption without taking the cancel command"),
+        Marker && Motes && Block && Motes->GetParent() && Motes->GetParent() == Block->GetParent()
+        && Block->GetParent()->GetParent() == Marker && Command && Command->GetParent() != Marker);
+    const auto *Light = Cast<UImage>(Motes);
+    const auto *Source = Light ? Cast<UMaterialInterface>(Light->GetBrush().GetResourceObject()) : nullptr;
+    float Rate = 0.f;
+    float Depth = 0.f;
+    TestTrue(TEXT("Reduced motion has a separate, adjustable change in light"),
+        Source && Source->GetScalarParameterValue(FMaterialParameterInfo(TEXT("QuietLightRate")), Rate)
+        && Source->GetScalarParameterValue(FMaterialParameterInfo(TEXT("QuietLightDepth")), Depth)
+        && Rate >= 0.f && Rate <= .5f && Depth >= 0.f && Depth < 1.f);
     int32 Layers = 0;
     Travel->ForEachWidget([&](UWidget *Child) {
         TestFalse(TEXT("The blocking view has no user widget ticks or commands"),

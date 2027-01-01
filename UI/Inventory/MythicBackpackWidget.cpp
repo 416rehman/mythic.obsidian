@@ -257,6 +257,7 @@ void UMythicBackpackWidget::Present() {
     Compartments->SetScrollbarVisibility(ESlateVisibility::Collapsed);
     UInventoryVM *View = GetInventory();
     if (!View || !View->SelectionVM) return;
+    View->OpenBackpack();
     BoundInventory = View;
     if (auto *Inventory = View->GetOwningInventoryComponent()) {
         Inventory->OnSlotUpdated.AddUniqueDynamic(this, &ThisClass::OnSlotUpdated);
@@ -379,7 +380,9 @@ void UMythicBackpackWidget::RefreshTotals() {
 void UMythicBackpackWidget::SelectCategory(UObject *Item) {
     if (bRefreshInProgress || bFitting) return;
     auto *Tab = Cast<UInventoryTabVM>(Item);
-    if (!Tab || DisplayedTab.Get() == Tab) return;
+    if (!Tab || !Categories.Contains(Tab)) return;
+    if (auto *View = BoundInventory.Get()) View->RememberCategory();
+    if (DisplayedTab.Get() == Tab) return;
     ChooseTab(Tab, true);
     OnChooseCategory.ExecuteIfBound();
 }

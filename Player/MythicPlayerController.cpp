@@ -623,6 +623,10 @@ void AMythicPlayerController::ClientReturnToMainMenuWithTextReason_Implementatio
     Super::ClientReturnToMainMenuWithTextReason_Implementation(ReturnReason);
 }
 
+bool AMythicPlayerController::HasDisconnectReason(const ULocalPlayer *LocalPlayer) {
+    return LocalPlayer && DisconnectReasons().Contains(TObjectKey<ULocalPlayer>(LocalPlayer));
+}
+
 FText AMythicPlayerController::TakeDisconnectReason(const ULocalPlayer *LocalPlayer) {
     FText Reason;
     DisconnectReasons().RemoveAndCopyValue(TObjectKey<ULocalPlayer>(LocalPlayer), Reason);

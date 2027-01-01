@@ -26,6 +26,7 @@ protected:
 private:
     void FinishLayout();
     bool bReframing = false;
+    int32 ReservedRows = INDEX_NONE;
 };
 
 /** A variable-height line fades at the clipping edge of its scroll box. */

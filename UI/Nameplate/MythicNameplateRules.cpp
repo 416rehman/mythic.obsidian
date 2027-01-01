@@ -1,11 +1,22 @@
 #include "UI/Nameplate/MythicNameplateRules.h"
 
 #include "UI/Settings/MythicUserSettings.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 
 namespace {
 int32 TierOrdinal(const EMythicNameplateDisclosureTier Tier) {
     return static_cast<int32>(Tier);
 }
+}
+
+bool FMythicNameplateRules::ShouldShowOffer(const UMythicContextActionDefinition &Action, FGameplayTag Reason,
+                                             double DistanceSquared) {
+    if (!Action.IsInRange(DistanceSquared) || Reason == CONTEXT_ACTION_REASON_OUT_OF_RANGE
+        || Reason == CONTEXT_ACTION_REASON_OBSTRUCTED || Reason == CONTEXT_ACTION_REASON_NOT_FOCUSED) return false;
+    // An off-duty keeper offers nothing. A full pack is something the player can fix.
+    return Reason != CONTEXT_ACTION_REASON_UNAVAILABLE
+        || Action.PresentationSemantic != EMythicContextActionPresentationSemantic::Service;
 }
 
 EMythicNameplateDisclosureTier

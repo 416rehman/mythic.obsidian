@@ -136,6 +136,11 @@ void AMythicGameMode::PlacePlayer(FPlayerPlacement Request) {
 }
 
 void AMythicGameMode::Logout(AController *Exiting) {
+    if (Exiting && Exiting->PlayerState && !Exiting->IsLocalController()) {
+        if (auto *Sessions = GetGameInstance()->GetSubsystem<UCommonSessionSubsystem>()) {
+            Sessions->ReleaseGuest(Exiting->PlayerState->GetUniqueId());
+        }
+    }
     WaitingForWorld.RemoveSwap(Exiting);
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
@@ -257,7 +262,8 @@ void AMythicGameMode::OnPostLogin(AController *NewPlayer) {
     UNetConnection *Connection = Player ? Player->GetNetConnection() : nullptr;
     auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
     const FGuid Nonce = FMythicGuestProof::Challenge();
-    if (!SaveSys || !Connection || !Clock || !Nonce.IsValid() || NewPlayer->PlayerState->GetUniqueId().IsValid()) {
+    if (!SaveSys || !Connection || !Clock || !Nonce.IsValid()
+        || UMythicSaveGameSubsystem::HasAccount(NewPlayer->PlayerState->GetUniqueId())) {
         FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
         return;
     }
@@ -293,7 +299,7 @@ void AMythicGameMode::FinishGuestLogin(AMythicPlayerController *Player, const FM
         return;
     }
     const FString Slot = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(Proof.Verify(Nonce));
-    if (Slot.IsEmpty() || !Player->PlayerState || Player->PlayerState->GetUniqueId().IsValid()) {
+    if (Slot.IsEmpty() || !Player->PlayerState || UMythicSaveGameSubsystem::HasAccount(Player->PlayerState->GetUniqueId())) {
         FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
         return;
     }
@@ -438,7 +444,7 @@ void AMythicGameMode::PreLogin(const FString &Options, const FString &Address, c
         }
     }
 #if UE_BUILD_SHIPPING
-    if (ErrorMessage.IsEmpty() && !UniqueId.IsValid() && GetNetMode() == NM_DedicatedServer) {
+    if (ErrorMessage.IsEmpty() && GetNetMode() == NM_DedicatedServer && !UMythicSaveGameSubsystem::HasAccount(UniqueId)) {
         ErrorMessage = NSLOCTEXT("MythicGameMode", "AccountRequired", "This server requires a signed-in account.").ToString();
     }
 #endif
@@ -498,7 +504,9 @@ void AMythicGameMode::BeginPlay() {
         return;
     }
 
-    AdminNetIds = GetDefault<UMythicSessionSettings>()->DedicatedServerAdminNetIds;
+    const auto *Settings = GetDefault<UMythicSessionSettings>();
+    if (GetNetMode() == NM_ListenServer && GameSession) GameSession->MaxPlayers = Settings->CooperativeCapacity;
+    AdminNetIds = Settings->DedicatedServerAdminNetIds;
     FString CommandLineIds;
     if (FParse::Value(FCommandLine::Get(), TEXT("MythicAdminNetIds="), CommandLineIds)) {
         TArray<FString> Parsed;

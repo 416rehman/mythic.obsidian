@@ -874,9 +874,12 @@ FString UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(const FString &Acc
     return SanitizeSlotName(FString::Printf(TEXT("Character_%s"), *AccountId));
 }
 
+bool UMythicSaveGameSubsystem::HasAccount(const FUniqueNetIdRepl &Id) {
+    return Id.IsValid() && Id.GetType() != NULL_SUBSYSTEM;
+}
+
 FString UMythicSaveGameSubsystem::ResolveLocalProfile(const FUniqueNetIdRepl &Account, int32 PlayerIndex) {
-    // The Null service can give a local player a different network ID on every launch.
-    if (Account.IsValid() && Account.GetType() != NULL_SUBSYSTEM) return ResolveAccountCharacterSlot(Account.ToString());
+    if (HasAccount(Account)) return ResolveAccountCharacterSlot(Account.ToString());
     return PlayerIndex >= 0 ? FString::Printf(TEXT("GuestCharacter_%d"), PlayerIndex) : FString();
 }
 
@@ -904,7 +907,7 @@ FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *Playe
     if (const ULocalPlayer *Local = Player ? Player->GetLocalPlayer() : nullptr) {
         return ResolveLocalProfile(NetId, Local->GetLocalPlayerIndex());
     }
-    return NetId.IsValid() ? ResolveAccountCharacterSlot(NetId.ToString()) : FString();
+    return HasAccount(NetId) ? ResolveAccountCharacterSlot(NetId.ToString()) : FString();
 }
 
 namespace {

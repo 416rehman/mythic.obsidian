@@ -5,6 +5,7 @@
 #include "UI/Nameplate/MythicNameplateTypes.h"
 
 enum class EMythicNameplatePresentationMode : uint8;
+class UMythicContextActionDefinition;
 
 /** Allocation-free local render result for one passive distance profile. */
 struct MYTHIC_API FMythicNameplateDistancePresentation {
@@ -23,6 +24,9 @@ struct MYTHIC_API FMythicNameplateDistancePresentation {
  * actors, ability systems, widgets, local players, replication state, or private LivingWorld simulation data.
  */
 struct MYTHIC_API FMythicNameplateRules {
+    /** Passive offers only. A reply to a deliberate attempt carries its own refusal. */
+    static bool ShouldShowOffer(const UMythicContextActionDefinition &Action, FGameplayTag Reason, double DistanceSquared);
+
     /** Resolves the richest currently eligible surface before dwell and hysteresis are applied. */
     static EMythicNameplateDisclosureTier ResolveDesiredDisclosure(
         const FMythicNameplateDisclosureEvidence &Evidence);

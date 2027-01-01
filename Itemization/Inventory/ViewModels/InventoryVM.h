@@ -139,6 +139,8 @@ public:
     void ClearTransactionLock();
 
     void InitializeFromInventoryComponent(UMythicInventoryComponent *InInventoryComponent);
+    void OpenBackpack();
+    void RememberCategory() { bChoseCategory = true; }
 
     // recompute aggregate fields from the inventory
     UFUNCTION(BlueprintCallable, Category="Mythic|Inventory|VM")
@@ -189,6 +191,7 @@ public:
     UItemSlotVM *FindSlotByItemGuid(const FGuid &ItemGuid) const;
 
 private:
+    bool bChoseCategory = false;
     void RefreshSlotView(UMythicInventoryComponent *Inventory, int32 AbsoluteIndex);
     TArray<TObjectPtr<UInventoryTabVM>> CreateTabs(TConstArrayView<FMythicInventorySlotEntry> Slots,
                                                    TConstArrayView<int32> Indices, const FText &Fallback);

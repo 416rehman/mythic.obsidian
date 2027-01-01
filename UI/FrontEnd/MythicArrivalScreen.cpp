@@ -8,7 +8,6 @@
 #include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
 #include "Components/NamedSlot.h"
-#include "Components/VerticalBox.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -224,9 +223,9 @@ void UMythicTravelScreen::PrepareBlockingView() {
         DefaultStatus = NSLOCTEXT("MythicArrival", "Returning", "Returning");
         TravelState->SetText(DefaultStatus);
         TravelDestination->SetVisibility(ESlateVisibility::Collapsed);
-        UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
-        StatusBlock->SetRenderOpacity(1.f);
-        StatusBlock->SetVisibility(ESlateVisibility::HitTestInvisible);
+        UMythicUIManagerSubsystem::CancelTransition(Marker);
+        Marker->SetRenderOpacity(1.f);
+        Marker->SetVisibility(ESlateVisibility::HitTestInvisible);
     }
     if (!BlockingView) {
         FObjectInstancingGraph Graph;
@@ -242,7 +241,7 @@ void UMythicTravelScreen::PrepareBlockingView() {
         Name->SetText(TravelDestination->GetText());
         Name->SetVisibility(Status.IsEmpty() ? ESlateVisibility::Collapsed : TravelDestination->GetVisibility());
     }
-    if (auto *Block = BlockingView->FindWidget(StatusBlock->GetFName())) {
+    if (auto *Block = BlockingView->FindWidget(Marker->GetFName())) {
         Block->SetRenderOpacity(1.f);
         Block->SetVisibility(Status.IsEmpty() && Loader.IsValid() && Loader->IsStartupCover()
             ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
@@ -269,31 +268,31 @@ void UMythicTravelScreen::NativeDestruct() {
         Loader->OnConnectionAvailabilityChanged.RemoveAll(this);
     }
     Loader.Reset();
-    UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
+    UMythicUIManagerSubsystem::CancelTransition(Marker);
     Super::NativeDestruct();
 }
 
 void UMythicTravelScreen::ChangeStatus() {
     if (Loader.IsValid() && Loader->IsRevealingWorld()) {
-        UMythicUIManagerSubsystem::CancelTransition(StatusBlock);
-        UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::CancelTransition(Marker);
+        UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::Collapsed);
         return;
     }
     // The movie may already have shown the return caption before the live tree gets its next event.
-    if (Loader.IsValid() && Loader->GetLoadingStatus().IsEmpty() && StatusBlock->IsVisible()
+    if (Loader.IsValid() && Loader->GetLoadingStatus().IsEmpty() && Marker->IsVisible()
         && !TravelDestination->IsVisible() && TravelState->GetText().IdenticalTo(DefaultStatus)) {
-        UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::HitTestInvisible);
+        UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::HitTestInvisible);
         return;
     }
-    UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::Collapsed,
+    UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::Collapsed,
         FSimpleDelegate::CreateUObject(this, &ThisClass::PresentStatus));
 }
 
 void UMythicTravelScreen::PresentStatus() {
-    // Skip any stages that finished during the fade.
+    // The dots share the caption's fade, including when a phase finishes before its first paint.
     const FText Status = Loader.IsValid() ? Loader->GetLoadingStatus() : FText::GetEmpty();
     if (Status.IsEmpty() && Loader.IsValid() && Loader->IsStartupCover()) {
-        StatusBlock->SetVisibility(ESlateVisibility::Collapsed);
+        Marker->SetVisibility(ESlateVisibility::Collapsed);
         return;
     }
     TravelState->SetText(Status.IsEmpty() ? DefaultStatus : Status);
@@ -302,5 +301,5 @@ void UMythicTravelScreen::PresentStatus() {
     const bool bKnown = !Status.IsEmpty() && !Name.IsEmpty() && World && UMythicAuthorityWorldSubsystem::IsPlayMap(*World);
     TravelDestination->SetText(Name);
     TravelDestination->SetVisibility(bKnown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    UMythicUIManagerSubsystem::Transition(StatusBlock, ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::HitTestInvisible);
 }

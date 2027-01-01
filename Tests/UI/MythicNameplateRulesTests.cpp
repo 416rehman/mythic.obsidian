@@ -6,8 +6,32 @@
 #include "Engine/AssetManager.h"
 #include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 #include "UI/Nameplate/MythicNameplateRules.h"
+#include "Interaction/ContextActions/MythicContextActionDefinition.h"
+#include "Interaction/ContextActions/MythicTags_ContextActions.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UObject/UnrealType.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStallPromptTest, "Mythic.Arch.UI.ServicePrompts",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicStallPromptTest::RunTest(const FString &) {
+    const auto *Trade = LoadObject<UMythicContextActionDefinition>(nullptr,
+        TEXT("/Game/Mythic/Interaction/ContextActions/Definitions/DA_Action_Trade.DA_Action_Trade"));
+    if (!TestNotNull(TEXT("the market action loads"), Trade)) return false;
+    const double Reach = FMath::Square(double(Trade->MaximumRangeCentimeters));
+    TestTrue(TEXT("a working market offers trade at reach"), FMythicNameplateRules::ShouldShowOffer(*Trade, {}, Reach));
+    TestFalse(TEXT("a delayed grant beyond reach stays quiet"),
+        FMythicNameplateRules::ShouldShowOffer(*Trade, {}, Reach + 1.));
+    for (const FGameplayTag Reason : {CONTEXT_ACTION_REASON_UNAVAILABLE.GetTag(), CONTEXT_ACTION_REASON_NOT_FOCUSED.GetTag(),
+            CONTEXT_ACTION_REASON_OBSTRUCTED.GetTag(), CONTEXT_ACTION_REASON_OUT_OF_RANGE.GetTag()}) {
+        TestFalse(TEXT("the world carries no idle refusal"), FMythicNameplateRules::ShouldShowOffer(*Trade, Reason, Reach));
+    }
+    TestTrue(TEXT("a full pack has a remedy"),
+        FMythicNameplateRules::ShouldShowOffer(*Trade, CONTEXT_ACTION_REASON_INVENTORY_FULL, Reach));
+    TestFalse(TEXT("a purchase interrupted by closing still has an explanation"),
+        UMythicContextActionDefinition::DescribeRefusal(Trade, CONTEXT_ACTION_REASON_UNAVAILABLE).IsEmpty());
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicNameplateDisclosureRulesTest,

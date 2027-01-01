@@ -10,6 +10,7 @@
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
+#include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "MVVMSubsystem.h"
@@ -118,9 +119,28 @@ bool FMythicGroupLabelsTest::RunTest(const FString &) {
     CheckNames(View->InventoryTabs);
     CheckNames(View->EquipmentTabs);
 
-    auto *Chosen = View->InventoryTabs.Last().Get();
-    const FGameplayTag Key = Chosen->GetGroupTag();
-    View->SelectionVM->SetSelectedTabVM(Chosen);
+    if (!TestTrue(TEXT("separate compartments"), View->InventoryTabs.Num() > 1)) return false;
+    auto *First = View->InventoryTabs[0].Get();
+    auto *Goods = View->InventoryTabs.Last().Get();
+    View->OpenBackpack();
+    TestTrue(TEXT("an empty pack opens on its first group"), View->SelectionVM->GetSelectedTabVM() == First);
+    if (!TestFalse(TEXT("the groups have room for a purchase"), Goods->Slots.IsEmpty() || First->Slots.IsEmpty())) return false;
+    auto *Stack = Goods->Slots.Last().Get();
+    Stack->SetQuantity(2);
+    TestTrue(TEXT("a purchase leaves the open pack in place"), View->SelectionVM->GetSelectedTabVM() == First);
+    View->OpenBackpack();
+    TestTrue(TEXT("reopening finds the first purchase and its pocket"),
+        View->SelectionVM->GetSelectedTabVM() == Goods && View->SelectionVM->GetSelectedSlotVM() == Stack);
+    Stack->SetQuantity(0);
+    First->Slots[0]->SetQuantity(1);
+    View->OpenBackpack();
+    TestTrue(TEXT("a sold stack no longer claims the opening view"), View->SelectionVM->GetSelectedTabVM() == First);
+    View->RememberCategory();
+    View->SelectionVM->SetSelectedTabVM(Goods);
+    View->OpenBackpack();
+    TestTrue(TEXT("an intentionally empty section stays selected"), View->SelectionVM->GetSelectedTabVM() == Goods);
+
+    const FGameplayTag Key = Goods->GetGroupTag();
     for (auto &Pair : Profile->SlotGroups) {
         Pair.Value.GroupName = INVTEXT(" ");
         Pair.Value.DisplayOrder = 0;

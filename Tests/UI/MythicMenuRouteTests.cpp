@@ -8,6 +8,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "CommonActivatableWidgetSwitcher.h"
 #include "CommonSessionSubsystem.h"
+#include "Misc/NetworkVersion.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/DynamicEntryBox.h"
@@ -301,6 +302,14 @@ bool FMythicJourneyTest::RunTest(const FString &) {
         && Journey->GetChildIndex(Query) < Journey->GetChildIndex(Feedback));
     TestTrue(TEXT("The directory fits complete entries into the available space"),
         Directory && Cast<UMythicRowWindow>(Directory->GetParent()));
+    const auto *Explanations = Cast<UMythicRowWindow>(TitleTree->FindWidget(TEXT("HostExplanations")));
+    const auto *Layers = Cast<UOverlay>(TitleTree->FindWidget(TEXT("AccessLayers")));
+    TestTrue(TEXT("Host reserves one measured space for access policies"),
+        Explanations && Layers && Layers->GetParent() == Explanations && Explanations->GetParent() == Journey);
+    for (const TCHAR *Name : {TEXT("PrivateHelp"), TEXT("InviteHelp"), TEXT("FriendsHelp"), TEXT("PublicHelp")}) {
+        const auto *Line = Cast<UCommonTextBlock>(TitleTree->FindWidget(Name));
+        TestTrue(TEXT("A translated policy fits the shared width"), Line && Line->GetParent() == Layers && Line->GetAutoWrapText());
+    }
     const auto *Credits = TitleTree->FindWidget(TEXT("Credits"));
     if (!TestNotNull(TEXT("Credits share the front end's page transition"), Credits)) return false;
     TestEqual(TEXT("Credits don't occupy space on arrival"), Credits->GetVisibility(), ESlateVisibility::Collapsed);
@@ -1644,6 +1653,14 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
             TEXT("ResultCount"), TEXT("PreviousGlyphDock"), TEXT("NextGlyphDock"), TEXT("ClearLight")}) {
             TestNotNull(Part, Controls->FindWidget(Part));
         }
+        const auto *ClearRoom = Cast<USizeBox>(Controls->FindWidget(TEXT("ClearSize")));
+        TestTrue(TEXT("A clear command never changes the width of the query"),
+            ClearRoom && ClearRoom->IsWidthOverride() && ClearRoom->GetWidthOverride() > 0.f && ClearRoom->GetVisibility() != ESlateVisibility::Collapsed);
+        for (const auto *Part : {TEXT("ClearButton"), TEXT("ClearLight"), TEXT("ResetLabel")}) {
+            const auto *Control = Controls->FindWidget(Part);
+            TestTrue(TEXT("An empty search starts without a button, label or highlight"),
+                Control && Control->GetVisibility() == ESlateVisibility::Collapsed);
+        }
         TestNull(TEXT("no availability checkbox or reserved slot"), Controls->FindWidget(TEXT("AvailableSize")));
         const auto *TabRoom = Cast<USizeBox>(Controls->FindWidget(TEXT("TabRoom")));
         const auto *Label = Cast<USizeBox>(Controls->FindWidget(TEXT("CategoryLabel")));
@@ -1946,6 +1963,87 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
             }
         }
     }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVisitPlacesTest,
+    "Mythic.Arch.UI.VisitPlaces", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicVisitPlacesTest::RunTest(const FString &) {
+    auto *Request = NewObject<UCommonSession_HostSessionRequest>();
+    const int32 Capacity = GetDefault<UMythicSessionSettings>()->CooperativeCapacity;
+    Request->MaxPlayerCount = Capacity;
+    const int32 Places = Request->GuestPlaces(1);
+    TestEqual(TEXT("Dedicated servers have no local player"), Request->GuestPlaces(0), Capacity);
+    TestEqual(TEXT("The host has a place"), Places + 1, Capacity);
+    TestEqual(TEXT("A full game has no places to offer"), Request->GuestPlaces(Capacity), 0);
+    auto *Party = NewObject<UPartyBeaconState>();
+    if (!TestTrue(TEXT("One cooperative party"), Party->InitState(1, Places, Places, NAME_GameSession, 0, false))) return false;
+    FPartyReservation Visit;
+    Visit.PartyMembers.SetNum(Places);
+    TestTrue(TEXT("Every advertised guest fits"), Party->DoesReservationFit(Visit));
+    Visit.PartyMembers.AddDefaulted();
+    TestFalse(TEXT("No room for an extra guest"), Party->DoesReservationFit(Visit));
+    TestFalse(TEXT("Empty invitations fail"), UCommonSessionSubsystem::MatchesBuild({}));
+    TestFalse(TEXT("An omitted build stamp fails"), UCommonSessionSubsystem::MatchesBuild(Visit.PartyMembers));
+    const uint32 Version = FNetworkVersion::GetLocalNetworkVersion();
+    for (auto &Member : Visit.PartyMembers) Member.ValidationStr = LexToString(Version);
+    TestTrue(TEXT("Current visitors pass the build check"), UCommonSessionSubsystem::MatchesBuild(Visit.PartyMembers));
+    Visit.PartyMembers.Last().ValidationStr = LexToString(Version + 1);
+    TestFalse(TEXT("Every visitor needs a matching game"), UCommonSessionSubsystem::MatchesBuild(Visit.PartyMembers));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLocalDirectoryTest,
+    "Mythic.Arch.UI.LocalDirectory", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicLocalDirectoryTest::RunTest(const FString &) {
+    using EHost = EMythicHostAccess;
+    const auto Local = UMythicJourneySelector::HostChoices(true);
+    TestTrue(TEXT("A local host has to opt into discovery"), Local.Num() == 2 && Local[0] == EHost::Private && Local[1] == EHost::Public);
+    const auto Online = UMythicJourneySelector::HostChoices(false);
+    TestTrue(TEXT("An online host can still limit access to friends or invitations"),
+        Online.Contains(EHost::Friends) && Online.Contains(EHost::Invitation)
+        && Online.Contains(EHost::Private) && Online.Contains(EHost::Public));
+
+    auto *Result = NewObject<UCommonSession_SearchResult>();
+    auto &Session = Result->Result.Session;
+    Session.OwningUserName = TEXT("DEVICE_ID");
+    auto &Settings = Session.SessionSettings;
+    Settings.NumPrivateConnections = GetDefault<UMythicSessionSettings>()->CooperativeCapacity;
+    Settings.bIsLANMatch = true;
+    Settings.bAllowInvites = Settings.bUsesPresence = Settings.bUseLobbiesIfAvailable = Settings.bUseLobbiesVoiceChatIfAvailable = true;
+    UCommonSessionSubsystem::SetVisibility(Settings, ECommonSessionVisibility::Public);
+    TestTrue(TEXT("Local discovery opens the advertised places"), Settings.bShouldAdvertise
+        && Settings.NumPublicConnections == GetDefault<UMythicSessionSettings>()->CooperativeCapacity);
+    TestFalse(TEXT("No presence, lobby or invitations on a LAN"), Settings.bUseLobbiesIfAvailable || Settings.bUsesPresence
+        || Settings.bUseLobbiesVoiceChatIfAvailable || Settings.bAllowJoinViaPresence || Settings.bAllowInvites);
+    TestTrue(TEXT("A missing name cannot display the local device id"), Result->GetHostDisplayName().IsEmpty());
+    const FString Host(TEXT("Éira Quen"));
+    Settings.Set(GET_MEMBER_NAME_CHECKED(UCommonSession_HostSessionRequest, LocalHostName), Host,
+        EOnlineDataAdvertisementType::ViaOnlineService);
+    TestEqual(TEXT("Discovery uses the character name"), Result->GetHostDisplayName(), Host);
+    Settings.bIsLANMatch = false;
+    TestEqual(TEXT("An online directory uses the platform display name"), Result->GetHostDisplayName(), Session.OwningUserName);
+
+    auto *First = NewObject<UMythicJourneyVM>();
+    auto *Second = NewObject<UMythicJourneyVM>();
+    auto *Other = NewObject<UMythicJourneyVM>();
+    First->Id = TEXT("A");
+    Second->Id = TEXT("B");
+    Other->Id = TEXT("C");
+    Other->Name = FText::FromString(TEXT("Sable"));
+    TArray<UObject *> Rows{First, Other, Second};
+    First->Name = Second->Name = FText::FromString(Host);
+    UMythicJourneyVM::DistinguishHosts(Rows);
+    const FText Remember = Second->Name;
+    TestFalse(TEXT("Two hosts with the same character name appear distinct"), First->Name.EqualTo(Second->Name));
+    Rows.Swap(0, 2);
+    First->Name = Second->Name = FText::FromString(Host);
+    UMythicJourneyVM::DistinguishHosts(Rows);
+    TestTrue(TEXT("A reversed reply preserves the choice and its label"),
+        Remember.EqualTo(Second->Name) && UMythicJourneyVM::Preferred(Rows, Second->Id) == Second);
+    TestEqual(TEXT("A unique name stays simple"), Other->Name.ToString(), FString(TEXT("Sable")));
     return true;
 }
 

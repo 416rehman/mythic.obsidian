@@ -80,6 +80,7 @@ class MYTHIC_API UMythicJourneySelector : public UCommonRotator {
     GENERATED_BODY()
 
 public:
+    static TConstArrayView<EMythicHostAccess> HostChoices(bool bLocal);
     void ShowAccess(EMythicHostAccess Policy);
     void ShowBrowse(EMythicBrowse Source);
 
@@ -110,6 +111,7 @@ public:
     FString Id;
     FUniqueNetIdPtr FriendId;
     bool bAvailable = true;
+    static void DistinguishHosts(TConstArrayView<UObject *> Entries);
     static UMythicJourneyVM *Preferred(TConstArrayView<UObject *> Entries, const FString &LastId);
     void SetDetail(const FText &Value) { UE_MVVM_SET_PROPERTY_VALUE(Detail, Value); }
 
@@ -168,6 +170,11 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessLeft;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessRight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> AccessNote;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> HostExplanations;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> PrivateHelp;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> InviteHelp;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> FriendsHelp;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> PublicHelp;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Commands;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> ChooseSymbol;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TitleFit;
@@ -259,7 +266,7 @@ private:
     void CheckRecord(UMythicJourneyVM &Entry);
     void OpenCharacter(const FString &Id);
     void StartHost();
-    void OpenWorld();
+    void OpenWorld(const FString &Name);
     void StartSearch();
     void StopSearch();
     void ResolveCode();
@@ -285,6 +292,7 @@ private:
     void SearchFinished(bool bSuccess, const FText &Error, const UCommonSession_SearchSessionRequest *Listing = nullptr);
     void SessionFinished(const FOnlineResultInformation &Result);
     void RefreshButtons();
+    void ShowHostHelp();
     void SetPending(bool bPending, const FText &Progress = FText());
     void Explain(const FText &Reason);
     void OnSelection(UObject *Object);
@@ -294,6 +302,8 @@ private:
     void Select(const FString &Id);
     UMythicSaveGameSubsystem *Saves() const;
     bool CanUseOnlinePlay() const;
+    bool OnLocalNetwork() const;
+    bool NeedsRosterRetry() const;
     void ShowInvitation();
     void HandleError(const FText &Reason, bool bAtJoin = false);
     void RefreshIdentity();

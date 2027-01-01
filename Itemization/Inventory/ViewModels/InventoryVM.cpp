@@ -237,8 +237,24 @@ UItemSlotVM *UInventoryVM::FindSlotByItemGuid(const FGuid &ItemGuid) const {
     return nullptr;
 }
 
+void UInventoryVM::OpenBackpack() {
+    // Changing groups during a trade could put the next input on a different item.
+    if (!SelectionVM || bChoseCategory) return;
+    const auto Occupied = [](const UItemSlotVM *Slot) { return Slot && Slot->GetQuantity() > 0; };
+    const auto *Current = SelectionVM->GetSelectedTabVM();
+    if (Current && Current->Slots.ContainsByPredicate(Occupied)) return;
+    for (UInventoryTabVM *Tab : InventoryTabs) {
+        if (const auto *First = Tab->Slots.FindByPredicate(Occupied)) {
+            SelectionVM->SetSelectedTabVM(Tab);
+            SelectionVM->SetSelectedSlotVM(First->Get());
+            return;
+        }
+    }
+}
+
 void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *InInventoryComponent) {
     const bool bSameOwner = SelectionVM && GetOwningInventoryComponent() == InInventoryComponent;
+    if (!bSameOwner) bChoseCategory = false;
     const auto *Previous = bSameOwner ? SelectionVM->GetSelectedTabVM() : nullptr;
     const FGameplayTag Group = Previous ? Previous->GetGroupTag() : FGameplayTag();
     const auto *Selected = Previous ? SelectionVM->GetSelectedSlotVM() : nullptr;
@@ -271,6 +287,7 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
 
     if (!InventoryTabs.IsEmpty()) {
         const auto *Found = InventoryTabs.FindByPredicate([Group](const auto &Tab) { return Tab->GetGroupTag() == Group; });
+        if (!Found) bChoseCategory = false;
         const auto &Active = Found ? *Found : InventoryTabs[0];
         SelectionVM->SetSelectedTabVM(Active);
         if (!Active->Slots.IsEmpty()) {

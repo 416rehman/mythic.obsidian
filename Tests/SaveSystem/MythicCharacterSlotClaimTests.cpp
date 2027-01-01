@@ -18,6 +18,9 @@
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
 #include "GameFramework/PlayerStart.h"
+#include "GameFramework/OnlineReplStructs.h"
+#include "OnlineSubsystemNames.h"
+#include "OnlineSubsystemTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Mass/Fragments/MythicMassFragments.h"
 #include "MassCommonFragments.h"
@@ -338,9 +341,20 @@ bool FMythicCharacterSlotGuestResolutionTest::RunTest(const FString &Parameters)
     }
     TestTrue(TEXT("a new connection cannot take an idle guest slot"),
              UMythicSaveGameSubsystem::ResolveCharacterSlot(Returning, Claims).IsEmpty());
+    const FUniqueNetIdRef Local = FUniqueNetIdString::Create(FString(TEXT("new-connection")), NULL_SUBSYSTEM);
+    Returning->SetUniqueId(FUniqueNetIdRepl(Local));
+    TestFalse(TEXT("LAN discovery does not sign in an account"), UMythicSaveGameSubsystem::HasAccount(Returning->GetUniqueId()));
+    TestTrue(TEXT("a new LAN connection must still prove the visiting profile"),
+             UMythicSaveGameSubsystem::ResolveCharacterSlot(Returning, Claims).IsEmpty());
     const FGuid Rejoin = FMythicGuestProof::Challenge();
     const FGuid Restored = FMythicGuestProof::Sign(Rejoin, A).Verify(Rejoin);
     TestEqual(TEXT("the returning guest opens its own slot"), Restored, FirstId);
+    const FUniqueNetIdRef Account = FUniqueNetIdString::Create(FString(TEXT("new-connection")), TEXT("TestAccount"));
+    Returning->SetUniqueId(FUniqueNetIdRepl(Account));
+    TestTrue(TEXT("the account service identifies a player"), UMythicSaveGameSubsystem::HasAccount(Returning->GetUniqueId()));
+    TestEqual(TEXT("an account uses its own save even with the same id string"),
+              UMythicSaveGameSubsystem::ResolveCharacterSlot(Returning, Claims),
+              UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(Account->ToString()));
     TestTrue(TEXT("a broken guest profile can be written"), FFileHelper::SaveStringToFile(TEXT("broken"), *A));
     TestFalse(TEXT("corrupt profiles are never replaced silently"), FMythicGuestProof::Sign(Rejoin, A).Verify(Rejoin).IsValid());
 

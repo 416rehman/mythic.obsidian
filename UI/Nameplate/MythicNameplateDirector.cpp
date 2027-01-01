@@ -2759,11 +2759,11 @@ void UMythicNameplateDirector::GatherActions(
     const auto *Pickup = GetDefault<UMythicLootSettings>()->WorldItemPickupAction.Get();
     const bool bPackFull = Pack && Pack->GetNumSlots() > 0 && !Pack->HasRoomFor(*LooseItem);
     for (const FMythicReplicatedContextActionGrant &Grant : CurrentGrants) {
-        if (Grant.UnavailableReasonTag == CONTEXT_ACTION_REASON_OUT_OF_RANGE) continue;
         UMythicContextActionDefinition *Definition =
             ResolveActionDefinition(Grant.ActionTag);
         if (!Definition || Definition->ActionTag != Grant.ActionTag
-            || !Definition->IsInRange(DistanceSquared) || Definition->DisplayName.IsEmpty()) {
+            || !FMythicNameplateRules::ShouldShowOffer(*Definition, Grant.UnavailableReasonTag, DistanceSquared)
+            || Definition->DisplayName.IsEmpty()) {
             continue;
         }
 

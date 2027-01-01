@@ -86,6 +86,8 @@ protected:
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UCommonButtonBase> CloseBtn;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> PromptWidth;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> MenuWash;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UVerticalBox> ChoiceList;
     /** Button for each named choice above Cancel in a question with more than one outcome. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Prompt") TSubclassOf<UMythicJourneyButton> ChoiceClass;
@@ -117,6 +119,7 @@ private:
     FMythicPromptAnswered OnAnswered;
     bool bAsking = false;
     bool bSaving = false;
+    bool bDeparting = false;
 
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UImage> Hourglass;
     double Deadline = 0.;

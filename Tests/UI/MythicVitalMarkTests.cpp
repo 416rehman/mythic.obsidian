@@ -10,6 +10,7 @@
 #include "CommonInputSettings.h"
 #include "Components/Image.h"
 #include "Components/PanelWidget.h"
+#include "Components/SizeBox.h"
 #include "Materials/MaterialInterface.h"
 #include "Engine/Texture2D.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
@@ -219,7 +220,10 @@ bool FMythicFieldIndicatorsTest::RunTest(const FString &) {
         GetDefault<UMythicUIStyleSettings>()->ConfirmPromptClass.LoadSynchronous());
     if (!TestNotNull(TEXT("The leave dialog resolves"), Prompt)) return false;
     [[maybe_unused]] const auto Dialog = Prompt->TakeWidget();
-    auto *Panel = Prompt->GetRootWidget();
+    auto *Panel = Cast<USizeBox>(Prompt->GetWidgetFromName(TEXT("PromptWidth")));
+    auto *Wash = Cast<USizeBox>(Prompt->GetWidgetFromName(TEXT("MenuWash")));
+    if (!TestNotNull(TEXT("Commands have their own transition layer"), Panel)
+        || !TestNotNull(TEXT("The shade has its own width"), Wash)) return false;
     const FText Stay = FText::FromString(TEXT("Stay"));
     const FText Saving = FText::FromString(TEXT("Saving"));
     Prompt->ActivateWidget();
@@ -228,7 +232,12 @@ bool FMythicFieldIndicatorsTest::RunTest(const FString &) {
     TestEqual(TEXT("No visible decision on a fast write"), Panel->GetRenderOpacity(), 0.f);
     Prompt->CommitDeparture();
     Advance(1.f);
-    TestFalse(TEXT("The decision cannot return during departure"), Panel->IsVisible());
+    Prompt->ForceLayoutPrepass();
+    TestTrue(TEXT("The wash keeps its width when the decision retires"),
+        Panel->GetVisibility() == ESlateVisibility::Collapsed && Wash->GetDesiredSize().X >= Panel->GetWidthOverride());
+    const auto *Backdrop = Prompt->GetWidgetFromName(TEXT("PlayerBackdrop"));
+    TestTrue(TEXT("The world stays covered until travel"), Backdrop && Backdrop->IsVisible()
+        && Prompt->GetRootWidget()->IsVisible() && Prompt->GetRootWidget()->GetRenderOpacity() == 1.f);
     Prompt->DeactivateWidget();
     Prompt->ActivateWidget();
     Prompt->AwaitSave(Saving, {}, Stay, {});
@@ -244,7 +253,22 @@ bool FMythicFieldIndicatorsTest::RunTest(const FString &) {
     Prompt->Ask(Stay, {}, Saving, Stay);
     Advance(1.f);
     TestTrue(TEXT("A new question is visible"), Panel->IsVisible() && Panel->GetRenderOpacity() == 1.f);
+    Prompt->Ask(Stay, {}, Saving, Stay, FMythicPromptAnswered::CreateLambda([Prompt](EMythicPromptAnswer Answer) {
+        if (Answer == EMythicPromptAnswer::Confirmed) Prompt->CommitDeparture();
+    }));
+    Prompt->Answer(EMythicPromptAnswer::Confirmed);
+    Prompt->RequestBack();
+    Advance(1.f);
+    TestTrue(TEXT("Leaving as a guest never reveals the pause menu"), Prompt->IsActivated() && !Prompt->IsAsking()
+        && !Panel->IsVisible() && Prompt->GetRootWidget()->IsVisible()
+        && Wash->GetMinDesiredWidth() >= Panel->GetWidthOverride());
     Prompt->DeactivateWidget();
+    Prompt->ActivateWidget();
+    Prompt->Ask(Stay, {}, Saving, Stay);
+    Advance(1.f);
+    TestTrue(TEXT("Reusing the prompt restores both choices"), Panel->IsVisible() && Prompt->IsAsking());
+    Prompt->RequestBack();
+    TestFalse(TEXT("The next prompt can be dismissed"), Prompt->IsActivated());
 
     UClass *CellType = LoadClass<UMythicRuneHudCellWidget>(nullptr,
         TEXT("/Game/Mythic/UI/HUD/WBP_RuneHudCell.WBP_RuneHudCell_C"));

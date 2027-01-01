@@ -4,6 +4,7 @@
 
 #include "GameMapsSettings.h"
 #include "LoadingScreenManager.h"
+#include "CommonSessionSubsystem.h"
 #include "UI/MythicUIKit.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "System/MythicAssetManager.h"
@@ -21,6 +22,7 @@
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "Player/MythicLocalPlayer.h"
+#include "Player/MythicPlayerController.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameInstance)
 
@@ -83,6 +85,11 @@ void UMythicGameInstance::ReportJourneyError(UWorld *World, const FTravelProblem
 
 void UMythicGameInstance::Init() {
     Super::Init();
+    if (auto *Sessions = GetSubsystem<UCommonSessionSubsystem>()) {
+        Sessions->OnTravelReady.BindWeakLambda(this, [this](FSimpleDelegate Start) {
+            BeginLocalTravel(*this, MoveTemp(Start));
+        });
+    }
 #if WITH_EDITOR
     // Some stats start at a number from project settings, which may have changed since the last play session.
     UMythicAssetManager::Get().ForgetStatRules();
@@ -99,6 +106,12 @@ void UMythicGameInstance::Init() {
             // The pending driver can time out before it has a world. Route it to only its own game.
             const FWorldContext *Pending = Driver ? GEngine->GetWorldContextFromPendingNetGameNetDriver(Driver) : nullptr;
             if (Pending && Pending->OwningGameInstance != this) return;
+            // Closing the connection also fires generic failures. The next controller shows the host's reason.
+            if (!Pending && World && World->GetGameInstance() == this
+                && AMythicPlayerController::HasDisconnectReason(GetFirstGamePlayer())) {
+                JourneyError = {FText(), true};
+                return;
+            }
             FText Reason;
             if (Kind == ENetworkFailure::OutdatedClient || Kind == ENetworkFailure::OutdatedServer) {
                 Reason = NSLOCTEXT("Mythic", "NetworkVersion", "Everyone needs the same game version.");
@@ -130,6 +143,7 @@ void UMythicGameInstance::OnStart() {
 }
 
 void UMythicGameInstance::Shutdown() {
+    if (auto *Sessions = GetSubsystem<UCommonSessionSubsystem>()) Sessions->OnTravelReady.Unbind();
     if (GEngine) {
         GEngine->OnNetworkFailure().RemoveAll(this);
         GEngine->OnTravelFailure().RemoveAll(this);

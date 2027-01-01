@@ -111,9 +111,19 @@ TSharedRef<SWidget> UMythicRowWindow::RebuildWidget() {
 }
 
 void UMythicRowWindow::FitRows(int32 ResultCount) {
-    const auto *Tiles = Cast<UTileView>(GetContent());
-    if (!Tiles || Tiles->GetOrientation() != Orient_Vertical || IsDesignTime()) return;
-    if (Tiles->GetCachedGeometry().GetLocalSize().X <= 0.f) return;
+    const auto *List = Cast<UListView>(GetContent());
+    if (!List || List->GetOrientation() != Orient_Vertical || IsDesignTime()) return;
+    int32 Rows = FMath::Max(1, ResultCount);
+    if (const auto *Tiles = Cast<UTileView>(List)) {
+        if (Tiles->GetCachedGeometry().GetLocalSize().X <= 0.f) return;
+        Rows = FMath::DivideAndRoundUp(Rows, TileColumns(*Tiles));
+    } else {
+        // A short directory can be populated before its first recycled row reports a height.
+        ReservedRows = Rows;
+    }
+    if (!MySizeBox) return;
+    const auto &Window = static_cast<const SMythicRowWindow &>(*MySizeBox);
+    if (Window.Extent <= 0.f) return;
 
     // Limit empty space below the final row without moving the search controls.
     UWidget *Area = this;
@@ -122,9 +132,7 @@ void UMythicRowWindow::FitRows(int32 ResultCount) {
     if (!Column) return;
     const auto Box = StaticCastSharedPtr<SVerticalBox>(Column->GetCachedWidget());
     if (!Box) return;
-    const int32 Columns = TileColumns(*Tiles);
-    const int32 Rows = FMath::Max(1, FMath::DivideAndRoundUp(ResultCount, Columns));
-    const float Height = Rows * Tiles->GetEntryHeight() + (Rows - 1) * Tiles->GetVerticalEntrySpacing();
+    const float Height = Rows * Window.Extent + (Rows - 1) * Window.Gap;
     Box->GetSlot(Column->GetChildIndex(Area)).SetMaxHeight(Height);
 }
 
@@ -177,6 +185,7 @@ void UMythicRowWindow::FitEntries(float Extent, float Spacing, EOrientation Orie
     Box.Extent = Extent;
     Box.Axis = Orientation;
     Box.Gap = FMath::Max(0.f, Spacing);
+    if (ReservedRows != INDEX_NONE) FitRows(ReservedRows);
     Box.Invalidate(EInvalidateWidgetReason::Layout);
 }
 
