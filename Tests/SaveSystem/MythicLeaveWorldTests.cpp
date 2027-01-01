@@ -17,6 +17,7 @@ UMythicConfirmPromptWidget *UMythicLeaveTestGame::OpenLeavePrompt() {
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "CommonActionWidget.h"
 #include "Components/VerticalBox.h"
 #include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
@@ -389,6 +390,8 @@ bool FMythicPooledPromptTest::RunTest(const FString &) {
     if (!World.Open(*this)) return false;
     auto *Prompt = Game->OpenLeavePrompt();
     if (!TestNotNull(TEXT("the shipped prompt opens"), Prompt)) return false;
+    // Standalone test worlds have no viewport player to trigger CommonUI's input setup.
+    if (!Prompt->CloseBtn->OnClicked().IsBoundToObject(Prompt)) Prompt->NativeOnInitialized();
 
     const FText Words = FText::FromString(TEXT("Words"));
     TArray<EMythicPromptAnswer> Answers;
@@ -412,9 +415,18 @@ bool FMythicPooledPromptTest::RunTest(const FString &) {
     TestEqual(TEXT("one question takes one answer"), Game->Confirmed, 1);
 
     Prompt = Game->OpenLeavePrompt();
+    Prompt->Ask(Words, Words, FText(), Words);
+    TestEqual(TEXT("an acknowledgement has no separate commands"), Prompt->PageHints->GetVisibility(), ESlateVisibility::Collapsed);
+    TestTrue(TEXT("the acknowledgement carries the current accept binding"),
+        Prompt->CloseBtn->Shortcut && Prompt->ChooseSymbol->GetEnhancedInputAction()
+        && Prompt->CloseBtn->Shortcut->GetEnhancedInputAction() == Prompt->ChooseSymbol->GetEnhancedInputAction());
+    TestTrue(TEXT("the one button is ready"), Prompt->NativeGetDesiredFocusTarget() == Prompt->CloseBtn.Get());
+    Prompt->Answer(EMythicPromptAnswer::Declined);
+    Prompt = Game->OpenLeavePrompt();
     int32 Count = 0;
     FMythicPromptChoice Before{Words, nullptr, FSimpleDelegate::CreateLambda([&Count] { ++Count; })};
     Prompt->AskChoices(Words, Words, Words, {Before, Before});
+    TestEqual(TEXT("several choices bring the navigation hints back"), Prompt->PageHints->GetVisibility(), ESlateVisibility::HitTestInvisible);
     auto *List = Prompt->ChoiceList.Get();
     if (!TestTrue(TEXT("two options appear"), List && List->GetChildrenCount() == 2)) return false;
     auto *First = CastChecked<UMythicJourneyButton>(List->GetChildAt(0));
@@ -432,6 +444,7 @@ bool FMythicPooledPromptTest::RunTest(const FString &) {
     Prompt->Choose(Current);
     Prompt->Choose(Current);
     TestEqual(TEXT("only the current answer fires, once"), Count, 10);
+    TestEqual(TEXT("a follow-up question keeps both commands"), Prompt->PageHints->GetVisibility(), ESlateVisibility::HitTestInvisible);
     TestTrue(TEXT("the follow-up stays open on Cancel"), Prompt->IsActivated()
         && Prompt->NativeGetDesiredFocusTarget() == Prompt->CloseBtn.Get());
     Prompt->Answer(EMythicPromptAnswer::Declined);

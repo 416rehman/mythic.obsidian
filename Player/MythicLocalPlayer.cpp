@@ -147,6 +147,21 @@ void UMythicLocalPlayer::ClearLoginRequest()
 	PendingUserNum = INDEX_NONE;
 }
 
+bool UMythicLocalPlayer::KeepVisitNotice(const FText &Title, const FText &Reason)
+{
+    // A close during the host's fade can arrive again when the server drains its connections.
+    if (HasVisitNotice() || Reason.IsEmpty()) return false;
+    VisitNotice = {Title, Reason};
+    return true;
+}
+
+UMythicLocalPlayer::FVisitNotice UMythicLocalPlayer::TakeVisitNotice()
+{
+    auto Notice = MoveTemp(VisitNotice);
+    VisitNotice = {};
+    return Notice;
+}
+
 void UMythicLocalPlayer::PrepareVisit(const FMythicFirstVisit &Visit)
 {
     VisitingUser = GetPreferredUniqueNetId();
@@ -169,6 +184,7 @@ TOptional<FMythicFirstVisit> UMythicLocalPlayer::TakeVisit()
 
 void UMythicLocalPlayer::PlayerRemoved()
 {
+    VisitNotice = {};
     CancelVisit();
 	MenuView.Reset();
 	ClearLoginRequest();

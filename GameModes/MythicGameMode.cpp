@@ -174,14 +174,20 @@ void AMythicGameMode::SendPlayersHome(const EMythicWorldLeave Outcome) {
     const FText Closed = GetNetMode() == NM_ListenServer
         ? NSLOCTEXT("MythicGameMode", "HostLeft", "The host closed this world.")
         : NSLOCTEXT("MythicGameMode", "ServerClosed", "The server shut down.");
-    const FText Progress = Outcome == EMythicWorldLeave::Failed
-        ? NSLOCTEXT("MythicGameMode", "ClosedUnsaved", "It could not be saved. You return to its last save when you come back.")
-        : NSLOCTEXT("MythicGameMode", "ClosedSaved", "Your character is saved.");
-    const FText Reason = FText::Format(NSLOCTEXT("MythicGameMode", "ClosedReason", "{0} {1}"), Closed, Progress);
+    FText Reason = Closed;
+    if (Outcome != EMythicWorldLeave::NothingToSave) {
+        const FText Progress = Outcome == EMythicWorldLeave::Failed
+            ? NSLOCTEXT("MythicGameMode", "ClosedUnsaved", "It could not be saved. You return to its last save when you come back.")
+            : NSLOCTEXT("MythicGameMode", "ClosedSaved", "Your progress here is saved.");
+        Reason = FText::Format(NSLOCTEXT("MythicGameMode", "ClosedReason", "{0} {1}"), Closed, Progress);
+    }
     for (auto It = World->GetPlayerControllerIterator(); It; ++It) {
         APlayerController *Player = It->Get();
-        if (Player && !Player->IsLocalController()) Player->ClientReturnToMainMenuWithTextReason(Reason);
+        if (!Player || Player->IsLocalController()) continue;
+        if (auto *Guest = Cast<AMythicPlayerController>(Player)) Guest->ClientWorldClosed(Reason);
+        else Player->ClientReturnToMainMenuWithTextReason(Reason);
     }
+    if (!World->bIsTearingDown) return;
     // The connections close before the driver would next send anything. Its send is complete only after the second call.
     Driver->TickFlush(World->GetDeltaSeconds());
     Driver->PostTickFlush();
@@ -471,7 +477,7 @@ void AMythicGameMode::FailCharacterLogin(APlayerController *Player, const FText 
             }
             if (Controller->IsLocalController()) {
                 if (AMythicPlayerController *Local = Cast<AMythicPlayerController>(Controller)) {
-                    Local->ShowSessionFailure(NSLOCTEXT("MythicGameMode", "LoginFailed", "Unable to join"), Reason);
+                    Local->ShowSessionNotice(NSLOCTEXT("MythicGameMode", "LoginFailed", "Unable to join"), Reason);
                 }
             } else {
                 RemovePlayer(Controller, Reason);

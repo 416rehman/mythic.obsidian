@@ -53,6 +53,7 @@ private:
 
     void UpdateCancel();
     void ReleaseCancel();
+    bool ReadJourney();
     void PrepareBlockingView();
 
     void ChangeStatus();

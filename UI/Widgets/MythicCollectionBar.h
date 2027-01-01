@@ -67,6 +67,7 @@ public:
     void BindOrder(UWidget &Controls, UCommonActionWidget &Previous, UCommonActionWidget &Next, TDelegate<void(int32)> Step);
     void Reset();
     bool IsFiltered() const { return Filter.IsActive(); }
+    FText ClearCaption() const;
     bool HandleBack();
     bool HandleAccept();
     bool PreviewShortcut(const FKeyEvent &Event);

@@ -21,6 +21,7 @@
 
 #include "GAS/Life/MythicLifeComponent.h"
 #include "Player/MythicCharacter_Player.h"
+#include "Player/MythicLocalPlayer.h"
 #include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
@@ -818,7 +819,7 @@ bool FMythicDisconnectReasonOutlivesControllerTest::RunTest(const FString &Param
     Game->InitializeStandalone();
     ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
     UWorld *World = Game->GetWorld();
-    ULocalPlayer *Local = NewObject<ULocalPlayer>(GEngine);
+    auto *Local = NewObject<UMythicLocalPlayer>(GEngine);
     AMythicPlayerController *Kicked = World->SpawnActor<AMythicPlayerController>();
     AMythicPlayerController *Remote = World->SpawnActor<AMythicPlayerController>();
     AMythicPlayerController *Next = World->SpawnActor<AMythicPlayerController>();
@@ -830,26 +831,30 @@ bool FMythicDisconnectReasonOutlivesControllerTest::RunTest(const FString &Param
     const FText Reason = NSLOCTEXT("MythicTests", "SignedInElsewhere", "Your character was signed in from another connection.");
 
     Kicked->ClientWasKicked_Implementation(Reason);
-    TestTrue(TEXT("the reason outlives the controller that heard it"),
-             AMythicPlayerController::TakeDisconnectReason(Local).EqualTo(Reason));
-    TestTrue(TEXT("it is shown once"), AMythicPlayerController::TakeDisconnectReason(Local).IsEmpty());
+    const auto Kick = Local->TakeVisitNotice();
+    TestTrue(TEXT("the reason outlives the controller that heard it"), Kick.Reason.EqualTo(Reason));
+    TestFalse(TEXT("it is shown once"), Local->HasVisitNotice());
 
     Kicked->ClientWasKicked_Implementation(FText::GetEmpty());
-    TestTrue(TEXT("a disconnect without a reason keeps nothing"),
-             AMythicPlayerController::TakeDisconnectReason(Local).IsEmpty());
-
+    TestFalse(TEXT("a disconnect without a reason keeps nothing"), Local->HasVisitNotice());
     Remote->ClientWasKicked_Implementation(Reason);
-    TestTrue(TEXT("a controller with no player on this machine keeps nothing"),
-             AMythicPlayerController::TakeDisconnectReason(nullptr).IsEmpty()
-             && AMythicPlayerController::TakeDisconnectReason(Local).IsEmpty());
+    TestFalse(TEXT("a controller with no player on this machine keeps nothing"), Local->HasVisitNotice());
 
-    // The test's player has no viewport to show the prompt on, so the reason goes to the log instead.
-    AddExpectedMessagePlain(TEXT("Could not show the session error"), ELogVerbosity::Warning,
+    const auto Saved = NSLOCTEXT("MythicTests", "HostFinished", "The host saved the game.");
+    Kicked->ClientWorldClosed_Implementation(Saved);
+    Kicked->ClientWorldClosed_Implementation(Reason);
+    Kicked->ClientWasKicked_Implementation(Reason);
+    const auto Closed = Local->TakeVisitNotice();
+    TestTrue(TEXT("a deliberate closure has its own heading"), !Closed.Title.IsEmpty() && !Closed.Title.EqualTo(Kick.Title));
+    TestTrue(TEXT("a second close or transport error cannot replace the host result"), Closed.Reason.EqualTo(Saved));
+    TestFalse(TEXT("acknowledgement leaves no pending message"), Local->HasVisitNotice());
+
+    // The test player has no viewport for a prompt.
+    AddExpectedMessagePlain(TEXT("Could not show the session notice"), ELogVerbosity::Warning,
                             EAutomationExpectedMessageFlags::Contains, 1);
     Kicked->ClientWasKicked_Implementation(Reason);
     Next->SetPlayer(Local);
-    TestTrue(TEXT("the local player's next controller takes the reason to show it"),
-             AMythicPlayerController::TakeDisconnectReason(Local).IsEmpty());
+    TestFalse(TEXT("the next controller takes the notice on arrival"), Local->HasVisitNotice());
     return true;
 }
 

@@ -128,7 +128,14 @@ void UMythicTravelScreen::NativeConstruct() {
     if (Loader.IsValid()) {
         Loader->OnLoadingStatusChanged.AddUObject(this, &ThisClass::ChangeStatus);
         Loader->OnConnectionAvailabilityChanged.AddUObject(this, &ThisClass::UpdateCancel);
+        if (Loader->IsDeparting()) {
+            Loader->OnDepartureBlend.AddWeakLambda(this, [this](float Cover) {
+                // The departing page can still have input hints under this caption.
+                Marker->SetRenderOpacity(FMath::SmoothStep(.5f, 1.f, Cover));
+            });
+        }
     }
+    ReadJourney();
     PresentStatus();
     UpdateCancel();
     if (IsMoviePlayerEnabled()) {
@@ -213,14 +220,22 @@ void UMythicTravelScreen::ReleaseCancel() {
     CancelButton = nullptr;
 }
 
+bool UMythicTravelScreen::ReadJourney() {
+    const auto *Game = Cast<UMythicGameInstance>(GetGameInstance());
+    const auto *World = GetWorld();
+    const bool bLeavingWorld = Loader.IsValid() && Loader->IsDeparting() && World && UMythicAuthorityWorldSubsystem::IsPlayMap(*World);
+    if (!bLeavingWorld && !(Game && Game->IsReturningToJoin())) return false;
+    // The title consumes the reason before the loading layer fully dissolves.
+    DefaultStatus = NSLOCTEXT("MythicArrival", "Returning", "Returning");
+    return true;
+}
+
 void UMythicTravelScreen::PrepareBlockingView() {
     // The loading thread can paint material time while LoadMap owns the game thread.
     // Give it an independent root without a UUserWidget tick or the live status fade.
     if (!IsInGameThread() || !WidgetTree || !WidgetTree->RootWidget) return;
     ReleaseCancel();
-    if (const auto *Game = Cast<UMythicGameInstance>(GetGameInstance()); Game && Game->IsReturningToJoin()) {
-        // The title consumes the reason when it reopens. Keep this fallback for the rest of this load.
-        DefaultStatus = NSLOCTEXT("MythicArrival", "Returning", "Returning");
+    if (ReadJourney()) {
         TravelState->SetText(DefaultStatus);
         TravelDestination->SetVisibility(ESlateVisibility::Collapsed);
         UMythicUIManagerSubsystem::CancelTransition(Marker);
@@ -266,6 +281,7 @@ void UMythicTravelScreen::NativeDestruct() {
     if (Loader.IsValid()) {
         Loader->OnLoadingStatusChanged.RemoveAll(this);
         Loader->OnConnectionAvailabilityChanged.RemoveAll(this);
+        Loader->OnDepartureBlend.RemoveAll(this);
     }
     Loader.Reset();
     UMythicUIManagerSubsystem::CancelTransition(Marker);
@@ -301,5 +317,10 @@ void UMythicTravelScreen::PresentStatus() {
     const bool bKnown = !Status.IsEmpty() && !Name.IsEmpty() && World && UMythicAuthorityWorldSubsystem::IsPlayMap(*World);
     TravelDestination->SetText(Name);
     TravelDestination->SetVisibility(bKnown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    if (Loader.IsValid() && Loader->IsDeparting()) {
+        Marker->SetRenderOpacity(0.f);
+        Marker->SetVisibility(ESlateVisibility::HitTestInvisible);
+        return;
+    }
     UMythicUIManagerSubsystem::Transition(Marker, ESlateVisibility::HitTestInvisible);
 }

@@ -69,6 +69,8 @@ protected:
     virtual void NativeOnDeactivated() override;
     virtual bool NativeOnHandleBackAction() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
+    virtual void ShowHints();
+    virtual void PressClose();
 
     /** Name of the text inside Confirm Btn and Close Btn that shows the button's words. Change it when those buttons use another button Blueprint. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Prompt")
@@ -84,7 +86,7 @@ protected:
     TObjectPtr<UCommonButtonBase> ConfirmBtn;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
-    TObjectPtr<UCommonButtonBase> CloseBtn;
+    TObjectPtr<UMythicJourneyButton> CloseBtn;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> PromptWidth;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> MenuWash;
@@ -96,6 +98,7 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Prompt", meta = (ClampMin = "0.01", ClampMax = "1", Units = "s"))
     float CountdownInterval = .1f;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PageHints;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> ChooseSymbol;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> DismissSymbol;
 

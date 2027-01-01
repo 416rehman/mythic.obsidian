@@ -88,6 +88,7 @@
 #include "World/Props/MythicPropSubsystem.h"
 #include "Engine/AssetManager.h"
 #include "Engine/GameInstance.h"
+#include "System/MythicGameInstance.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/StreamableManager.h"
 #include "GameFramework/GameStateBase.h"
@@ -124,7 +125,6 @@
 #include "Replication/MythicNpcReplication.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
-#include "UObject/ObjectKey.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/Switches/MythicMovingPartSubsystem.h"
 #include "Stats/MythicTags_Stats.h"
@@ -340,12 +340,6 @@ bool MythicValidateFocusedCombatPresentation(
         return CanSee(Center);
     };
     return FMythicCombatPresentationProjectionRules::IsSpatiallyEligible(DistanceSquared, ViewDot, HasLineOfSight, Policy);
-}
-
-/** Outlives every world, as the reason has to: it is heard in the world being left and shown in the next one. */
-TMap<TObjectKey<ULocalPlayer>, FText> &DisconnectReasons() {
-    static TMap<TObjectKey<ULocalPlayer>, FText> Reasons;
-    return Reasons;
 }
 }
 
@@ -594,11 +588,16 @@ void AMythicPlayerController::GetStreamingSourceLocationAndRotation(FVector &Out
 void AMythicPlayerController::ReceivedPlayer() {
     // The Common UI layout this shows on is built in the base class.
     Super::ReceivedPlayer();
-    if (auto *Local = Cast<UMythicLocalPlayer>(GetLocalPlayer()); Local && GetNetMode() == NM_Client) {
+    auto *Local = Cast<UMythicLocalPlayer>(GetLocalPlayer());
+    if (!Local) return;
+    if (GetNetMode() == NM_Client) {
         // Bind the choice to this connection, even when the host already has a character.
         FirstVisit = Local->TakeVisit();
     }
-    ShowSessionFailure(NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), TakeDisconnectReason(GetLocalPlayer()));
+    if (Local->HasVisitNotice()) {
+        const auto Notice = Local->TakeVisitNotice();
+        ShowSessionNotice(Notice.Title, Notice.Reason);
+    }
 }
 
 void AMythicPlayerController::ClientRequestFirstVisit_Implementation() {
@@ -613,6 +612,13 @@ void AMythicPlayerController::ServerAnswerFirstVisit_Implementation(bool bFromRo
     }
 }
 
+void AMythicPlayerController::ClientWorldClosed_Implementation(const FText &Reason) {
+    auto *Local = Cast<UMythicLocalPlayer>(GetLocalPlayer());
+    if (Local && Local->KeepVisitNotice(NSLOCTEXT("Mythic", "VisitEnded", "Visit ended"), Reason)) {
+        if (auto *Game = Cast<UMythicGameInstance>(GetGameInstance())) Game->ReturnFromVisit();
+    }
+}
+
 void AMythicPlayerController::ClientWasKicked_Implementation(const FText &KickReason) {
     KeepDisconnectReason(KickReason);
     Super::ClientWasKicked_Implementation(KickReason);
@@ -623,32 +629,20 @@ void AMythicPlayerController::ClientReturnToMainMenuWithTextReason_Implementatio
     Super::ClientReturnToMainMenuWithTextReason_Implementation(ReturnReason);
 }
 
-bool AMythicPlayerController::HasDisconnectReason(const ULocalPlayer *LocalPlayer) {
-    return LocalPlayer && DisconnectReasons().Contains(TObjectKey<ULocalPlayer>(LocalPlayer));
-}
-
-FText AMythicPlayerController::TakeDisconnectReason(const ULocalPlayer *LocalPlayer) {
-    FText Reason;
-    DisconnectReasons().RemoveAndCopyValue(TObjectKey<ULocalPlayer>(LocalPlayer), Reason);
-    return Reason;
-}
-
 void AMythicPlayerController::KeepDisconnectReason(const FText &Reason) const {
-    const ULocalPlayer *LocalPlayer = GetLocalPlayer();
-    if (LocalPlayer && !Reason.IsEmpty()) {
-        DisconnectReasons().Add(TObjectKey<ULocalPlayer>(LocalPlayer), Reason);
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetLocalPlayer())) {
+        Local->KeepVisitNotice(NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), Reason);
     }
 }
 
-void AMythicPlayerController::ShowSessionFailure(const FText &Title, const FText &Reason) {
+void AMythicPlayerController::ShowSessionNotice(const FText &Title, const FText &Reason) {
     ULocalPlayer *LocalPlayer = GetLocalPlayer();
     if (Reason.IsEmpty()) {
         return;
     }
     auto *Prompt = FMythicUIStyle::PushConfirmPrompt(LocalPlayer);
     if (!Prompt) {
-        UE_LOG(Myth, Warning, TEXT("Could not show the session error for %s: %s"), *GetNameSafe(LocalPlayer),
-               *Reason.ToString());
+        UE_LOG(Myth, Warning, TEXT("Could not show the session notice for %s"), *GetNameSafe(LocalPlayer));
         return;
     }
     Prompt->Ask(Title, Reason, {}, NSLOCTEXT("Mythic", "DisconnectedOk", "OK"));

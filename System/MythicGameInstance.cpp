@@ -23,7 +23,7 @@
 #include "UI/MythicUIStyle.h"
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "Player/MythicLocalPlayer.h"
-#include "Player/MythicPlayerController.h"
+#include "GameModes/MythicGameMode.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicGameInstance)
 
@@ -110,8 +110,8 @@ void UMythicGameInstance::Init() {
             const FWorldContext *Pending = Driver ? GEngine->GetWorldContextFromPendingNetGameNetDriver(Driver) : nullptr;
             if (Pending && Pending->OwningGameInstance != this) return;
             // Closing the connection also fires generic failures. The next controller shows the host's reason.
-            if (!Pending && World && World->GetGameInstance() == this
-                && AMythicPlayerController::HasDisconnectReason(GetFirstGamePlayer())) {
+            const auto *Local = Cast<UMythicLocalPlayer>(GetFirstGamePlayer());
+            if (!Pending && World && World->GetGameInstance() == this && Local && Local->HasVisitNotice()) {
                 JourneyError = {FText(), true};
                 return;
             }
@@ -192,6 +192,11 @@ void UMythicGameInstance::AskToReturnToTitle() {
     AskToLeave(ELeaveDestination::Title);
 }
 
+void UMythicGameInstance::ReturnFromVisit() {
+    JourneyError = {FText(), true};
+    BeginLocalTravel(*this, FSimpleDelegate::CreateUObject(this, &ThisClass::ReturnToMainMenu));
+}
+
 void UMythicGameInstance::AskToLeave(ELeaveDestination Destination) {
     auto *Prompt = OpenLeavePrompt();
     if (!Prompt) return;
@@ -232,6 +237,10 @@ void UMythicGameInstance::FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestina
     if (Outcome != EMythicWorldLeave::Failed) {
         if (auto *Prompt = LeavePrompt.Get()) Prompt->CommitDeparture();
         if (Destination == ELeaveDestination::Title) {
+            // Give guests the host's fade to leave while the connection can still carry the save result.
+            if (auto *World = GetWorld(); World && Outcome == EMythicWorldLeave::Saved) {
+                if (auto *Mode = World->GetAuthGameMode<AMythicGameMode>()) Mode->SendPlayersHome(Outcome);
+            }
             BeginLocalTravel(*this, FSimpleDelegate::CreateUObject(this, &ThisClass::ReturnToMainMenu));
         } else {
             QuitToDesktop();

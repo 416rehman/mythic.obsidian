@@ -42,6 +42,9 @@ public:
     /** Leave through the same checkpoint as quitting, then return to the local title screen. */
     void AskToReturnToTitle();
 
+    /** A closing host has already decided the outcome of the save. */
+    void ReturnFromVisit();
+
     /**
      * Saves this world and everyone in it, then quits. The player can stay while it saves, and decides what to do if
      * the save fails.

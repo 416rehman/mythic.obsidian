@@ -44,6 +44,14 @@ public:
 	FMythicLoginResult OnLoginResult;
     FMythicComparisonChoice GearComparison;
 
+    /** The controller hearing the reason goes away before the title can show it. */
+    struct FVisitNotice {
+        FText Title;
+        FText Reason;
+    };
+    bool HasVisitNotice() const { return !VisitNotice.Reason.IsEmpty(); }
+    bool KeepVisitNotice(const FText &Title, const FText &Reason);
+    FVisitNotice TakeVisitNotice();
     void PrepareVisit(const FMythicFirstVisit &Visit);
     void CancelVisit();
     TOptional<FMythicFirstVisit> TakeVisit();
@@ -71,6 +79,7 @@ public:
     }
 
 private:
+    FVisitNotice VisitNotice;
     TOptional<FMythicFirstVisit> PendingVisit;
     FUniqueNetIdRepl VisitingUser;
 	mutable TSharedPtr<FMythicMenuView> MenuView;

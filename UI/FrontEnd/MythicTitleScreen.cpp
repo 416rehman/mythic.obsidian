@@ -1261,7 +1261,7 @@ void UMythicTitleScreen::RefreshButtons() {
                     Main = LOCTEXT("UseCode", "Join by code");
                     PrimaryMark = ECommand::Code;
                 }
-                Note(AccessNote, Item || !BrowseResults.IsEmpty() ? VisitNote : FText());
+                Note(AccessNote, VisitNote);
                 Secondary = OtherMark == ECommand::Refresh ? LOCTEXT("Refresh", "Refresh") : LOCTEXT("SignIn", "Sign in");
             }
             break;
@@ -1269,6 +1269,9 @@ void UMythicTitleScreen::RefreshButtons() {
             break;
     }
     const bool bWasLocked = ClosedDoor->IsVisible();
+    // Reserve the primary action before a reply so a click cannot move from Refresh to Join.
+    const bool bReserve = Main.IsEmpty() && Page == EPage::Join && !IsCodePage() && CanUseOnlinePlay();
+    JoinSpace->SetVisibility(bReserve ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     Forward->SetChoice(Main, CommandPrints.FindRef(PrimaryMark), bEnabled);
     if (Main.IsEmpty()) {
         UMythicUIManagerSubsystem::CancelTransition(Forward);
@@ -1283,8 +1286,8 @@ void UMythicTitleScreen::RefreshButtons() {
     RefreshChoiceCue();
     Alternate->AllowStep(!bSearching || IsCodePage());
     Alternate->SetChoice(Secondary, Page == EPage::Host && bEnabled ? CharactersBtn->Print.Get() : CommandPrints.FindRef(OtherMark).Get());
-    const bool bChooseGuest = Page == EPage::Join && (Item || !BrowseResults.IsEmpty())
-        && bCanChangeVisitor && !VisitorId.IsEmpty();
+    const bool bChooseGuest = Page == EPage::Join && bCanChangeVisitor && !VisitorId.IsEmpty()
+        && (!IsCodePage() || Item);
     if (bChooseGuest) Erase->SetChoice(LOCTEXT("ChooseCharacter", "Choose character"), CharactersBtn->Print);
     else Erase->SetChoice(bCharacter && Item && AfterRoster != EPage::Join ? LOCTEXT("Delete", "Delete character") : FText(), ErasePrint);
     if (Page == EPage::Join) {

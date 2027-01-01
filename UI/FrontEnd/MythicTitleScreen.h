@@ -251,6 +251,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> FindGame;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Forward;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ClosedDoor;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> JoinSpace;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Refusal;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Alternate;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Erase;

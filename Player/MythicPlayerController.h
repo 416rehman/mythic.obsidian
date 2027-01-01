@@ -181,16 +181,13 @@ public:
     UFUNCTION(Server, Reliable)
     void ServerAnswerFirstVisit(bool bFromRoster, const FMythicFirstVisit &Visit);
 
+    UFUNCTION(Client, Reliable)
+    void ClientWorldClosed(const FText &Reason);
+
     virtual void ClientWasKicked_Implementation(const FText &KickReason) override;
     virtual void ClientReturnToMainMenuWithTextReason_Implementation(const FText &ReturnReason) override;
 
-    /**
-     * Why LocalPlayer was last disconnected; empty when it was not, and taking it clears it. The controller that hears
-     * the reason dies in the travel the disconnect starts, so the local player's next controller shows it.
-     */
-    static FText TakeDisconnectReason(const ULocalPlayer *LocalPlayer);
-    static bool HasDisconnectReason(const ULocalPlayer *LocalPlayer);
-    void ShowSessionFailure(const FText &Title, const FText &Reason);
+    void ShowSessionNotice(const FText &Title, const FText &Reason);
 
     /** Blueprint event raised on the owning client after this controller possesses its player pawn. */
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic")

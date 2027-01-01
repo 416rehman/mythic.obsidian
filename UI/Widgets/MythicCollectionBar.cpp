@@ -419,7 +419,7 @@ bool UMythicCollectionBar::HasControlsFocus() const {
 bool UMythicCollectionBar::PresentControlAction(FUIActionBindingHandle Accept) const {
     if (!HasControlsFocus()) return false;
     const bool bClear = !bSubmitting && ClearButton->IsVisible() && HasCollectionFocus(*ClearButton);
-    if (bClear) Accept.SetDisplayName(ResetLabel->GetText());
+    if (bClear) Accept.SetDisplayName(ClearCaption());
     const bool bBrowse = !bSubmitting && !Results.IsEmpty() && HasCollectionFocus(*GroupTabs);
     if (bBrowse) Accept.SetDisplayName(NSLOCTEXT("MythicPack", "BrowseCategory", "Browse"));
     Accept.SetDisplayInActionBar(bClear || bBrowse);
@@ -444,6 +444,10 @@ void UMythicCollectionBar::ControlsChanged() {
         LightControls();
         OnControlsFocusChanged.ExecuteIfBound();
     }));
+}
+
+FText UMythicCollectionBar::ClearCaption() const {
+    return ResetLabel->GetText();
 }
 
 bool UMythicCollectionBar::HandleBack() {

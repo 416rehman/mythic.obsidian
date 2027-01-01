@@ -48,11 +48,13 @@ protected:
     virtual bool NativeOnHandleBackAction() override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
+    virtual void ShowHints() override;
+    virtual void PressClose() override;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicCollectionBar> SearchBar;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Values;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> SearchMark;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> NoMatches;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PageHints;
 
 private:
     void RefreshChoices();

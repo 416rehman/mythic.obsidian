@@ -95,6 +95,7 @@
 #include "CommonTextBlock.h"
 #include "Components/SizeBox.h"
 #include "Components/SizeBoxSlot.h"
+#include "Components/Spacer.h"
 #include "UI/Widgets/MythicAbilityHudWidget.h"
 #include "Components/GridPanel.h"
 #include "Components/HorizontalBoxSlot.h"
@@ -352,6 +353,14 @@ bool FMythicJourneyTest::RunTest(const FString &) {
     TestTrue(TEXT("An unavailable host replaces the action with a readable reason"),
         ClosedDoor && VisitCommand && ClosedDoor->GetParent() == VisitCommand->GetParent()
         && ClosedDoor->GetVisibility() == ESlateVisibility::Collapsed);
+    const auto *JoinSpace = Cast<USpacer>(TitleTree->FindWidget(TEXT("JoinSpace")));
+    const auto *CommandType = VisitCommand ? Cast<UWidgetBlueprintGeneratedClass>(VisitCommand->GetClass()) : nullptr;
+    const auto *CommandTree = CommandType ? CommandType->GetWidgetTreeArchetype() : nullptr;
+    const auto *CommandSize = CommandTree ? Cast<USizeBox>(CommandTree->FindWidget(TEXT("ButtonBox"))) : nullptr;
+    TestTrue(TEXT("a reply cannot move Refresh under a held pointer"),
+        JoinSpace && CommandSize && VisitCommand && JoinSpace->GetParent() == VisitCommand->GetParent()
+        && JoinSpace->GetVisibility() == ESlateVisibility::Collapsed
+        && JoinSpace->GetSize().Y == CommandSize->GetMinDesiredHeight() && JoinSpace->GetSize().Y > 0.);
     const auto *RosterWindow = TitleTree->FindWidget(TEXT("RecordWindow"));
     TestTrue(TEXT("Saved characters retain a separate list on the narrow chapter"),
         Journey && RosterWindow && RosterWindow->GetParent() == Journey);

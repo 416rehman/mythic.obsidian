@@ -97,6 +97,7 @@ void UMythicConfirmPromptWidget::AskChoices(const FText &Title, const FText &Bod
     Previous->SetNavigationRuleExplicit(EUINavigation::Down, CloseBtn);
     CloseBtn->SetNavigationRuleExplicit(EUINavigation::Up, Previous);
     ChoiceList->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    ShowHints();
     RequestRefreshFocus();
 }
 
@@ -211,6 +212,17 @@ void UMythicConfirmPromptWidget::ShowButtons() {
     if (auto *Label = Cast<UTextBlock>(ConfirmBtn->GetWidgetFromName(ButtonLabelName))) Label->SetText(ConfirmText);
     if (auto *Label = Cast<UTextBlock>(CloseBtn->GetWidgetFromName(ButtonLabelName))) Label->SetText(DeclineText);
     ConfirmBtn->SetVisibility(ConfirmText.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+    ShowHints();
+}
+
+void UMythicConfirmPromptWidget::ShowHints() {
+    const bool bOneAction = ConfirmText.IsEmpty() && ChoiceActions.IsEmpty() && CloseBtn->Shortcut;
+    if (auto *Key = CloseBtn->Shortcut.Get()) {
+        if (bOneAction && !Key->GetEnhancedInputAction()) FMythicActionRim::BindChoose(*Key);
+        Key->SetHidden(!bOneAction);
+        CloseBtn->ShowShortcut();
+    }
+    PageHints->SetVisibility(bOneAction ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
 void UMythicConfirmPromptWidget::ReleaseSlateResources(bool bReleaseChildren) {
@@ -222,7 +234,11 @@ void UMythicConfirmPromptWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     FMythicActionRim::BindNavigation(*ChooseSymbol, *DismissSymbol);
     ConfirmBtn->OnClicked().AddUObject(this, &ThisClass::Answer, EMythicPromptAnswer::Confirmed);
-    CloseBtn->OnClicked().AddUObject(this, &ThisClass::Answer, EMythicPromptAnswer::Declined);
+    CloseBtn->OnClicked().AddUObject(this, &ThisClass::PressClose);
+}
+
+void UMythicConfirmPromptWidget::PressClose() {
+    Answer(EMythicPromptAnswer::Declined);
 }
 
 void UMythicConfirmPromptWidget::NativeConstruct() {

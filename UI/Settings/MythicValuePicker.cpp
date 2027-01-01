@@ -2,7 +2,7 @@
 
 #include "UI/Settings/MythicValuePicker.h"
 
-#include "CommonButtonBase.h"
+#include "UI/FrontEnd/MythicTitleScreen.h"
 #include "CommonTextBlock.h"
 #include "Components/Image.h"
 #include "Components/ListView.h"
@@ -10,6 +10,7 @@
 #include "Input/CommonUIInputTypes.h"
 #include "UI/Controls/MythicInputStep.h"
 #include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicUIStyle.h"
 #include "UI/Settings/MythicSettingRowBase.h"
 #include "UI/Widgets/MythicCollectionBar.h"
 
@@ -22,7 +23,7 @@ void UMythicValueEntry::NativeOnListItemObjectSet(UObject *Object) {
 
 void UMythicValuePicker::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    SearchBar->Connect(*Values);
+    SearchBar->Connect(*Values, CloseBtn);
     SearchBar->OnFilterChanged.BindUObject(this, &ThisClass::ApplyFilter);
     Values->OnItemClicked().AddUObject(this, &ThisClass::Select);
 }
@@ -68,14 +69,26 @@ void UMythicValuePicker::RefreshChoices() {
     }
 }
 
+void UMythicValuePicker::ShowHints() {
+    UMythicUIManagerSubsystem::Transition(PageHints, SearchBar->Matches().IsEmpty()
+        ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    const FText Caption = SearchBar->IsFiltered() ? SearchBar->ClearCaption() : GetDeclineText();
+    FMythicUIStyle::SetCommand(CloseBtn, Caption, true, ButtonLabelName);
+}
+
+void UMythicValuePicker::PressClose() {
+    if (SearchBar->IsFiltered()) SearchBar->HandleBack();
+    else Super::PressClose();
+}
+
 void UMythicValuePicker::ApplyFilter() {
     const auto &Matches = SearchBar->Matches();
     auto *Keep = SearchBar->PreviousChoice();
     Values->SetListItems(Matches);
-    UMythicUIManagerSubsystem::Transition(PageHints, Matches.IsEmpty()
-        ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
-    UMythicUIManagerSubsystem::Transition(NoMatches,
-        Matches.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    ShowHints();
+    const auto Empty = Matches.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+    UMythicUIManagerSubsystem::Transition(NoMatches, Empty);
+    UMythicUIManagerSubsystem::Transition(SearchMark, Empty);
     if (Matches.IsEmpty()) {
         Values->ClearSelection();
     } else {
@@ -100,7 +113,7 @@ void UMythicValuePicker::Accept() {
     if (!IsActivated() || !IsAsking() || SearchBar->HandleAccept()) return;
     auto *Player = GetOwningPlayer();
     if (Player && (CloseBtn->HasUserFocus(Player) || CloseBtn->HasUserFocusedDescendants(Player))) {
-        Answer(EMythicPromptAnswer::Declined);
+        PressClose();
         return;
     }
     Select(Values->GetSelectedItem());
