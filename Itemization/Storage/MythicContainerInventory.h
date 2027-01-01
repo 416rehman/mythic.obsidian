@@ -27,6 +27,10 @@ struct FMythicContainerVisit {
     UPROPERTY()
     bool bMovesGoods = false;
 
+    /** The site ended this visit for everyone. Leaving or walking out of reach stays quiet. */
+    UPROPERTY()
+    bool bSiteClosed = false;
+
     /** Visitor-only camera pivot. The authority still checks reach against the container. */
     UPROPERTY()
     FVector_NetQuantize10 Anchor = FVector::ZeroVector;

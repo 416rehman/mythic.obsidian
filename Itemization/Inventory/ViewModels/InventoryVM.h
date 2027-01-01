@@ -140,6 +140,7 @@ public:
 
     void InitializeFromInventoryComponent(UMythicInventoryComponent *InInventoryComponent);
     void OpenBackpack();
+    FText PocketQuantity(const UItemSlotVM &Pocket) const;
     void RememberCategory() { bChoseCategory = true; }
 
     // recompute aggregate fields from the inventory

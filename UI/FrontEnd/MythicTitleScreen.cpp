@@ -66,6 +66,7 @@ using EPage = EMythicJourneyPage;
 using ERecord = EMythicJourneyRecord;
 using ECommand = EMythicJourneyCommand;
 using ERecordState = EMythicRosterState;
+using EOrder = EMythicGameOrder;
 
 constexpr EHost LocalAccess[] = {EHost::Private, EHost::Public};
 constexpr EHost OnlineAccess[] = {EHost::Private, EHost::Invitation, EHost::Friends, EHost::Public};
@@ -213,6 +214,41 @@ void UMythicJourneyRow::ShowRecord(const UMythicJourneyVM &Entry) {
     Note(DetailText, Entry.Detail);
 }
 
+void UMythicGameRow::NativeOnListItemObjectSet(UObject *Object) {
+    Super::NativeOnListItemObjectSet(Object);
+    const auto &Entry = *CastChecked<UMythicJourneyVM>(Object);
+    // The reason appears beside Join so a page of full games need not repeat it.
+    if (!Entry.bAvailable) DetailText->SetVisibility(ESlateVisibility::Collapsed);
+    Restricted->SetVisibility(Entry.bAvailable ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    PeopleMark->SetVisibility(Entry.bAvailable && Entry.Capacity > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    People->SetText(Entry.Capacity > 0
+        ? FText::Format(LOCTEXT("Occupancy", "{0} / {1}"), FText::AsNumber(Entry.Players), FText::AsNumber(Entry.Capacity))
+        : FText());
+    Response->SetText(Entry.Latency != INDEX_NONE
+        ? FText::Format(LOCTEXT("ResponseTime", "{0} ms"), FText::AsNumber(Entry.Latency))
+        : FText());
+}
+
+bool UMythicGameRow::IsNameClipped() const {
+    const float Width = NameText->GetCachedGeometry().GetLocalSize().X;
+    return Width > 0.f && NameText->GetDesiredSize().X > Width;
+}
+
+void UMythicGameRow::PaintSelection(bool bSelected) {
+    Super::PaintSelection(bSelected);
+    UMythicUIManagerSubsystem::Transition(ReadingLight,
+        bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    const auto &Style = FMythicUIStyle::Get();
+    People->SetColorAndOpacity(bSelected ? Style.AccentBright : Style.Ink);
+    Response->SetColorAndOpacity(bSelected ? Style.AccentBright : Style.InkSubtle);
+}
+
+void UMythicGameRow::NativeOnEntryReleased() {
+    UMythicUIManagerSubsystem::CancelTransition(ReadingLight);
+    ReadingLight->SetVisibility(ESlateVisibility::Collapsed);
+    Super::NativeOnEntryReleased();
+}
+
 void UMythicTitleScreen::ReleaseSlateResources(bool bReleaseChildren) {
     Super::ReleaseSlateResources(bReleaseChildren);
     ComfortPool.ReleaseAllSlateResources();
@@ -221,7 +257,10 @@ void UMythicTitleScreen::ReleaseSlateResources(bool bReleaseChildren) {
 void UMythicTitleScreen::NativeOnInitialized() {
     Super::NativeOnInitialized();
     FMythicActionRim::BindChoose(*ChooseSymbol);
-    for (auto *Button : {QuitBtn.Get(), ReturnBtn.Get()}) {
+    BreakAway->MuteClick();
+    BreakAway->SetChoice(LOCTEXT("CancelJoin", "Cancel"), BreakAway->Print);
+    BreakAway->OnClicked().AddUObject(this, &ThisClass::CancelJoin);
+    for (auto *Button : {QuitBtn.Get(), ReturnBtn.Get(), BreakAway.Get()}) {
         if (!Button->Shortcut) continue;
         FMythicActionRim::BindBack(*Button->Shortcut);
         Button->ShowShortcut();
@@ -261,7 +300,7 @@ void UMythicTitleScreen::NativeOnInitialized() {
         }
     });
     Bind(ReturnBtn, [this] { NativeOnHandleBackAction(); });
-    HostExplanations->OnReflow.BindWeakLambda(this, [this] {
+    HostExplanations->OnReflow.AddWeakLambda(this, [this] {
         if (HostExplanations->IsVisible()) ShowHostHelp();
     });
     AccessChoice->OnFocusReceived().AddUObject(this, &ThisClass::Remember, static_cast<UWidget *>(AccessChoice));
@@ -287,14 +326,31 @@ void UMythicTitleScreen::NativeOnInitialized() {
     AccessRight->OnClicked.AddDynamic(AccessChoice.Get(), &UCommonRotator::ShiftTextRight);
     NameField->Editor->OnTextChanged.AddDynamic(this, &ThisClass::NameChanged);
     NameField->Editor->OnTextCommitted.AddDynamic(this, &ThisClass::NameCommitted);
-    FindGame->Connect(*Records, ReturnBtn);
+    FullGameName->SetColorAndOpacity(FMythicUIStyle::Get().AccentBright);
+    FindGame->Connect(*GameList, ReturnBtn);
+    GameWindow->OnReflow.AddUObject(this, &ThisClass::ReadGameName);
+    GameList->OnEntryWidgetGenerated().AddWeakLambda(this, [this](UUserWidget &Row) {
+        // The selected game can arrive before the list allocates a row for it.
+        if (GameList->GetEntryWidgetFromItem(GameList->GetSelectedItem()) == &Row) ReadGameName();
+    });
+    FindGame->BindOrder(*OrderControls, *PreviousOrderKey, *NextOrderKey,
+        TDelegate<void(int32)>::CreateUObject(this, &ThisClass::ChangeOrder));
+    PreviousOrder->OnClicked().AddUObject(this, &ThisClass::ChangeOrder, -1);
+    NextOrder->OnClicked().AddUObject(this, &ThisClass::ChangeOrder, 1);
+    CycleOrder->OnClicked().AddUObject(this, &ThisClass::ChangeOrder, 1);
     FindGame->OnFilterChanged.BindUObject(this, &ThisClass::FilterDirectory);
     FindGame->PageSource.BindWeakLambda(this, [this]() -> UListView * {
-        return Page == EPage::Join && !TurningTo && !bWaiting && !BrowseResults.IsEmpty() ? Records.Get() : nullptr;
+        return Page == EPage::Join && !TurningTo && !bWaiting && !BrowseResults.IsEmpty() ? GameList.Get() : nullptr;
     });
-    Records->OnItemSelectionChanged().AddUObject(this, &ThisClass::OnSelection);
-    Records->OnItemClicked().AddUObject(this, &ThisClass::OnItemChosen);
-    Records->OnItemDoubleClicked().AddUObject(this, &ThisClass::OpenRecord);
+    for (auto *List : {Records.Get(), GameList.Get()}) {
+        List->OnItemSelectionChanged().AddUObject(this, &ThisClass::OnSelection);
+        List->OnItemClicked().AddUObject(this, &ThisClass::OnItemChosen);
+        List->OnItemDoubleClicked().AddUObject(this, &ThisClass::OpenRecord);
+    }
+}
+
+UListView *UMythicTitleScreen::ActiveList() const {
+    return Page == EPage::Join ? GameList.Get() : Records.Get();
 }
 
 UCommonTextBlock *UMythicTitleScreen::Notice() const {
@@ -315,7 +371,7 @@ void UMythicTitleScreen::RefreshChoiceCue(const FWidgetPath *Next) {
         return Next ? Next->ContainsWidget(Widget->GetCachedWidget().Get()) : HasFocus(Widget, GetOwningPlayer());
     };
     const bool bUnavailable = Focused(ReturnBtn) || Focused(QuitBtn) || (bSearching && Focused(Alternate))
-        || (Focused(Records) && (!Forward->IsVisible() || !Forward->GetIsEnabled()));
+        || (Focused(ActiveList()) && (!Forward->IsVisible() || !Forward->GetIsEnabled()));
     FText Caption = DefaultChoice;
     if (Control && Control->IsA<UEditableText>()) {
         Caption = FPlatformApplicationMisc::RequiresVirtualKeyboard() ? LOCTEXT("EditSearch", "Edit")
@@ -327,8 +383,9 @@ void UMythicTitleScreen::RefreshChoiceCue(const FWidgetPath *Next) {
 }
 
 void UMythicTitleScreen::AcceptRecord() {
+    if (bWaiting) return;
     if (!BrowseResults.IsEmpty() && FindGame->HandleAccept()) return;
-    if (Records->IsVisible() && HasFocus(Records, GetOwningPlayer())) Choose();
+    if (ActiveList()->IsVisible() && HasFocus(ActiveList(), GetOwningPlayer())) Choose();
 }
 
 void UMythicTitleScreen::ReleaseRecordAction() {
@@ -342,19 +399,19 @@ void UMythicTitleScreen::NativeOnFocusChanging(const FWeakWidgetPath &Previous, 
     const auto *Local = GetOwningLocalPlayer();
     const auto User = Local ? Local->GetSlateUser() : nullptr;
     if (!User || static_cast<uint32>(User->GetUserIndex()) != Event.GetUser()) return;
-    const bool bFocused = IsActivated() && Records->IsVisible() && Next.ContainsWidget(Records->GetCachedWidget().Get());
+    const bool bFocused = IsActivated() && ActiveList()->IsVisible() && Next.ContainsWidget(ActiveList()->GetCachedWidget().Get());
     // A window activation can lose the whole Slate path. Restore the field or list
     // the player actually used, even when the last command was Sign in or Delete.
     if (IsActivated() && Page != EPage::Title && !TurningTo) {
-        if (bFocused) PageFocus = Records.Get();
+        if (bFocused) PageFocus = ActiveList();
         else if (NameField->IsVisible() && Next.ContainsWidget(NameField->GetCachedWidget().Get())) PageFocus = NameField->Editor.Get();
         else if (!BrowseResults.IsEmpty()) {
             if (auto *Control = FindGame->FocusedControl(&Next)) PageFocus = Control;
         }
     }
-    if (bFocused != Previous.ContainsWidget(Records->GetCachedWidget().Get())) {
-        if (auto *Selected = Records->GetSelectedItem()) {
-            if (auto *Row = Cast<UMythicJourneyRow>(Records->GetEntryWidgetFromItem(Selected))) Row->MarkRecord(true, bFocused);
+    if (bFocused != Previous.ContainsWidget(ActiveList()->GetCachedWidget().Get())) {
+        if (auto *Selected = ActiveList()->GetSelectedItem()) {
+            if (auto *Row = Cast<UMythicJourneyRow>(ActiveList()->GetEntryWidgetFromItem(Selected))) Row->MarkRecord(true, bFocused);
         }
     }
     if (IsActivated() && !TurningTo) RefreshChoiceCue(&Next);
@@ -387,6 +444,7 @@ FReply UMythicTitleScreen::NativeOnMouseButtonDown(const FGeometry &Geometry, co
 }
 
 FReply UMythicTitleScreen::NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) {
+    if (bWaiting) return Super::NativeOnPreviewKeyDown(Geometry, Event);
     if (!BrowseResults.IsEmpty()) {
         if (FindGame->PreviewShortcut(Event)) return FReply::Handled();
         if (FindGame->IsSearching() && FSlateApplication::Get().GetNavigationActionFromKey(Event) == EUINavigationAction::Back) {
@@ -400,7 +458,7 @@ FReply UMythicTitleScreen::NativeOnPreviewKeyDown(const FGeometry &Geometry, con
         if (!Event.IsRepeat()) NativeOnHandleBackAction();
         return FReply::Handled();
     }
-    if (Records->IsVisible() && HasFocus(Records, GetOwningPlayer()) && FMythicInputStep::FromKey(Event.GetKey()).bAccept) {
+    if (ActiveList()->IsVisible() && HasFocus(ActiveList(), GetOwningPlayer()) && FMythicInputStep::FromKey(Event.GetKey()).bAccept) {
         if (!Event.IsRepeat()) Choose();
         return FReply::Handled();
     }
@@ -414,12 +472,13 @@ void UMythicTitleScreen::Remember(UWidget *Widget) {
 }
 
 UWidget *UMythicTitleScreen::NativeGetDesiredFocusTarget() const {
+    if (bWaiting && Page == EPage::Join) return BreakAway;
     if (Page == EPage::Create) return Creator->GetDesiredFocusTarget();
     if (!BrowseResults.IsEmpty() && FindGame->HasControlsFocus()) return FindGame->FocusedControl();
     if (Page != EPage::Title && NameField->IsVisible() && HasFocus(NameField, GetOwningPlayer())) return NameField->Editor;
-    if (Page != EPage::Title && Records->IsVisible() && HasFocus(Records, GetOwningPlayer())) return Records;
+    if (Page != EPage::Title && ActiveList()->IsVisible() && HasFocus(ActiveList(), GetOwningPlayer())) return ActiveList();
     UWidget *Last = Page == EPage::Title ? TitleFocus.Get() : PageFocus.Get();
-    if (Last == Records.Get() && !Records->GetNumItems()) Last = nullptr;
+    if (Last == ActiveList() && !ActiveList()->GetNumItems()) Last = nullptr;
     if (Last == AccessChoice.Get() && !AccessControls->IsVisible()) Last = nullptr;
     if (const auto *Row = Cast<UMythicSettingRowBase>(Last)) {
         if (auto *Number = Row->FocusedNumber()) return Number;
@@ -429,7 +488,7 @@ UWidget *UMythicTitleScreen::NativeGetDesiredFocusTarget() const {
     if (Page == EPage::Comfort) return Forward;
     if (AccessControls->IsVisible() && (Page == EPage::Host
         || (Page == EPage::Join && !GetGameInstance<UMythicGameInstance>()->GetRequestedSession()))) return AccessChoice;
-    if (Records->GetNumItems() && Records->GetIsEnabled()) return Records;
+    if (ActiveList()->GetNumItems() && ActiveList()->GetIsEnabled()) return ActiveList();
     UCommonButtonBase *CommandsInOrder[] = {Forward, Alternate, ReturnBtn};
     for (auto *Button : CommandsInOrder) {
         if (Button->IsVisible() && Button->GetIsEnabled()) return Button;
@@ -540,6 +599,7 @@ void UMythicTitleScreen::NativeOnDeactivated() {
     ReleaseRecordAction();
     if (TurningTo) {
         TurningTo.Reset();
+        if (Page == EPage::Join) UMythicUIManagerSubsystem::Transition(BrowserPane, ESlateVisibility::SelfHitTestInvisible);
         UMythicUIManagerSubsystem::Transition(ChapterBody(), ESlateVisibility::SelfHitTestInvisible);
     }
     StopSearch();
@@ -789,14 +849,32 @@ void UMythicTitleScreen::OpenCharacter(const FString &Id) {
 }
 
 void UMythicTitleScreen::SetPending(bool bPending, const FText &Progress) {
+    const bool bChangeVisit = Page == EPage::Join && bPending != bWaiting;
     bWaiting = bPending;
     if (bPending) BeginWait();
     else GetWorld()->GetTimerManager().ClearTimer(Wait);
     Commands->SetVisibility(bPending ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     TitleFit->SetIsEnabled(!bPending);
     Journey->SetIsEnabled(!bPending);
+    BrowserPane->SetIsEnabled(!bPending);
     Creator->SetIsEnabled(!bPending);
-    Note(Notice(), Progress);
+    if (Page == EPage::Join) {
+        Note(Notice(), FText());
+        if (bPending) VisitProgress->SetText(Progress);
+        if (bChangeVisit) {
+            BreakAway->SetIsEnabled(bPending);
+            // These commands share the left margin. Keep Back live even as the previous words clear.
+            auto *Outgoing = bPending ? Journey.Get() : Reservation.Get();
+            UMythicUIManagerSubsystem::Transition(Outgoing, ESlateVisibility::Collapsed,
+                FSimpleDelegate::CreateWeakLambda(this, [this, bPending] {
+                    if (!IsActivated() || TurningTo || Page != EPage::Join || bPending != bWaiting) return;
+                    UMythicUIManagerSubsystem::Transition(bPending ? Reservation : Journey, ESlateVisibility::SelfHitTestInvisible);
+                    RequestRefreshFocus();
+                }));
+        }
+    } else {
+        Note(Notice(), Progress);
+    }
 }
 
 void UMythicTitleScreen::Explain(const FText &Reason) {
@@ -810,13 +888,13 @@ UMythicJourneyVM *UMythicTitleScreen::Add(ERecord Record, const FString &Id, con
     Entry->Id = Id;
     Entry->Name = Name;
     Entry->Detail = Detail;
-    Records->AddItem(Entry);
+    ActiveList()->AddItem(Entry);
     return Entry;
 }
 
 UMythicJourneyVM *UMythicTitleScreen::Selected() const {
-    UObject *Item = Records->GetSelectedItem();
-    return Item && Records->GetIndexForItem(Item) != INDEX_NONE ? Cast<UMythicJourneyVM>(Item) : nullptr;
+    UObject *Item = ActiveList()->GetSelectedItem();
+    return Item && ActiveList()->GetIndexForItem(Item) != INDEX_NONE ? Cast<UMythicJourneyVM>(Item) : nullptr;
 }
 
 UMythicJourneyVM *UMythicJourneyVM::Preferred(TConstArrayView<UObject *> Entries, const FString &LastId) {
@@ -843,30 +921,31 @@ void UMythicJourneyVM::DistinguishHosts(TConstArrayView<UObject *> Entries) {
         Games.Sort([](const UMythicJourneyVM &A, const UMythicJourneyVM &B) { return A.Id < B.Id; });
         for (int32 Index = 0; Index < Games.Num(); ++Index) {
             auto *Entry = Games[Index];
-            Entry->Name = FText::Format(LOCTEXT("SameName", "{0} ({1})"), Entry->Name, FText::AsNumber(Index + 1));
+            Entry->SharedHostName = Entry->Name;
+            Entry->Name = FText::Format(LOCTEXT("SameName", "{0} ({1})"), Entry->SharedHostName, FText::AsNumber(Index + 1));
         }
     }
 }
 
 void UMythicTitleScreen::Select(const FString &Id) {
-    if (auto *Item = UMythicJourneyVM::Preferred(Records->GetListItems(), Id)) {
-        Records->SetSelectedItem(Item);
-        Records->RequestScrollItemIntoView(Item);
+    if (auto *Item = UMythicJourneyVM::Preferred(ActiveList()->GetListItems(), Id)) {
+        ActiveList()->SetSelectedItem(Item);
+        ActiveList()->RequestScrollItemIntoView(Item);
     }
 }
 
 void UMythicTitleScreen::OnSelection(UObject *Object) {
-    if (TurningTo || bChangingPage || !Object || Records->GetIndexForItem(Object) == INDEX_NONE) return;
+    if (TurningTo || bChangingPage || !Object || ActiveList()->GetIndexForItem(Object) == INDEX_NONE) return;
     const auto *Item = CastChecked<UMythicJourneyVM>(Object);
     if (Page == EPage::Join) LastSession.Add(Browse, Item->Id);
-    Remember(Records);
+    Remember(ActiveList());
     RefreshButtons();
 }
 
 void UMythicTitleScreen::OnItemChosen(UObject *Object) {
-    if (!Object || TurningTo || bChangingPage || bWaiting || Records->GetIndexForItem(Object) == INDEX_NONE) return;
-    Records->SetSelectedItem(Object);
-    Remember(Records);
+    if (!Object || TurningTo || bChangingPage || bWaiting || ActiveList()->GetIndexForItem(Object) == INDEX_NONE) return;
+    ActiveList()->SetSelectedItem(Object);
+    Remember(ActiveList());
     RefreshButtons();
 }
 
@@ -893,6 +972,7 @@ void UMythicTitleScreen::Show(EPage Target, FText Reason) {
 
     // Keep the old list and its focus alive until the outgoing ink has cleared.
     TurningTo = Target;
+    if (Page == EPage::Join) UMythicUIManagerSubsystem::Transition(BrowserPane, ESlateVisibility::Collapsed);
     const auto Sound = Page == EPage::Comfort ? ESound::Accept : Target == EPage::Title ? ESound::Back : ESound::Page;
     UMythicInterfaceAudioSubsystem::Respond(this, Sound);
     UMythicUIManagerSubsystem::Transition(ChapterBody(), ESlateVisibility::Collapsed,
@@ -905,6 +985,11 @@ void UMythicTitleScreen::Present(EPage Target, FText Reason) {
     StopSearch();
     PageFocus.Reset();
     const bool bEntered = Page != Target;
+    if (Page == EPage::Join) {
+        if (const auto *Current = Selected()) LastSession.Add(ListedSource, Current->Id);
+        if (!BrowseResults.IsEmpty()) LastQuery.Add(ListedSource, FindGame->SearchText());
+    }
+    if (Target == EPage::Title) LastQuery.Reset();
     if (bEntered && Page == EPage::Comfort) {
         Journey->SetVisibility(ESlateVisibility::Collapsed);
         for (auto *Button : {Forward.Get(), Alternate.Get()}) {
@@ -921,6 +1006,13 @@ void UMythicTitleScreen::Present(EPage Target, FText Reason) {
         const auto Sheet = Page == EPage::Create ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible;
         UMythicUIManagerSubsystem::Transition(WelcomeIndigo,
             Page == EPage::Comfort ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        const bool bDirectory = Page == EPage::Join;
+        UMythicUIManagerSubsystem::Transition(StandardCloth,
+            bDirectory ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+        UMythicUIManagerSubsystem::Transition(DirectoryWash,
+            bDirectory ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        UMythicUIManagerSubsystem::Transition(BrowserPane,
+            bDirectory ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
         UMythicUIManagerSubsystem::Transition(TitleCloth, Sheet);
         UMythicUIManagerSubsystem::Transition(TitleFoot, Sheet);
     }
@@ -935,19 +1027,28 @@ void UMythicTitleScreen::Present(EPage Target, FText Reason) {
     }
     const bool bCredits = Page == EPage::Credits;
     Credits->SetVisibility(bCredits ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    UMythicUIManagerSubsystem::Transition(Footer, bCredits ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    UMythicUIManagerSubsystem::Transition(Footer, bCredits || Page == EPage::Join ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
     UMythicUIManagerSubsystem::Transition(ChapterBody(), ESlateVisibility::SelfHitTestInvisible);
     const bool bLocal = OnLocalNetwork();
     if (bLocal) Browse = EMythicBrowse::Open;
     Note(AccessNote, FText());
+    UMythicUIManagerSubsystem::CancelTransition(FullGameName);
+    FullGameName->SetVisibility(ESlateVisibility::Collapsed);
     HostExplanations->SetVisibility(ESlateVisibility::Collapsed);
     ComfortRows->SetVisibility(Page == EPage::Comfort ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    ListedSource = Browse;
     FindGame->Reset();
+    UMythicUIManagerSubsystem::CancelTransition(DirectoryTools);
+    DirectoryTools->SetVisibility(ESlateVisibility::Collapsed);
     FindGame->SetVisibility(ESlateVisibility::Collapsed);
+    ReportGames(FText());
     BrowseResults.Reset();
-    Records->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
-    Records->ClearSelection();
-    Records->ClearListItems();
+    ListingNote = FText();
+    GameList->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
+    for (auto *List : {Records.Get(), GameList.Get()}) {
+        List->ClearSelection();
+        List->ClearListItems();
+    }
     Note(Notice(), FText());
     JoinProblem = FText();
     Note(Connection, FText());
@@ -1073,12 +1174,17 @@ void UMythicTitleScreen::ShowHostHelp() {
 }
 
 void UMythicTitleScreen::RefreshButtons() {
-    // Keep the space below a live search even when the results list itself is empty.
-    const bool bHasRows = Records->GetNumItems() > 0;
-    Records->SetVisibility(bHasRows ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-    RecordWindow->FitRows(FMath::Max(Records->GetNumItems(), BrowseResults.Num()));
-    RecordWindow->SetVisibility(bHasRows || !BrowseResults.IsEmpty()
+    const bool bRoster = Page == EPage::Characters && Records->GetNumItems() > 0;
+    Records->SetVisibility(bRoster ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    RecordWindow->SetVisibility(bRoster ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (bRoster) RecordWindow->FitRows(Records->GetNumItems());
+
+    // Keep the search and paging hints still when the final letter hides every result.
+    const bool bHasGames = Page == EPage::Join && GameList->GetNumItems() > 0;
+    GameList->SetVisibility(bHasGames ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+    GameWindow->SetVisibility(bHasGames || !BrowseResults.IsEmpty()
         ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    if (bHasGames) GameWindow->FitRows(FMath::Max(GameList->GetNumItems(), BrowseResults.Num()));
     if (Page == EPage::Title || Page == EPage::Create) {
         RefreshChoiceCue();
         return;
@@ -1091,7 +1197,9 @@ void UMythicTitleScreen::RefreshButtons() {
     ECommand PrimaryMark = ECommand::Play;
     ECommand OtherMark = ECommand::SignIn;
     bool bEnabled = true;
-    if (NeedsRosterRetry()) {
+    const bool bRetry = NeedsRosterRetry();
+    const bool bLocked = Page == EPage::Join && Item && !Item->bAvailable && !Item->Detail.IsEmpty() && !bRetry;
+    if (bRetry) {
         Note(JourneyNote, UMythicSaveGameSubsystem::RosterReadError());
         Main = LOCTEXT("RetryRoster", "Try again");
         PrimaryMark = ECommand::Refresh;
@@ -1131,10 +1239,13 @@ void UMythicTitleScreen::RefreshButtons() {
             }
             break;
         case EPage::Join:
+            ReadGameName();
             AccessChoice->ShowBrowse(Browse);
             PrimaryMark = IsCodePage() && !Item ? ECommand::Find : ECommand::Join;
             OtherMark = CanUseOnlinePlay() || OnLocalNetwork() ? ECommand::Refresh : ECommand::SignIn;
-            if (Item && (Item->Result || Item->FriendId)) {
+            if (bLocked) {
+                Refusal->SetText(Item->Detail);
+            } else if (Item && (Item->Result || Item->FriendId)) {
                 Main = VisitorId.IsEmpty() ? LOCTEXT("ChooseCharacter", "Choose character") : LOCTEXT("JoinButton", "Join game");
                 bEnabled = Item->bAvailable && CanUseOnlinePlay();
                 if (VisitorId.IsEmpty()) PrimaryMark = ECommand::Welcome;
@@ -1157,7 +1268,18 @@ void UMythicTitleScreen::RefreshButtons() {
         default:
             break;
     }
+    const bool bWasLocked = ClosedDoor->IsVisible();
     Forward->SetChoice(Main, CommandPrints.FindRef(PrimaryMark), bEnabled);
+    if (Main.IsEmpty()) {
+        UMythicUIManagerSubsystem::CancelTransition(Forward);
+        Forward->SetRenderOpacity(1.f);
+    } else if (bWasLocked) {
+        UMythicUIManagerSubsystem::CancelTransition(ClosedDoor);
+        ClosedDoor->SetVisibility(ESlateVisibility::Collapsed);
+        Forward->SetRenderOpacity(0.f);
+        UMythicUIManagerSubsystem::Transition(Forward, ESlateVisibility::Visible);
+    }
+    UMythicUIManagerSubsystem::Transition(ClosedDoor, bLocked ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     RefreshChoiceCue();
     Alternate->AllowStep(!bSearching || IsCodePage());
     Alternate->SetChoice(Secondary, Page == EPage::Host && bEnabled ? CharactersBtn->Print.Get() : CommandPrints.FindRef(OtherMark).Get());
@@ -1165,9 +1287,29 @@ void UMythicTitleScreen::RefreshButtons() {
         && bCanChangeVisitor && !VisitorId.IsEmpty();
     if (bChooseGuest) Erase->SetChoice(LOCTEXT("ChooseCharacter", "Choose character"), CharactersBtn->Print);
     else Erase->SetChoice(bCharacter && Item && AfterRoster != EPage::Join ? LOCTEXT("Delete", "Delete character") : FText(), ErasePrint);
+    if (Page == EPage::Join) {
+        for (auto *Button : {Forward.Get(), Alternate.Get(), Erase.Get(), ReturnBtn.Get()}) {
+            if (bHasGames) Button->SetNavigationRuleExplicit(EUINavigation::Right, GameList);
+            else Button->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Escape);
+        }
+        if (bHasGames) {
+            auto *Action = Forward->IsVisible() && Forward->GetIsEnabled() ? Forward.Get() : Alternate.Get();
+            GameList->SetNavigationRuleExplicit(EUINavigation::Left, Action);
+        }
+    }
     const bool bFiltered = !BrowseResults.IsEmpty() && FindGame->IsFiltered();
     const FText Exit = bFiltered ? LOCTEXT("ClearFilter", "Clear search") : LOCTEXT("Back", "Back");
     FMythicUIStyle::SetCommand(ReturnBtn, Page == EPage::Comfort ? FText() : Exit);
+}
+
+bool UMythicTitleScreen::RevealHiddenRecord() {
+    // A wheel scroll can leave the selected world or character outside the visible rows.
+    auto *List = ActiveList();
+    auto *Record = Selected();
+    if (!Record || UMythicCollectionBar::IsInView(*List, Record)) return false;
+    List->SetUserFocus(GetOwningPlayer());
+    List->NavigateToIndex(List->GetIndexForItem(Record));
+    return true;
 }
 
 void UMythicTitleScreen::Choose() {
@@ -1181,6 +1323,7 @@ void UMythicTitleScreen::Choose() {
         if (NeedsRosterRetry()) UMythicInterfaceAudioSubsystem::Respond(this, ESound::Denied);
         return;
     }
+    if ((Page == EPage::Characters || Page == EPage::Join) && RevealHiddenRecord()) return;
     switch (Page) {
         case EPage::Comfort: {
             if (auto *Settings = UMythicUserSettings::Get()) Settings->CompleteComfort();
@@ -1237,7 +1380,7 @@ void UMythicTitleScreen::Other() {
 
 void UMythicTitleScreen::ConfirmErase() {
     const auto *Item = Selected();
-    if (!Item || Page != EPage::Characters || AfterRoster == EPage::Join) return;
+    if (!Item || Page != EPage::Characters || AfterRoster == EPage::Join || RevealHiddenRecord()) return;
     auto *Prompt = FMythicUIStyle::PushConfirmPrompt(GetOwningLocalPlayer());
     if (!Prompt) return;
     Prompt->Ask(FText::Format(LOCTEXT("EraseCharacter", "Delete {0}?"), Item->Name),
@@ -1261,10 +1404,14 @@ void UMythicTitleScreen::ConfirmErase() {
 }
 
 bool UMythicTitleScreen::NativeOnHandleBackAction() {
-    if (bWaiting) return true;
+    if (bWaiting) {
+        CancelJoin();
+        return true;
+    }
     if (TurningTo) {
         if (*TurningTo != EPage::Title && Page != EPage::Comfort) {
             TurningTo.Reset();
+            if (Page == EPage::Join) UMythicUIManagerSubsystem::Transition(BrowserPane, ESlateVisibility::SelfHitTestInvisible);
             UMythicUIManagerSubsystem::Transition(ChapterBody(), ESlateVisibility::SelfHitTestInvisible);
             UMythicInterfaceAudioSubsystem::Respond(this, ESound::Back);
             RequestRefreshFocus();
@@ -1346,7 +1493,7 @@ bool UMythicTitleScreen::IsCodePage() const {
 
 bool UMythicTitleScreen::OfferCode() const {
     return !OnLocalNetwork() && Browse != EMythicBrowse::Code && !bSearching && BrowseResults.IsEmpty()
-        && Records->GetNumItems() == 0 && CanUseOnlinePlay();
+        && GameList->GetNumItems() == 0 && CanUseOnlinePlay();
 }
 
 void UMythicTitleScreen::BeginWait() {
@@ -1361,7 +1508,8 @@ void UMythicTitleScreen::Timeout() {
     if (ActiveListing) ActiveListing->OnSearchFinished.RemoveAll(this);
     ActiveListing = nullptr;
     if (Sessions) Sessions->CancelPendingTravel();
-    Note(JourneyNote, FText());
+    if (Page == EPage::Join) ReportGames(FText());
+    else Note(JourneyNote, FText());
     HandleError(LOCTEXT("TimedOut", "No response. Check your connection and try again."));
     RefreshButtons();
 }
@@ -1382,19 +1530,19 @@ void UMythicTitleScreen::StartSearch() {
     auto *Game = GetGameInstance<UMythicGameInstance>();
     auto *Sessions = Game->GetSubsystem<UCommonSessionSubsystem>();
     if (!Sessions || !CanUseOnlinePlay()) {
-        Note(JourneyNote, OnLocalNetwork() ? LocalNetworkUnavailable()
+        ReportGames(OnLocalNetwork() ? LocalNetworkUnavailable()
             : LOCTEXT("NeedLogin", "Sign in to see invitations and open games. You can still play offline."));
         return;
     }
     if (auto *Invite = Game->GetRequestedSession(); Invite && !OnLocalNetwork() && Browse == EMythicBrowse::Open) {
-        ShowResult(Invite, true);
+        GameList->AddItem(GameEntry(*Invite, true));
         LastSession.Add(Browse, Invite->GetDescription());
         Select(LastSession.FindRef(Browse));
     }
     bSearching = true;
     BeginWait();
     if (Browse == EMythicBrowse::Friends) {
-        Note(JourneyNote, LOCTEXT("FindingFriends", "Checking who is playing…"));
+        ReportGames(LOCTEXT("FindingFriends", "Checking who is playing…"));
         const auto Friends = Online::GetFriendsInterface(GetWorld());
         const FString List = EFriendsLists::ToString(EFriendsLists::Default);
         const uint32 Revision = SearchGeneration;
@@ -1413,7 +1561,7 @@ void UMythicTitleScreen::StartSearch() {
                     const auto &Presence = Person->GetPresence();
                     if (!Presence.bIsPlayingThisGame || !Presence.bIsJoinable) continue;
                     const auto Id = Person->GetUserId();
-                    auto *Entry = Add(ERecord::Friend, Id->ToString(), FText::FromString(Person->GetDisplayName()), LOCTEXT("Joinable", "Playing now"));
+                    auto *Entry = Add(ERecord::Friend, Id->ToString(), FText::FromString(Person->GetDisplayName()), FText());
                     Entry->FriendId = Id;
                 }
                 SearchFinished(true, FText());
@@ -1423,7 +1571,7 @@ void UMythicTitleScreen::StartSearch() {
         }
         return;
     }
-    Note(JourneyNote, OnLocalNetwork() ? LOCTEXT("SearchingLocal", "Looking on this network…")
+    ReportGames(OnLocalNetwork() ? LOCTEXT("SearchingLocal", "Looking on this network…")
         : Browse == EMythicBrowse::Servers ? LOCTEXT("SearchingServers", "Looking for servers…")
                                           : LOCTEXT("Searching", "Looking for open games…"));
     RequestListings(SearchGeneration);
@@ -1452,34 +1600,54 @@ void UMythicTitleScreen::ListingsReady(bool bSuccess, const FText &Error, uint32
     }
 }
 
-void UMythicTitleScreen::ShowResult(UCommonSession_SearchResult *Result, bool bInvitation) {
-    if (!Result) return;
-    const FString Id = Result->GetDescription();
-    const FString Owner = Result->GetHostDisplayName();
-    const auto &Session = Result->Result.Session;
+void UMythicJourneyVM::ReadGame(UCommonSession_SearchResult &Game, bool bInvitation) {
+    const auto &Session = Game.Result.Session;
     const auto &Config = Session.SessionSettings;
-    const int32 Open = FMath::Max(0, Session.NumOpenPublicConnections + Session.NumOpenPrivateConnections);
-    const int32 Capacity = Config.NumPublicConnections + Config.NumPrivateConnections;
-    const bool bBuildMatches = !Config.BuildUniqueId || Config.BuildUniqueId == GetBuildUniqueId();
-    const bool bFull = !bInvitation && Capacity > 0 && Open == 0;
+    Record = bInvitation ? ERecord::Invitation : Config.bIsDedicated ? ERecord::Server : ERecord::World;
+    Result = &Game;
+    Id = Game.GetDescription();
+    const FString Owner = Game.GetHostDisplayName();
     const bool bUseHost = !Owner.IsEmpty() && (!Config.bIsLANMatch || UMythicSaveGameSubsystem::LocalNameError(Owner).IsEmpty());
-    const FText Name = bUseHost ? FText::FromString(Owner) : GetDefault<UMythicSessionSettings>()->StartingWorldName;
-    FText Detail;
+    Name = bUseHost ? FText::FromString(Owner) : GetDefault<UMythicSessionSettings>()->StartingWorldName;
+
+    Capacity = Config.NumPublicConnections + Config.NumPrivateConnections;
+    const int32 Public = FMath::Max(0, Session.NumOpenPublicConnections);
+    const int32 Open = Public + FMath::Max(0, Session.NumOpenPrivateConnections);
+    Players = FMath::Max(0, Capacity - Open);
+    // Reserved places contribute to the population, but an open search cannot offer them to strangers.
+    Places = Capacity > 0 ? (bInvitation ? Open : Public) : INDEX_NONE;
+    const int32 Ping = Game.GetPingInMs();
+    Latency = Ping > 0 && Ping < MAX_QUERY_PING ? Ping : INDEX_NONE;
+    const bool bBuildMatches = !Config.BuildUniqueId || Config.BuildUniqueId == GetBuildUniqueId();
+    const bool bFull = !bInvitation && Places == 0;
+    bAvailable = bBuildMatches && !bFull;
     if (!bBuildMatches) Detail = LOCTEXT("WrongVersion", "Different game version");
-    else if (bFull) Detail = LOCTEXT("Full", "Full");
+    else if (bFull) Detail = Open ? LOCTEXT("Reserved", "Invite only") : LOCTEXT("Full", "Full");
     else if (bInvitation) Detail = LOCTEXT("Invited", "Invitation");
-    else if (Capacity > 0) {
-        Detail = FText::Format(LOCTEXT("Players", "{0} / {1} playing"),
-            FText::AsNumber(FMath::Max(0, Capacity - Open)), FText::AsNumber(Capacity));
-        const int32 Ping = Result->GetPingInMs();
-        if (Ping > 0 && Ping < MAX_QUERY_PING) {
-            Detail = FText::Format(LOCTEXT("Latency", "{0}  ·  {1} ms"), Detail, FText::AsNumber(Ping));
-        }
-    }
-    const auto Kind = bInvitation ? ERecord::Invitation : Config.bIsDedicated ? ERecord::Server : ERecord::World;
-    auto *Item = Add(Kind, Id, Name, Detail);
-    Item->Result = Result;
-    Item->bAvailable = bBuildMatches && !bFull;
+    else Detail = FText();
+}
+
+UMythicJourneyVM *UMythicTitleScreen::GameEntry(UCommonSession_SearchResult &Result, bool bInvitation) {
+    auto *Entry = NewObject<UMythicJourneyVM>(this);
+    Entry->ReadGame(Result, bInvitation);
+    return Entry;
+}
+
+void UMythicJourneyVM::SortGames(TArray<UObject *> &Games, EOrder Order) {
+    Games.Sort([Order](const UObject &Left, const UObject &Right) {
+        const auto &A = *CastChecked<UMythicJourneyVM>(&Left);
+        const auto &B = *CastChecked<UMythicJourneyVM>(&Right);
+        if ((A.Record == ERecord::Invitation) != (B.Record == ERecord::Invitation)) return A.Record == ERecord::Invitation;
+        if (A.bAvailable != B.bAvailable) return A.bAvailable;
+        if (Order == EOrder::Connection && A.Latency != B.Latency)
+            return B.Latency == INDEX_NONE || (A.Latency != INDEX_NONE && A.Latency < B.Latency);
+        if (Order == EOrder::Places && A.Places != B.Places) return A.Places > B.Places;
+        // The suffix follows session order. Sorting its digits as text would put 10 before 2.
+        const FText &First = A.SharedHostName.IsEmpty() ? A.Name : A.SharedHostName;
+        const FText &Second = B.SharedHostName.IsEmpty() ? B.Name : B.SharedHostName;
+        const int32 ByHost = First.CompareTo(Second);
+        return ByHost ? ByHost < 0 : A.Id < B.Id;
+    });
 }
 
 void UMythicTitleScreen::SearchFinished(bool bSuccess, const FText &Error,
@@ -1488,48 +1656,132 @@ void UMythicTitleScreen::SearchFinished(bool bSuccess, const FText &Error,
     TGuardValue<bool> Changing(bChangingPage, true);
     const bool bLocal = OnLocalNetwork();
     const auto *Invite = bLocal ? nullptr : GetGameInstance<UMythicGameInstance>()->GetRequestedSession();
+    auto Entries = GameList->GetListItems();
     if (Listing && bSuccess) {
+        Entries.Reserve(Entries.Num() + Listing->Results.Num());
         TSet<FString> Seen;
+        Seen.Reserve(Listing->Results.Num());
         if (Invite && Browse == EMythicBrowse::Open) Seen.Add(Invite->GetDescription());
         for (UCommonSession_SearchResult *Result : Listing->Results) {
             if (!Result || Result->Result.Session.SessionSettings.bIsLANMatch != bLocal) continue;
             bool bDuplicate;
             Seen.Add(Result->GetDescription(), &bDuplicate);
-            if (!bDuplicate) ShowResult(Result);
+            if (!bDuplicate) Entries.Add(GameEntry(*Result));
         }
-        if (bLocal) UMythicJourneyVM::DistinguishHosts(Records->GetListItems());
+        if (Listing->bIncomplete)
+            ListingNote = LOCTEXT("PartialGames", "Some games may be missing.");
     }
     StopSearch();
-    Select(LastSession.FindRef(Browse));
-    if (bSuccess && !IsCodePage()) PrepareDirectory();
-    FText Detail;
-    if (bSuccess && !Records->GetNumItems()) {
+    if (bSuccess && !IsCodePage()) {
+        UMythicJourneyVM::DistinguishHosts(Entries);
+        PrepareDirectory(MoveTemp(Entries));
+    } else {
+        Select(LastSession.FindRef(Browse));
+    }
+    const bool bEmpty = !GameList->GetNumItems() && BrowseResults.IsEmpty();
+    FText Detail = ListingNote;
+    if (bSuccess && bEmpty && Detail.IsEmpty()) {
         Detail = bLocal ? LOCTEXT("NoLocalGames", "No games found on this network.")
             : Browse == EMythicBrowse::Friends ? LOCTEXT("NoListedFriends", "No friends listed.")
             : Browse == EMythicBrowse::Servers ? LOCTEXT("NoListedServers", "No servers found.")
             : LOCTEXT("NoListedGames", "No open games.");
     }
-    Note(JourneyNote, Detail);
-    if (!bSuccess) Explain(Error.IsEmpty() ? LOCTEXT("SearchProblem", "Search failed. Check your connection and refresh.") : Error);
+    if (!bSuccess) {
+        Detail = Error.IsEmpty() ? LOCTEXT("SearchProblem", "Search failed. Check your connection and refresh.") : Error;
+        UMythicInterfaceAudioSubsystem::Respond(this, ESound::Denied);
+    }
+    if (BrowseResults.IsEmpty()) ReportGames(Detail);
     RefreshButtons();
-    // During discovery focus can rest on Refresh. Respect an explicit move to Back.
-    if (bLocal && !TurningTo) {
-        if (Selected() && PageFocus == Alternate.Get()) Records->SetUserFocus(GetOwningPlayer());
+    if (TurningTo || IsCodePage()) return;
+    // A failed refresh can remove both the focused search field and its entire list.
+    if (bEmpty && PageFocus != ReturnBtn.Get() && PageFocus != AccessChoice.Get() && !NeedsRosterRetry()) {
+        PageFocus = Alternate.Get();
+        Alternate->SetUserFocus(GetOwningPlayer());
+    } else if (bLocal) {
+        if (Selected() && PageFocus == Alternate.Get()) GameList->SetUserFocus(GetOwningPlayer());
         else RequestRefreshFocus();
     }
 }
 
-void UMythicTitleScreen::PrepareDirectory() {
-    if (Records->GetNumItems() <= JoinRowsWithoutSearch) return;
+void UMythicTitleScreen::ReadGameName() {
+    if (Page != EPage::Join || TurningTo) return;
+    auto *Entry = GameList->GetSelectedItem<UMythicJourneyVM>();
+    const auto *Row = Entry ? GameList->GetEntryWidgetFromItem<UMythicGameRow>(Entry) : nullptr;
+    if (!Row || !Row->IsNameClipped()) {
+        UMythicUIManagerSubsystem::Transition(FullGameName, ESlateVisibility::Collapsed);
+        return;
+    }
+    if (!FullGameName->GetText().IdenticalTo(Entry->Name)) {
+        UMythicUIManagerSubsystem::CancelTransition(FullGameName);
+        FullGameName->SetText(Entry->Name);
+        FullGameName->SetRenderOpacity(0.f);
+    }
+    UMythicUIManagerSubsystem::Transition(FullGameName, ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicTitleScreen::ReportGames(const FText &Feedback) {
+    Note(SearchNote, Feedback);
+    const bool bShow = !Feedback.IsEmpty() && !GameList->GetNumItems();
+    UMythicUIManagerSubsystem::Transition(SearchMark, bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UMythicTitleScreen::RefreshOrder() {
+    Orders.Reset();
+    if (BrowseResults.ContainsByPredicate([](const auto &Entry) { return Entry->Latency != INDEX_NONE; })) Orders.Add(EOrder::Connection);
+    if (BrowseResults.ContainsByPredicate([](const auto &Entry) { return Entry->Places != INDEX_NONE; })) Orders.Add(EOrder::Places);
+    Orders.Add(EOrder::Name);
+    if (!Orders.Contains(GameOrder)) GameOrder = Orders[0];
+    OrderControls->SetVisibility(Orders.Num() > 1 && BrowseResults.Num() > 1
+        ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    switch (GameOrder) {
+        case EOrder::Connection: OrderLabel->SetText(LOCTEXT("BestPing", "Best connection")); break;
+        case EOrder::Places: OrderLabel->SetText(LOCTEXT("MostRoom", "Most open places")); break;
+        case EOrder::Name: OrderLabel->SetText(LOCTEXT("ByHost", "By name")); break;
+    }
+}
+
+void UMythicTitleScreen::ChangeOrder(int32 Direction) {
+    if (Page != EPage::Join || bSearching || TurningTo || bWaiting || !OrderControls->IsVisible()) return;
+    const int32 Count = Orders.Num();
+    if (Count < 2) return;
+    const int32 Current = Orders.IndexOfByKey(GameOrder);
+    GameOrder = Orders[(Current + Count + Direction) % Count];
+    TGuardValue<bool> Changing(bChangingPage, true);
+    TArray<UObject *> Entries;
+    Entries.Reserve(BrowseResults.Num());
+    for (UMythicJourneyVM *Entry : BrowseResults) Entries.Add(Entry);
+    PrepareDirectory(MoveTemp(Entries));
+    if (Selected() && !HasFocus(GameList, GetOwningPlayer())) GameList->SetUserFocus(GetOwningPlayer());
+    UMythicInterfaceAudioSubsystem::Respond(this, ESound::Change);
+}
+
+void UMythicTitleScreen::PrepareDirectory(TArray<UObject *> Entries) {
+    if (Entries.Num() <= JoinRowsWithoutSearch) {
+        // A hidden search field must not keep filtering later replies.
+        if (!Entries.IsEmpty()) LastQuery.Remove(Browse);
+        UMythicJourneyVM::SortGames(Entries, GameOrder);
+        GameList->SetListItems(Entries);
+        Select(LastSession.FindRef(Browse));
+        return;
+    }
+    const bool bOpening = BrowseResults.IsEmpty();
+    BrowseResults.Reset(Entries.Num());
+    for (UObject *Object : Entries) BrowseResults.Add(CastChecked<UMythicJourneyVM>(Object));
+    RefreshOrder();
+    UMythicJourneyVM::SortGames(Entries, GameOrder);
     TArray<FMythicCollectionChoice> Searchable;
-    Searchable.Reserve(Records->GetNumItems());
-    for (UObject *Object : Records->GetListItems()) {
+    Searchable.Reserve(Entries.Num());
+    for (UObject *Object : Entries) {
         auto *Entry = CastChecked<UMythicJourneyVM>(Object);
-        BrowseResults.Add(Entry);
         Searchable.Emplace_GetRef(Entry, Entry->Name).Include(Entry->Detail);
     }
-    UMythicUIManagerSubsystem::Transition(FindGame, ESlateVisibility::SelfHitTestInvisible);
+    if (bOpening) {
+        FindGame->RestoreSearch(LastQuery.FindRef(Browse));
+        FindGame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+        UMythicUIManagerSubsystem::Transition(DirectoryTools, ESlateVisibility::SelfHitTestInvisible);
+    }
     FindGame->Present(MoveTemp(Searchable));
+    FilterDirectory();
 }
 
 void UMythicTitleScreen::FilterDirectory() {
@@ -1537,11 +1789,16 @@ void UMythicTitleScreen::FilterDirectory() {
     TGuardValue<bool> Changing(bChangingPage, true);
     UObject *Keep = FindGame->PreviousChoice();
     const auto &Matches = FindGame->Matches();
-    if (Matches.IsEmpty()) Records->ClearSelection();
-    Records->SetListItems(Matches);
+    if (Matches.IsEmpty()) GameList->ClearSelection();
+    GameList->SetListItems(Matches);
     if (!Keep) Keep = UMythicJourneyVM::Preferred(Matches, LastSession.FindRef(Browse));
     if (Keep) FindGame->Reveal(Keep);
-    Note(JourneyNote, Matches.IsEmpty() ? LOCTEXT("NoMatches", "No matches") : FText());
+    FText Feedback = ListingNote;
+    if (Matches.IsEmpty()) {
+        Feedback = ListingNote.IsEmpty() ? LOCTEXT("NoMatches", "No matches")
+            : FText::Format(LOCTEXT("NoMatchesHere", "No matches. {0}"), ListingNote);
+    }
+    ReportGames(Feedback);
     RefreshButtons();
 }
 
@@ -1571,12 +1828,12 @@ void UMythicTitleScreen::ResolveCode() {
             }
             auto *Result = NewObject<UCommonSession_SearchResult>(this);
             Result->Result = Match;
-            ShowResult(Result);
+            GameList->AddItem(GameEntry(*Result));
             SearchFinished(true, FText());
-            Records->SetUserFocus(GetOwningPlayer());
+            GameList->SetUserFocus(GetOwningPlayer());
         });
     Note(Notice(), FText());
-    Note(JourneyNote, LOCTEXT("FindingCode", "Checking the code…"));
+    ReportGames(LOCTEXT("FindingCode", "Checking the code…"));
     RefreshButtons();
     NameField->Editor->SetUserFocus(GetOwningPlayer());
     if (!Platform->FindSessionById(*User, *Id, *User, Found) && bSearching) {
@@ -1586,7 +1843,7 @@ void UMythicTitleScreen::ResolveCode() {
 
 void UMythicTitleScreen::NameCommitted(const FText &, ETextCommit::Type Method) {
     if (Method != ETextCommit::OnEnter || !IsCodePage() || !NameField->IsVisible()) return;
-    if (Selected()) Records->SetUserFocus(GetOwningPlayer());
+    if (Selected()) GameList->SetUserFocus(GetOwningPlayer());
     else Choose();
 }
 
@@ -1595,9 +1852,9 @@ void UMythicTitleScreen::NameChanged(const FText &) {
     Note(Notice(), FText());
     if (!IsCodePage()) return;
     StopSearch();
-    Records->ClearSelection();
-    Records->ClearListItems();
-    Note(JourneyNote, FText());
+    GameList->ClearSelection();
+    GameList->ClearListItems();
+    ReportGames(FText());
     RefreshButtons();
 }
 
@@ -1608,7 +1865,7 @@ void UMythicTitleScreen::FindFriend(const FUniqueNetId &Friend) {
         return;
     }
     const uint32 Revision = SearchGeneration;
-    SetPending(true, LOCTEXT("FindingGames", "Looking for games…"));
+    SetPending(true, LOCTEXT("FindingGames", "Looking for games"));
     FriendUserIndex = GetOwningLocalPlayer()->GetLocalPlayerIndex();
     FriendSearch = Platform->AddOnFindFriendSessionCompleteDelegate_Handle(FriendUserIndex,
         FOnFindFriendSessionCompleteDelegate::CreateWeakLambda(this,
@@ -1646,11 +1903,11 @@ void UMythicTitleScreen::RefreshVisitor() {
     });
     if (!Chosen) {
         VisitorId.Reset();
-        VisitNote = LOCTEXT("FirstVisitNew", "Choose a name and look for a first visit. The host keeps your progress.");
+        VisitNote = LOCTEXT("FirstVisitNew", "Each host keeps a separate save. Choose your name and look to start.");
         return;
     }
     bCanChangeVisitor = Roster.Num() > 1 || Roster.Num() < UMythicPersistenceSettings::Get().LocalCharacterSlots;
-    VisitNote = FText::Format(LOCTEXT("FirstVisit", "First visit uses {0}’s name and look. The host keeps your progress."),
+    VisitNote = FText::Format(LOCTEXT("FirstVisit", "Each host keeps a separate save. New characters use {0}’s name and look."),
                               FText::FromString(Chosen->DisplayName));
 }
 
@@ -1673,7 +1930,7 @@ void UMythicTitleScreen::StartJoin() {
         return;
     }
     const uint32 Revision = ++OpenRevision;
-    SetPending(true, LOCTEXT("Joining", "Joining game…"));
+    SetPending(true, LOCTEXT("Joining", "Joining game"));
     Saves()->CheckLocalCharacter(*GetOwningPlayer(), VisitorId, FMythicRosterChecked::CreateWeakLambda(this,
         [this, Revision, Target = TWeakObjectPtr<UMythicJourneyVM>(Item), Id = VisitorId](
             ERecordState State, const FMythicFirstVisit &Visit) {
@@ -1698,12 +1955,55 @@ void UMythicTitleScreen::StartJoin() {
         }));
 }
 
+void UMythicTitleScreen::CancelJoin() {
+    if (!bWaiting || Page != EPage::Join || !BreakAway->GetIsEnabled()) return;
+    // Invalidate the save check and friend lookup before the platform can reply to cancellation.
+    ++OpenRevision;
+    StopSearch();
+    SetPending(false);
+    if (auto *Sessions = GetGameInstance()->GetSubsystem<UCommonSessionSubsystem>()) Sessions->CancelPendingTravel();
+    if (auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Player->CancelVisit();
+    PageFocus = GameList.Get();
+    RefreshButtons();
+    RequestRefreshFocus();
+    UMythicInterfaceAudioSubsystem::Respond(this, ESound::Back);
+}
+
+bool UMythicTitleScreen::RetireListing(const FText &Reason) {
+    auto *Entry = Selected();
+    const bool bCode = IsCodePage();
+    if (bCode) {
+        GameList->ClearListItems();
+        PageFocus = NameField->Editor.Get();
+    } else {
+        PageFocus = Alternate.Get();
+    }
+    const bool bKeepRow = Entry && !bCode;
+    if (bKeepRow) {
+        auto *Game = GetGameInstance<UMythicGameInstance>();
+        if (Entry->Result && Entry->Result == Game->GetRequestedSession()) Game->SetRequestedSession(nullptr);
+        // The last reply no longer describes this game. Keep its name and the reason together until refresh.
+        Entry->bAvailable = false;
+        Entry->Capacity = 0;
+        Entry->Players = 0;
+        Entry->Places = INDEX_NONE;
+        Entry->Latency = INDEX_NONE;
+        Entry->SetDetail(Reason);
+        GameList->RegenerateAllEntries();
+    }
+    RefreshButtons();
+    return bKeepRow;
+}
+
 void UMythicTitleScreen::SessionFinished(const FOnlineResultInformation &Result) {
     if (!bWaiting || !IsActivated()) return;
     if (!Result.bWasSuccessful) {
         HandleError(Result.ErrorText.IsEmpty() ?
             LOCTEXT("SessionProblem", "Could not connect. Check the game and try again.") : Result.ErrorText);
     } else {
+        // The loading screen owns cancellation once travel begins.
+        GetWorld()->GetTimerManager().ClearTimer(Wait);
+        if (Page == EPage::Join) BreakAway->SetIsEnabled(false);
         GetGameInstance<UMythicGameInstance>()->SetRequestedSession(nullptr);
         Note(Notice(), FText());
         UMythicInterfaceAudioSubsystem::Respond(this, ESound::Open);
@@ -1720,10 +2020,11 @@ void UMythicTitleScreen::ShowInvitation() {
 
 void UMythicTitleScreen::HandleError(const FText &Reason, bool bAtJoin) {
     if (auto *Player = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Player->CancelVisit();
+    const bool bOnRecord = bWaiting && Page == EPage::Join && RetireListing(Reason);
     SetPending(false);
     // Identity callbacks can refresh the lamp while the player reads the reason beside Join.
     JoinProblem = bAtJoin ? Reason : FText();
-    Note(bAtJoin ? Connection.Get() : Notice(), Reason);
+    if (!bOnRecord) Note(bAtJoin ? Connection.Get() : Notice(), Reason);
     if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetOwningLocalPlayer())) {
         Audio->PlayTravelError();
     }

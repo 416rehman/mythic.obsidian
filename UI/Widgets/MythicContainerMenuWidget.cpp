@@ -3,6 +3,7 @@
 #include "UI/Controls/MythicUIActionRouter.h"
 #include "UI/Widgets/MythicGoldAmount.h"
 #include "CommonTextBlock.h"
+#include "CommonUIExtensions.h"
 #include "UI/HUD/MythicHudNotice.h"
 
 #include "Components/TextBlock.h"
@@ -67,7 +68,7 @@ void UMythicContainerMenuWidget::NativeOnActivated() {
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
     Patron = Player;
     VisitNumber = Player->GetContainerVisit().Number;
-    Player->OnContainerVisitChanged.AddUObject(this, &ThisClass::DeactivateWidget);
+    Player->OnContainerVisitChanged.AddUObject(this, &ThisClass::VisitChanged);
     Watch(Opened);
     for (UMythicInventoryComponent *Inventory : Player->GetInventoryView()) {
         Watch(Inventory);
@@ -94,8 +95,6 @@ void UMythicContainerMenuWidget::SetLists(std::initializer_list<UListView *> InL
         Lists.Add(List);
         List->OnItemSelectionChanged().AddUObject(this, &ThisClass::HandleItemSelected, List);
         List->OnItemIsHoveredChanged().AddUObject(this, &ThisClass::HandleRowHover, List);
-        // A row of text and pictures lets the mouse through unless the row itself can be hit.
-        List->OnEntryWidgetGenerated().AddLambda([](UUserWidget &Row) { Row.SetVisibility(ESlateVisibility::Visible); });
     }
 }
 
@@ -264,7 +263,26 @@ FReply UMythicContainerMenuWidget::NativeOnPreviewKeyDown(const FGeometry &Geome
     return Super::NativeOnPreviewKeyDown(Geometry, Event);
 }
 
+void UMythicContainerMenuWidget::VisitChanged() {
+    const auto *Player = GetPatron();
+    if (!Player || Player->GetContainerVisit().Number != VisitNumber) {
+        // Another visit may need the same backpack next tick.
+        DeactivateWidget();
+        return;
+    }
+    LeaveCounter();
+}
+
+void UMythicContainerMenuWidget::LeaveCounter() {
+    if (!LeavingCounter.IsNone() || !IsActivated()) return;
+    LeavingCounter = UCommonUIExtensions::SuspendInputForPlayer(GetOwningLocalPlayer(), TEXT("LeavingCounter"));
+    if (UWorld *World = GetWorld()) World->GetTimerManager().ClearTimer(PendingRefresh);
+    UMythicUIManagerSubsystem::Transition(this, ESlateVisibility::Collapsed,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::DeactivateWidget));
+}
+
 bool UMythicContainerMenuWidget::NativeOnHandleBackAction() {
+    if (!LeavingCounter.IsNone()) return true;
     if (QuotedFee) {
         if (!PendingRecovery.IsValid()) {
             LeaveRecovery();
@@ -274,7 +292,8 @@ bool UMythicContainerMenuWidget::NativeOnHandleBackAction() {
     }
     if (!InspectedItem.IsValid() || VendorShelf) {
         if (CollectionBar && CollectionBar->HandleBack()) return true;
-        return Super::NativeOnHandleBackAction();
+        LeaveCounter();
+        return true;
     }
     CloseInspection();
     UpdateInspection();
@@ -633,7 +652,7 @@ void UMythicContainerMenuWidget::ProtectReplacement() {
 }
 
 bool UMythicContainerMenuWidget::CanTrade() const {
-    if (QuotedFee || ReviewedHost.IsValid() || IsEquipment()) return false;
+    if (!LeavingCounter.IsNone() || QuotedFee || ReviewedHost.IsValid() || IsEquipment()) return false;
     if (!VendorShelf && !IsInspecting()) return true;
     // The offered price can change while the same tile still has focus.
     const auto *Item = SelectedItem();
@@ -642,7 +661,7 @@ bool UMythicContainerMenuWidget::CanTrade() const {
 }
 
 bool UMythicContainerMenuWidget::CanConfirm() const {
-    if (HasCategoryFocus()) return false;
+    if (!LeavingCounter.IsNone() || HasCategoryFocus()) return false;
     if (Replacement.IsValid() && (FPlatformTime::Seconds() < AutomaticSelectionUntil ||
         GetWorld()->GetTimerManager().IsTimerActive(ReceiptTimer))) return false;
 
@@ -800,8 +819,16 @@ void UMythicContainerMenuWidget::UpdateCommands() {
 void UMythicContainerMenuWidget::NativeOnDeactivated() {
     if (CollectionBar) CollectionBar->Reset();
     LeaveRecovery();
-    if (auto *Local = Cast<UMythicLocalPlayer>(GetOwningLocalPlayer())) Local->ReleaseMenuView(*this);
-    if (Container.IsValid()) UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
+    auto *Local = GetOwningLocalPlayer();
+    const bool bDeparting = !LeavingCounter.IsNone();
+    if (bDeparting) {
+        UMythicUIManagerSubsystem::CancelTransition(this);
+        UCommonUIExtensions::ResumeInputForPlayer(Local, LeavingCounter);
+        LeavingCounter = NAME_None;
+        SetRenderOpacity(1.f);
+        SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    }
+    if (auto *Player = Cast<UMythicLocalPlayer>(Local)) Player->ReleaseMenuView(*this, bDeparting);
     if (UWorld *World = GetWorld()) {
         World->GetTimerManager().ClearTimer(PendingRefresh);
         World->GetTimerManager().ClearTimer(ReceiptTimer);
@@ -814,7 +841,17 @@ void UMythicContainerMenuWidget::NativeOnDeactivated() {
     WatchedInventories.Reset();
     if (AMythicPlayerController *Player = Patron.Get()) {
         Player->OnContainerVisitChanged.RemoveAll(this);
-        Player->ServerCloseContainer(VisitNumber);
+        const auto &Visit = Player->GetContainerVisit();
+        if (VendorShelf && Visit.Number == VisitNumber && Visit.bSiteClosed) {
+            FMythicHudNotice Notice;
+            Notice.Kind = EMythicNoticeKind::Warning;
+            Notice.bTerminal = true;
+            Notice.Text = NSLOCTEXT("MythicTrade", "MarketClosed", "The stall has closed.");
+            Player->RaiseHudNotice(Notice);
+        } else if (Container.IsValid()) {
+            UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Close);
+        }
+        if (Visit.Number == VisitNumber && Visit.Container) Player->ServerCloseContainer(VisitNumber);
     }
     CloseInspection();
     DismissedPreview.Invalidate();
@@ -844,16 +881,14 @@ void UMythicContainerMenuWidget::HandleSlotUpdated(int32 UpdatedSlotIndex) {
 }
 
 void UMythicContainerMenuWidget::RefreshSoon() {
-    if (!PendingRefresh.IsValid()) {
+    if (LeavingCounter.IsNone() && !PendingRefresh.IsValid()) {
         PendingRefresh = GetWorld()->GetTimerManager().SetTimerForNextTick(this, &ThisClass::RefreshNow);
     }
 }
 
 void UMythicContainerMenuWidget::RefreshNow() {
     PendingRefresh.Invalidate();
-    if (Container.IsValid() && Patron.IsValid()) {
-        Refresh();
-    } else {
-        DeactivateWidget();
-    }
+    if (!LeavingCounter.IsNone()) return;
+    if (Container.IsValid() && Patron.IsValid()) Refresh();
+    else LeaveCounter();
 }

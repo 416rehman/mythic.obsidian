@@ -19,12 +19,29 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPortraitPathTest, "Mythic.UI.Gear.Portra
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicPortraitPathTest::RunTest(const FString &) {
+    const auto &Timing = FMythicUIStyle::Get();
+    const auto Fade = [&](float Start, bool bClosing) {
+        return FMythicPortraitPath::StillProgress(Start, 1.f, bClosing, Timing.ReducedFadeSeconds, Timing.MinimumFadeSteps);
+    };
+    const float FirstStep = Fade(0.f, false);
+    TestTrue(TEXT("a hitch cannot skip the reduced motion page fade"), FirstStep > 0.f && FirstStep < 1.f);
+    TestEqual(TEXT("a quick Back reverses that fade"), Fade(FirstStep, true), 0.f);
+    TestTrue(TEXT("a still page fades before the camera returns"), Fade(1.f, true) > 0.f);
     FMythicPortraitPath Path;
     Path.Shoulder = 38.;
     Path.Clearance = 15.;
     constexpr double Reach = 700.;
     Path.HalfHeight = 93.;
     const double Pitch = 9.;
+
+    const FVector Body(21807., -4139., 582.);
+    const FVector Ground = Body - FVector::UpVector * Path.HalfHeight;
+    const FPlane Incline(Ground, FVector(-.2, 0., 1.).GetSafeNormal());
+    const FLinearColor Foot = FMythicPortraitPath::FootContact(Body, Path.HalfHeight, Incline, Ground + FVector(20., 3., 10.));
+    TestTrue(TEXT("the contact mark follows the foot up the hill"), FMath::IsNearlyEqual(Foot.B * Path.HalfHeight, -89., .001));
+    TestEqual(TEXT("a wall cannot receive a foot mark"),
+        FMythicPortraitPath::FootContact(Body, Path.HalfHeight, FPlane(Ground, FVector::ForwardVector), Ground),
+        FLinearColor::Transparent);
 
     const FBox Stand(FVector(-53., -105., -32.), FVector(66., 105., 234.));
     const FMatrix Across = FTransform(FRotator(0., -161., 0.), FVector(115., 55., -162.)).ToMatrixWithScale();
@@ -115,6 +132,15 @@ bool FMythicPortraitPathTest::RunTest(const FString &) {
     const auto Close = FMythicPortraitPath::SpeakerYaws(FVector::ForwardVector, Pitch, Reach, .2);
     TestTrue(TEXT("a nearby face stays on the open side even when the target gap is impossible"),
         FMath::IsNearlyEqual(Close.X, Close.Y));
+    const auto FacingPair = [&](const FVector &Lens) {
+        return FMythicPortraitPath::Faces(Lens, FVector::ForwardVector, FVector(0., 130., 0.), FVector::RightVector);
+    };
+    const auto Both = FacingPair({410., 330., 0.});
+    const auto OnlyPlayer = FacingPair({490., 30., 0.});
+    const auto Behind = FacingPair({-410., 330., 0.});
+    TestTrue(TEXT("a clear view of both faces wins over a head-on player portrait"), Both.PreferTo(OnlyPlayer));
+    TestTrue(TEXT("the front shoulder wins over a player's back"), OnlyPlayer.PreferTo(Behind));
+    TestTrue(TEXT("a keeper's own bearing is measured at their face"), !OnlyPlayer.ShowsBoth() && Both.ShowsBoth());
     TestTrue(TEXT("an empty room permits either side"), Path.CanSweep(150., -80., Reach));
     TestEqual(TEXT("no change in empty space"), Path.Lift(0., Pitch, Reach), Pitch);
 
@@ -177,7 +203,8 @@ bool FMythicPortraitMaterialTest::RunTest(const FString &) {
         Grade->GetScalarParameterValue(FName(TEXT("BootFill")), BootFill) && BootFill > 0.f && BootFill < 1.f);
     FLinearColor Vector;
     for (const FName Parameter : {Style.PortraitAnchorParameter, Style.PortraitCompanionParameter,
-            Style.PortraitLightParameter, Style.PortraitRimParameter}) {
+            Style.PortraitLightParameter, Style.PortraitRimParameter,
+            Style.PortraitLeftFootParameter, Style.PortraitRightFootParameter}) {
         TestTrue(Parameter.ToString(), Grade->GetVectorParameterValue(Parameter, Vector));
     }
     auto *Surface = Mesh->GetMaterial(0);

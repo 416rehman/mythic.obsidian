@@ -12,7 +12,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDirectoryTest, "Mythic.UI.Collections.Wo
 bool FMythicDirectoryTest::RunTest(const FString &) {
     TArray<UObject *> Games;
     TestNull(TEXT("No listed games"), UMythicJourneyVM::Preferred(Games, FString()));
-    for (int32 Count : {1, 10, 200, 1000}) {
+    for (int32 Count : {1, 10, 200, 1000, 5000}) {
         while (Games.Num() < Count) {
             auto *Entry = NewObject<UMythicJourneyVM>();
             Entry->Name = FText::FromString(TEXT("Rowan"));
@@ -26,9 +26,33 @@ bool FMythicDirectoryTest::RunTest(const FString &) {
         TestTrue(TEXT("When a host leaves, prefer the first available game"),
             UMythicJourneyVM::Preferred(Games, TEXT("gone")) == Games[Count == 1 ? 0 : 1]);
     }
-    Games.Swap(0, 999);
+    Games.Swap(0, Games.Num() - 1);
     TestTrue(TEXT("Keep a selected world even when it fills"),
         UMythicJourneyVM::Preferred(Games, TEXT("0")) == Games.Last());
+    auto *Nearest = CastChecked<UMythicJourneyVM>(Games[0]);
+    auto *Largest = CastChecked<UMythicJourneyVM>(Games[1]);
+    Largest->Places = 3;
+    Largest->Latency = 98;
+    Nearest->Places = 1;
+    Nearest->Latency = 12;
+    Largest->Name = FText::FromString(TEXT("Ash"));
+    UMythicJourneyVM::SortGames(Games, EMythicGameOrder::Connection);
+    TestTrue(TEXT("known connections in latency order before other hosts"), Games[0] == Nearest && Games[1] == Largest);
+    UMythicJourneyVM::SortGames(Games, EMythicGameOrder::Places);
+    TestTrue(TEXT("free places high to low"), Games[0] == Largest && Games[1] == Nearest);
+    UMythicJourneyVM::SortGames(Games, EMythicGameOrder::Name);
+    TestTrue(TEXT("alphabetical order preserves a distant target"), Games[0] == Largest &&
+        UMythicJourneyVM::Preferred(Games, Nearest->Id) == Nearest);
+
+    const TArray<UObject *> Expected = Games;
+    UMythicJourneyVM::DistinguishHosts(Games);
+    Games.Swap(1, 10);
+    UMythicJourneyVM::SortGames(Games, EMythicGameOrder::Name);
+    TestTrue(TEXT("Duplicate names keep their assigned number order across a refresh"), Games == Expected);
+    const auto *Earlier = CastChecked<UMythicJourneyVM>(Games[1]);
+    const auto *Later = CastChecked<UMythicJourneyVM>(Games[10]);
+    TestTrue(TEXT("Equal host names still follow session order"), Earlier->Id < Later->Id
+        && !Earlier->Name.EqualTo(Later->Name) && Earlier->SharedHostName.EqualTo(Later->SharedHostName));
     return true;
 }
 
@@ -54,7 +78,13 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
     TestFalse(TEXT("all search words are required"), Filter.MatchesText(Choice.Search));
     Filter.SetQuery(TEXT("   "));
     TestFalse(TEXT("white space is an empty search"), Filter.IsActive());
-    for (int32 Count : {0, 1, 10, 30, 100, 200, 500, 1000}) {
+    TestEqual(TEXT("the first down after a drag uses the first visible game"), Filter.PageEdge(3241, 5000, 10, 1), 3241);
+    TestEqual(TEXT("the first up uses the last visible game"), Filter.PageEdge(3241, 5000, 10, -1), 3250);
+    TestEqual(TEXT("an overscroll cannot select past the end"), Filter.PageEdge(5000, 5000, 10, -1), 4999);
+    TestEqual(TEXT("empty lists have no edge"), Filter.PageEdge(0, 0, 10, 1), INDEX_NONE);
+    TestEqual(TEXT("a partially filled last row keeps its leading tile"), Filter.PageEdge(3, 7, 6, 1), 3);
+    TestEqual(TEXT("a short list stays in bounds"), Filter.PageEdge(5, 3, 10, -1), 2);
+    for (int32 Count : {0, 1, 10, 30, 100, 200, 500, 1000, 5000}) {
         for (int32 Capacity : {1, 7, 15, 24, 48}) {
             int32 Index = Count ? 0 : INDEX_NONE;
             for (int32 Step = 0; Step < FMath::DivideAndRoundUp(Count, Capacity); ++Step) {
@@ -83,6 +113,7 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "Settings/MythicPersistenceSettings.h"
 #include "Misc/CommandLine.h"
+#include "CommonSessionSubsystem.h"
 #include "Player/MythicPlayerController.h"
 #include "Progression/Runes/MythicRuneDefinition.h"
 #include "UI/Menu/MythicAbilityPickerWidget.h"
@@ -92,6 +123,11 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
 
 // Repeat real choices to stress the view without inventing new definitions or unlocks.
 struct FMythicCollectionStudy {
+    static constexpr const TCHAR *Given[] = {TEXT("Thora"), TEXT("Rúna"), TEXT("Fen"), TEXT("Briar"), TEXT("Willow"),
+        TEXT("Bran"), TEXT("Idris"), TEXT("Tamsin"), TEXT("Nessa"), TEXT("Éira"), TEXT("Vera"), TEXT("Oren")};
+    static constexpr const TCHAR *Family[] = {TEXT("Hollow"), TEXT("Snow"), TEXT("Reed"), TEXT("Sage"), TEXT("Dale"),
+        TEXT("Grey"), TEXT("Thorn"), TEXT("Brook"), TEXT("Stone"), TEXT("Gale"), TEXT("Wood")};
+
     template <typename T>
     static T *Active(const UWorld &World) {
         for (TObjectIterator<T> It; It; ++It) {
@@ -100,35 +136,52 @@ struct FMythicCollectionStudy {
         return nullptr;
     }
 
-    static void Directory(UMythicTitleScreen &Title, int32 Count) {
+    static FString StudyName(int32 Index, int32 Count) {
+        if (Index == Count - 1) return TEXT("Goldenleaf");
+        if (Index < 2) return TEXT("Rowan");
+        if (Index == 2) return TEXT("Old Keep beyond the White Mountains of the East");
+        if (Index == 3) return TEXT("Old Keep beyond the White Mountains of the West");
+        return FString::Printf(TEXT("%s %s"), Given[Index % UE_ARRAY_COUNT(Given)], Family[Index % UE_ARRAY_COUNT(Family)]);
+    }
+
+    static void Directory(UMythicTitleScreen &Title, int32 Count, const FString &Reply) {
         // The rows have no session or friend handles. Never mix them with real search results.
         if (Title.Page != EMythicJourneyPage::Join || Title.IsCodePage() || Title.bWaiting || Title.bSearching
-            || Title.TurningTo || Title.ActiveListing || Title.CanUseOnlinePlay() || Count > 1000) return;
+            || Title.TurningTo || Title.ActiveListing || (Title.CanUseOnlinePlay() && !Title.OnLocalNetwork())
+            || Count > 5000) return;
         const auto HasHandle = [](const UObject *Object) {
             const auto *Row = Cast<UMythicJourneyVM>(Object);
             return Row && (Row->Result || Row->FriendId);
         };
         if (Title.BrowseResults.ContainsByPredicate(HasHandle)
-            || Title.Records->GetListItems().ContainsByPredicate(HasHandle)) return;
+            || Title.GameList->GetListItems().ContainsByPredicate(HasHandle)) return;
         TGuardValue<bool> Changing(Title.bChangingPage, true);
-        UMythicUIManagerSubsystem::CancelTransition(Title.FindGame);
+        UMythicUIManagerSubsystem::CancelTransition(Title.DirectoryTools);
+        Title.DirectoryTools->SetVisibility(ESlateVisibility::Collapsed);
+        Title.LastQuery.Reset();
+        Title.ListingNote = FText();
         Title.FindGame->Reset();
         Title.FindGame->SetVisibility(ESlateVisibility::Collapsed);
         Title.BrowseResults.Reset();
-        Title.Records->ClearSelection();
-        Title.Records->ClearListItems();
+        Title.GameList->ClearSelection();
+        Title.GameList->ClearListItems();
         for (int32 Index = 0; Index < Count; ++Index) {
             const FString Id = FString::FromInt(Index);
-            // Duplicate host names, one full world and a unique match at the far end.
-            const FString Name = Index == Count - 1 ? FString(TEXT("Goldenleaf")) : Index < 2
-                ? FString(TEXT("Rowan")) : FString::Printf(TEXT("Briar %d"), Index + 1);
-            const bool bFull = Index == 0 && Count > 1;
+            const FString Name = StudyName(Index, Count);
+            const int32 Capacity = 4;
+            const int32 Places = Count > 1 && Index % 13 == 0 ? 0 : 1 + Index % (Capacity - 1);
             auto *Row = Title.Add(EMythicJourneyRecord::World, Id, FText::FromString(Name),
-                FText::FromString(bFull ? TEXT("Full") : TEXT("2 / 4 playing")));
-            Row->bAvailable = !bFull;
+                Places ? FText() : FText::FromString(TEXT("Full")));
+            Row->Capacity = Capacity;
+            Row->Players = Capacity - Places;
+            Row->Places = Places;
+            Row->Latency = Index % 7 ? 18 + Index * 31 % 166 : INDEX_NONE;
+            Row->bAvailable = Places > 0;
         }
         Title.bSearching = true;
-        Title.SearchFinished(true, FText());
+        auto *Search = NewObject<UCommonSession_SearchSessionRequest>();
+        Search->bIncomplete = Reply == TEXT("Partial");
+        Title.SearchFinished(Reply != TEXT("Failure"), FText(), Search);
         UE_LOG(Myth, Display, TEXT("Offline Join study with %d rows, %d indexed."), Count, Title.BrowseResults.Num());
     }
 
@@ -228,12 +281,17 @@ struct FMythicCollectionStudy {
 
     static void Run(const TArray<FString> &Args, UWorld *World) {
         FString Profile;
-        if (!World || World->WorldType != EWorldType::PIE
-            || !FParse::Value(FCommandLine::Get(), TEXT("UserDir="), Profile) || Profile.IsEmpty() || Args.Num() != 2) return;
+        if (!World || !FParse::Value(FCommandLine::Get(), TEXT("UserDir="), Profile) || Profile.IsEmpty() || Args.Num() < 2) return;
+        if (Args.Num() > 2 && (Args.Num() != 3 || Args[0] != TEXT("Join")
+            || (Args[2] != TEXT("Partial") && Args[2] != TEXT("Failure")))) return;
         int32 Count = 0;
         if (!LexTryParseString(Count, *Args[1]) || Count < 0) return;
+        if (World->WorldType != EWorldType::PIE && !(World->WorldType == EWorldType::Game
+            && Args[0] == TEXT("Join") && World->GetNetMode() == NM_Standalone
+            && FParse::Param(FCommandLine::Get(), TEXT("MythicDirectoryStudy")))) return;
         if (Args[0] == TEXT("Join")) {
-            if (auto *Title = Active<UMythicTitleScreen>(*World)) Directory(*Title, Count);
+            const FString Reply = Args.Num() > 2 ? Args[2] : FString();
+            if (auto *Title = Active<UMythicTitleScreen>(*World)) Directory(*Title, Reply == TEXT("Failure") ? 0 : Count, Reply);
             return;
         }
         if (!Count || World->GetNetMode() != NM_Standalone) return;
@@ -251,7 +309,7 @@ struct FMythicCollectionStudy {
 
 static FAutoConsoleCommandWithWorldAndArgs GMythicCollectionStudy(
     TEXT("Mythic.Test.Collection"),
-    TEXT("In isolated PIE, populate offline Join. In standalone PIE, extend Abilities, Runes, Recipes, Stock or Orders. Orders spend materials."),
+    TEXT("In isolated PIE or a standalone -MythicDirectoryStudy, populate an empty local directory with Join N [Partial|Failure]. In standalone PIE, extend Abilities, Runes, Recipes, Stock or Orders. Orders spend materials."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FMythicCollectionStudy::Run), ECVF_Cheat);
 
 #endif

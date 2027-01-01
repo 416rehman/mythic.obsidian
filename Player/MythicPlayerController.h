@@ -240,7 +240,7 @@ public:
 
     /** SERVER: lets this player look into a container within reach. It closes when they walk away or lose their body. */
     bool OpenContainer(UMythicContainerInventory &Container);
-    void CloseContainer();
+    void CloseContainer(bool bSiteClosed = false);
 
     UMythicContainerInventory *GetOpenContainer() const { return ContainerVisit.Container; }
     const FMythicContainerVisit &GetContainerVisit() const { return ContainerVisit; }

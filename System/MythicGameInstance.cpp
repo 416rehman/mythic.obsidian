@@ -15,6 +15,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Engine/NetDriver.h"
 #include "Streaming/ServerStreamingLevelsVisibility.h"
 #include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
@@ -103,6 +104,8 @@ void UMythicGameInstance::Init() {
         });
         GEngine->OnNetworkFailure().AddWeakLambda(this, [this](UWorld *World, UNetDriver *Driver, ENetworkFailure::Type Kind,
                                                              const FString &) {
+            // The reservation client reports its own refusal. The player is still in the directory.
+            if (Driver && Driver->GetNetDriverDefinition() == NAME_BeaconNetDriver) return;
             // The pending driver can time out before it has a world. Route it to only its own game.
             const FWorldContext *Pending = Driver ? GEngine->GetWorldContextFromPendingNetGameNetDriver(Driver) : nullptr;
             if (Pending && Pending->OwningGameInstance != this) return;

@@ -51,6 +51,7 @@ struct MYTHIC_API FMythicCollectionFilter {
     bool InGroup(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const;
     bool MatchesText(const FString &Text) const;
     bool IsActive() const;
+    static int32 PageEdge(int32 First, int32 Count, int32 PageSize, int32 Direction);
     static int32 PageTarget(int32 Selected, int32 Count, int32 PageSize, int32 Direction);
 };
 
@@ -63,6 +64,7 @@ public:
     /** A page with its own Clear command can take focus on an empty search. */
     void Connect(UListView &List, UCommonButtonBase *PageClear = nullptr);
     void Present(TArray<FMythicCollectionChoice> Choices);
+    void BindOrder(UWidget &Controls, UCommonActionWidget &Previous, UCommonActionWidget &Next, TDelegate<void(int32)> Step);
     void Reset();
     bool IsFiltered() const { return Filter.IsActive(); }
     bool HandleBack();
@@ -73,6 +75,8 @@ public:
     UWidget *FocusedControl(const FWidgetPath *GettingFocus = nullptr) const;
     UWidget *EmptyTarget() const;
     bool IsSearching() const;
+    FText SearchText() const;
+    void RestoreSearch(const FText &Query);
     UObject *PreviousChoice() const;
     void Reveal(UObject *Item);
     static bool IsInView(const UListView &List, UObject *Item);
@@ -154,6 +158,9 @@ private:
     bool HasGroupTabs() const { return Rotation.Num() > 1; }
     void UpdateTabs();
     void SyncGroupTabs();
+    bool CanStep() const {
+        return HasGroupTabs() || (Source.Num() > 1 && OrderControls.IsValid() && OrderControls->IsVisible() && OrderStep.IsBound());
+    }
     void FitResults();
     void ClearSearch();
     void ReturnToChoices();
@@ -168,6 +175,8 @@ private:
     UPROPERTY(Transient) TArray<TObjectPtr<UInventoryTabVM>> Tabs;
     FUIActionBindingHandle BackGroup;
     FUIActionBindingHandle ForwardGroup;
+    TWeakObjectPtr<UWidget> OrderControls;
+    TDelegate<void(int32)> OrderStep;
     TWeakObjectPtr<UListView> Grid;
     TWeakObjectPtr<UCommonButtonBase> ClearOnPage;
     TMap<int32, TWeakObjectPtr<UObject>> ChoiceByGroup;

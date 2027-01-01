@@ -153,8 +153,7 @@ void UMythicRowWindow::FinishLayout() {
     }
     auto *List = Cast<UListView>(GetContent());
     if (List && !List->GetCachedWidget()) return;
-    if (List) List->SetScrollbarVisibility(ESlateVisibility::Collapsed);
-    OnReflow.ExecuteIfBound();
+    OnReflow.Broadcast();
     if (!List) return;
 
     // Slate can restore the previous end offset while recycling the old rows.
@@ -190,6 +189,8 @@ void UMythicRowWindow::FitEntries(float Extent, float Spacing, EOrientation Orie
 }
 
 void UMythicListEntry::NativeOnListItemObjectSet(UObject *Object) {
+    // The pictures and text let the pointer through. Slate needs the whole row for selection and drag.
+    SetVisibility(ESlateVisibility::Visible);
     IUserObjectListEntry::NativeOnListItemObjectSet(Object);
     if (const auto *List = Cast<UListView>(GetOwningListView())) {
         if (auto *Window = Cast<UMythicRowWindow>(List->GetParent()); Window && !List->IsA<UTileView>()) {

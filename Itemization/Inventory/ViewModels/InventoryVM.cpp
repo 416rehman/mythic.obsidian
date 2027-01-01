@@ -7,6 +7,7 @@
 #include "Mythic.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
+#include "Itemization/MythicTags_Inventory.h"
 #include "Engine/Texture2D.h"
 
 void UInventoryTabVM::SetTabName(FText InTabName) {
@@ -240,16 +241,34 @@ UItemSlotVM *UInventoryVM::FindSlotByItemGuid(const FGuid &ItemGuid) const {
 void UInventoryVM::OpenBackpack() {
     // Changing groups during a trade could put the next input on a different item.
     if (!SelectionVM || bChoseCategory) return;
-    const auto Occupied = [](const UItemSlotVM *Slot) { return Slot && Slot->GetQuantity() > 0; };
-    const auto *Current = SelectionVM->GetSelectedTabVM();
-    if (Current && Current->Slots.ContainsByPredicate(Occupied)) return;
+    // Coins occupy real pockets. They should not take focus from the goods they paid for.
+    const auto Goods = [](const UItemSlotVM *Slot) {
+        return Slot && Slot->GetQuantity() > 0 && !Slot->GetItemType().MatchesTag(ITEMIZATION_TYPE_CURRENCY);
+    };
+    auto *Current = SelectionVM->GetSelectedTabVM();
+    if (Current) {
+        const auto *Selected = SelectionVM->GetSelectedSlotVM();
+        if (Goods(Selected) && Current->Slots.Contains(Selected)) return;
+        if (const auto *First = Current->Slots.FindByPredicate(Goods)) {
+            SelectionVM->SetSelectedSlotVM(First->Get());
+            return;
+        }
+    }
     for (UInventoryTabVM *Tab : InventoryTabs) {
-        if (const auto *First = Tab->Slots.FindByPredicate(Occupied)) {
+        if (const auto *First = Tab->Slots.FindByPredicate(Goods)) {
             SelectionVM->SetSelectedTabVM(Tab);
             SelectionVM->SetSelectedSlotVM(First->Get());
             return;
         }
     }
+}
+
+FText UInventoryVM::PocketQuantity(const UItemSlotVM &Pocket) const {
+    // The purse already shows a single coin stack. Split stacks need their own amounts for transfers.
+    if (Pocket.GetItemType().MatchesTag(ITEMIZATION_TYPE_CURRENCY) && Pocket.GetQuantity() == TotalCurrency) {
+        return FText::GetEmpty();
+    }
+    return Pocket.GetQuantityText();
 }
 
 void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *InInventoryComponent) {

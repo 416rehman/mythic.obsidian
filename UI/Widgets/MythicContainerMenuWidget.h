@@ -174,6 +174,8 @@ private:
     void AcceptSelection();
     FUIActionBindingHandle BindKey(const UInputAction *Action, FSimpleDelegate Press);
     void RefreshNow();
+    void VisitChanged();
+    void LeaveCounter();
 
     UFUNCTION()
     void HandleSlotUpdated(int32 UpdatedSlotIndex);
@@ -208,4 +210,5 @@ private:
     TArray<TWeakObjectPtr<UMythicInventoryComponent>> WatchedInventories;
     FTimerHandle PendingRefresh;
     uint8 VisitNumber = 0;
+    FName LeavingCounter;
 };

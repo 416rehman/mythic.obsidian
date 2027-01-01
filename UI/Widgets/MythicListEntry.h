@@ -18,7 +18,7 @@ public:
     void FitEntries(float Extent, float Spacing, EOrientation Orientation);
     void ReframeSelection();
     void FitRows(int32 ResultCount);
-    FSimpleDelegate OnReflow;
+    FSimpleMulticastDelegate OnReflow;
 
 protected:
     virtual TSharedRef<SWidget> RebuildWidget() override;

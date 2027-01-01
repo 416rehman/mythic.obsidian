@@ -62,10 +62,36 @@ struct FMythicPortraitPath {
         double FStop;
     };
 
+    struct FFaces {
+        double Player;
+        double Speaker;
+
+        bool ShowsBoth() const { return Player >= 0. && Speaker >= 0.; }
+
+        bool PreferTo(const FFaces &Other) const {
+            if (ShowsBoth() != Other.ShowsBoth()) return ShowsBoth();
+            if (ShowsBoth()) return FMath::Min(Player, Speaker) > FMath::Min(Other.Player, Other.Speaker);
+            return Player > Other.Player;
+        }
+    };
+
     TArray<FPerson, TInlineAllocator<8>> People;
     double Shoulder = 0.;
     double Clearance = 0.;
     double HalfHeight = 0.;
+
+    // A still camera takes its place before the page appears and stays until the fade ends.
+    static float StillProgress(float Current, float Seconds, bool bClosing, float Duration, int32 MinimumSteps) {
+        const float Step = FMath::Clamp(Seconds / Duration, 0.f, 1.f / FMath::Max(2, MinimumSteps));
+        return FMath::Clamp(Current + (bClosing ? -Step : Step), 0.f, 1.f);
+    }
+
+    static FLinearColor FootContact(const FVector &Pivot, double Height, const FPlane &Floor, const FVector &Ankle) {
+        if (Height <= 0. || Floor.Z <= 0.) return FLinearColor::Transparent;
+        const FVector OnFloor = Ankle - FVector::UpVector * (Floor.PlaneDot(Ankle) / Floor.Z);
+        const FVector Relative = (OnFloor - Pivot) / Height;
+        return FLinearColor(Relative.X, Relative.Y, Relative.Z, 1.f);
+    }
 
     static double BodyClearance(double Height, double Radius) {
         return Height + Radius;
@@ -119,6 +145,12 @@ struct FMythicPortraitPath {
         const double Angle = Span > UE_SMALL_NUMBER
             ? FMath::RadiansToDegrees(FMath::Asin(FMath::Clamp(Slope * Depth / Span, -1., 1.))) : 90.;
         return FVector2D(Bearing + Angle, Bearing + 180. - Angle);
+    }
+
+    // Measure the angle at each face. The speaker may be much closer to the lens.
+    static FFaces Faces(const FVector &Lens, const FVector &Front, const FVector &Offset, const FVector &Facing) {
+        const double Player = Lens.GetSafeNormal2D() | Front;
+        return {Player, Facing.IsNearlyZero() ? Player : FVector::DotProduct((Lens - Offset).GetSafeNormal2D(), Facing)};
     }
 
     // Resizing can turn the view past 180 degrees and swap sides.

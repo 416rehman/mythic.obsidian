@@ -131,7 +131,7 @@ void UMythicStationMenuWidget::NativeOnInitialized() {
     SetLists({TrayList, RecipeList, OrderList});
     InlineWork->UseTilePortrait();
     ConnectCollection(*RecipeList, *Txt_RecipesEmpty);
-    ForecastWindow->OnReflow.BindUObject(this, &ThisClass::FitForecast);
+    ForecastWindow->OnReflow.AddUObject(this, &ThisClass::FitForecast);
     FCustomWidgetNavigationDelegate Return;
     Return.BindDynamic(this, &ThisClass::ReturnToRecipe);
     OrderList->SetNavigationRuleCustom(EUINavigation::Up, Return);

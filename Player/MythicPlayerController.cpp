@@ -1213,6 +1213,7 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     if (!HasAuthority() || !Container.IsInReach(Visitor)) return false;
     if (ContainerVisit.Container == &Container) return true;
     CloseContainer();
+    ContainerVisit.bSiteClosed = false;
     ContainerVisit.Container = &Container;
     ContainerVisit.Anchor = Container.GetLocation();
     if (const auto *Shop = Cast<UMythicVendorInventory>(&Container)) {
@@ -1236,9 +1237,10 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     return true;
 }
 
-void AMythicPlayerController::CloseContainer() {
+void AMythicPlayerController::CloseContainer(bool bSiteClosed) {
     UMythicContainerInventory *Container = ContainerVisit.Container;
     if (!HasAuthority() || !Container) return;
+    ContainerVisit.bSiteClosed = bSiteClosed;
     ContainerVisit.Container = nullptr;
     ContainerVisit.Anchor = FVector::ZeroVector;
     ContainerVisit.Attendant = {};

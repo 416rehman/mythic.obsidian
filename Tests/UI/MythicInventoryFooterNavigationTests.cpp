@@ -11,6 +11,7 @@
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
 #include "Itemization/Inventory/ViewModels/ItemSlotVM.h"
+#include "Itemization/MythicTags_Inventory.h"
 #include "Misc/ScopeExit.h"
 #include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "MVVMSubsystem.h"
@@ -125,14 +126,25 @@ bool FMythicGroupLabelsTest::RunTest(const FString &) {
     View->OpenBackpack();
     TestTrue(TEXT("an empty pack opens on its first group"), View->SelectionVM->GetSelectedTabVM() == First);
     if (!TestFalse(TEXT("the groups have room for a purchase"), Goods->Slots.IsEmpty() || First->Slots.IsEmpty())) return false;
+    auto *Coin = First->Slots[0].Get();
+    Coin->SetItemType(ITEMIZATION_TYPE_CURRENCY);
+    Coin->SetQuantity(3);
+    View->TotalCurrency = Coin->GetQuantity();
+    View->OpenBackpack();
+    TestTrue(TEXT("a purse alone leaves the initial category in place"), View->SelectionVM->GetSelectedTabVM() == First);
+    TestTrue(TEXT("a single stack has its amount in the purse"), View->PocketQuantity(*Coin).IsEmpty());
+    ++View->TotalCurrency;
+    TestEqual(TEXT("a split stack has its own transferable quantity"), View->PocketQuantity(*Coin).ToString(), Coin->GetQuantityText().ToString());
     auto *Stack = Goods->Slots.Last().Get();
-    Stack->SetQuantity(2);
+    Stack->SetQuantity(View->TotalCurrency);
+    TestFalse(TEXT("a purchase with the same quantity keeps its label"), View->PocketQuantity(*Stack).IsEmpty());
     TestTrue(TEXT("a purchase leaves the open pack in place"), View->SelectionVM->GetSelectedTabVM() == First);
     View->OpenBackpack();
     TestTrue(TEXT("reopening finds the first purchase and its pocket"),
         View->SelectionVM->GetSelectedTabVM() == Goods && View->SelectionVM->GetSelectedSlotVM() == Stack);
     Stack->SetQuantity(0);
-    First->Slots[0]->SetQuantity(1);
+    Coin->SetItemType({});
+    Coin->SetQuantity(1);
     View->OpenBackpack();
     TestTrue(TEXT("a sold stack no longer claims the opening view"), View->SelectionVM->GetSelectedTabVM() == First);
     View->RememberCategory();

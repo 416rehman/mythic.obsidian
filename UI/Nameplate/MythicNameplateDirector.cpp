@@ -1674,10 +1674,11 @@ void UMythicNameplateDirector::UpdateActivePlacements() {
     const FBox2D ScreenBounds(FVector2D::ZeroVector, GetMarkerViewportSize(*Controller, *LocalPlayer));
     TOptional<FBox2D> Viewer;
     const auto *Router = LocalPlayer->GetSubsystem<UCommonUIActionRouterBase>();
-    // CommonUI returns input before the camera settles. Projecting prompts early makes them jump.
-    const auto *Local = Cast<UMythicLocalPlayer>(LocalPlayer);
-    const bool bMenu = (Router && !Router->CanProcessNormalGameInput()) || (Pawn && Local && Local->IsFramingPlayer(*Pawn));
+    // The visit reaches us one tick before its page. The camera can outlast that page on return.
     auto *Owner = Cast<AMythicPlayerController>(Controller);
+    const auto *Local = Cast<UMythicLocalPlayer>(LocalPlayer);
+    const bool bMenu = (Owner && Owner->GetOpenContainer()) || (Router && !Router->CanProcessNormalGameInput())
+        || (Pawn && Local && Local->IsFramingPlayer(*Pawn));
     // A wheel keeps game input for aim. The harvest widget lives outside the nameplate layer.
     const bool bWorldInteract = !bMenu && Pawn && !Pawn->IsA<AMythicRiddenPawn>()
         && (!Owner || !Owner->IsGameplayAbilityInputBlocked());

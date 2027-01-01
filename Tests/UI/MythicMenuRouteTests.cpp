@@ -34,6 +34,7 @@
 #include "Engine/Texture2D.h"
 #include "GameMapsSettings.h"
 #include "OnlineSessionSettings.h"
+#include "OnlineSubsystemNames.h"
 #include "Settings/MythicSessionSettings.h"
 #include "System/MythicGameInstance.h"
 #include "UI/FrontEnd/MythicPartyScreen.h"
@@ -292,16 +293,68 @@ bool FMythicJourneyTest::RunTest(const FString &) {
     if (!TestEqual(TEXT("one title screen"), Titles.Num(), 1)) return false;
     const auto *Title = Titles[0];
     CheckList(Title->GetClass(), TEXT("Records"));
+    CheckList(Title->GetClass(), TEXT("GameList"));
     const auto *TitleTree = CastChecked<UWidgetBlueprintGeneratedClass>(Title->GetClass())->GetWidgetTreeArchetype();
-    const auto *Directory = TitleTree->FindWidget(TEXT("Records"));
+    const auto *Directory = TitleTree->FindWidget(TEXT("BrowserPane"));
+    const auto *Wash = TitleTree->FindWidget(TEXT("DirectoryWash"));
+    const auto *Games = Cast<UListView>(TitleTree->FindWidget(TEXT("GameList")));
+    const auto *Tools = TitleTree->FindWidget(TEXT("DirectoryTools"));
     const auto *Query = TitleTree->FindWidget(TEXT("FindGame"));
-    const auto *Feedback = TitleTree->FindWidget(TEXT("JourneyNote"));
+    const auto *Feedback = TitleTree->FindWidget(TEXT("SearchNote"));
     auto *Journey = Cast<UVerticalBox>(TitleTree->FindWidget(TEXT("Journey")));
-    TestTrue(TEXT("A search keeps the same position when its feedback appears"),
-        Journey && Query && Feedback && Query->GetParent() == Journey && Feedback->GetParent() == Journey
-        && Journey->GetChildIndex(Query) < Journey->GetChildIndex(Feedback));
-    TestTrue(TEXT("The directory fits complete entries into the available space"),
-        Directory && Cast<UMythicRowWindow>(Directory->GetParent()));
+    const auto *Column = Cast<UVerticalBox>(Directory);
+    const auto *Backdrop = Wash ? Cast<UMythicMenuFrame>(Wash->GetParent()) : nullptr;
+    TestTrue(TEXT("The directory stays within reach while its backdrop covers a wide screen"),
+        Directory && Backdrop && Backdrop->bExtendBackdrop && !Backdrop->bAnchorLeft
+        && Backdrop->GetParent() == TitleTree->RootWidget && Directory->GetParent() == TitleTree->RootWidget
+        && Journey && Directory != Journey);
+    const auto *Band = Cast<UWrapBox>(TitleTree->FindWidget(TEXT("SearchBand")));
+    const auto *SearchRoom = Cast<USizeBox>(TitleTree->FindWidget(TEXT("QueryRoom")));
+    const auto *Order = TitleTree->FindWidget(TEXT("OrderControls"));
+    TestTrue(TEXT("Sort can move to a second line before the search field loses its space"),
+        Band && SearchRoom && Order && Query && SearchRoom->GetWidthOverride() > 0.f && Query->GetParent() == SearchRoom
+        && SearchRoom->GetParent() == Band && Order->GetParent() == Band);
+    for (const auto *Target : {TEXT("PreviousOrder"), TEXT("CycleOrder"), TEXT("NextOrder")}) {
+        const auto *Button = Cast<UCommonButtonBase>(TitleTree->FindWidget(Target));
+        TestTrue(TEXT("The sort label and both ends respond to a pointer without three extra tab stops"),
+            Button && !Button->GetIsFocusable());
+    }
+    TestTrue(TEXT("The game query and order stay above the feedback"),
+        Column && Tools && Band && Feedback && Band->GetParent() == Tools && Tools->GetParent() == Directory
+        && Feedback->GetParent() == Directory && Column->GetChildIndex(Tools) < Column->GetChildIndex(Feedback));
+    TestTrue(TEXT("The directory fits whole game rows with separate population and connection readings"),
+        Games && Cast<UMythicRowWindow>(Games->GetParent()) && Games->GetParent()->GetParent() == Directory
+        && Games->GetEntryWidgetClass() && Games->GetEntryWidgetClass()->IsChildOf(UMythicGameRow::StaticClass()));
+    const auto *FullName = Cast<UCommonTextBlock>(TitleTree->FindWidget(TEXT("FullGameName")));
+    const auto *Back = TitleTree->FindWidget(TEXT("ReturnBtn"));
+    TestTrue(TEXT("A long public name wraps below the fixed commands"),
+        Journey && FullName && FullName->GetAutoWrapText() && Back
+        && FullName->GetParent() == Journey && Journey->GetChildIndex(FullName) > Journey->GetChildIndex(Back));
+    const auto *Reservation = TitleTree->FindWidget(TEXT("Reservation"));
+    const auto *CancelVisit = Cast<UMythicJourneyButton>(TitleTree->FindWidget(TEXT("BreakAway")));
+    const auto *Light = Cast<UImage>(TitleTree->FindWidget(TEXT("VisitLamp")));
+    TestTrue(TEXT("Cancel stays reachable while the directory and its commands are disabled"),
+        Journey && Reservation && Reservation->GetParent() == Journey->GetParent() && CancelVisit
+        && CancelVisit->GetParent() == Reservation && CancelVisit->GetIsFocusable() && Light
+        && Cast<UMaterialInterface>(Light->GetBrush().GetResourceObject()));
+    const auto *GameRow = Games ? Cast<UWidgetBlueprintGeneratedClass>(Games->GetEntryWidgetClass().Get()) : nullptr;
+    const auto *DirectoryEntryTree = GameRow ? GameRow->GetWidgetTreeArchetype() : nullptr;
+    const auto *LockMark = DirectoryEntryTree ? DirectoryEntryTree->FindWidget(TEXT("Restricted")) : nullptr;
+    const auto *GuestMark = DirectoryEntryTree ? DirectoryEntryTree->FindWidget(TEXT("PeopleMark")) : nullptr;
+    TestTrue(TEXT("A locked game keeps the same reading space as an open game"),
+        LockMark && GuestMark && LockMark->GetParent() == GuestMark->GetParent());
+    const auto *ReadingLight = DirectoryEntryTree ? Cast<UImage>(DirectoryEntryTree->FindWidget(TEXT("ReadingLight"))) : nullptr;
+    TestTrue(TEXT("The chosen host and its readings share one quiet highlight"),
+        ReadingLight && Cast<UMaterialInterface>(ReadingLight->GetBrush().GetResourceObject())
+        && ReadingLight->GetVisibility() == ESlateVisibility::Collapsed);
+    const auto *ClosedDoor = TitleTree->FindWidget(TEXT("ClosedDoor"));
+    const auto *VisitCommand = TitleTree->FindWidget(TEXT("Forward"));
+    TestTrue(TEXT("An unavailable host replaces the action with a readable reason"),
+        ClosedDoor && VisitCommand && ClosedDoor->GetParent() == VisitCommand->GetParent()
+        && ClosedDoor->GetVisibility() == ESlateVisibility::Collapsed);
+    const auto *RosterWindow = TitleTree->FindWidget(TEXT("RecordWindow"));
+    TestTrue(TEXT("Saved characters retain a separate list on the narrow chapter"),
+        Journey && RosterWindow && RosterWindow->GetParent() == Journey);
     const auto *Explanations = Cast<UMythicRowWindow>(TitleTree->FindWidget(TEXT("HostExplanations")));
     const auto *Layers = Cast<UOverlay>(TitleTree->FindWidget(TEXT("AccessLayers")));
     TestTrue(TEXT("Host reserves one measured space for access policies"),
@@ -348,10 +401,15 @@ bool FMythicJourneyTest::RunTest(const FString &) {
     const auto *Sheet = Cast<USizeBox>(TitleTree->FindWidget(TEXT("TitleCloth")));
     const auto *Backing = Cast<USizeBox>(TitleTree->FindWidget(TEXT("StandardCloth")));
     const auto *Edge = Cast<UMythicClothImage>(TitleTree->FindWidget(TEXT("WelcomeIndigo")));
-    TestTrue(TEXT("The backing under the logo stays in place when the wide layer recedes"),
-        Sheet && Edge && Backing && Edge->GetParent() == Backing->GetParent()
+    const auto *TitleSleeve = Cast<UMythicMenuFrame>(TitleTree->FindWidget(TEXT("TitleSleeve")));
+    const auto *WelcomeSleeve = Edge ? Cast<UMythicMenuFrame>(Edge->GetParent()) : nullptr;
+    TestTrue(TEXT("The title and welcome extend to the screen edge without moving the controls"),
+        Sheet && Backing && WelcomeSleeve && TitleSleeve
+        && WelcomeSleeve->bExtendBackdrop && WelcomeSleeve->bAnchorLeft
+        && TitleSleeve->bExtendBackdrop && TitleSleeve->bAnchorLeft
+        && WelcomeSleeve->GetParent() == Backing->GetParent() && TitleSleeve->GetParent() == Backing->GetContent()
         && Backing->GetWidthOverride() < Sheet->GetWidthOverride()
-        && Cast<UMythicClothImage>(Backing->GetContent()) && Edge->GetVisibility() == ESlateVisibility::Collapsed);
+        && Cast<UMythicClothImage>(TitleSleeve->GetContent()) && Edge->GetVisibility() == ESlateVisibility::Collapsed);
     const auto *Prints = CastFieldChecked<FMapProperty>(Title->GetClass()->FindPropertyByName(TEXT("CommandPrints")));
     using EPrint = EMythicJourneyCommand;
     const auto &Icons = *Prints->ContainerPtrToValuePtr<TMap<EPrint, TObjectPtr<UMaterialInterface>>>(Title);
@@ -1352,7 +1410,8 @@ bool FMythicMenuLayersTest::RunTest(const FString &) {
                 const auto *Column = Cast<USizeBox>(Tree->FindWidget(
                     Screen->IsA<UMythicConfirmPromptWidget>() ? TEXT("PromptWidth") : TEXT("MenuWidth")));
                 TestTrue(Name + TEXT(" lets the commands determine the width of the shade"),
-                         Shade && Column && Shade->GetBrush().GetImageSize().X <= Column->GetWidthOverride());
+                         Shade && Column && Shade->GetRenderTransform().Scale.X > 0.f
+                         && Shade->GetBrush().GetImageSize().X <= Column->GetWidthOverride());
             }
             if (!bOwnFooter) continue;
             TestTrue(Name + TEXT(" handles Back locally"), IsAuthoredBackHandler(Screen));
@@ -1998,6 +2057,28 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLocalDirectoryTest,
     "Mythic.Arch.UI.LocalDirectory", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FMythicLocalDirectoryTest::RunTest(const FString &) {
+    auto *Batch = NewObject<UCommonSession_SearchSessionRequest>();
+    Batch->OnlineMode = ECommonSessionOnlineMode::LAN;
+    TestEqual(TEXT("the local beacon runs to timeout"), Batch->ResultLimit(NULL_SUBSYSTEM), MAX_int32);
+    Batch->OnlineMode = ECommonSessionOnlineMode::Online;
+    Batch->bUseLobbies = true;
+    TestEqual(TEXT("Steam lobby reply limit"), Batch->ResultLimit(STEAM_SUBSYSTEM), 50);
+    TestEqual(TEXT("EOS lobby reply limit"), Batch->ResultLimit(EOS_SUBSYSTEM), 200);
+    Batch->bUseLobbies = false;
+    TestEqual(TEXT("EOS server reply limit"), Batch->ResultLimit(EOS_SUBSYSTEM), 200);
+    FOnlineSessionSearch Search;
+    Search.SearchResults.Emplace();
+    Batch->CompleteSessionSearch(Search, EOS_SUBSYSTEM, true);
+    TestTrue(TEXT("a stale entry cannot be joined or presented as an empty directory"), Batch->Results.IsEmpty() && Batch->bIncomplete);
+    Search.SearchResults.Reset();
+    Batch->CompleteSessionSearch(Search, EOS_SUBSYSTEM, true);
+    TestFalse(TEXT("a clean empty reply clears the warning"), Batch->bIncomplete);
+    Batch->Results.SetNum(200);
+    Batch->NotifySearchFinished(true, FText(), 200, 200);
+    TestTrue(TEXT("filtering a full batch cannot rule out other games"), Batch->bIncomplete);
+    Batch->CompleteSessionSearch(Search, EOS_SUBSYSTEM, false);
+    TestTrue(TEXT("a failed refresh cannot leave old games joinable"), Batch->Results.IsEmpty() && !Batch->bIncomplete);
+
     using EHost = EMythicHostAccess;
     const auto Local = UMythicJourneySelector::HostChoices(true);
     TestTrue(TEXT("A local host has to opt into discovery"), Local.Num() == 2 && Local[0] == EHost::Private && Local[1] == EHost::Public);
@@ -2044,6 +2125,26 @@ bool FMythicLocalDirectoryTest::RunTest(const FString &) {
     TestTrue(TEXT("A reversed reply preserves the choice and its label"),
         Remember.EqualTo(Second->Name) && UMythicJourneyVM::Preferred(Rows, Second->Id) == Second);
     TestEqual(TEXT("A unique name stays simple"), Other->Name.ToString(), FString(TEXT("Sable")));
+
+    Settings.NumPublicConnections = 4;
+    Settings.NumPrivateConnections = 2;
+    Session.NumOpenPublicConnections = 0;
+    Session.NumOpenPrivateConnections = 2;
+    Result->Result.PingInMs = MAX_QUERY_PING;
+    First->ReadGame(*Result, false);
+    TestTrue(TEXT("reserved places are not available to a stranger"), !First->bAvailable && First->Players == 4 && First->Places == 0);
+    TestTrue(TEXT("an unmeasured connection cannot rank as the fastest"), First->Latency == INDEX_NONE);
+    Second->ReadGame(*Result, true);
+    TestTrue(TEXT("an invitation keeps access to the reserved places"), Second->bAvailable && Second->Places == 2);
+    Session.NumOpenPublicConnections = 1;
+    Result->Result.PingInMs = 32;
+    Other->ReadGame(*Result, false);
+    TestTrue(TEXT("public places, total population and delay have separate meanings"),
+        Other->bAvailable && Other->Places == 1 && Other->Players == 3 && Other->Latency == 32);
+    for (auto Order : {EMythicGameOrder::Name, EMythicGameOrder::Connection, EMythicGameOrder::Places}) {
+        UMythicJourneyVM::SortGames(Rows, Order);
+        TestTrue(TEXT("invitation first and closed game last"), Rows[0] == Second && Rows.Last() == First);
+    }
     return true;
 }
 
@@ -2130,8 +2231,9 @@ bool FMythicMenuRouteTest::RunTest(const FString &Parameters) {
     if (!TestTrue(TEXT("the project has a HUD layout to check"), Layouts.Num() > 0)) {
         return false;
     }
-    for (const TCHAR *Window : {TEXT("StorageMenuClass"), TEXT("VendorMenuClass")}) {
-        const auto *Menu = CastFieldChecked<FClassProperty>(UMythicHUDLayout::StaticClass()->FindPropertyByName(Window));
+    for (const TCHAR *Window : {TEXT("StorageMenuClass"), TEXT("VendorMenuClass"), TEXT("StationMenuClass"), TEXT("EscapeMenuClass")}) {
+        const auto *Menu = CastField<FClassProperty>(UMythicHUDLayout::StaticClass()->FindPropertyByName(Window));
+        if (!TestNotNull(*FString::Printf(TEXT("%s loads with the HUD"), Window), Menu)) return false;
         for (const UMythicHUDLayout *Layout : Layouts) {
             TestNotNull(*FString::Printf(TEXT("%s sets %s"), *Layout->GetName(), Window), Menu->GetObjectPropertyValue_InContainer(Layout));
         }

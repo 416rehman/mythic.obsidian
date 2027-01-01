@@ -319,6 +319,14 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
     FName PortraitCompanionParameter;
 
+    /** Portrait material parameter for the left foot, relative to the player's centre in half heights. Alpha enables contact shade. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitLeftFootParameter;
+
+    /** Portrait material parameter for the right foot. Use the same scale as the left so each shadow follows its own ankle. */
+    UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
+    FName PortraitRightFootParameter;
+
     /** Vector name on Subject Material for the key light facing the player. Its direction follows the local camera. */
     UPROPERTY(config, EditAnywhere, Category = "Reading|Camera")
     FName PortraitLightParameter;

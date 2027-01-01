@@ -58,7 +58,7 @@ bool UMythicContainerInventory::IsOpen() const {
 }
 
 void UMythicContainerInventory::CloseForAll() {
-    VisitOpeners(*this, [](AMythicPlayerController &Visitor) { Visitor.CloseContainer(); });
+    VisitOpeners(*this, [](AMythicPlayerController &Visitor) { Visitor.CloseContainer(true); });
 }
 
 void UMythicContainerInventory::Admit(AMythicPlayerController &Visitor) {

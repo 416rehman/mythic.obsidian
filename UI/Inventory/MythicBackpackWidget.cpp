@@ -308,6 +308,12 @@ void UMythicBackpackWidget::OnInventoryChanged(UObject *, UE::FieldNotification:
     } else if (Field == UInventorySelectionVM::FFieldNotificationClassDescriptor::SelectedTabVM) {
         if (auto *View = BoundInventory.Get()) ChooseTab(View->SelectionVM->GetSelectedTabVM(), false);
     } else {
+        if (Field == UInventoryVM::FFieldNotificationClassDescriptor::TotalCurrency) {
+            // A second stack can change the caption on a pocket that did not move.
+            for (UUserWidget *Entry : BagGrid->GetDisplayedEntryWidgets()) {
+                if (auto *Cell = Cast<UMythicInventoryCell>(Entry)) Cell->RefreshQuantity();
+            }
+        }
         RefreshTotals();
     }
 }
@@ -653,7 +659,7 @@ void UMythicInventoryCell::NativeOnListItemObjectSet(UObject *Object) {
     const auto Changed = INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateWeakLambda(
         this, [this](UObject *, UE::FieldNotification::FFieldId) { RefreshMarks(); });
     for (const auto Field : {FFields::IsBroken, FFields::IsManuallyMarkedJunk, FFields::Rarity, FFields::Quantity, FFields::ItemName,
-                             FFields::Icon, FFields::EmptySlotIcon, FFields::QuantityText}) {
+                             FFields::Icon, FFields::EmptySlotIcon, FFields::QuantityText, FFields::ItemType}) {
         Model->AddFieldValueChangedDelegate(Field, Changed);
     }
     RefreshMarks();
@@ -663,6 +669,16 @@ void UMythicInventoryCell::PaintSelection(bool bSelected) {
     Super::PaintSelection(bSelected && bOccupiedSlot);
     UMythicUIManagerSubsystem::Transition(EmptyFocus,
         bSelected && !bOccupiedSlot ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UMythicInventoryCell::RefreshQuantity() {
+    const auto *QuantitySource = ItemSlot.Get();
+    if (!bOccupiedSlot || !QuantitySource) {
+        StackLabel->SetText(FText::GetEmpty());
+        return;
+    }
+    const auto *Bag = QuantitySource->GetParentInventoryVM();
+    StackLabel->SetText(Bag ? Bag->PocketQuantity(*QuantitySource) : QuantitySource->GetQuantityText());
 }
 
 void UMythicInventoryCell::RefreshMarks() {
@@ -675,7 +691,7 @@ void UMythicInventoryCell::RefreshMarks() {
         PaintSelection(IsListItemSelected());
     }
     IconImage->SetItem(bOccupied ? Item->GetItemDefinition() : nullptr);
-    StackLabel->SetText(bOccupied ? Model->GetQuantityText() : FText::GetEmpty());
+    RefreshQuantity();
     auto *Placeholder = bOccupied ? nullptr : Model->GetEmptySlotIcon();
     GhostIcon->SetVisibility(Placeholder ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     GhostIcon->SetBrushFromTexture(Placeholder);

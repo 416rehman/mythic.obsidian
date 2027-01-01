@@ -13,6 +13,7 @@
 #include "Components/TileView.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputSubsystems.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Input/CommonUIInputTypes.h"
 #include "InputAction.h"
 #include "Layout/WidgetPath.h"
@@ -82,6 +83,12 @@ bool FMythicCollectionFilter::MatchesText(const FString &Text) const {
     return true;
 }
 
+int32 FMythicCollectionFilter::PageEdge(int32 First, int32 Count, int32 PageSize, int32 Direction) {
+    if (Count <= 0) return INDEX_NONE;
+    const int32 Top = FMath::Clamp(First, 0, Count - 1);
+    return Direction > 0 ? Top : FMath::Min(Top + FMath::Max(1, PageSize), Count) - 1;
+}
+
 int32 FMythicCollectionFilter::PageTarget(int32 Selected, int32 Count, int32 PageSize, int32 Direction) {
     if (Count <= 0) return INDEX_NONE;
     if (Selected == INDEX_NONE) return Direction < 0 ? Count - 1 : 0;
@@ -146,7 +153,6 @@ void UMythicCollectionBar::NativeOnInitialized() {
 void UMythicCollectionBar::NativeConstruct() {
     Super::NativeConstruct();
     GroupTabs->SetScrollbarVisibility(ESlateVisibility::Collapsed);
-    if (Grid.IsValid()) Grid->SetScrollbarVisibility(ESlateVisibility::Collapsed);
     SetUpNavigation();
     UpdatePageHints();
 }
@@ -170,9 +176,8 @@ void UMythicCollectionBar::Connect(UListView &List, UCommonButtonBase *PageClear
     ClearOnPage = PageClear;
     Grid = &List;
     if (auto *Window = Cast<UMythicRowWindow>(List.GetParent())) {
-        Window->OnReflow.BindUObject(this, &ThisClass::FitResults);
+        Window->OnReflow.AddUObject(this, &ThisClass::FitResults);
     }
-    List.SetScrollbarVisibility(ESlateVisibility::Collapsed);
     List.OnItemSelectionChanged().AddWeakLambda(this, [this](UObject *Item) {
         // A temporary search result must not replace the place the player left in the full group.
         if (Item && Filter.Words.IsEmpty()) ChoiceByGroup.Add(Filter.Group, Item);
@@ -298,11 +303,22 @@ void UMythicCollectionBar::UpdateTabs() {
     SyncGroupTabs();
 }
 
+void UMythicCollectionBar::BindOrder(UWidget &Controls, UCommonActionWidget &Previous, UCommonActionWidget &Next,
+    TDelegate<void(int32)> Step) {
+    OrderControls = &Controls;
+    OrderStep = MoveTemp(Step);
+    FMythicActionRim::Attach(Previous);
+    FMythicActionRim::Attach(Next);
+    Previous.SetInputActionBinding(BackGroup);
+    Next.SetInputActionBinding(ForwardGroup);
+    SyncGroupTabs();
+}
+
 void UMythicCollectionBar::SyncGroupTabs() {
     // A hidden category row would consume the Journal's page keys and shoulder buttons.
     for (auto Handle : {BackGroup, ForwardGroup}) {
-        if (!Handle.IsValid() || GetActionBindings().Contains(Handle) == HasGroupTabs()) continue;
-        if (HasGroupTabs()) AddActionBinding(Handle);
+        if (!Handle.IsValid() || GetActionBindings().Contains(Handle) == CanStep()) continue;
+        if (CanStep()) AddActionBinding(Handle);
         else RemoveActionBinding(Handle);
     }
     TabRow->SetVisibility(HasGroupTabs() ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -327,7 +343,11 @@ void UMythicCollectionBar::SelectGroup(UObject *Tab) {
 }
 
 void UMythicCollectionBar::StepGroup(int32 Direction) {
-    if (!IsBrowsing() || IsSearching() || !HasGroupTabs()) return;
+    if (!IsBrowsing() || IsSearching()) return;
+    if (!HasGroupTabs()) {
+        if (CanStep()) OrderStep.Execute(Direction);
+        return;
+    }
     const int32 Next = (Rotation.IndexOfByKey(Filter.Group) + Direction + Rotation.Num()) % Rotation.Num();
     SelectGroup(Tabs[Rotation[Next] + 1]);
     ReturnToChoices();
@@ -364,6 +384,17 @@ void UMythicCollectionBar::SubmitSearch() {
         bSubmitting = false;
         if (IsActivated() && IsBrowsing() && IsSearching()) ReturnToChoices();
     }));
+}
+
+FText UMythicCollectionBar::SearchText() const {
+    return SearchField->Editor->GetText();
+}
+
+void UMythicCollectionBar::RestoreSearch(const FText &Query) {
+    if (Query.IsEmpty()) return;
+    TGuardValue<bool> Guard(bUpdating, true);
+    SearchField->Editor->SetText(Query);
+    Filter.SetQuery(Query.ToString());
 }
 
 bool UMythicCollectionBar::IsSearching() const {
@@ -503,7 +534,24 @@ void UMythicCollectionBar::ReturnToChoices() {
 
 bool UMythicCollectionBar::PreviewShortcut(const FKeyEvent &Event) {
     // Slate's page keys count live rows outside the window. Use the player's bindings and visible row count.
-    if (!IsBrowsing() || IsSearching() || Event.GetKey().IsGamepadKey()) return false;
+    if (!IsBrowsing() || IsSearching()) return false;
+    // Dragging the thumb keeps the original choice. Pick a visible row only when navigation resumes.
+    auto *List = PageSource.IsBound() ? PageSource.Execute() : Grid.Get();
+    if (List && List->IsVisible() && HasCollectionFocus(*List) && List->GetNumItems()
+        && !IsInView(*List, List->GetSelectedItem())) {
+        const auto Move = FSlateApplication::Get().GetNavigationDirectionFromKey(Event);
+        if (Move == EUINavigation::Up || Move == EUINavigation::Down) {
+            const int32 Edge = FMythicCollectionFilter::PageEdge(FMath::RoundToInt(List->GetScrollOffset()),
+                List->GetNumItems(), VisibleChoices(*List), Move == EUINavigation::Down ? 1 : -1);
+            if (IsInView(*List, List->GetItemAt(Edge))) {
+                List->SetUserFocus(GetOwningPlayer());
+                List->SetSelectedIndex(Edge);
+                List->NavigateToIndex(Edge);
+                return true;
+            }
+        }
+    }
+    if (Event.GetKey().IsGamepadKey()) return false;
     auto *Local = GetOwningLocalPlayer();
     const auto *Input = Local ? Local->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>() : nullptr;
     if (!Input) return false;
@@ -513,8 +561,8 @@ bool UMythicCollectionBar::PreviewShortcut(const FKeyEvent &Event) {
     if (MatchesKey(FindChoice)) FocusSearch();
     else if (MatchesKey(PreviousPage)) Page(-1);
     else if (MatchesKey(NextPage)) Page(1);
-    else if (HasGroupTabs() && MatchesKey(PreviousGroup)) StepGroup(-1);
-    else if (HasGroupTabs() && MatchesKey(NextGroup)) StepGroup(1);
+    else if (CanStep() && MatchesKey(PreviousGroup)) StepGroup(-1);
+    else if (CanStep() && MatchesKey(NextGroup)) StepGroup(1);
     else return false;
     return true;
 }
@@ -523,15 +571,19 @@ void UMythicCollectionBar::Page(int32 Direction) {
     if (!IsBrowsing() || IsSearching()) return;
     auto *List = PageSource.IsBound() ? PageSource.Execute() : Grid.Get();
     if (!List || !List->IsVisible()) return;
-    const int32 Current = List->GetIndexForItem(List->GetSelectedItem());
-    const int32 PageSize = VisibleChoices(*List);
-    const int32 Next = FMythicCollectionFilter::PageTarget(Current, List->GetNumItems(), PageSize, Direction);
-    if (Next == INDEX_NONE || Next == Current) return;
     const int32 Offset = FMath::RoundToInt(List->GetScrollOffset());
+    const int32 PageSize = VisibleChoices(*List);
+    auto *Item = List->GetSelectedItem();
+    const int32 Current = List->GetIndexForItem(Item);
+    const int32 Origin = IsInView(*List, Item) ? Current
+        : FMythicCollectionFilter::PageEdge(Offset, List->GetNumItems(), PageSize, Direction);
+    const int32 Next = FMythicCollectionFilter::PageTarget(Origin, List->GetNumItems(), PageSize, Direction);
+    if (Next == INDEX_NONE || (Next == Current && Origin == Current)) return;
     const int32 Start = FMath::Clamp(Offset + Direction * PageSize, FMath::Max(0, Next - PageSize + 1), Next);
-    List->SetScrollOffset(Start);
+    // Navigation would scroll twice if the row was just beyond the page.
+    if (!List->HasAnyUserFocus()) List->SetUserFocus(GetOwningPlayer());
     List->SetSelectedIndex(Next);
-    List->NavigateToIndex(Next);
+    List->SetScrollOffset(Start);
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
 }
 

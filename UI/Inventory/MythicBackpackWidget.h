@@ -241,6 +241,7 @@ class MYTHIC_API UMythicInventoryCell : public UMythicListEntry {
 
 public:
     void ShowFit(TConstArrayView<int32> Positions);
+    void RefreshQuantity();
 
 protected:
     virtual void NativeOnListItemObjectSet(UObject *Object) override;

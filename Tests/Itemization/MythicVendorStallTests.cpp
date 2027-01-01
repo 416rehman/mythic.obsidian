@@ -118,6 +118,8 @@ void CheckStall(FStorageStudy &Study) {
         Study.Living->GetWorldActions()->Perform(Visitor, Study.Id, Trade->Definition->ActionTag, Trade->Revision, Reason));
     Test.TestTrue(TEXT("the keeper going home closes the stall for everybody"), !First->GetOpenContainer() && !Second->GetOpenContainer()
         && Storage.CountOpen() == 0 && !Storage.Open(Study.Id));
+    Test.TestTrue(TEXT("both visitors can tell the stall closed"),
+        First->GetContainerVisit().bSiteClosed && Second->GetContainerVisit().bSiteClosed);
     Test.TestTrue(TEXT("an order sent as the stall closed is refused"),
         !First->CanUseOpenContainer(Goods) && First->GetCarriedCurrency() == Purse - Price);
     Test.TestEqual(TEXT("the delivery keeps its time overnight"), Study.Record()->RestockTime, Delivery);
@@ -125,6 +127,8 @@ void CheckStall(FStorageStudy &Study) {
     SetWorking(Study, true);
     Goods = Cast<UMythicVendorInventory>(Study.Open(*First));
     if (!Test.TestTrue(TEXT("the same goods are out in the morning"), Goods && Goods->GetItemCount(Kind) == Offered - 1)) return;
+
+    Test.TestFalse(TEXT("a reopened stall has no old warning"), First->GetContainerVisit().bSiteClosed);
 
     const int32 Original = Goods->GetNumSlots();
     const int32 Source = Goods->GetAllSlots().IndexOfByPredicate([](const auto &Row) { return Row.SlottedItemInstance != nullptr; });
@@ -448,6 +452,7 @@ void CheckStores(FStorageStudy &Study) {
 
     Fill(0.f, 0.f);
     Player->CloseContainer();
+    Test.TestFalse(TEXT("voluntary departure stays quiet"), Player->GetContainerVisit().bSiteClosed);
     auto &Clock = *Study.World->GetSubsystem<UMythicClockSubsystem>();
     Clock.Restore(Clock.GetWorldTime() + 2. * Goods->GetTerms().SellPressureHalfLifeSeconds + 1200.);
     SetWorking(Study, true);

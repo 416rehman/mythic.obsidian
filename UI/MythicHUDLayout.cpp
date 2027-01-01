@@ -4,7 +4,7 @@
 #include "UI/HUD/MythicHudBannerWidget.h"
 
 #include "Blueprint/WidgetTree.h"
-#include "CommonUIExtensions.h"
+#include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 #include "PrimaryGameLayout.h"
@@ -588,19 +588,14 @@ void UMythicHUDLayout::ReturnInventoryWidget(UWidget *Widget) {
 }
 
 void UMythicHUDLayout::HandleEscapeAction() {
-    if (APlayerController *PC = GetOwningPlayer()) {
-        if (UPrimaryGameLayout *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(PC)) {
-            if (UCommonActivatableWidgetContainerBase *MenuLayer = Layout->GetLayerWidget(UI_LAYER_MENU)) {
-                if (UCommonActivatableWidget *Top = MenuLayer->GetActiveWidget()) {
-                    Top->DeactivateWidget();
-                    return;
-                }
-            }
+    auto *Layout = UPrimaryGameLayout::GetPrimaryGameLayout(GetOwningPlayer());
+    if (!Layout) return;
+    if (auto *Layer = Layout->GetLayerWidget(UI_LAYER_MENU)) {
+        if (auto *Page = Layer->GetActiveWidget()) {
+            Page->DeactivateWidget();
+            return;
         }
-    }
-
-    if (ensure(!EscapeMenuClass.IsNull())) {
-        UCommonUIExtensions::PushStreamedContentToLayer_ForPlayer(GetOwningLocalPlayer(), UI_LAYER_MENU, EscapeMenuClass);
+        if (ensure(EscapeMenuClass)) Layout->PushWidgetToLayerStack<UMythicEscapeMenuWidget>(UI_LAYER_MENU, EscapeMenuClass);
     }
 }
 

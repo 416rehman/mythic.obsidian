@@ -60,13 +60,20 @@ namespace {
 // Resolve bounds after scene updates. This view's mask must include moving props and clothing without physics.
 class FMythicFigureVisibility final : public ISceneViewExtension {
 public:
-    FMythicFigureVisibility(const FSceneView &View, const ACharacter &Character, const FVector &Eye, const ALandscapeProxy *Terrain)
+    FMythicFigureVisibility(const FSceneView &View, const ACharacter &Character, const FVector &Eye,
+        const ALandscapeProxy *Terrain, const TOptional<FVector> &Companion)
         : ViewState(View.State), Player(View.PlayerIndex) {
         const auto *Body = Character.GetCapsuleComponent();
         const double Radius = Body->GetScaledCapsuleRadius();
         Sight = {Eye, Body->GetComponentLocation(), FVector(Radius, Radius, Body->GetScaledCapsuleHalfHeight())};
         Region = FBox(Sight.Centre - Sight.Extent, Sight.Centre + Sight.Extent);
         Region += Eye;
+        if (Companion) {
+            // A real counter can hide the keeper's legs, but a post must not cut across their face.
+            const FVector Head = *Companion + FVector::UpVector * (Sight.Extent.Z - Radius);
+            Face.Emplace(FMythicPortraitSight{Eye, Head, FVector(Radius)});
+            Region += FBox(Head - Face->Extent, Head + Face->Extent);
+        }
 
         auto Keep = [this](const AActor &Actor) {
             Actor.ForEachComponent<UPrimitiveComponent>(true, [this](const UPrimitiveComponent *Part) {
@@ -90,7 +97,9 @@ public:
             if (!Part || !Region.Intersect(Part->GetBounds().GetBox())) continue;
             if (!Part->IsDrawnInGame() || !Part->ShouldRenderInMainPass() || Part->IsLandscapeProxy()
                 || Part->IsLandscapeNaniteProxy() || Protected.Contains(Part->GetPrimitiveComponentId())) continue;
-            if (BlocksFigure(*Part)) View.HiddenPrimitives.Add(Part->GetPrimitiveComponentId());
+            if (BlocksFigure(*Part, Sight) || (Face && !Part->IsSkinnedMesh() && BlocksFigure(*Part, *Face))) {
+                View.HiddenPrimitives.Add(Part->GetPrimitiveComponentId());
+            }
         }
     }
 
@@ -119,9 +128,9 @@ private:
         }
     }
 
-    bool BlocksFigure(const FPrimitiveSceneProxy &Part) const {
+    bool BlocksFigure(const FPrimitiveSceneProxy &Part, const FMythicPortraitSight &Line) const {
         const FBox Box = Part.GetBounds().GetBox();
-        if (!Sight.Intersects(Box)) return false;
+        if (!Line.Intersects(Box)) return false;
         // A cluster can span a settlement. Test each instance against this player's sight line.
         if (Part.HasInstanceDataBuffers()) {
             // One skinned proxy can dress dozens of people. The camera avoids those people individually.
@@ -130,9 +139,9 @@ private:
             if (!Instances || Instances->IsInstanceDataGPUOnly()) return false;
             for (int32 Index = 0; Index < Instances->GetNumInstances(); ++Index) {
                 const FBox Instance = Instances->GetInstanceWorldBounds(Index).GetBox();
-                if (Instance.IsInside(Region) || !Sight.Intersects(Instance)) continue;
+                if (Instance.IsInside(Region) || !Line.Intersects(Instance)) continue;
                 const FBox Local = Instances->GetInstanceLocalBounds(Index).ToBoxSphereBounds().GetBox();
-                if (Sight.IntersectsLocal(Local, Instances->GetInstanceToWorld(Index))) return true;
+                if (Line.IntersectsLocal(Local, Instances->GetInstanceToWorld(Index))) return true;
             }
             return false;
         }
@@ -142,6 +151,7 @@ private:
     const FSceneViewStateInterface *ViewState;
     int32 Player;
     FMythicPortraitSight Sight;
+    TOptional<FMythicPortraitSight> Face;
     FBox Region;
     TSet<FPrimitiveComponentId> Protected;
 };
@@ -168,6 +178,7 @@ struct FMythicMenuView {
     float TargetX = StartX;
     float Alignment = 1.f;
     bool bClosing = false;
+    bool bStill = false;
     TOptional<double> PortraitYaw;
     double StartYaw = 0.;
     double FramedAspect = 0.;
@@ -190,10 +201,28 @@ struct FMythicMenuView {
         }
     }
 
+    float CameraProgress() const {
+        return bStill && Position > 0.f ? 1.f : Position;
+    }
+
     void SettleBoots(const ACharacter &Body) {
         const auto *Movement = Body.GetCharacterMovement();
         const auto *Look = Body.FindComponentByClass<UMythicAppearanceRenderer>();
         auto *Driver = Look ? Cast<UMythicAppearanceMeshComponent>(Look->GetWorldPoseDriver()) : nullptr;
+        const auto &Bones = FMythicCorpseConfig::Get().Bones;
+        if (auto *Grade = SubjectGrade.Get()) {
+            const auto Contact = [&](FName Bone) {
+                if (!Driver || !Movement || !Movement->IsMovingOnGround() || !Movement->CurrentFloor.IsWalkableFloor()
+                    || Driver->GetBoneIndex(Bone) == INDEX_NONE) return FLinearColor::Transparent;
+                const auto &Surface = Movement->CurrentFloor.HitResult;
+                const auto *Shape = Body.GetCapsuleComponent();
+                return FMythicPortraitPath::FootContact(Shape->GetComponentLocation(), Shape->GetScaledCapsuleHalfHeight(),
+                    FPlane(Surface.ImpactPoint, Surface.ImpactNormal), Driver->GetSocketLocation(Bone));
+            };
+            const auto &Style = FMythicUIStyle::Get();
+            Grade->SetVectorParameterValue(Style.PortraitLeftFootParameter, Contact(Bones.LeftFoot));
+            Grade->SetVectorParameterValue(Style.PortraitRightFootParameter, Contact(Bones.RightFoot));
+        }
         if (!Driver || !Driver->GetSkeletalMeshAsset() || !Movement || !Movement->IsMovingOnGround()
             || !Movement->Velocity.IsNearlyZero() || !Movement->CurrentFloor.IsWalkableFloor()) {
             Stance.Reset();
@@ -205,7 +234,6 @@ struct FMythicMenuView {
             return;
         }
         if (!Stance || Outfitted != Driver) {
-            const auto &Bones = FMythicCorpseConfig::Get().Bones;
             Stance = MakeShared<FMythicPortraitStance>(*Driver->GetSkeletalMeshAsset(), Bones.LeftFoot, Bones.RightFoot);
             Driver->SetStance(Stance);
             Outfitted = Driver;
@@ -215,7 +243,7 @@ struct FMythicMenuView {
         const FVector Normal = Mesh.InverseTransformVectorNoScale(Hit.ImpactNormal).GetSafeNormal();
         Stance->Ground = FPlane(Floor, Normal);
         Stance->Forward = Mesh.InverseTransformVectorNoScale(Body.GetActorForwardVector());
-        Stance->Blend = FMath::SmoothStep(0.f, 1.f, Position);
+        Stance->Blend = FMath::SmoothStep(0.f, 1.f, CameraProgress());
     }
 
     // Only the local post process reads this mask. Leave pre-existing depth writers and
@@ -258,13 +286,14 @@ struct FMythicMenuView {
         // Deprojection and secondary views can request the same frame several times.
         if (LastViewFrame == GFrameCounter) return;
         LastViewFrame = GFrameCounter;
-        // A still view needs the same clear gap between the cloth and the page.
-        if (bReducedMotion) {
-            Position = bClosing ? 0.f : 1.f;
+        const auto &Style = FMythicUIStyle::Get();
+        bStill = bReducedMotion;
+        if (bStill) {
+            Position = FMythicPortraitPath::StillProgress(Position, FApp::GetDeltaTime(), bClosing,
+                Style.ReducedFadeSeconds, Style.MinimumFadeSteps);
             Alignment = 1.f;
             return;
         }
-        const auto &Style = FMythicUIStyle::Get();
         const float Step = FMath::Clamp(float(FApp::GetDeltaTime()), 0.f, 1.f / Style.PortraitMinimumFPS);
         const float Delta = bClosing ? -Step / ClosingTime : Step / OpeningTime;
         Position = FMath::Clamp(Position + Delta, 0.f, 1.f);
@@ -282,7 +311,7 @@ struct FMythicMenuView {
         const auto *Screen = Cast<UUserWidget>(Owner.Get());
         UWidget *Panel = Screen ? Screen->GetRootWidget() : nullptr;
         const auto &Style = FMythicUIStyle::Get();
-        const float Alpha = Panel ? FMath::SmoothStep(Style.MenuClearFraction, 1.f, ProgressRatio) : 1.f;
+        const float Alpha = Panel ? FMath::SmoothStep(bStill ? 0.f : Style.MenuClearFraction, 1.f, ProgressRatio) : 1.f;
         if (Panel && Panel->GetRenderOpacity() != Alpha) Panel->SetRenderOpacity(Alpha);
         // The switcher can finish its fade before the shoulder clears the next sheet.
         if (auto *Page = IncomingPage.Get()) {
@@ -292,7 +321,8 @@ struct FMythicMenuView {
             if (auto *Actions = IncomingActions.Get(); Actions && Actions->GetRenderOpacity() != Arrival)
                 Actions->SetRenderOpacity(Arrival);
         }
-        if (auto *Bar = Commands.Get(); Bar && Bar->GetRenderOpacity() != Alpha) Bar->SetRenderOpacity(Alpha);
+        const float Footer = Screen ? Alpha * Screen->GetRenderOpacity() : Alpha;
+        if (auto *Bar = Commands.Get(); Bar && Bar->GetRenderOpacity() != Footer) Bar->SetRenderOpacity(Footer);
     }
 
     static bool CanFrame(const ACharacter &Body, const APlayerController &PC, bool bAlreadyOpen = false) {
@@ -456,13 +486,26 @@ struct FMythicMenuView {
         const double Front = Body.GetActorRotation().Yaw;
         if (Partner) {
             auto Pair = ConversationAngles(Pivot, Distance, Span);
-            if (FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.Y)) < FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.X))) {
+            FVector Facing = FVector::ZeroVector;
+            if (const auto *Rows = Companion ? World->GetSubsystem<UMythicNpcReplicationSubsystem>() : nullptr) {
+                if (const auto *Person = Rows->FindView(Speaker)) {
+                    Facing = Person->Sample(UMythicClockSubsystem::Now(*World)).GetUnitAxis(EAxis::X);
+                }
+            }
+            const auto Faces = [&](double Yaw) {
+                const FVector Lens = FRotator(Style.VisitViewPitch, Yaw, 0.).Vector() * Distance;
+                return FMythicPortraitPath::Faces(Lens, Body.GetActorForwardVector(), Companion.Get(*Partner) - Pivot, Facing);
+            };
+            auto First = Faces(Pair.X);
+            auto Second = Faces(Pair.Y);
+            if (Second.PreferTo(First)) {
                 Swap(Pair.X, Pair.Y);
+                Swap(First, Second);
             }
             if (Clear(Pair.X)) return Pair.X;
-            // The local cutaway can clear a stall roof. Keep a safe front view when the other angle shows the player's back.
-            if (FreeArc && FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.X)) <= 90.
-                && FMath::Abs(FMath::FindDeltaAngleDegrees(Front, Pair.Y)) > 90.) return Pair.X;
+            // Lift over a passer-by instead of ending the visit behind either face.
+            if (FreeEnd && ((First.ShowsBoth() && !Second.ShowsBoth()) || (First.Player >= 0. && Second.Player < 0.)))
+                return Pair.X;
             if (Clear(Pair.Y)) return Pair.Y;
             if (FreeEnd) return FreeArc.Get(FreeEnd.GetValue());
         }
@@ -515,7 +558,7 @@ struct FMythicMenuView {
         }
         FramedAspect = Aspect;
         const double Sweep = PortraitYaw.GetValue() - StartYaw;
-        const double Pull = bClose ? FMath::SmoothStep(0., double(Style.PortraitPullFraction), double(Position)) : double(Blend);
+        const double Pull = bClose ? FMath::SmoothStep(0., double(Style.PortraitPullFraction), double(CameraProgress())) : double(Blend);
         const double Turn = bClose ? FMath::SmoothStep(Radius / Distance, 1., double(Blend)) : double(Blend);
         const double Pan = StartYaw + FMath::FindDeltaAngleDegrees(StartYaw, Start.Yaw) * (1. - Turn) + Sweep * Turn;
         const double Pitch = FMath::Lerp(Start.Pitch, double(Partner ? Style.VisitViewPitch : Style.PackViewPitch), Pull);
@@ -538,7 +581,7 @@ struct FMythicMenuView {
         const auto Framing = FVector2D((1. - 2. * SubjectX()) * Field, 2. * Style.PackSubjectY - 1.);
         View.OffCenterProjectionOffset = FMath::Lerp(View.OffCenterProjectionOffset, Framing, double(Blend));
 
-        Focus(View, Pivot, HalfHeight, Blend);
+        Focus(View, Pivot, HalfHeight, bStill ? FMath::SmoothStep(0.f, 1.f, Position) : Blend);
     }
 };
 
@@ -738,11 +781,12 @@ FSceneView *UMythicLocalPlayer::CalcSceneView(FSceneViewFamily *Family, FVector 
         const auto *Body = PC ? Cast<ACharacter>(PC->GetPawn()) : nullptr;
         if (Body && PC->GetViewTarget() == Body && Body->GetCharacterMovement()
             && FVector::DistSquared(Location, Body->GetActorLocation()) > FMath::Square(Body->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())) {
-            const float Reveal = MenuView ? FMath::Max(MenuView->Position, PreviewBlend) : PreviewBlend;
+            const float Reveal = MenuView ? FMath::Max(MenuView->CameraProgress(), PreviewBlend) : PreviewBlend;
             FMythicMenuView::LowerGrass(*View, *Body, GetLocalPlayerIndex(), Reveal);
             const auto *Terrain = MenuView ? MenuView->Terrain.Get()
                 : Cast<ALandscapeProxy>(Body->GetCharacterMovement()->CurrentFloor.HitResult.GetActor());
-            Family->ViewExtensions.Add(MakeShared<FMythicFigureVisibility, ESPMode::ThreadSafe>(*View, *Body, Location, Terrain));
+            Family->ViewExtensions.Add(MakeShared<FMythicFigureVisibility, ESPMode::ThreadSafe>(*View, *Body,
+                Location, Terrain, MenuView ? MenuView->Companion : TOptional<FVector>()));
         }
     }
     if (View && Settings && !Settings->GetCameraVignette()) {
@@ -815,7 +859,7 @@ void UMythicLocalPlayer::GetViewPoint(FMinimalViewInfo &View) const {
         return;
     }
     if (!MenuView->Owner.IsValid() || !FMythicMenuView::CanFrame(*Body, *PC, true)) MenuView->bClosing = true;
-    const float Progress = MenuView->Position;
+    const float Progress = MenuView->CameraProgress();
     if (MenuView->bClosing && Progress <= 0.f) {
         MenuView->RevealPanel(1.f);
         MenuView.Reset();

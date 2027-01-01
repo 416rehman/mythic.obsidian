@@ -12,6 +12,7 @@
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnHUDRevealChanged, bool);
 
 class UMythicMenuShell;
+class UMythicEscapeMenuWidget;
 class UMythicDialoguePanel;
 class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
@@ -100,9 +101,9 @@ public:
 
 protected:
 
-    /** Screen opened by the system menu control when no other menu needs closing. */
-    UPROPERTY(EditDefaultsOnly)
-    TSoftClassPtr<UCommonActivatableWidget> EscapeMenuClass;
+    /** Load the game menu with this HUD so its first input has a focus target from the start. */
+    UPROPERTY(EditDefaultsOnly, Category = "Menu")
+    TSubclassOf<UMythicEscapeMenuWidget> EscapeMenuClass;
 
     /** The window that opens over a chest or any other plain container. */
     UPROPERTY(EditDefaultsOnly, Category = "Menu")

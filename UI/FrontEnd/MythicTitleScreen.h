@@ -31,6 +31,8 @@ enum class EMythicBrowse : uint8 {
     Open, Friends, Servers, Code
 };
 
+enum class EMythicGameOrder : uint8 { Connection, Places, Name };
+
 UENUM()
 enum class EMythicJourneyPage : uint8 {
     Title, Comfort, Characters, Create, Host, Join, Credits
@@ -108,9 +110,17 @@ public:
     FText Detail;
 
     EMythicJourneyRecord Record = EMythicJourneyRecord::Character;
+    FText SharedHostName;
     FString Id;
     FUniqueNetIdPtr FriendId;
     bool bAvailable = true;
+    int32 Places = INDEX_NONE;
+    int32 Capacity = 0;
+    int32 Players = 0;
+    int32 Latency = INDEX_NONE;
+
+    void ReadGame(UCommonSession_SearchResult &Game, bool bInvitation);
+    static void SortGames(TArray<UObject *> &Games, EMythicGameOrder Order);
     static void DistinguishHosts(TConstArrayView<UObject *> Entries);
     static UMythicJourneyVM *Preferred(TConstArrayView<UObject *> Entries, const FString &LastId);
     void SetDetail(const FText &Value) { UE_MVVM_SET_PROPERTY_VALUE(Detail, Value); }
@@ -140,6 +150,26 @@ protected:
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> NameText;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> DetailText;
+};
+
+UCLASS(Abstract)
+class MYTHIC_API UMythicGameRow : public UMythicJourneyRow {
+    GENERATED_BODY()
+
+public:
+    bool IsNameClipped() const;
+
+protected:
+    virtual void NativeOnListItemObjectSet(UObject *Object) override;
+
+    virtual void PaintSelection(bool bSelected) override;
+    virtual void NativeOnEntryReleased() override;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ReadingLight;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> People;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PeopleMark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Restricted;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Response;
 };
 
 /** One stack entry keeps its focus when a player opens a platform keyboard, a prompt or Settings. */
@@ -203,12 +233,32 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TitleFoot;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> RecordWindow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Records;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> BrowserPane;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DirectoryWash;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> GameWindow;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> GameList;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DirectoryTools;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> SearchNote;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> FullGameName;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> SearchMark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> OrderControls;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> PreviousOrder;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> NextOrder;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> CycleOrder;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> PreviousOrderKey;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> NextOrderKey;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> OrderLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> FindGame;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Forward;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ClosedDoor;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Refusal;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Alternate;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Erase;
     UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ErasePrint;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> ReturnBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Reservation;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> VisitProgress;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> BreakAway;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Message;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TitleNotice;
 
@@ -271,7 +321,7 @@ private:
     void StopSearch();
     void ResolveCode();
     void FindFriend(const FUniqueNetId &Friend);
-    void ShowResult(UCommonSession_SearchResult *Result, bool bInvitation = false);
+    UMythicJourneyVM *GameEntry(UCommonSession_SearchResult &Result, bool bInvitation = false);
     void BeginWait();
     void Timeout();
     UFUNCTION() void NameChanged(const FText &Text);
@@ -285,9 +335,17 @@ private:
     EMythicBrowse Browse = EMythicBrowse::Open;
     void RefreshVisitor();
     void StartJoin();
+    void CancelJoin();
+    bool RetireListing(const FText &Reason);
     void RequestListings(uint32 Revision);
     void ListingsReady(bool bSuccess, const FText &Error, uint32 Revision);
-    void PrepareDirectory();
+    UListView *ActiveList() const;
+    void PrepareDirectory(TArray<UObject *> Entries);
+    void ReportGames(const FText &Feedback);
+    void ReadGameName();
+    void RefreshOrder();
+    void ChangeOrder(int32 Direction);
+    bool RevealHiddenRecord();
     void FilterDirectory();
     void SearchFinished(bool bSuccess, const FText &Error, const UCommonSession_SearchSessionRequest *Listing = nullptr);
     void SessionFinished(const FOnlineResultInformation &Result);
@@ -333,8 +391,13 @@ private:
     UPROPERTY(Transient)
     TArray<TObjectPtr<UMythicJourneyVM>> BrowseResults;
     TMap<EMythicBrowse, FString> LastSession;
+    TMap<EMythicBrowse, FText> LastQuery;
+    EMythicBrowse ListedSource = EMythicBrowse::Open;
     bool bWaiting = false;
     bool bSearching = false;
+    FText ListingNote;
+    EMythicGameOrder GameOrder = EMythicGameOrder::Connection;
+    TArray<EMythicGameOrder> Orders;
     bool bChangingPage = false;
     TOptional<EMythicJourneyPage> TurningTo;
     bool bFirstActivation = true;
