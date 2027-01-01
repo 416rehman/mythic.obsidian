@@ -12,6 +12,7 @@
 #include "UI/Nameplate/MythicNameplateActionRailWidget.h"
 #include "UI/Nameplate/MythicNameplateLayer.h"
 #include "UI/Nameplate/MythicNameplateDirector.h"
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/Nameplate/MythicNameplateViewModel.h"
 #include "UI/Nameplate/MythicNameplateWidget.h"
@@ -80,6 +81,10 @@ struct FMythicNameplateLayerTestAccess {
             NewObject<UMythicNameplateActionRailWidget>(&Layer);
     }
 
+    static FVector2D LocalPosition(const UMythicNameplateLayer &Layer, FVector2D Point) {
+        return Layer.ToLocalSlatePosition(Point);
+    }
+
     static bool HasActionRailRenderer(
         const UMythicNameplateLayer &Layer) {
         return Layer.ActionRailWidget != nullptr;
@@ -106,37 +111,23 @@ struct FMythicNameplateLayerTestAccess {
 };
 
 struct FMythicNameplateWidgetTestAccess {
-    static void SeedPrewarmedBadges(UMythicNameplateWidget &Widget) {
-        for (int32 Index = 0;
-             Index < UMythicNameplateWidget::StatusBadgeCapacity;
-             ++Index) {
-            Widget.StatusBadgeRoots.Add(
-                NewObject<UHorizontalBox>(&Widget));
+    static UMythicNameplateWidget *Plate(FAutomationTestBase &Test, FMythicAbilityTestWorld &Fixture) {
+        if (!Fixture.Start(Test)) return nullptr;
+        UClass *Class = LoadClass<UMythicNameplateWidget>(nullptr,
+            TEXT("/Game/Mythic/UI/Nameplates/WBP_EntityNameplate.WBP_EntityNameplate_C"));
+        if (!Test.TestNotNull(TEXT("The authored nameplate"), Class)) return nullptr;
+        auto *Widget = CreateWidget<UMythicNameplateWidget>(Fixture.GameInstance, Class);
+        if (!Test.TestTrue(TEXT("The condition row is in the asset"), Widget && Widget->StatusBadgeHost &&
+            Widget->StatusOverflowText && Widget->StatusOverflowText->GetParent() == Widget->StatusBadgeHost)) return nullptr;
+        if (!Test.TestEqual(TEXT("A nameplate supports four disclosed conditions"), Widget->ConditionCount(), 4)) return nullptr;
+        for (int32 I = 0; I < Widget->ConditionCount(); ++I) {
+            if (!Test.TestNotNull(TEXT("Each position carries the condition widget"), Widget->ConditionAt(I))) return nullptr;
         }
+        return Widget;
     }
 
-    static int32 GetBadgeCount(const UMythicNameplateWidget &Widget) {
-        return Widget.StatusBadgeRoots.Num();
-    }
-
-    static int32 GetBadgeCapacity() {
-        return UMythicNameplateWidget::StatusBadgeCapacity;
-    }
-
-    static UImage *SeedOneRenderableBadge(
-        UMythicNameplateWidget &Widget) {
-        Widget.StatusBadgeHost = NewObject<UHorizontalBox>(&Widget);
-        UHorizontalBox *Root = NewObject<UHorizontalBox>(&Widget);
-        USizeBox *IconBox = NewObject<USizeBox>(&Widget);
-        UImage *Icon = NewObject<UImage>(&Widget);
-        UTextBlock *Label = NewObject<UTextBlock>(&Widget);
-        UTextBlock *Stack = NewObject<UTextBlock>(&Widget);
-        Widget.StatusBadgeRoots.Add(Root);
-        Widget.StatusBadgeIconBoxes.Add(IconBox);
-        Widget.StatusBadgeIcons.Add(Icon);
-        Widget.StatusBadgeLabels.Add(Label);
-        Widget.StatusBadgeStacks.Add(Stack);
-        return Icon;
+    static TArray<UWidget *> Slots(const UMythicNameplateWidget &Widget) {
+        return Widget.StatusBadgeHost->GetAllChildren();
     }
 
     static void RefreshBadges(
@@ -205,8 +196,13 @@ bool FMythicNameplatePooledFocusExactReleaseTest::RunTest(
     const FMythicEntityPresentationInstance Stale(
         Current.Handle, Current.EmbodimentGeneration + 1u);
 
-    UMythicNameplateLayer *Layer = NewObject<UMythicNameplateLayer>();
+    UMythicNameplateLayer *Layer = NewObject<UMythicNameplateLayer>(World);
     FMythicNameplateLayerTestAccess::SeedPrewarmedRenderers(*Layer);
+
+    const FVector2D Point(42.0, 19.5);
+    TestEqual(TEXT("Prewarm has a world before a player is attached"), Layer->GetWorld(), World);
+    TestEqual(TEXT("Keep player-relative positions until the viewport exists"),
+              FMythicNameplateLayerTestAccess::LocalPosition(*Layer, Point), Point);
 
     FMythicNameplateProjection FocusProjection;
     FocusProjection.Instance = Current;
@@ -275,19 +271,16 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicNameplateWidgetReconstructKeepsBadgesTest::RunTest(
     const FString &Parameters) {
-    UMythicNameplateWidget *Widget =
-        NewObject<UMythicNameplateWidget>();
-    FMythicNameplateWidgetTestAccess::SeedPrewarmedBadges(*Widget);
-
-    Widget->NativeDestruct();
-    TestEqual(TEXT("destruct retains all four fixed badge roots"),
-              FMythicNameplateWidgetTestAccess::GetBadgeCount(*Widget),
-              FMythicNameplateWidgetTestAccess::GetBadgeCapacity());
-
-    Widget->NativeConstruct();
-    TestEqual(TEXT("reconstruct reuses all four fixed badge roots"),
-              FMythicNameplateWidgetTestAccess::GetBadgeCount(*Widget),
-              FMythicNameplateWidgetTestAccess::GetBadgeCapacity());
+    FMythicAbilityTestWorld Fixture;
+    auto *Widget = FMythicNameplateWidgetTestAccess::Plate(*this, Fixture);
+    if (!Widget) return false;
+    const auto Original = FMythicNameplateWidgetTestAccess::Slots(*Widget);
+    TestEqual(TEXT("One position for each badge plus overflow"), Original.Num(), 5);
+    TSharedPtr<SWidget> Visible = Widget->TakeWidget();
+    Visible.Reset();
+    TestTrue(TEXT("Releasing the plate retains every badge"), FMythicNameplateWidgetTestAccess::Slots(*Widget) == Original);
+    Visible = Widget->TakeWidget();
+    TestTrue(TEXT("Reconstruct keeps every badge in order"), FMythicNameplateWidgetTestAccess::Slots(*Widget) == Original);
     return true;
 }
 
@@ -299,8 +292,6 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 
 bool FMythicNameplateResidentOnlyIconContractTest::RunTest(
     const FString &Parameters) {
-    TestEqual(TEXT("status renderer has four fixed slots"),
-              FMythicNameplateWidgetTestAccess::GetBadgeCapacity(), 4);
     TestNull(
         TEXT("pooled widgets carry no per-slot pending soft-icon requests"),
         FindFProperty<FProperty>(UMythicNameplateWidget::StaticClass(),
@@ -319,14 +310,25 @@ bool FMythicNameplateResidentOnlyIconContractTest::RunTest(
     TestNull(TEXT("status projections never carry a soft asset path"),
              CastField<FSoftObjectProperty>(ProjectedIcon));
 
-    UMythicNameplateWidget *Widget =
-        NewObject<UMythicNameplateWidget>();
-    UImage *Icon =
-        FMythicNameplateWidgetTestAccess::SeedOneRenderableBadge(*Widget);
+    FMythicAbilityTestWorld Fixture;
+    auto *Widget = FMythicNameplateWidgetTestAccess::Plate(*this, Fixture);
+    if (!Widget) return false;
+    [[maybe_unused]] const auto Visible = Widget->TakeWidget();
+    auto Slots = FMythicNameplateWidgetTestAccess::Slots(*Widget);
+    auto *Badge = CastChecked<UMythicNameplateCondition>(Slots[0]);
+    auto *Icon = Cast<UImage>(Badge->GetWidgetFromName(TEXT("Icon")));
+    auto *Caption = Cast<UTextBlock>(Badge->GetWidgetFromName(TEXT("Caption")));
+    auto *Count = Cast<UTextBlock>(Badge->GetWidgetFromName(TEXT("Count")));
+    if (!TestTrue(TEXT("Icon, name and stack have separate places"), Icon && Caption && Count)) return false;
     UTexture2D *Texture = NewObject<UTexture2D>(Widget);
     FMythicNameplateProjection Projection;
     FMythicNameplateStatusCandidate &Status =
         Projection.Statuses.AddDefaulted_GetRef();
+    Status.ResolvedLabel = INVTEXT("Burning");
+    Status.StackCount = 3;
+    FMythicNameplateWidgetTestAccess::RefreshBadges(*Widget, Projection);
+    TestTrue(TEXT("A missing icon has a name"), Caption->IsVisible() && Caption->GetText().EqualTo(Status.ResolvedLabel));
+    TestTrue(TEXT("Only the affected badge is shown"), Badge->IsVisible() && !Slots[1]->IsVisible() && Count->IsVisible());
     Status.Icon = Texture;
     Status.DisplayColor = FLinearColor(0.12f, 0.64f, 0.31f, 0.42f);
 
@@ -335,6 +337,9 @@ bool FMythicNameplateResidentOnlyIconContractTest::RunTest(
              Icon->GetColorAndOpacity().Equals(
                  FLinearColor(0.12f, 0.64f, 0.31f, 1.0f)));
     Widget->ResetForPool();
+    TestNull(TEXT("Pool release drops the icon"), Icon->GetBrush().GetResourceObject());
+    TestTrue(TEXT("No name or stack leaks to the next subject"), !Badge->IsVisible()
+        && Caption->GetText().IsEmpty() && Count->GetText().IsEmpty());
     TestTrue(TEXT("pool release clears the previous status identity tint"),
              Icon->GetColorAndOpacity().Equals(FLinearColor::White));
     return true;
@@ -365,7 +370,7 @@ bool FMythicNameplatePlacementVisibilityBandTest::RunTest(
         return false;
     }
 
-    UMythicNameplateLayer *Layer = NewObject<UMythicNameplateLayer>();
+    UMythicNameplateLayer *Layer = NewObject<UMythicNameplateLayer>(World);
     FMythicNameplateLayerTestAccess::SeedPrewarmedRenderers(*Layer);
 
     FMythicNameplateProjection Projection;

@@ -7,7 +7,6 @@
 #include "UI/MythicUIKit.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "System/MythicAssetManager.h"
-#include "TimerManager.h"
 #include "Engine/AssetManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -119,10 +118,6 @@ void UMythicGameInstance::Init() {
 
 void UMythicGameInstance::OnStart() {
     Super::OnStart();
-    // Give the local title and its input router the first frame before queuing gameplay effects.
-    GetTimerManager().SetTimerForNextTick(FTimerDelegate::CreateWeakLambda(this, [] {
-        UMythicAssetManager::Get().LoadCues();
-    }));
     // Network PIE assigns identities before play. A second EOS login races the listen session's AutoLogin.
     const UWorld *World = GetWorld();
     const bool bNetworkPreview = World && World->WorldType == EWorldType::PIE && World->GetNetMode() != NM_Standalone;
@@ -204,10 +199,11 @@ void UMythicGameInstance::SaveAndLeave(ELeaveDestination Destination) {
     bSaveFailed = false;
     if (Saves->HasWorldToSave()) {
         if (auto *Prompt = OpenLeavePrompt()) {
-            Prompt->Ask(NSLOCTEXT("Mythic", "SavingTitle", "Saving your game"),
+            LeavePrompt = Prompt;
+            Prompt->AwaitSave(NSLOCTEXT("Mythic", "SavingTitle", "Saving your game"),
                 Destination == ELeaveDestination::Title
                     ? NSLOCTEXT("Mythic", "SavingToTitle", "You’ll return to the title screen when the save finishes.")
-                    : NSLOCTEXT("Mythic", "SavingBody", "The game closes when this is done."), {},
+                    : NSLOCTEXT("Mythic", "SavingBody", "The game closes when this is done."),
                 NSLOCTEXT("Mythic", "QuitPromptNo", "Stay"),
                 FMythicPromptAnswered::CreateWeakLambda(Saves, [Saves](EMythicPromptAnswer) { Saves->CancelLeaving(); }));
         }
@@ -217,6 +213,7 @@ void UMythicGameInstance::SaveAndLeave(ELeaveDestination Destination) {
 
 void UMythicGameInstance::FinishLeaving(EMythicWorldLeave Outcome, ELeaveDestination Destination) {
     if (Outcome != EMythicWorldLeave::Failed) {
+        if (auto *Prompt = LeavePrompt.Get()) Prompt->CommitDeparture();
         if (Destination == ELeaveDestination::Title) {
             BeginLocalTravel(*this, FSimpleDelegate::CreateUObject(this, &ThisClass::ReturnToMainMenu));
         } else {

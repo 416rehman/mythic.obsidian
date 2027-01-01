@@ -357,11 +357,6 @@ void UMythicDamageNumberSubsystem::AddDodgeNumber(FVector WorldLocation) {
                           EMythicCombatTextOrigin::DirectDamage);
 }
 
-void UMythicDamageNumberSubsystem::AddCombatText(FVector WorldLocation, const FString &Text, FLinearColor Color,
-                                                 float Lifetime, EMythicCombatTextOrigin Origin) {
-    AddCombatText(WorldLocation, FText::FromString(Text), Color, Lifetime, Origin);
-}
-
 void UMythicDamageNumberSubsystem::AddCombatText(FVector WorldLocation, const FText &Text, FLinearColor Color,
                                                  float Lifetime, EMythicCombatTextOrigin Origin) {
     EMythicDamageNumberAnimStyle AnimStyle = Config ? Config->DefaultAnimStyle : EMythicDamageNumberAnimStyle::FloatUp;

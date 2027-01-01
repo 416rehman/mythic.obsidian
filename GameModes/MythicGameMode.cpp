@@ -140,6 +140,8 @@ void AMythicGameMode::Logout(AController *Exiting) {
     if (HasAuthority() && GetWorld()) if (auto* Parties=GetWorld()->GetSubsystem<UMythicPartySubsystem>())
         Parties->UnregisterController(Cast<AMythicPlayerController>(Exiting));
     ConsumeGuestChallenge(Exiting);
+    FPendingVisitor Pending;
+    TakeFirstVisit(Exiting, Pending);
     CancelPlacement(Exiting);
 
     Super::Logout(Exiting);
@@ -299,6 +301,58 @@ void AMythicGameMode::FinishGuestLogin(AMythicPlayerController *Player, const FM
 }
 
 void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &Slot) {
+    auto *Player = Cast<AMythicPlayerController>(NewPlayer);
+    auto *Connection = Player ? Player->GetNetConnection() : nullptr;
+    if (!Connection || UGameplayStatics::DoesSaveGameExist(Slot, 0)) {
+        AdmitCharacter(NewPlayer, Slot);
+        return;
+    }
+
+    if (FirstVisits.Contains(Player)) return;
+    auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>();
+    if (!Clock) {
+        FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+        return;
+    }
+    const TWeakObjectPtr<AController> WeakPlayer(Player);
+    const uint64 Deadline = Clock->ScheduleAt(Clock->GetWorldTime() + Connection->GetTimeoutValue(),
+        FSimpleDelegate::CreateUObject(this, &ThisClass::ExpireFirstVisit, WeakPlayer));
+    FirstVisits.Add(WeakPlayer, FPendingVisitor{Slot, Player->GetPlayerState<APlayerState>(), Deadline});
+    Player->ClientRequestFirstVisit();
+}
+
+bool AMythicGameMode::TakeFirstVisit(AController *Player, FPendingVisitor &Pending) {
+    if (!FirstVisits.RemoveAndCopyValue(Player, Pending)) return false;
+    if (auto *Clock = GetWorld()->GetSubsystem<UMythicClockSubsystem>()) Clock->Cancel(Pending.Deadline);
+    return true;
+}
+
+void AMythicGameMode::ExpireFirstVisit(TWeakObjectPtr<AController> Player) {
+    if (FirstVisits.Remove(Player)) {
+        FailCharacterLogin(Cast<APlayerController>(Player.Get()), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+    }
+}
+
+void AMythicGameMode::FinishFirstVisit(AMythicPlayerController *Player, const FMythicFirstVisit *Visit) {
+    FPendingVisitor Pending;
+    if (!TakeFirstVisit(Player, Pending)) return;
+    auto *Saves = GetSaveSubsystem();
+    if (!Saves || !Pending.State.IsValid() || Pending.State.Get() != Player->PlayerState) {
+        FailCharacterLogin(Player, CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+        return;
+    }
+    // Another login can have created the character while the answer was travelling.
+    if (Visit && !UGameplayStatics::DoesSaveGameExist(Pending.Slot, 0)) {
+        FText Error;
+        if (!Saves->CreateVisitor(Pending.Slot, *Visit, Error)) {
+            FailCharacterLogin(Player, Error.IsEmpty() ? CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed) : Error);
+            return;
+        }
+    }
+    AdmitCharacter(Player, Pending.Slot);
+}
+
+void AMythicGameMode::AdmitCharacter(AController *NewPlayer, const FString &Slot) {
     StampSessionAdmin(NewPlayer);
     if (auto *Parties = GetWorld()->GetSubsystem<UMythicPartySubsystem>()) {
         Parties->RegisterController(Cast<AMythicPlayerController>(NewPlayer));
@@ -318,8 +372,10 @@ void AMythicGameMode::LoadLoginCharacter(AController *NewPlayer, const FString &
                 return;
             }
         }
-        if (!UGameplayStatics::DoesSaveGameExist(Slot, 0)) {
-            SaveSys->CreateNewCharacter(FString(), FString(), false, Slot);
+        if (!UGameplayStatics::DoesSaveGameExist(Slot, 0)
+            && SaveSys->CreateNewCharacter(FString(), FString(), false, Slot).IsEmpty()) {
+            FailCharacterLogin(Cast<APlayerController>(NewPlayer), CharacterLoginFailureReason(EMythicCharacterLoadResult::Failed));
+            return;
         }
 
         SaveSys->RequestCharacterLoad(NewPlayer->PlayerState, Slot, FMythicCharacterLoadComplete::CreateWeakLambda(
@@ -470,7 +526,9 @@ void AMythicGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason) {
         for (const auto &Pending : GuestChallenges) {
             Clock->Cancel(Pending.Value.Deadline);
         }
+        for (const auto &Pending : FirstVisits) Clock->Cancel(Pending.Value.Deadline);
     }
+    FirstVisits.Reset();
     GuestChallenges.Reset();
     PendingPlacements.Reset();
     WaitingForWorld.Reset();

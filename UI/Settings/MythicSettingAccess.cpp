@@ -149,8 +149,9 @@ int32 ResolveOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Cu
     return bAllowValueOnlyFallback ? ValueOnlyMatch : INDEX_NONE;
 }
 
-int32 ResolveDefaultOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Default) {
+} // namespace
 
+int32 UMythicSettingAccess::ResolveDefaultOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Default) {
     int32 MarkedDefault = INDEX_NONE;
     int32 MarkedCount = 0;
     for (int32 Index = 0; Index < Options.Num(); ++Index) {
@@ -180,8 +181,6 @@ int32 ResolveDefaultOptionIndex(TConstArrayView<FMythicSettingOption> Options, f
     }
     return UniqueValueMatch;
 }
-
-} // namespace
 
 void UMythicSettingAccess::PlayerControllerChanged(APlayerController *NewController) {
     Super::PlayerControllerChanged(NewController);

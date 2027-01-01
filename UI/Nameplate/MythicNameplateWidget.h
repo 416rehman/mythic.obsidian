@@ -13,13 +13,29 @@ class UMythicNameplateVisualStyle;
 class USizeBox;
 class UTextBlock;
 
-/** Blueprint-skinnable, allocation-stable renderer for one local nameplate pool slot. */
+/** One condition in an entity's local disclosure. All four positions exist before a plate is claimed. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicNameplateCondition : public UUserWidget {
+    GENERATED_BODY()
+
+public:
+    void SetInk(const FSlateFontInfo &Font, const FLinearColor &Color);
+    void Present(const FMythicNameplateStatusCandidate &Status, bool bShowName);
+    void Clear();
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> Bounds;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Icon;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Caption;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> Count;
+};
+
+/** One local slot in the prewarmed nameplate pool. */
 UCLASS(BlueprintType, Blueprintable)
 class MYTHIC_API UMythicNameplateWidget : public UUserWidget {
     GENERATED_BODY()
 
 public:
-    virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 
@@ -121,28 +137,18 @@ protected:
               meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> HealthPercentText;
 
-    /**
-     * Host for four fixed status slots created during prewarm. It never receives runtime-created or reordered
-     * children.
-     */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate",
-              meta = (BindWidgetOptional))
-    TObjectPtr<UHorizontalBox> StatusBadgeHost;
-
-    /** Fail-safe resolved status label used only when the authored fixed badge host is absent. */
-    UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate",
-              meta = (BindWidgetOptional))
-    TObjectPtr<UTextBlock> StatusText;
+    /** One permanent position per condition, then a single overflow count. */
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UHorizontalBox> StatusBadgeHost;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> StatusOverflowText;
 
 private:
     friend struct FMythicNameplateWidgetTestAccess;
 
-    static constexpr int32 StatusBadgeCapacity = 4;
-
+    int32 ConditionCount() const;
+    UMythicNameplateCondition *ConditionAt(int32 Index) const;
     void RefreshNativeBindings();
     void ResetNativeBindings();
     void ApplyVisualStyle(const FMythicNameplateProjection &Projection);
-    void PrewarmStatusBadges();
     void RefreshStatusBadges(
         const FMythicNameplateProjection &Projection);
     void ResetStatusBadges();
@@ -162,28 +168,4 @@ private:
               Category = "Mythic|Nameplate|Accessibility",
               meta = (AllowPrivateAccess = "true"))
     FMythicNameplateRenderPreferences RenderPreferences;
-
-    /** Fixed status badge roots created once when the pooled widget is initialized. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UHorizontalBox>> StatusBadgeRoots;
-
-    /** Fixed icon bounds paired by index with the status roots. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<USizeBox>> StatusBadgeIconBoxes;
-
-    /** Fixed resident-only icon images paired by index with the status roots. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UImage>> StatusBadgeIcons;
-
-    /** Fixed optional localized labels paired by index with the status roots. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UTextBlock>> StatusBadgeLabels;
-
-    /** Fixed bounded stack counters paired by index with the status roots. */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UTextBlock>> StatusBadgeStacks;
-
-    /** Fixed overflow marker; it never reveals counts on tiers whose status cap is zero. */
-    UPROPERTY(Transient)
-    TObjectPtr<UTextBlock> StatusOverflowText;
 };

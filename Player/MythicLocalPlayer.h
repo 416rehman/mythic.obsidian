@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CommonLocalPlayer.h"
+#include "Character/Appearance/MythicAppearanceTypes.h"
 
 #include "MythicLocalPlayer.generated.h"
 
@@ -43,6 +44,10 @@ public:
 	FMythicLoginResult OnLoginResult;
     FMythicComparisonChoice GearComparison;
 
+    void PrepareVisit(const FMythicFirstVisit &Visit);
+    void CancelVisit();
+    TOptional<FMythicFirstVisit> TakeVisit();
+
     void WatchWind(UMaterialInstanceDynamic &Brush);
     void ReleaseWind(UMaterialInstanceDynamic &Brush);
     /** Resume a recipe if the next station also offers it. */
@@ -66,6 +71,8 @@ public:
     }
 
 private:
+    TOptional<FMythicFirstVisit> PendingVisit;
+    FUniqueNetIdRepl VisitingUser;
 	mutable TSharedPtr<FMythicMenuView> MenuView;
     void UpdateWindView(const FVector &Camera, double ViewYaw);
     TArray<TWeakObjectPtr<UMaterialInstanceDynamic>> WindBrushes;

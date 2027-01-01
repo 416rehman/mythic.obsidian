@@ -2,6 +2,7 @@
 
 #include "Mass/MythicPopulationAdmission.h"
 #include "MassEntityConfigAsset.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Replication/MythicMassViewers.h"
 #include "Settings/MythicClockSettings.h"
 #if WITH_EDITOR
@@ -133,6 +134,10 @@ FMythicStature FMythicBodyTuning::SampleStature(uint32 Person) const {
     const float Head = (1.f + HeadByHeight * Extra) / Stature.Scale;
     Stature.HeadSize = FMath::Clamp((Head - 1.f) / HeadReach + Draw(Random, HeadSpread), -1.f, 1.f);
     return Stature;
+}
+
+void FMythicBaseCloth::Apply(UMaterialInstanceDynamic& Material, FName PartId, FName MaterialSlot) const {
+    if (MaterialSlot == Slot && Parts.Contains(PartId)) Material.SetVectorParameterValue(Parameter, Dye);
 }
 
 float FMythicBodyTuning::Brightness(const FMythicBodyShape& Body, FName Parameter) const {

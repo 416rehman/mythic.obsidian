@@ -154,6 +154,9 @@ static bool ExerciseMounts(FAutomationTestBase& Test, UGameInstance& Game) {
         Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range + Step));
         Test.TestTrue(TEXT("A distant mount explains the range limit"), !Call() && !Refusal.IsEmpty());
         const auto OutOfRange = Refusal;
+        const FString* Reason = FTextInspector::GetSourceString(OutOfRange);
+        Test.TestTrue(TEXT("The whistle explains the refusal without giving movement instructions"),
+            OutOfRange.ShouldGatherForLocalization() && Reason && !Reason->Contains(TEXT("Move closer")));
         Rider->SetActorLocation(Feet.GetLocation() + FVector::ForwardVector * (Range * .5f));
         auto& Route = Manager.GetFragmentDataChecked<FMythicNpcAgentFragment>(Animal);
         Route.bEngaged = true;

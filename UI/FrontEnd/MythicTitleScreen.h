@@ -8,6 +8,7 @@
 #include "OnlineSubsystemTypes.h"
 #include "MVVMViewModelBase.h"
 #include "UI/MythicActivatableWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicTitleScreen.generated.h"
 
 class UMaterialInterface;
@@ -15,7 +16,8 @@ class UMythicClothImage;
 class UCommonSession_SearchResult;
 class UCommonSession_SearchSessionRequest;
 class UCommonTextBlock;
-class UEditableTextBox;
+class UMythicTextEntry;
+class UMythicAppearanceWidget;
 class UImage;
 class UListView;
 class UMythicSaveGameSubsystem;
@@ -41,7 +43,7 @@ enum class EMythicJourneyRecord : uint8 {
 
 UENUM()
 enum class EMythicJourneyCommand : uint8 {
-    Welcome, Settings, Create, Play, Host, SignIn, Join, Find, Refresh
+    Welcome, Settings, Create, Play, Host, SignIn, Join, Find, Refresh, Reveal, Conceal, Code
 };
 
 UCLASS(Abstract)
@@ -55,13 +57,19 @@ public:
 
     void SetChoice(const FText &Caption, UMaterialInterface *Picture, bool bEnabled = true);
     void ShowShortcut();
+#if WITH_EDITOR
+    void PreviewChoice(bool bCurrent);
+#endif
     void MuteClick();
+    void AllowStep(bool bAllowed);
 
     /** Optional device hint next to a choice with a direct shortcut. */
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonActionWidget> Shortcut;
 
 protected:
     virtual void NativePreConstruct() override;
+    UFUNCTION() void RefreshPrint(bool bGamepad);
+    UFUNCTION() void ShortcutReady();
     bool bShowShortcut = false;
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget)) TObjectPtr<class UMythicButtonFeedback> ChoiceLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Pictogram;
@@ -115,9 +123,12 @@ class MYTHIC_API UMythicJourneyRow : public UMythicListEntry {
 
 public:
     void ShowRecord(const UMythicJourneyVM &Entry);
+    void MarkRecord(bool bSelected, bool bListFocused);
 
 protected:
     virtual void NativeOnListItemObjectSet(UObject *Object) override;
+
+    virtual void PaintSelection(bool bSelected) override;
 
     /** Printed identities shared by saved journeys, online worlds and the party roster. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
@@ -135,6 +146,7 @@ class MYTHIC_API UMythicTitleScreen : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -157,11 +169,8 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UButton> AccessRight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> AccessNote;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Commands;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DismissCue;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> DismissLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> ChooseSymbol;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonActionWidget> DismissSymbol;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Choices;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TitleFit;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LastCharacter;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Connection;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Lamp;
@@ -173,27 +182,36 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Journey;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyTitle;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> JourneyNote;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UEditableTextBox> CharacterName;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Credits;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Footer;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ChooseSpace;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> ChooseLabel;
+    FText DefaultChoice;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicTextEntry> NameField;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicAppearanceWidget> Creator;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> TitleCloth;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> StandardCloth;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> ChapterWidth;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> WelcomeIndigo;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TitleFoot;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> RecordWindow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> Records;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicCollectionBar> FindGame;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Forward;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Alternate;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> Erase;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ReturnBtn;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> Erase;
+    UPROPERTY(Transient) TObjectPtr<UMaterialInterface> ErasePrint;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicJourneyButton> ReturnBtn;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Message;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> TitleNotice;
 
     /** The first visit uses the same definitions, options and input as the full settings screen. */
     UPROPERTY(meta = (BindWidget))
-    TObjectPtr<class UVerticalBox> ComfortRows;
+    TObjectPtr<class UPanelWidget> ComfortRows;
 
     /** Ordered property names from the settings catalogue for the first visit. A shorter list leaves more room for larger type. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
     TArray<FName> ComfortOptions;
-
-    /** First-visit preference control. Leave room for its label at the largest text size. */
-    UPROPERTY(EditDefaultsOnly, Category = "Journey")
-    TSubclassOf<class UMythicSettingRowBase> ComfortControl;
 
     /** A print for each action whose meaning changes as the player turns a page. */
     UPROPERTY(EditDefaultsOnly, Category = "Journey")
@@ -213,6 +231,9 @@ protected:
 
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool ComfortPool{*this};
+
+    friend struct FMythicCollectionStudy;
     void Show(EMythicJourneyPage Target, FText Reason = FText());
     void Present(EMythicJourneyPage Target, FText Reason);
     UWidget *ChapterBody() const;
@@ -225,8 +246,12 @@ private:
     UCommonTextBlock *Notice() const;
     void Remember(UWidget *Widget);
     void ReleaseRecordAction();
+    UFUNCTION() void DeviceChanged(bool bGamepad);
+    void RefreshChoiceCue(const FWidgetPath *Next = nullptr);
+    void AcceptRecord();
     void OpenRecord(UObject *Object);
     void OpenSettings();
+    void FinishCreation(bool bAccepted);
     void Continue();
     void Choose();
     void Other();
@@ -245,11 +270,13 @@ private:
     UFUNCTION() void NameChanged(const FText &Text);
     UFUNCTION() void NameCommitted(const FText &Text, ETextCommit::Type Method);
     bool IsCodePage() const;
+    bool OfferCode() const;
     FTimerHandle Wait;
     FDelegateHandle FriendSearch;
     int32 FriendUserIndex = INDEX_NONE;
     uint32 SearchGeneration = 0;
     EMythicBrowse Browse = EMythicBrowse::Open;
+    void RefreshVisitor();
     void StartJoin();
     void RequestListings(uint32 Revision);
     void ListingsReady(bool bSuccess, const FText &Error, uint32 Revision);
@@ -286,7 +313,10 @@ private:
     FUIActionBindingHandle RecordAction;
     FText JoinProblem;
     FString BeforeCreation;
-    bool bChoosingHost = false;
+    EMythicJourneyPage AfterRoster = EMythicJourneyPage::Title;
+    FString VisitorId;
+    FText VisitNote;
+    bool bCanChangeVisitor = false;
     uint32 TitleRevision = 0;
     uint32 OpenRevision = 0;
     // Search choices are weak. Keep the hidden records alive until the player leaves this source.

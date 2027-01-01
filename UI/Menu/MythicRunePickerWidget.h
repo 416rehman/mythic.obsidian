@@ -5,6 +5,7 @@
 #include "Progression/Runes/MythicRuneComponent.h"
 #include "UI/Menu/MythicRunePickerCellWidget.h"
 #include "UI/MythicActivatableWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicRunePickerWidget.generated.h"
 
 class UButton;
@@ -92,6 +93,7 @@ public:
     EMythicRuneWorn GetCellWorn(int32 CellIndex) const;
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -206,6 +208,8 @@ protected:
     TObjectPtr<UWidgetAnimation> CloseAnim;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool SocketPool{*this};
+
     friend struct FMythicCollectionStudy;
     void BuildLibrary();
     void PrepareCells();

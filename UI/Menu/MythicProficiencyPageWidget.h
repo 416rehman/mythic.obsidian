@@ -19,6 +19,7 @@ class UVerticalBox;
 class UMythicBoundActionButton;
 class UMythicBarWidget;
 class UMythicClothImage;
+class UMythicRouteInk;
 class UMythicStatComponent;
 class USizeBox;
 
@@ -165,7 +166,7 @@ class MYTHIC_API UMythicGrantLine : public UUserWidget {
     GENERATED_BODY()
 
 public:
-    void Present(const FProficiencyGrantPreview &Grant);
+    void Present(const FProficiencyGrantPreview &Grant, float WrapWidth = 0.f);
     TSoftObjectPtr<UTexture2D> SymbolFor(const FProficiencyGrantPreview &Grant) const;
 
 protected:
@@ -184,6 +185,7 @@ class MYTHIC_API UMythicProficiencyPageWidget : public UMythicReadingPage {
 protected:
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual bool TryHandleNestedBackAction() override;
+    virtual void NativePreConstruct() override;
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -197,7 +199,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ArtFit;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> MapSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Field;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicClothImage> Road;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRouteInk> Road;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCanvasPanel> Stops;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Emblem;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Trade;
@@ -246,8 +248,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FLinearColor ToolInk;
     /** CommonUI seal placed at each milestone in the chosen trade. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TSubclassOf<UMythicMilestoneLine> MilestoneClass;
-    /** Vector inputs of the path material in road order, one per bend. */
-    UPROPERTY(EditDefaultsOnly, Category = "Proficiency") TArray<FName> BendParameters;
     /** Road fraction when the brush starts moving, from zero to one. */
     UPROPERTY(EditDefaultsOnly, Category = "Proficiency") FName PreviousParameter;
     /** Road fraction at the end of the stroke, from zero to one. */

@@ -1,7 +1,5 @@
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Player/MythicPlayerState.h"
 #include "Subsystem/SaveSystem/Character/CharacterData.h"
@@ -9,6 +7,7 @@
 #include "World/Harvesting/MythicHarvestRewardEscrowComponent.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCharacterNameTest,
                                  "Mythic.SaveSystem.CharacterName",
@@ -25,18 +24,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCharacterNameTest,
  * asserted properties of the FString it had just constructed and stayed green with the guard deleted.
  */
 bool FMythicCharacterNameTest::RunTest(const FString &Parameters) {
-    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
-
-    AMythicPlayerState *PlayerState = World->SpawnActor<AMythicPlayerState>();
+    AMythicPlayerState *PlayerState = Fixture.World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("the player state spawned"), PlayerState)) {
         return false;
     }

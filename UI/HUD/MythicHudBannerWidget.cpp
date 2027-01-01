@@ -13,6 +13,9 @@
 #include "Player/MythicPlayerController.h"
 #include "UI/Menu/MythicProficiencyPageWidget.h"
 #include "GameFramework/Pawn.h"
+#include "Character/Appearance/MythicAppearanceRenderer.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "World/Death/MythicCorpseConfig.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -226,7 +229,7 @@ void UMythicHudBannerWidget::PresentAward(const FMythicAwardReading &Reading) {
     FMythicUIStyle::SetOptionalText(AwardDetail, Reading.Detail, Style.Caution);
     const bool bGrant = !Reading.Grant.Description.IsEmptyOrWhitespace();
     Grant->SetVisibility(bGrant ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    if (bGrant) Grant->Present(Reading.Grant);
+    if (bGrant) Grant->Present(Reading.Grant, AwardDetail->GetWrapTextAt());
 
     const bool bBonus = Current.Proficiency && Current.Award.Grant != INDEX_NONE;
     const auto Symbol = bBonus ? Grant->SymbolFor(Reading.Grant) : Reading.Icon;
@@ -250,10 +253,15 @@ void UMythicHudBannerWidget::PresentAward(const FMythicAwardReading &Reading) {
     }
     UMythicInterfaceAudioSubsystem::Respond(this, Reading.bMajor ? EMythicInterfaceSound::Gilt : EMythicInterfaceSound::Knot);
     APawn *Pawn = GetOwningPlayerPawn();
-    if (!bQuiet && Celebration && Pawn && Pawn->IsLocallyControlled() && Pawn->GetRootComponent()) {
-        PlayerSparks = UNiagaraFunctionLibrary::SpawnSystemAttached(Celebration, Pawn->GetRootComponent(),
-            NAME_None, FVector(0.f, 0.f, -58.f), FRotator::ZeroRotator, EAttachLocation::KeepRelativeOffset, true);
-    }
+    if (bQuiet || !Celebration || !Pawn || !Pawn->IsLocallyControlled() || !Pawn->GetRootComponent()) return;
+
+    // Follow the actor without inheriting the spine’s rotation when running or turning.
+    const auto *Look = Pawn->FindComponentByClass<UMythicAppearanceRenderer>();
+    const auto *Pose = Look ? Look->GetWorldPoseDriver() : nullptr;
+    const FName Chest = FMythicCorpseConfig::Get().Bones.Chest;
+    if (!Pose || !Pose->DoesSocketExist(Chest)) return;
+    PlayerSparks = UNiagaraFunctionLibrary::SpawnSystemAttached(Celebration, Pawn->GetRootComponent(),
+        NAME_None, Pose->GetSocketLocation(Chest), FRotator::ZeroRotator, EAttachLocation::KeepWorldPosition, true);
 }
 
 void UMythicHudBannerWidget::StopSparks() {

@@ -15,9 +15,7 @@ class UMythicMenuShell;
 class UMythicDialoguePanel;
 class UMythicContainerMenuWidget;
 class UMythicNameplateLayer;
-class UMythicCombatUtilityOverlay;
 class UMythicGameplayWheel;
-class UOverlay;
 class UNamedSlot;
 class UCommonUIActionRouterBase;
 struct FMythicContainerVisit;
@@ -142,22 +140,10 @@ protected:
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<class UMythicHudBannerWidget> HudBanner;
 
-    /**
-     * Optional HUD-owned slot for the one local-player nameplate layer. The Blueprint supplies layout/z-order; C++
-     * creates at most one configured layer after the HUD exists. Null safely disables nameplates for that HUD.
-     */
-    UPROPERTY(BlueprintReadOnly, Category = "World Presentation", meta = (BindWidgetOptional))
-    TObjectPtr<UNamedSlot> WorldOverlaySlot;
+    /** Authored beside the party signals so the HUD designer owns their order and safe area. */
+    UPROPERTY(BlueprintReadOnly, Category = "World Presentation", meta = (BindWidget))
+    TObjectPtr<UMythicNameplateLayer> NameplateLayer;
 
-    /** Native/Blueprint layer class created once inside WorldOverlaySlot; null leaves the slot intentionally empty. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Presentation")
-    TSubclassOf<UMythicNameplateLayer> NameplateLayerClass;
-
-    /** Passive signals for this local player's party. Use the same overlay for every gameplay camera. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Presentation")
-    TSubclassOf<UMythicCombatUtilityOverlay> PartySignalsClass;
-
-    /** Returns the live local-player layer, or null when the HUD has no slot/class or creation failed. */
     UFUNCTION(BlueprintPure, Category = "World Presentation")
     UMythicNameplateLayer *GetNameplateLayer() const { return NameplateLayer; }
 
@@ -241,13 +227,6 @@ private:
 
     UPROPERTY(Transient) FUserWidgetPool WorldLayers{*this};
 
-    /** Runtime layer owned by WorldOverlaySlot; never persisted and never shared across split-screen local players. */
-    UPROPERTY(Transient)
-    TObjectPtr<UMythicNameplateLayer> NameplateLayer;
-
-    /** Stack preserves the existing nameplate child and owns the passive ping sibling. */
-    UPROPERTY(Transient) TObjectPtr<UOverlay> WorldOverlayStack;
-    UPROPERTY(Transient) TObjectPtr<UMythicCombatUtilityOverlay> CombatUtilityOverlay;
     UPROPERTY(Transient) TObjectPtr<UMythicGameplayWheel> GameplayWheel;
 
 

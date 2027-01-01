@@ -1,7 +1,6 @@
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 
 #include "CommonActionWidget.h"
-#include "Blueprint/WidgetTree.h"
 #include "Components/VerticalBox.h"
 #include "Components/Image.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -21,8 +20,52 @@
 
 void UMythicConfirmPromptWidget::Ask(const FText &Title, const FText &Body, const FText &Confirm, const FText &Decline,
                                      FMythicPromptAnswered Answered) {
-    OnAnswered = MoveTemp(Answered);
     SetQuestion(Title, Body, Confirm, Decline);
+    OnAnswered = MoveTemp(Answered);
+}
+
+void UMythicConfirmPromptWidget::AwaitSave(FText Title, FText Body, FText Stay, FMythicPromptAnswered Cancel) {
+    if (bSaving && bAsking) return;
+    bSaving = true;
+    bAsking = true;
+    OnAnswered = MoveTemp(Cancel);
+    OnConfirm.Clear();
+    ClearDeadline();
+    auto *Panel = GetRootWidget();
+    // Closing the window can start a save without a preceding question.
+    if (!IsActivated() || ConfirmText.IsEmpty()) Panel->SetRenderOpacity(0.f);
+    ConfirmText = FText();
+    DeclineText = MoveTemp(Stay);
+    UMythicUIManagerSubsystem::Transition(Panel, ESlateVisibility::Collapsed,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::ShowSave, MoveTemp(Title), MoveTemp(Body)));
+}
+
+void UMythicConfirmPromptWidget::ShowSave(FText Title, FText Body) {
+    if (!bSaving || !bAsking) return;
+    TitleTextWidget->SetText(Title);
+    DescriptionTextWidget->SetText(Body);
+    ShowButtons();
+    UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::HitTestInvisible,
+        FSimpleDelegate::CreateUObject(this, &ThisClass::OfferStay), 1.f, FMythicUIStyle::Get().RevealSeconds);
+}
+
+void UMythicConfirmPromptWidget::OfferStay() {
+    GetRootWidget()->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+    if (IsActivated()) RequestRefreshFocus();
+}
+
+void UMythicConfirmPromptWidget::CommitDeparture() {
+    if (!bSaving) return;
+    // Keep the menu covered until travel takes over. The checkpoint can no longer be cancelled.
+    bAsking = false;
+    OnAnswered.Unbind();
+    UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::Collapsed);
+}
+
+bool UMythicConfirmPromptWidget::NativeOnHandleBackAction() {
+    if (!bSaving) return Super::NativeOnHandleBackAction();
+    Answer(EMythicPromptAnswer::Dismissed);
+    return true;
 }
 
 void UMythicConfirmPromptWidget::AskChoices(const FText &Title, const FText &Body, const FText &Cancel,
@@ -31,15 +74,12 @@ void UMythicConfirmPromptWidget::AskChoices(const FText &Title, const FText &Bod
     if (!ensure(ChoiceList && ChoiceClass && !Choices.IsEmpty())) return;
     UCommonButtonBase *Previous = nullptr;
     for (auto &Choice : Choices) {
-        auto *Button = WidgetTree->ConstructWidget<UMythicJourneyButton>(ChoiceClass);
+        auto *Button = ChoicePool.GetOrCreateInstance<UMythicJourneyButton>(ChoiceClass);
         Button->SetChoice(Choice.Caption, Choice.Mark);
-        Button->OnClicked().AddWeakLambda(this, [this, Button, Selected = MoveTemp(Choice.Selected)] {
-            if (!bAsking || Button->GetParent() != ChoiceList.Get()) return;
-            OnAnswered = FMythicPromptAnswered::CreateLambda([Selected](EMythicPromptAnswer Given) {
-                if (Given == EMythicPromptAnswer::Confirmed) Selected.ExecuteIfBound();
-            });
-            Answer(EMythicPromptAnswer::Confirmed);
-        });
+        if (!Button->OnClicked().IsBoundToObject(this)) {
+            Button->OnClicked().AddUObject(this, &ThisClass::Choose, Button);
+        }
+        ChoiceActions.Add(MoveTemp(Choice.Selected));
         ChoiceList->AddChild(Button);
         if (Previous) {
             Previous->SetNavigationRuleExplicit(EUINavigation::Down, Button);
@@ -53,10 +93,30 @@ void UMythicConfirmPromptWidget::AskChoices(const FText &Title, const FText &Bod
     RequestRefreshFocus();
 }
 
+void UMythicConfirmPromptWidget::Choose(UMythicJourneyButton *Button) {
+    const int32 Index = ChoiceList->GetChildIndex(Button);
+    if (!bAsking || !ChoiceActions.IsValidIndex(Index)) return;
+    // Answer may time out or the action may ask another question on this prompt.
+    OnAnswered = FMythicPromptAnswered::CreateLambda([Action = MoveTemp(ChoiceActions[Index])](EMythicPromptAnswer Given) {
+        if (Given == EMythicPromptAnswer::Confirmed) Action.ExecuteIfBound();
+    });
+    Answer(EMythicPromptAnswer::Confirmed);
+}
+
 void UMythicConfirmPromptWidget::SetQuestion(FText Title, FText Body, FText Confirm, FText Decline) {
+    if (bSaving) {
+        bSaving = false;
+        UMythicUIManagerSubsystem::Transition(GetRootWidget(), ESlateVisibility::SelfHitTestInvisible);
+    }
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Open);
+    OnAnswered.Unbind();
     if (ChoiceList && ChoiceList->GetChildrenCount()) {
+        ChoiceActions.Reset();
+        for (auto *Button : ChoicePool.GetActiveWidgets()) {
+            Button->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
+        }
         ChoiceList->ClearChildren();
+        ChoicePool.ReleaseAll();
         ChoiceList->SetVisibility(ESlateVisibility::Collapsed);
         CloseBtn->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Escape);
     }
@@ -118,7 +178,7 @@ void UMythicConfirmPromptWidget::ClearDeadline() {
 }
 
 void UMythicConfirmPromptWidget::Answer(EMythicPromptAnswer Given) {
-    if (!bAsking) return;
+    if (!bAsking || (bSaving && Given == EMythicPromptAnswer::Confirmed)) return;
     if (Deadline > 0. && FPlatformTime::Seconds() >= Deadline) Given = EMythicPromptAnswer::Dismissed;
     Report(Given);
     if (!bAsking) DeactivateWidget();
@@ -128,6 +188,7 @@ void UMythicConfirmPromptWidget::Report(const EMythicPromptAnswer Given) {
     // Prompts are pooled, so nothing bound for this question may still be bound for the next one.
     ClearDeadline();
     bAsking = false;
+    ChoiceActions.Reset();
     UMythicInterfaceAudioSubsystem::Respond(this, Given == EMythicPromptAnswer::Confirmed
         ? EMythicInterfaceSound::Accept : EMythicInterfaceSound::Back);
     const FMythicPromptAnswered Answered = MoveTemp(OnAnswered);
@@ -142,6 +203,11 @@ void UMythicConfirmPromptWidget::ShowButtons() {
     if (auto *Label = Cast<UTextBlock>(ConfirmBtn->GetWidgetFromName(ButtonLabelName))) Label->SetText(ConfirmText);
     if (auto *Label = Cast<UTextBlock>(CloseBtn->GetWidgetFromName(ButtonLabelName))) Label->SetText(DeclineText);
     ConfirmBtn->SetVisibility(ConfirmText.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible);
+}
+
+void UMythicConfirmPromptWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    ChoicePool.ReleaseAllSlateResources();
 }
 
 void UMythicConfirmPromptWidget::NativeOnInitialized() {
@@ -180,6 +246,8 @@ void UMythicConfirmPromptWidget::NativeOnDeactivated() {
     CoveredMenu.Reset();
     Super::NativeOnDeactivated();
     if (bAsking) Report(EMythicPromptAnswer::Dismissed);
+    ConfirmText = FText();
+    if (bSaving) UMythicUIManagerSubsystem::CancelTransition(GetRootWidget());
 }
 
 UWidget *UMythicConfirmPromptWidget::NativeGetDesiredFocusTarget() const {

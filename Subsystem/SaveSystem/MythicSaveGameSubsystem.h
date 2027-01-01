@@ -18,6 +18,7 @@ class AMythicPlayerState;
 class APlayerState;
 class UMythicSaveGame;
 struct FMythicLivingWorldCapture;
+struct FUniqueNetIdRepl;
 class USaveGame;
 namespace UE { class FManualResetEvent; }
 
@@ -40,7 +41,7 @@ DECLARE_DELEGATE_OneParam(FMythicDurableCharacterSaveComplete,
 
 /** A read-only check before the local player leaves the title. */
 enum class EMythicRosterState : uint8 { Ready, Older, Newer, Unavailable };
-DECLARE_DELEGATE_OneParam(FMythicRosterChecked, EMythicRosterState);
+DECLARE_DELEGATE_TwoParams(FMythicRosterChecked, EMythicRosterState, const FMythicFirstVisit &);
 
 enum class EMythicCharacterLoadResult : uint8 {
     Loaded,
@@ -170,6 +171,9 @@ public:
 
     static FString ResolveGuestCharacterSlot(const FGuid &VerifiedProfile);
 
+    /** A local profile follows a signed-in account or the offline player index. */
+    static FString ResolveLocalProfile(const FUniqueNetIdRepl &Account, int32 PlayerIndex);
+
     /** A remote guest has no slot until the server verifies its profile and claims the character. */
     static FString ResolveCharacterSlot(const APlayerState *PlayerState, const FMythicCharacterSlotClaims &Claims);
 
@@ -287,11 +291,20 @@ public:
 
     /** The local profile owns its roster. A remote controller never chooses a host's local save. */
     TArray<FMythicCharacterMetadata> GetLocalCharacters(const APlayerController &Controller);
+
+    /** A successful read can return an empty list on the first visit. */
+    bool HasReadableRoster() const { return CharacterManifest != nullptr; }
+    static FText RosterReadError();
     FString GetLocalSelection(const APlayerController &Controller);
     static EMythicRosterState InspectCharacter(const FString &Slot, const UMythicSaveGame *Save);
     void CheckLocalCharacter(const APlayerController &Controller, const FString &CharacterId, FMythicRosterChecked Complete);
     bool SelectLocalCharacter(const APlayerController &Controller, const FString &CharacterId);
-    bool CreateLocalCharacter(const APlayerController &Controller, const FString &Name, FText &Error);
+    /** Empty on success. Applies the same visible-character limit in the fitting room and at save time. */
+    static FText LocalNameError(const FString &Name);
+    /** Called only for a new server character, after the server has established the slot. */
+    bool CreateVisitor(const FString &Slot, const FMythicFirstVisit &Visit, FText &Error);
+    bool CreateLocalCharacter(const APlayerController &Controller, const FString &Name,
+                              const FMythicAppearanceRecipe &Look, FText &Error);
     bool DeleteLocalCharacter(const APlayerController &Controller, const FString &CharacterId);
 
     static bool CanLiveInRoster(const UMythicSaveGameManifest &Manifest, const FString &Profile,
@@ -322,7 +335,14 @@ public:
 
     int32 GetPendingWorldLoadCount() const { return PendingWorldLoadSlots.Num(); }
 
+    /** Reads and writes that notify the local interface, excluding silent durability work. */
+    bool HasVisibleSaveActivity() const;
+
 private:
+
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicFieldIndicatorsTest;
+#endif
 
     struct FHistory {
         uint64 Latest = 0;
@@ -394,6 +414,8 @@ private:
      * slot had first. False when a write failed; an overwritten save then stays, retired, and is replaced again when it
      * next loads.
      */
+    bool StartCharacter(const FString &Slot, const FString &Profile, const FString &Name,
+                        const FMythicAppearanceRecipe &Look, FText &Error);
     bool WriteNewCharacter(UMythicSaveGame &Save, const FMythicCharacterMetadata &Character,
                            const FGuid &OverwrittenLedgerEpoch);
 

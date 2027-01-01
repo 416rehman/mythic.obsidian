@@ -33,7 +33,9 @@ void UMythicPlayerStatusViewModel::InitializeForASC(UMythicCombatComponent *InAS
         if (const auto *Component = ASC.Get()) MaxHealthV = Component->GetHealthSample().Maximum;
         CurHealth = After;
         SetHealthPercent(MaxHealthV > 0.f ? FMath::Clamp(After / MaxHealthV, 0.f, 1.f) : 0.f);
-        if (After < Before) OnHealthDamaged.Broadcast((Before - After) / FMath::Max(1.f, MaxHealthV), HealthPercent);
+        // Lowering a maximum can clamp a full bar without a hit.
+        const float Loss = FMath::Min(Before, MaxHealthV) - After;
+        if (Loss > 0.f) OnHealthDamaged.Broadcast(Loss / FMath::Max(1.f, MaxHealthV), HealthPercent);
     });
 
     const FGameplayTag StatusTags[] = {GAS_STATE_INCOMBAT, GAS_STATE_EXHAUSTED};
@@ -71,6 +73,19 @@ void UMythicPlayerStatusViewModel::HandleRuneBadgesDirty() {
     RebuildRuneBadges();
 }
 
+void FMythicRuneBadgeEntry::SetWindow(double ServerStart, double ServerEnd, double Offset) {
+    bTimed = ServerEnd > 0.0;
+    StartTimeSeconds = bTimed ? ServerStart + Offset : 0.0;
+    EndTimeSeconds = bTimed ? ServerEnd + Offset : 0.0;
+}
+
+float FMythicRuneBadgeEntry::ProgressAt(double LocalTime) const {
+    if (!bTimed) return State == EMythicRuneHudState::Active ? 1.f : 0.f;
+    const double Span = EndTimeSeconds - StartTimeSeconds;
+    const float Remaining = Span > 0.0 ? static_cast<float>(FMath::Clamp((EndTimeSeconds - LocalTime) / Span, 0.0, 1.0)) : 0.f;
+    return State == EMythicRuneHudState::Cooldown ? 1.f - Remaining : Remaining;
+}
+
 void UMythicPlayerStatusViewModel::RebuildRuneBadges() {
     RuneBadges.Reset();
     if (const UMythicRuneComponent *R = Runes.Get()) {
@@ -91,8 +106,7 @@ void UMythicPlayerStatusViewModel::RebuildRuneBadges() {
             Entry.Name = Rune->Name;
             Entry.State = Item.State;
             Entry.BadgeStatus = Rune->BadgeStatus;
-            Entry.StartTimeSeconds = Item.ServerStartTimeSeconds + Offset;
-            Entry.EndTimeSeconds = Item.ServerEndTimeSeconds > 0.0 ? Item.ServerEndTimeSeconds + Offset : 0.0;
+            Entry.SetWindow(Item.ServerStartTimeSeconds, Item.ServerEndTimeSeconds, Offset);
             Entry.Stacks = Item.Stacks;
         }
         RuneBadges.Sort([](const FMythicRuneBadgeEntry &A, const FMythicRuneBadgeEntry &B) { return A.SlotIndex < B.SlotIndex; });

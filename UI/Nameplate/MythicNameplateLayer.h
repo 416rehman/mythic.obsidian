@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
 #include "UI/Nameplate/MythicNameplateTypes.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicNameplateLayer.generated.h"
 
 class UCanvasPanel;
@@ -18,6 +19,7 @@ class MYTHIC_API UMythicNameplateLayer : public UUserWidget {
     GENERATED_BODY()
 
 public:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
@@ -82,7 +84,7 @@ public:
     /** Returns raw player-screen pixels per authored logical pixel, including local accessibility scale. */
     float GetScreenPixelsPerLogicalPixel() const;
 
-    /** Returns the exact resident visual style used by the pooled widgets, or the native validated fallback. */
+    /** The resident style used by the pooled widgets, from this layer or its policy. */
     const UMythicNameplateVisualStyle *GetVisualStyle() const;
 
     /** Returns the authored policy supplied to this layer, or null when native shipping defaults are active. */
@@ -99,7 +101,7 @@ protected:
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Nameplate", meta = (BindWidgetOptional))
     TObjectPtr<UCanvasPanel> PlateCanvas;
 
-    /** Blueprint visual class instantiated only during initialization; null uses the native allocation-stable base. */
+    /** The nameplate Widget Blueprint used to fill the pool once. Clear it to suppress nameplates. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Nameplate")
     TSubclassOf<UMythicNameplateWidget> NameplateWidgetClass;
 
@@ -111,11 +113,13 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Nameplate")
     TObjectPtr<UMythicNameplatePolicy> Policy;
 
-    /** Project visual tokens applied to every prewarmed plate and the action rail; policy may supply the same asset. */
+    /** Optional override for this layer. Leave empty to use the policy’s style on all names and actions. */
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Nameplate")
     TObjectPtr<UMythicNameplateVisualStyle> VisualStyle;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool Presenters{*this};
+
     friend struct FMythicNameplateLayerTestAccess;
     friend struct FMythicControlsInteractionTestAccess;
 

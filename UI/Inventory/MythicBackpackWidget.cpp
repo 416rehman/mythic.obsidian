@@ -43,6 +43,8 @@
 
 void UMythicBackpackWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
+    // The cursor owns this visual while a source tile can be recycled by filtering or scrolling.
+    CarriedItem->RemoveFromParent();
     Gems = NewObject<UInventoryTabVM>(this);
     Gems->Initialize(LOCTEXT("GemsTab", "Gems"), GemsIcon, {}, true, false, {});
     UMythicPackTab::BindCaption(*Compartments, *PackFooter, *TabPreview);
@@ -640,9 +642,10 @@ bool UMythicPackTab::NativeOnDrop(const FGeometry &Geometry, const FDragDropEven
 
 void UMythicInventoryCell::NativeOnListItemObjectSet(UObject *Object) {
     UnbindSlot();
-    Super::NativeOnListItemObjectSet(Object);
     auto *Model = CastChecked<UItemSlotVM>(Object);
     ItemSlot = Model;
+    bOccupiedSlot = Model->TryGetItemInstance() && Model->GetQuantity() > 0;
+    Super::NativeOnListItemObjectSet(Object);
     using FFields = UItemSlotVM::FFieldNotificationClassDescriptor;
     const auto Changed = INotifyFieldValueChanged::FFieldValueChangedDelegate::CreateWeakLambda(
         this, [this](UObject *, UE::FieldNotification::FFieldId) { RefreshMarks(); });
@@ -653,11 +656,21 @@ void UMythicInventoryCell::NativeOnListItemObjectSet(UObject *Object) {
     RefreshMarks();
 }
 
+void UMythicInventoryCell::PaintSelection(bool bSelected) {
+    Super::PaintSelection(bSelected && bOccupiedSlot);
+    UMythicUIManagerSubsystem::Transition(EmptyFocus,
+        bSelected && !bOccupiedSlot ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
 void UMythicInventoryCell::RefreshMarks() {
     const auto *Model = ItemSlot.Get();
     if (!Model) return;
     const auto *Item = Model->TryGetItemInstance();
     const bool bOccupied = Item && Model->GetQuantity() > 0;
+    if (bOccupiedSlot != bOccupied) {
+        bOccupiedSlot = bOccupied;
+        PaintSelection(IsListItemSelected());
+    }
     IconImage->SetItem(bOccupied ? Item->GetItemDefinition() : nullptr);
     StackLabel->SetText(bOccupied ? Model->GetQuantityText() : FText::GetEmpty());
     auto *Placeholder = bOccupied ? nullptr : Model->GetEmptySlotIcon();
@@ -698,7 +711,7 @@ void UMythicInventoryCell::UnbindSlot() {
     UMythicUIManagerSubsystem::CancelTransition(IconImage);
     UMythicUIManagerSubsystem::CancelTransition(Pocket);
     UMythicUIManagerSubsystem::CancelTransition(JunkMark);
-    for (UImage *Cue : {FitMark.Get(), RejectMark.Get(), TargetLight.Get()}) {
+    for (UImage *Cue : {EmptyFocus.Get(), FitMark.Get(), RejectMark.Get(), TargetLight.Get()}) {
         if (!Cue) continue;
         UMythicUIManagerSubsystem::CancelTransition(Cue);
         Cue->SetVisibility(ESlateVisibility::Collapsed);
@@ -782,6 +795,42 @@ FReply UMythicInventoryCell::NativeOnMouseButtonUp(const FGeometry &Geometry, co
     return FReply::Handled().ReleaseMouseCapture();
 }
 
+void UMythicInventoryCell::NativeOnMouseCaptureLost(const FCaptureLostEvent &CaptureLostEvent) {
+    Super::NativeOnMouseCaptureLost(CaptureLostEvent);
+    if (PressedItem.IsStructurallyValid()) {
+        PressedItem = {};
+        Press(false);
+    }
+}
+
+FVector2D UMythicBackpackWidget::CarrySize(const FGeometry &Icon, FVector2D Natural, float Dpi) {
+    const FVector2D Local = Icon.GetLocalSize();
+    if (Dpi <= 0.f || Local.X <= 0. || Local.Y <= 0.) return FVector2D::ZeroVector;
+    if (Natural.X <= 0. || Natural.Y <= 0.) Natural = Local;
+    const auto &Transform = Icon.GetAccumulatedRenderTransform();
+    const double Width = Transform.TransformVector(FVector2f(1.f, 0.f)).Size() * Local.X;
+    const double Height = Transform.TransformVector(FVector2f(0.f, 1.f)).Size() * Local.Y;
+    return Natural * (FMath::Min(Width / Natural.X, Height / Natural.Y) / Dpi);
+}
+
+UWidget *UMythicBackpackWidget::Carry(const UMythicIllustration &Source, const UMythicItemInstance &Item) {
+    const FVector2D Size = CarrySize(Source.GetCachedGeometry(), Source.GetBrush().GetImageSize(),
+                                     UWidgetLayoutLibrary::GetViewportScale(this));
+    if (Size.IsNearlyZero()) return nullptr;
+    CarriedItem->SetDesiredSizeOverride(Size);
+    if (Source.GetBrush().GetResourceObject()) CarriedItem->SetBrush(Source.GetBrush());
+    else CarriedItem->SetItem(Item.GetItemDefinition());
+    CarriedItem->SetColorAndOpacity(Source.GetColorAndOpacity());
+    CarriedItem->SetRenderOpacity(Source.GetRenderOpacity());
+    CarriedItem->SetVisibility(ESlateVisibility::HitTestInvisible);
+    return CarriedItem;
+}
+
+void UMythicSlotDrag::DragCancelled_Implementation(const FPointerEvent &PointerEvent) {
+    UMythicInterfaceAudioSubsystem::Respond(SourcePack.Get(), EMythicInterfaceSound::Release);
+    Super::DragCancelled_Implementation(PointerEvent);
+}
+
 void UMythicInventoryCell::NativeOnDragDetected(const FGeometry &Geometry, const FPointerEvent &Event,
                                                UDragDropOperation *&Operation) {
     Press(false);
@@ -789,18 +838,18 @@ void UMythicInventoryCell::NativeOnDragDetected(const FGeometry &Geometry, const
         PressedItem = {};
         return;
     }
+    auto *List = GetOwningListView();
+    auto *Pack = List ? List->GetTypedOuter<UMythicBackpackWidget>() : nullptr;
+    auto *Visual = Pack ? Pack->Carry(*IconImage, *PressedItem.ExpectedItem) : nullptr;
+    if (!Visual) {
+        PressedItem = {};
+        return;
+    }
     auto *Drag = NewObject<UMythicSlotDrag>();
     Drag->Source = PressedItem;
     PressedItem = {};
-    Drag->SourcePack = GetOwningListView()->GetTypedOuter<UMythicBackpackWidget>();
-    auto *Icon = NewObject<UMythicIllustration>(Drag);
-    Icon->SetBrush(IconImage->GetBrush());
-    // The dragged icon no longer inherits the scale of the pack.
-    const float Scale = UWidgetLayoutLibrary::GetViewportScale(this);
-    const FVector2D Size = IconImage->GetCachedGeometry().GetAbsoluteSize() / Scale;
-    Icon->SetDesiredSizeOverride(Size);
-    Icon->SetVisibility(ESlateVisibility::HitTestInvisible);
-    Drag->DefaultDragVisual = Icon;
+    Drag->SourcePack = Pack;
+    Drag->DefaultDragVisual = Visual;
     Drag->Pivot = EDragPivot::TopLeft;
     Drag->Offset = DragClearance;
     Operation = Drag;

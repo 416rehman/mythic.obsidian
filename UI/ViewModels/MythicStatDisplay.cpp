@@ -58,28 +58,25 @@ double ToDisplayDelta(float Delta, EMythicStatFormat Format) {
         : static_cast<double>(Delta);
 }
 
-FText FormatNumber(double Value, int32 DecimalPlaces) {
+int32 GrantPrecision(double DisplayValue, const FMythicStatNumberPresentation &Presentation) {
+    const int32 Places = EffectiveDecimalPlaces(Presentation);
+    const double Size = FMath::Abs(DisplayValue);
+    // A long track or fine roll can grant less than the normal display increment.
+    return Size > 0. && Size < 1. ? FMath::Max(Places, -FMath::FloorToInt(FMath::LogX(10., Size))) : Places;
+}
+
+FText FormatReading(double DisplayValue, const FMythicStatNumberPresentation &Presentation, int32 Precision,
+                    bool bSigned = false, bool bWithUnit = true) {
     FNumberFormattingOptions Options;
-    Options.SetMinimumFractionalDigits(0);
-    Options.SetMaximumFractionalDigits(DecimalPlaces);
-    return FText::AsNumber(Value, &Options);
-}
-
-FText BuiltInSuffix(EMythicStatFormat Format) {
-    switch (Format) {
-    case EMythicStatFormat::Percent:
-    case EMythicStatFormat::Multiplier:
-        return FText::FromString(TEXT("%"));
-    case EMythicStatFormat::PerSecond:
-        return NSLOCTEXT("MythicStats", "PerSecondSuffix", "/s");
-    default:
-        return FText::GetEmpty();
-    }
-}
-
-FText JoinNumberAndSuffix(const FText& Number, const FMythicStatNumberPresentation& Presentation) {
-    return FText::Format(NSLOCTEXT("MythicStats", "NumberWithSuffix", "{0}{1}{2}"),
-                         Number, BuiltInSuffix(Presentation.Format), Presentation.UnitSuffix);
+    Options.SetMinimumFractionalDigits(0).SetMaximumFractionalDigits(Precision).SetAlwaysSign(bSigned);
+    // The two bounds share a unit. Let the locale place the sign, percent symbol and surrounding spaces.
+    if (!bWithUnit) return FText::AsNumber(DisplayValue, &Options);
+    const bool bPercent = Presentation.Format == EMythicStatFormat::Percent || Presentation.Format == EMythicStatFormat::Multiplier;
+    const FText Number = bPercent ? FText::AsPercent(DisplayValue / 100., &Options) : FText::AsNumber(DisplayValue, &Options);
+    const FText Rate = Presentation.Format == EMythicStatFormat::PerSecond
+        ? NSLOCTEXT("MythicStats", "PerSecondSuffix", "/s") : FText();
+    if (Rate.IsEmpty() && Presentation.UnitSuffix.IsEmpty()) return Number;
+    return FText::Format(NSLOCTEXT("MythicStats", "NumberWithSuffix", "{0}{1}{2}"), Number, Rate, Presentation.UnitSuffix);
 }
 
 FMythicStatNumberPresentation DefaultPresentationForFormat(EMythicStatFormat Format) {
@@ -212,15 +209,16 @@ bool FMythicStatLine::IsAllBonus() const {
     return bPrimaryStatHasBonus && !PairedStatTag.IsValid() && FMath::IsNearlyZero(BaseValue);
 }
 
+EMythicStatTrend MythicStatDisplay::Trend(float Delta, EMythicStatComparisonDirection Direction) {
+    if (Direction == EMythicStatComparisonDirection::Neutral || Delta == 0.f) return EMythicStatTrend::Neutral;
+    const bool bImproves = (Delta > 0.f) == (Direction == EMythicStatComparisonDirection::HigherIsBetter);
+    return bImproves ? EMythicStatTrend::Better : EMythicStatTrend::Worse;
+}
+
 EMythicStatTrend FMythicStatLine::BonusTrend() const {
-    const auto Trend = [](float Delta, EMythicStatComparisonDirection Direction) {
-        if (Direction == EMythicStatComparisonDirection::Neutral || Delta == 0.f) return EMythicStatTrend::Neutral;
-        const bool bImproves = (Delta > 0.f) == (Direction == EMythicStatComparisonDirection::HigherIsBetter);
-        return bImproves ? EMythicStatTrend::Better : EMythicStatTrend::Worse;
-    };
-    const auto Primary = bPrimaryStatHasBonus ? Trend(BonusValue, ComparisonDirection) : EMythicStatTrend::Neutral;
+    const auto Primary = bPrimaryStatHasBonus ? MythicStatDisplay::Trend(BonusValue, ComparisonDirection) : EMythicStatTrend::Neutral;
     if (!bPairedStatHasBonus) return Primary;
-    const auto Capacity = Trend(PairedBonusValue, PairedComparisonDirection);
+    const auto Capacity = MythicStatDisplay::Trend(PairedBonusValue, PairedComparisonDirection);
     return !bPrimaryStatHasBonus || Capacity == Primary ? Capacity : EMythicStatTrend::Neutral;
 }
 
@@ -254,24 +252,17 @@ FText FormatValue(float Value, const FMythicStatNumberPresentation& Presentation
     }
 
     const double DisplayValue = ToDisplayNumber(Value, Presentation.Format);
-    return JoinNumberAndSuffix(FormatNumber(DisplayValue, EffectiveDecimalPlaces(Presentation)), Presentation);
+    return FormatReading(DisplayValue, Presentation, EffectiveDecimalPlaces(Presentation));
 }
 
 FText FormatRollRange(float Lower, float Upper, bool bBonus, const FMythicStatNumberPresentation& Presentation) {
-    const auto Endpoint = [bBonus, &Presentation](float Limit) {
+    if (!FMath::IsFinite(Lower) || !FMath::IsFinite(Upper)) return {};
+    const auto Endpoint = [bBonus, &Presentation](float Limit, bool bWithUnit) {
         const double Display = bBonus ? ToDisplayDelta(Limit, Presentation.Format) : ToDisplayNumber(Limit, Presentation.Format);
-        return FormatNumber(Display, EffectiveDecimalPlaces(Presentation));
+        return FormatReading(Display, Presentation, GrantPrecision(Display, Presentation), false, bWithUnit);
     };
     return FText::Format(NSLOCTEXT("MythicStats", "RollRange", "[{0}–{1}]"),
-        Endpoint(Lower), JoinNumberAndSuffix(Endpoint(Upper), Presentation));
-}
-
-static FText FormatSigned(float Delta, const FMythicStatNumberPresentation& Presentation, int32 Precision) {
-    const FText Magnitude = FormatNumber(FMath::Abs(ToDisplayDelta(Delta, Presentation.Format)), Precision);
-    const FText Signed = FText::Format(
-        NSLOCTEXT("MythicStats", "SignedNumber", "{0}{1}"),
-        Delta > 0.0f ? FText::FromString(TEXT("+")) : FText::FromString(TEXT("-")), Magnitude);
-    return JoinNumberAndSuffix(Signed, Presentation);
+        Endpoint(Lower, false), Endpoint(Upper, true));
 }
 
 FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation) {
@@ -280,17 +271,14 @@ FText FormatBonus(float Delta, const FMythicStatNumberPresentation& Presentation
         return FText::GetEmpty();
     }
 
-    return FormatSigned(Delta, Presentation, EffectiveDecimalPlaces(Presentation));
+    return FormatReading(ToDisplayDelta(Delta, Presentation.Format), Presentation, EffectiveDecimalPlaces(Presentation), true);
 }
 
 FText FormatAward(float Delta, const FMythicStatNumberPresentation& Presentation) {
     if (!FMath::IsFinite(Delta) || Delta == 0.f) return FText::GetEmpty();
 
-    // Dividing a goal across a long track can make one grant smaller than a displayed stat increment.
-    const double Value = FMath::Abs(ToDisplayDelta(Delta, Presentation.Format));
-    const int32 Places = EffectiveDecimalPlaces(Presentation);
-    const int32 Precision = Value < 1. ? FMath::Max(Places, -FMath::FloorToInt(FMath::LogX(10., Value))) : Places;
-    return FormatSigned(Delta, Presentation, Precision);
+    const double Value = ToDisplayDelta(Delta, Presentation.Format);
+    return FormatReading(Value, Presentation, GrantPrecision(Value, Presentation), true);
 }
 
 FText FormatValue(float Value, EMythicStatFormat Format) {

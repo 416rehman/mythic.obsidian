@@ -3,6 +3,7 @@
 #include "UI/Menu/MythicRunePickerCellWidget.h"
 #include "UI/MythicActivatableWidget.h"
 #include "Progression/Skills/MythicSkillComponent.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicAbilityPickerWidget.generated.h"
 
 class UMythicAbilityPickerWidget;
@@ -58,6 +59,7 @@ public:
     bool IsOnLayer() const { return bOnLayer; }
     UFUNCTION() void Refresh();
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -99,6 +101,8 @@ protected:
     UPROPERTY(Transient,meta=(BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> OpenAnim;
     UPROPERTY(Transient,meta=(BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> CloseAnim;
 private:
+    UPROPERTY(Transient) FUserWidgetPool EntryPool{*this};
+
     friend struct FMythicCollectionStudy;
     void BuildLibrary();
     void RefreshVisible();

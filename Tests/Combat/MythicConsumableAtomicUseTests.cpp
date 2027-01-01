@@ -4,6 +4,7 @@
 #include "GAS/Effects/MythicEffect.h"
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Tests/Combat/MythicConsumableUseTestTypes.h"
+#include "Tests/Itemization/MythicTestItemCatalog.h"
 #include "GAS/Life/MythicLifeComponent.h"
 #include "GAS/MythicCombatComponent.h"
 #include "GAS/Effects/MythicVitalEffect.h"
@@ -16,6 +17,8 @@
 #include "Tests/GAS/MythicHeldEffects.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Stats/MythicStatDefinition.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableActionFragment.h"
 #include "Itemization/Cooking/MythicCookingRecipe.h"
 #include "Itemization/Cooking/MythicCookingCore.h"
@@ -88,10 +91,12 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto* Owner=World->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("real inventory/controller owner"),Owner)) return false;
-    Owner->SetPlayer(NewObject<ULocalPlayer>(GEngine)); Owner->PlayerState=Player; Player->SetOwner(Owner);
+    Owner->PlayerState = Player;
+    Player->SetOwner(Owner);
     auto* Avatar=World->SpawnActor<AMythicCharacter_Player>();
     if (!TestNotNull(TEXT("real possessed avatar"),Avatar)) return false;
     Owner->Possess(Avatar);
+    TestFalse(TEXT("Inventory authority has no local input seat"), Owner->IsLocalController());
     auto* ASC=Player->GetCombatComponent(); auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("production possession initialized exact avatar life"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
     auto* Inventory=Owner->GetInventoryView()[0]; MakeConsumableTestSlots(Inventory,true);
@@ -219,12 +224,29 @@ bool FMythicConsumableAtomicUseTest::RunTest(const FString&) {
 }
 
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicShippedConsumableFactoryEligibility,
+class FMythicConsumableStackTest : public FAutomationTestBase {
+protected:
+    using FAutomationTestBase::FAutomationTestBase;
+    bool CheckStacks(UGameInstance *Game);
+};
+
+IMPLEMENT_CUSTOM_SIMPLE_AUTOMATION_TEST(FMythicShippedConsumableFactoryEligibility, FMythicConsumableStackTest,
     "Mythic.Controls.ShippedConsumableFactoryEligibility",
     EAutomationTestFlags_ApplicationContextMask|EAutomationTestFlags::ProductFilter)
-bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
-    auto* Game=NewObject<UGameInstance>(GEngine); Game->InitializeStandalone();
-    ON_SCOPE_EXIT { DestroyOwnedAbilityTestWorld(Game); };
+bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString &) {
+    TStrongObjectPtr<UGameInstance> Game(NewObject<UGameInstance>(GEngine));
+    Game->InitializeStandalone();
+    ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Game, Catalog = FMythicTestItemCatalog()] {
+        const bool bDone = Catalog.RunWhenReady(*this, *Game, [&] {
+            TestTrue(TEXT("The shipped stacks are usable"), CheckStacks(Game.Get()));
+        });
+        if (bDone) DestroyOwnedAbilityTestWorld(Game.Get());
+        return bDone;
+    }));
+    return true;
+}
+
+bool FMythicConsumableStackTest::CheckStacks(UGameInstance *Game) {
     UWorld* World=Game->GetWorld();
     auto* Player=World->SpawnActor<AMythicPlayerState>();
     if (!TestNotNull(TEXT("real authority player state"),Player)) return false;
@@ -232,10 +254,12 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     if (!World->AreActorsInitialized()) World->InitializeActorsForPlay(FURL());
     auto* Owner=World->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("real inventory owner"),Owner)) return false;
-    Owner->SetPlayer(NewObject<ULocalPlayer>(GEngine)); Owner->PlayerState=Player; Player->SetOwner(Owner);
+    Owner->PlayerState = Player;
+    Player->SetOwner(Owner);
     auto* Avatar=World->SpawnActor<AMythicCharacter_Player>();
     if (!TestNotNull(TEXT("real possessed avatar"),Avatar)) return false;
     Owner->Possess(Avatar);
+    TestFalse(TEXT("Inventory authority has no local input seat"), Owner->IsLocalController());
     auto* ASC=Player->GetCombatComponent();
     auto* Life=UMythicLifeComponent::FindHealthComponent(Avatar);
     if (!TestTrue(TEXT("actual actor-info/life initialized"),Life && Life->IsInitialized() && ASC->GetAvatarActor()==Avatar)) return false;
@@ -267,9 +291,21 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestTrue(TEXT("Healing Draught is explicitly Healing only"), PotionConfig->bHealing && !PotionConfig->bUtility);
     TestEqual(TEXT("Apple retains three authored effects"), AppleConfig->Effects.Num(), 3);
     TestEqual(TEXT("Draught retains one authored effect"), PotionConfig->Effects.Num(), 1);
-    const auto Food = AppleEffect->GetCombinedRichText();
+    const auto *Registry = Game->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
+    if (!TestNotNull(TEXT("The card reads the game stat definitions"), Registry)) return false;
+    const auto *Food = Registry->GetStatRegistry().FindStat(STAT_NOURISHMENT);
+    if (!TestNotNull(TEXT("The resource has a localised definition"), Food)) return false;
     for (const bool bRanges : {true, false}) {
-        const FString Card = FMythicItemFacts::FormatEffect(Food, bRanges).ToString();
+        const FString Card = FMythicItemFacts::ReadConsumable(*AppleEffect, Registry, bRanges).ToString();
+        TestTrue(TEXT("The apple names the resource it restores"), Card.Contains(Food->DisplayName.ToString()));
+        TArray<FMythicItemFact> Facts;
+        FMythicItemFacts::AppendDetails(*Apple, Potion, bRanges, Facts, Registry);
+        const auto *Line = Facts.FindByPredicate([&Card](const FMythicItemFact &Fact) {
+            return Fact.Kind == EMythicItemLine::Power && Fact.Inspected.ToString() == Card;
+        });
+        if (!TestNotNull(TEXT("The card has the same apple as the wheel"), Line)) return false;
+        TestEqual(TEXT("The other side describes the draught in the same units"), Line->Equipped.ToString(),
+                  FMythicItemFacts::ReadConsumable(*PotionEffect, Registry, bRanges).ToString());
         TArray<FString> Rows;
         Card.ParseIntoArrayLines(Rows);
         TestEqual(TEXT("each apple effect and the stack limit have their own line"), Rows.Num(), AppleConfig->Effects.Num() + 1);
@@ -362,6 +398,10 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     auto &Dose = Tonic->ConsumableEffectConfig.Effects[0];
     constexpr float Gain = 4.f, Lasts = 12.f;
     Dose.GameplayEffectClass = Buff;
+    Dose.DisplayTextOverride = Food->DisplayName;
+    TestTrue(TEXT("A target-dependent recipe uses the authored wording"),
+        FMythicItemFacts::ReadConsumable(*Tonic, Registry, false).EqualTo(Dose.DisplayTextOverride));
+    Dose.DisplayTextOverride = FText::GetEmpty();
     Dose.SetByCallerMagnitudes = {{GAS_SETBYCALLER_GENERIC, Gain}, {GAS_SETBYCALLER_DURATION, Lasts}};
 #if WITH_EDITOR
     FText Problem;
@@ -458,6 +498,9 @@ bool FMythicShippedConsumableFactoryEligibility::RunTest(const FString&) {
     TestFalse(TEXT("different strengths cannot stack"), Rolled->CanBeStackedWith(PotionEffect));
     const auto Display = Rolled->GetPrimaryEffectDisplayData();
     if (!TestTrue(TEXT("the batch tooltip still shows the heal"), Display.Modifiers.Num() == 1)) return false;
+    const auto BatchText = FMythicItemFacts::ReadConsumable(*Rolled, Registry, true);
+    TestFalse(TEXT("A distinct rolled dose changes the wheel and the card"),
+        BatchText.IsEmpty() || BatchText.EqualTo(FMythicItemFacts::ReadConsumable(*PotionEffect, Registry, true)));
     const float Shown = Display.Modifiers[0].Magnitude;
     const float ExpectedHeal = FMythicCookingCore::QuantizePotency(Recipe->NourishValue * Recipe->ComputePotencyForContext({}));
     TestEqual(TEXT("the batch displays its actual strength"), Shown, ExpectedHeal, UE_KINDA_SMALL_NUMBER);

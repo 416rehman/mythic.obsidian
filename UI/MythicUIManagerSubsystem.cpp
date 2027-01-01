@@ -9,12 +9,12 @@
 #include "System/MythicAssetManager.h"
 #include "UI/ViewModels/MythicStatDisplay.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/Widgets/MythicButtonFeedback.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "TimerManager.h"
 #include "GameFramework/PlayerController.h"
 #include "GameUIPolicy.h"
 #include "PrimaryGameLayout.h"
-#include "Styling/StarshipCoreStyle.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(MythicUIManagerSubsystem)
 
@@ -59,6 +59,8 @@ void UMythicUIManagerSubsystem::Deinitialize() {
     }
     FTSTicker::RemoveTicker(TransitionTick);
     Transitions.Reset();
+    Presses.Reset();
+    Refusals.Reset();
     Super::Deinitialize();
 }
 
@@ -81,8 +83,21 @@ void UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate Task) {
     }));
 }
 
+void UMythicUIManagerSubsystem::FTransition::Time(float FullDuration, float Delay, bool bReduced) {
+    const auto &Style = FMythicUIStyle::Get();
+    Elapsed = -Delay;
+    Duration = (bReduced ? Style.ReducedFadeSeconds : FullDuration) * FMath::Abs(End - Start);
+    StepLimit = FullDuration / FMath::Max(1, Style.MinimumFadeSteps);
+}
+
+void UMythicUIManagerSubsystem::FTransition::Advance(float DeltaSeconds) {
+    // A wait consumes wall time. A long frame can advance only one visible step past it.
+    const float Wait = FMath::Max(0.f, -Elapsed);
+    Elapsed += FMath::Min(DeltaSeconds, Wait + StepLimit);
+}
+
 void UMythicUIManagerSubsystem::Transition(UWidget *Widget, ESlateVisibility Target, FSimpleDelegate Settled,
-                                             float ShownOpacity) {
+                                             float ShownOpacity, float RevealDelay) {
     if (!Widget) return;
     auto *Manager = ManagerFor(Widget);
     const bool bReveal = Target != ESlateVisibility::Collapsed && Target != ESlateVisibility::Hidden;
@@ -100,9 +115,10 @@ void UMythicUIManagerSubsystem::Transition(UWidget *Widget, ESlateVisibility Tar
     const auto &Style = FMythicUIStyle::Get();
     const auto *Preferences = UMythicUserSettings::Get();
     const float FullDuration = bReveal ? Style.RevealSeconds : Style.RetireSeconds;
-    const float Duration = Preferences && Preferences->GetReducedInterfaceMotion()
-        ? Style.ReducedFadeSeconds : FullDuration;
-    if (!Manager || Duration <= 0.f || FMath::IsNearlyEqual(Start, End)) {
+    const bool bReduced = Preferences && Preferences->GetReducedInterfaceMotion();
+    // Suppress brief operations, even when the player has turned motion off. Never delay a reversal.
+    const float Wait = bReveal && Start == 0.f ? FMath::Max(0.f, RevealDelay) : 0.f;
+    if (!Manager || FullDuration <= 0.f || FMath::IsNearlyEqual(Start, End)) {
         Widget->SetRenderOpacity(End);
         Widget->SetVisibility(Target);
         Settled.ExecuteIfBound();
@@ -112,19 +128,100 @@ void UMythicUIManagerSubsystem::Transition(UWidget *Widget, ESlateVisibility Tar
     auto &Fade = Manager->Transitions.Add(Widget);
     Fade.Start = Start;
     Fade.End = End;
-    Fade.Duration = Duration * FMath::Abs(End - Start);
+    Fade.Time(FullDuration, Wait, bReduced);
     Fade.Target = Target;
     Fade.Settled = MoveTemp(Settled);
-    // Use one real-time clock for all active transitions, including when solo play is paused.
-    if (!Manager->TransitionTick.IsValid()) {
-        Manager->TransitionTick = FTSTicker::GetCoreTicker().AddTicker(
-            FTickerDelegate::CreateUObject(Manager, &ThisClass::AdvanceTransitions));
-    }
+    Manager->StartTransitions();
     Widget->SetRenderOpacity(Start);
     Widget->SetVisibility(bReveal ? Target : ESlateVisibility::HitTestInvisible);
 }
 
+void UMythicUIManagerSubsystem::StartTransitions() {
+    // The same real-time clock runs through pause and while the title is open.
+    if (!TransitionTick.IsValid()) {
+        TransitionTick = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &ThisClass::AdvanceTransitions));
+    }
+}
+
+void UMythicUIManagerSubsystem::AnimatePress(UMythicButtonFeedback &Feedback) {
+    auto *Manager = ManagerFor(&Feedback);
+    if (!Manager || FMythicUIStyle::Get().PressSeconds <= 0.f) {
+        Feedback.AdvancePress(1.f);
+        return;
+    }
+    Manager->Presses.AddUnique(&Feedback);
+    Manager->StartTransitions();
+}
+
+FMythicRefusalFrame FMythicRefusalFrame::At(float Elapsed, bool bExplain) {
+    const auto &Style = FMythicUIStyle::Get();
+    const float Span = Style.RefusalPulseSeconds;
+    const float FadeOut = Span + Style.RefusalSeconds;
+    if (Span <= 0.f || Elapsed >= (bExplain ? FadeOut + Span : Span)) return {};
+
+    FMythicRefusalFrame Frame;
+    Frame.bFinished = false;
+    const float Ease = FMath::SmoothStep(0.f, Span, Elapsed);
+    Frame.Pulse = 4.f * Ease * (1.f - Ease);
+    if (bExplain) {
+        Frame.Text = Ease * (1.f - FMath::SmoothStep(FadeOut, FadeOut + Span, Elapsed));
+        Frame.Rise = Style.SpaceXS * (1.f - Ease);
+    } else if (Elapsed < Span) {
+        Frame.Nudge = Style.SpaceXS * (1.f - Ease) * FMath::Sin(UE_TWO_PI * Elapsed / Span);
+    }
+    return Frame;
+}
+
+bool UMythicUIManagerSubsystem::BeginRefusal(UWidget &Owner, bool bExplain, FMythicRefusalResponse Update) {
+    auto *Manager = ManagerFor(&Owner);
+    if (!Manager || !Update.IsBound()) return false;
+    Manager->Refusals.Add(&Owner, FRefusal{MoveTemp(Update), bExplain});
+    Manager->StartTransitions();
+    return true;
+}
+
+void UMythicUIManagerSubsystem::CancelRefusal(UWidget &Owner) {
+    if (auto *Manager = ManagerFor(&Owner)) Manager->Refusals.Remove(&Owner);
+}
+
+void UMythicUIManagerSubsystem::AdvanceRefusals(float DeltaSeconds) {
+    if (Refusals.IsEmpty()) return;
+    const float Interval = 1.f / FMath::Max(1, FMythicUIStyle::Get().RefusalFramesPerSecond);
+    TArray<TWeakObjectPtr<UWidget>, TInlineAllocator<4>> Active;
+    Refusals.GenerateKeyArray(Active);
+    for (const auto &Key : Active) {
+        FRefusal *Entry = Refusals.Find(Key);
+        if (!Entry) continue;
+        auto *Owner = Key.Get();
+        if (!Owner) {
+            Refusals.Remove(Key);
+            continue;
+        }
+        Entry->Elapsed += DeltaSeconds;
+        const auto Frame = Owner->IsVisible() ? FMythicRefusalFrame::At(Entry->Elapsed, Entry->bExplain) : FMythicRefusalFrame{};
+        if (Frame.bFinished) {
+            FRefusal Done = Refusals.FindAndRemoveChecked(Key);
+            Done.Update.ExecuteIfBound(Frame);
+        } else if (Entry->Elapsed >= Entry->NextSample) {
+            Entry->NextSample = Entry->Elapsed + Interval;
+            Entry->Update.ExecuteIfBound(Frame);
+        }
+    }
+}
+
 bool UMythicUIManagerSubsystem::AdvanceTransitions(float DeltaSeconds) {
+    return StepTransitions(DeltaSeconds, GFrameCounter);
+}
+
+bool UMythicUIManagerSubsystem::StepTransitions(float DeltaSeconds, uint64 Frame) {
+    AdvanceRefusals(DeltaSeconds);
+    const float PressSeconds = FMythicUIStyle::Get().PressSeconds;
+    const float Step = PressSeconds > 0.f ? DeltaSeconds / PressSeconds : 1.f;
+    Presses.RemoveAllSwap([Step](const auto &Weak) {
+        auto *Feedback = Weak.Get();
+        return !Feedback || !Feedback->AdvancePress(Step);
+    }, EAllowShrinking::No);
+
     // Completion may immediately recycle a widget or start a new transition.
     TArray<TWeakObjectPtr<UWidget>, TInlineAllocator<8>> Active;
     Transitions.GenerateKeyArray(Active);
@@ -135,8 +232,9 @@ bool UMythicUIManagerSubsystem::AdvanceTransitions(float DeltaSeconds) {
             continue;
         }
         auto *Fade = Transitions.Find(Key);
-        if (!Fade) continue;
-        Fade->Elapsed += DeltaSeconds;
+        if (!Fade || Fade->StartFrame == Frame) continue;
+        Fade->Advance(DeltaSeconds);
+        if (Fade->Elapsed < 0.f) continue;
         if (Fade->Elapsed < Fade->Duration) {
             const float T = FMath::SmoothStep(0.f, Fade->Duration, Fade->Elapsed);
             Widget->SetRenderOpacity(FMath::Lerp(Fade->Start, Fade->End, T));
@@ -147,7 +245,7 @@ bool UMythicUIManagerSubsystem::AdvanceTransitions(float DeltaSeconds) {
         Widget->SetVisibility(Done.Target);
         Done.Settled.ExecuteIfBound();
     }
-    if (!Transitions.IsEmpty()) return true;
+    if (!Transitions.IsEmpty() || !Presses.IsEmpty() || !Refusals.IsEmpty()) return true;
     TransitionTick.Reset();
     return false;
 }
@@ -308,27 +406,5 @@ void UMythicUIManagerSubsystem::RemoveWidgetInstanceFromLayer(FGameplayTag Layer
     UPrimaryGameLayout *Layout = Policy && Player ? Policy->GetRootLayout(Player) : nullptr;
     if (auto *Layer = Layout ? Layout->GetLayerWidget(LayerName) : nullptr; Layer && Layer->GetWidgetList().Contains(Widget)) {
         Layer->RemoveWidget(*Widget);
-    }
-}
-
-void UMythicUIManagerSubsystem::SetFocusBrush(FSlateBrush InBrush) {
-    OverridenFocusBrush = InBrush;
-    FStarshipCoreStyle::SetFocusBrush(&OverridenFocusBrush);
-}
-
-void UMythicUIManagerSubsystem::SetColorOverride(ESlateColorOverride InColorOverride, FLinearColor InColor) {
-    switch (InColorOverride) {
-    case Selector:
-        FStarshipCoreStyle::SetSelectorColor(InColor);
-        break;
-    case Selection:
-        FStarshipCoreStyle::SetSelectionColor(InColor);
-        break;
-    case InactiveSelection:
-        FStarshipCoreStyle::SetInactiveSelectionColor(InColor);
-        break;
-    case PressedSelection:
-        FStarshipCoreStyle::SetPressedSelectionColor(InColor);
-        break;
     }
 }

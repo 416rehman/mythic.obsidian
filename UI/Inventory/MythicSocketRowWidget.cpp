@@ -14,6 +14,7 @@
 #include "UI/Inventory/MythicGemSelection.h"
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
 #include "UI/Menu/MythicRuneSocketWidget.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
@@ -90,17 +91,9 @@ const FSlateBrush *UMythicSocketRowWidget::BonusMark(int32 Index) const {
     const auto *Item = HostItem.Get();
     const auto *Slots = Item ? Item->GetFragment<USocketsFragment>() : nullptr;
     if (!Slots || Index < 0 || Index >= Slots->GetSocketCount() || !Slots->IsSocketFilled(Index)) return nullptr;
-    const auto *Mark = FindMark(Slots->GetSocketedGemType(Index));
+    const auto *Kit = UMythicUIKit::Get();
+    const auto *Mark = Kit ? Kit->SocketMark(Slots->GetSocketedGemType(Index)) : nullptr;
     return Mark ? &Mark->Portrait : nullptr;
-}
-
-const FMythicGemMark *UMythicSocketRowWidget::FindMark(const FGameplayTag &GemType) const {
-    for (const FMythicGemMark &Entry : GemMarks) {
-        if (Entry.GemType.IsValid() && GemType.MatchesTag(Entry.GemType)) {
-            return &Entry;
-        }
-    }
-    return nullptr;
 }
 
 void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
@@ -141,6 +134,7 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
         Wells.Add(Well);
     }
 
+    const auto *Kit = UMythicUIKit::Get();
     int32 FirstAvailable = INDEX_NONE;
     int32 FilledFocus = INDEX_NONE;
     UWidget *Previous = nullptr;
@@ -157,7 +151,7 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
         const auto Tag = bFilled ? Sockets->GetSocketedGemType(Index) : Sockets->GetSocketColor(Index);
         // A remote receipt can fill the active well before focus returns to the bag.
         if (bFilled && !bRecover && bEditing && Well->HasUserFocusedDescendants(GetOwningPlayer())) FilledFocus = Index;
-        const auto *Gem = Tag.IsValid() ? FindMark(Tag) : nullptr;
+        const auto *Gem = Kit ? Kit->SocketMark(Tag) : nullptr;
         const bool bWasFilled = Well->GetState() == EMythicRuneSocketState::Filled;
         Well->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
         const bool bMatch = !StoneFilter.IsValid() || FMythicGemSelection::CanSet(Item, Index,
@@ -175,10 +169,12 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
             Hit->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
             Hit->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Stop);
             Hit->SetNavigationRuleBase(EUINavigation::Down, EUINavigationRule::Stop);
-            if (Index >= PerRow) {
-                if (auto *Above = Wells[Index - PerRow]->GetFocusWidget()) {
+            // An occupied or incompatible socket should not cut a column in half.
+            for (int32 Row = Index - PerRow; Row >= 0; Row -= PerRow) {
+                if (auto *Above = Wells[Row]->GetFocusWidget()) {
                     Hit->SetNavigationRuleExplicit(EUINavigation::Up, Above);
                     Above->SetNavigationRuleExplicit(EUINavigation::Down, Hit);
+                    break;
                 }
             }
             if (Previous) {
@@ -189,6 +185,15 @@ void UMythicSocketRowWidget::Present(UMythicItemInstance *Item, bool bCanEdit) {
             }
             Previous = Hit;
         }
+#if WITH_ACCESSIBILITY
+        const FText Contents = bFilled ? FMythicItemFacts::FittingName(*Sockets, Index)
+            : Gem ? FText::Format(NSLOCTEXT("MythicItems", "SocketNeeds", "Empty, accepts {0}"), Gem->Family)
+            : NSLOCTEXT("MythicItems", "SocketOpen", "Empty");
+        const auto Position = FText::Format(NSLOCTEXT("MythicItems", "FittingPosition", "{0}, socket {1} of {2}"),
+            Contents, Index + 1, Count);
+        FMythicUIStyle::Describe(*Well, Position);
+        if (auto *Hit = Well->GetFocusWidget()) FMythicUIStyle::Describe(*Hit, Position);
+#endif
         if (bSameItem && bWasFilled != bFilled) {
             if (bFilled) Well->PlayLand();
             else Well->PlayUnland();
@@ -221,15 +226,6 @@ void UMythicSocketRowWidget::ShowFitting(int32 Index) {
     Well->SetSelected(true);
     const auto Name = FMythicItemFacts::FittingName(*Sockets, Index);
     FMythicUIStyle::SetOptionalText(FittingName, Name, FMythicUIStyle::Get().Ink);
-#if WITH_ACCESSIBILITY
-    if (const auto *Hit = Well->GetFocusWidget()) {
-        if (const auto Button = Hit->GetCachedWidget()) {
-            const auto Spoken = FText::Format(NSLOCTEXT("MythicItems", "FittingPosition", "{0}, socket {1} of {2}"),
-                Name, Index + 1, Sockets->GetSocketCount());
-            Button->SetAccessibleBehavior(EAccessibleBehavior::Custom, Spoken);
-        }
-    }
-#endif
 }
 
 UWidget *UMythicSocketRowWidget::FirstAction() const {

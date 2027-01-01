@@ -594,7 +594,23 @@ void AMythicPlayerController::GetStreamingSourceLocationAndRotation(FVector &Out
 void AMythicPlayerController::ReceivedPlayer() {
     // The Common UI layout this shows on is built in the base class.
     Super::ReceivedPlayer();
+    if (auto *Local = Cast<UMythicLocalPlayer>(GetLocalPlayer()); Local && GetNetMode() == NM_Client) {
+        // Bind the choice to this connection, even when the host already has a character.
+        FirstVisit = Local->TakeVisit();
+    }
     ShowSessionFailure(NSLOCTEXT("Mythic", "DisconnectedTitle", "Disconnected"), TakeDisconnectReason(GetLocalPlayer()));
+}
+
+void AMythicPlayerController::ClientRequestFirstVisit_Implementation() {
+    if (FirstVisit) ServerAnswerFirstVisit(true, *FirstVisit);
+    else ServerAnswerFirstVisit(false, FMythicFirstVisit());
+    FirstVisit.Reset();
+}
+
+void AMythicPlayerController::ServerAnswerFirstVisit_Implementation(bool bFromRoster, const FMythicFirstVisit &Visit) {
+    if (auto *Mode = GetWorld()->GetAuthGameMode<AMythicGameMode>()) {
+        Mode->FinishFirstVisit(this, bFromRoster ? &Visit : nullptr);
+    }
 }
 
 void AMythicPlayerController::ClientWasKicked_Implementation(const FText &KickReason) {
@@ -2972,18 +2988,9 @@ void AMythicPlayerController::NotifyTalkedToNPC(const FGameplayTag &NpcTag) {
 }
 
 void AMythicPlayerController::ClientShowShieldBroken_Implementation() {
-    APawn *AvatarPawn = GetPawn();
-    if (!AvatarPawn) {
-        return;
-    }
-    UWorld *World = AvatarPawn->GetWorld();
-    if (!World) {
-        return;
-    }
-    if (UMythicDamageNumberSubsystem *DamageNumbers = World->GetSubsystem<UMythicDamageNumberSubsystem>()) {
-        const FVector Location = AvatarPawn->GetActorLocation() + FVector(0.0f, 0.0f, 70.0f);
-        DamageNumbers->AddCombatText(Location + FVector(0.0f, 0.0f, 40.0f), NSLOCTEXT("MythicCombat", "ShieldBroken", "Shield Broken!"),
-                                     FLinearColor(0.6f, 0.9f, 1.0f), 1.5f, EMythicCombatTextOrigin::DirectDamage);
+    OnWardBroken.Broadcast();
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetLocalPlayer())) {
+        Audio->Play(EMythicInterfaceSound::WardBreak);
     }
 }
 
@@ -3099,24 +3106,8 @@ void AMythicPlayerController::ClientShowCombatCallout_Implementation(const FText
 }
 
 void AMythicPlayerController::ClientNotifyExhausted_Implementation(bool bExhausted) {
-    const APawn *AvatarPawn = GetPawn();
-    if (!AvatarPawn) {
-        return;
-    }
-    UWorld *World = AvatarPawn->GetWorld();
-    if (!World) {
-        return;
-    }
-    if (UMythicDamageNumberSubsystem *DamageNumbers = World->GetSubsystem<UMythicDamageNumberSubsystem>()) {
-        const FVector Loc = AvatarPawn->GetActorLocation() + FVector(0.0f, 0.0f, 90.0f);
-        if (bExhausted) {
-            DamageNumbers->AddCombatText(Loc, NSLOCTEXT("MythicCombat", "Winded", "Winded!"),
-                                         FLinearColor(1.0f, 0.55f, 0.1f), 1.2f, EMythicCombatTextOrigin::DirectDamage);
-        }
-        else {
-            DamageNumbers->AddCombatText(Loc, NSLOCTEXT("MythicCombat", "Recovered", "Recovered"),
-                                         FLinearColor(0.45f, 0.9f, 0.45f), 1.0f, EMythicCombatTextOrigin::DirectDamage);
-        }
+    if (auto *Audio = ULocalPlayer::GetSubsystem<UMythicInterfaceAudioSubsystem>(GetLocalPlayer())) {
+        Audio->Play(bExhausted ? EMythicInterfaceSound::Winded : EMythicInterfaceSound::SecondWind);
     }
 }
 

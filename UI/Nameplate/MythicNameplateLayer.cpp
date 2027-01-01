@@ -26,6 +26,12 @@ constexpr float MarkerDistantOpacity = 0.55f;
 constexpr float MarkerMaximumOpacity = 0.80f;
 constexpr int32 MarkerSegments = 16;
 
+float NameplateViewportScale(const ULocalPlayer *Player) {
+    const UGameViewportClient *Viewport = Player ? Player->ViewportClient : nullptr;
+    return Viewport && Viewport->Viewport
+        ? FMath::Max(UWidgetLayoutLibrary::GetViewportScale(Viewport), 0.05f) : 1.f;
+}
+
 const TArray<FVector2f> MarkerRing = [] {
     TArray<FVector2f> Points;
     Points.Reserve(MarkerSegments + 1);
@@ -68,20 +74,14 @@ int32 ResolveSemanticZOrder(const EMythicNameplateLane Lane) {
 }
 } // namespace
 
+void UMythicNameplateLayer::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    Presenters.ReleaseAllSlateResources();
+}
+
 void UMythicNameplateLayer::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    if (!NameplateWidgetClass) {
-        NameplateWidgetClass = UMythicNameplateWidget::StaticClass();
-    }
-    if (!ActionRailWidgetClass) {
-        ActionRailWidgetClass =
-            UMythicNameplateActionRailWidget::StaticClass();
-    }
-    if (!VisualStyle) {
-        VisualStyle = Policy && Policy->VisualStyle
-            ? Policy->VisualStyle.Get()
-            : GetMutableDefault<UMythicNameplateVisualStyle>();
-    }
+    if (!VisualStyle && Policy) VisualStyle = Policy->VisualStyle;
     PrewarmPool();
     PrewarmActionRail();
 }
@@ -90,11 +90,6 @@ void UMythicNameplateLayer::NativeConstruct() {
     Super::NativeConstruct();
     // NativeOnInitialized is one-shot, while a HUD layer may be removed and
     // re-added during travel or a layout swap.
-    if (!VisualStyle) {
-        VisualStyle = Policy && Policy->VisualStyle
-            ? Policy->VisualStyle.Get()
-            : GetMutableDefault<UMythicNameplateVisualStyle>();
-    }
     PrewarmPool();
     PrewarmActionRail();
     if (ULocalPlayer *LocalPlayer = GetOwningLocalPlayer()) {
@@ -378,15 +373,13 @@ int32 UMythicNameplateLayer::GetClaimedSlotCount() const {
 }
 
 float UMythicNameplateLayer::GetScreenPixelsPerLogicalPixel() const {
-    return FMath::Max(UWidgetLayoutLibrary::GetViewportScale(this), 0.05f)
+    return NameplateViewportScale(GetOwningLocalPlayer())
         * FMath::Clamp(RenderPreferences.Scale, 0.75f, 1.5f);
 }
 
 const UMythicNameplateVisualStyle *
 UMythicNameplateLayer::GetVisualStyle() const {
-    return VisualStyle
-        ? VisualStyle.Get()
-        : GetDefault<UMythicNameplateVisualStyle>();
+    return VisualStyle ? VisualStyle.Get() : Policy ? Policy->VisualStyle.Get() : nullptr;
 }
 
 int32 UMythicNameplateLayer::FindClaimedSlot(
@@ -403,7 +396,7 @@ int32 UMythicNameplateLayer::FindFreeSlot() const {
 }
 
 void UMythicNameplateLayer::PrewarmPool() {
-    if (!PlateCanvas || !NameplateWidgetClass || !PooledWidgets.IsEmpty()) {
+    if (!PlateCanvas || !VisualStyle || !NameplateWidgetClass || !PooledWidgets.IsEmpty()) {
         return;
     }
 
@@ -414,9 +407,7 @@ void UMythicNameplateLayer::PrewarmPool() {
     ClaimedInstances.Reserve(PoolSize);
 
     for (int32 Index = 0; Index < PoolSize; ++Index) {
-        UMythicNameplateWidget *Widget =
-            CreateWidget<UMythicNameplateWidget>(GetOwningPlayer(),
-                                                 NameplateWidgetClass);
+        auto *Widget = Presenters.GetOrCreateInstance<UMythicNameplateWidget>(NameplateWidgetClass);
         if (!Widget) {
             break;
         }
@@ -440,12 +431,11 @@ void UMythicNameplateLayer::PrewarmPool() {
 }
 
 void UMythicNameplateLayer::PrewarmActionRail() {
-    if (!PlateCanvas || !ActionRailWidgetClass || ActionRailWidget) {
+    if (!PlateCanvas || !VisualStyle || !ActionRailWidgetClass || ActionRailWidget) {
         return;
     }
 
-    ActionRailWidget = CreateWidget<UMythicNameplateActionRailWidget>(
-        GetOwningPlayer(), ActionRailWidgetClass);
+    ActionRailWidget = Presenters.GetOrCreateInstance<UMythicNameplateActionRailWidget>(ActionRailWidgetClass);
     if (!ActionRailWidget) {
         return;
     }
@@ -474,17 +464,14 @@ FVector2D UMythicNameplateLayer::ToLocalSlatePosition(
     // LocalPlayer. Convert through the player-screen geometry into absolute
     // Slate space before entering the authored canvas. This preserves both
     // split-screen origins and nonzero platform safe-zone offsets.
-    const float ViewportScale = FMath::Max(
-        UWidgetLayoutLibrary::GetViewportScale(this), 0.05f);
-    const FVector2D PlayerLocalPosition = ScreenPosition / ViewportScale;
+    const FVector2D PlayerLocalPosition = ScreenPosition / NameplateViewportScale(GetOwningLocalPlayer());
     APlayerController *PlayerController = GetOwningPlayer();
-    const FGeometry PlayerGeometry =
-        UWidgetLayoutLibrary::GetPlayerScreenWidgetGeometry(
-            PlayerController);
-    const FGeometry CanvasGeometry = PlateCanvas
-        ? PlateCanvas->GetCachedGeometry() : FGeometry();
-    if (PlayerController
-        && !PlayerGeometry.GetLocalSize().IsNearlyZero()
+    // Prewarmed renderers can receive a position before the player's viewport is attached.
+    if (!PlayerController || !PlateCanvas) return PlayerLocalPosition;
+
+    const FGeometry CanvasGeometry = PlateCanvas->GetCachedGeometry();
+    const FGeometry PlayerGeometry = UWidgetLayoutLibrary::GetPlayerScreenWidgetGeometry(PlayerController);
+    if (!PlayerGeometry.GetLocalSize().IsNearlyZero()
         && !CanvasGeometry.GetLocalSize().IsNearlyZero()) {
         return CanvasGeometry.AbsoluteToLocal(
             PlayerGeometry.LocalToAbsolute(PlayerLocalPosition));

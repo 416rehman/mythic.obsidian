@@ -68,7 +68,14 @@ void UMythicBindingRow::SetAction(const FMythicControlBinding &Binding, const FS
     }
 }
 
-UMythicControlsPage::UMythicControlsPage(const FObjectInitializer& Initializer):Super(Initializer) { SetIsFocusable(true); InputConfig=EMythicWidgetInputMode::Menu; GameMouseCaptureMode=EMouseCaptureMode::NoCapture; }
+UMythicControlsPage::UMythicControlsPage(const FObjectInitializer &Initializer) : Super(Initializer) {
+    SetIsFocusable(true);
+    // A stale Slate focus path would bypass the current device on re-entry.
+    bAutoRestoreFocus = false;
+    InputConfig = EMythicWidgetInputMode::Menu;
+    GameMouseCaptureMode = EMouseCaptureMode::NoCapture;
+}
+
 void UMythicControlsPage::NativeOnInitialized() { Super::NativeOnInitialized(); Build(); }
 void UMythicControlsPage::InitializeControls(UMythicControlsComponent* Owner) {
     if (Controls.IsValid()) Controls->OnControlsChanged.Remove(Changed);
@@ -169,9 +176,13 @@ void UMythicControlsPage::Build() {
     Retry->SetVisibility(ESlateVisibility::Collapsed);
 }
 
-UWidget *UMythicControlsPage::FindBindingSection(const FText &Section) const {
+bool UMythicControlsPage::UsingGamepad() const {
     const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
-    const bool bPad = Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
+    return Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
+}
+
+UWidget *UMythicControlsPage::FindBindingSection(const FText &Section) const {
+    const bool bPad = UsingGamepad();
     UWidget *FirstVisible = nullptr;
     for (const auto &Row : Rows) {
         if (!ControlGroup(Row->Control).EqualTo(Section)) continue;
@@ -280,6 +291,7 @@ void UMythicControlsPage::PublishFocusHelp(UCommonButtonBase* Button) {
     }
     for (const auto &Row : Rows) {
         if (Button != Row->Keyboard && Button != Row->Gamepad) continue;
+        bSelectedWithGamepad = UsingGamepad();
         bLastPad = Button == Row->Gamepad;
         LastCommand.Reset();
         LastKey = Row->Cell(bLastPad);
@@ -443,15 +455,20 @@ void UMythicControlsPage::ShowReview(bool bReview) {
     OnCaptureStateChanged.Broadcast(bReview);
 }
 
+void UMythicControlsPage::RefreshCancelHint() {
+    if (!IsCapturing() || !Cancel->Shortcut) return;
+    // Escape cancels immediately. A short Back press is still available for a controller assignment.
+    const bool bSustained = bCaptureGamepad && UsingGamepad() && !Candidate.IsValid();
+    FMythicActionRim::SetGesture(*Cancel->Shortcut, bSustained);
+}
+
 void UMythicControlsPage::UpdateReview() {
     if (!Controls.IsValid() || !IsCapturing()) return;
     const auto *Settings = GetDefault<UMythicControlsSettings>();
     const auto *Other = Settings->Find(Conflict);
     const bool bReady = IsCaptureReviewReady();
     const bool bReleased = CaptureConsumedDowns.IsEmpty() && !bCancelCaptureQueued;
-    if (Cancel->Shortcut) {
-        FMythicActionRim::SetGesture(*Cancel->Shortcut, bCaptureGamepad && !Candidate.IsValid());
-    }
+    RefreshCancelHint();
     if (const auto *Action = Settings->Find(CaptureControl)) ReviewTitle->SetText(Action->Label);
     CurrentKey->ShowKey(CaptureControl, bCaptureGamepad, Original);
     ProposedKey->ShowKey(CaptureControl, bCaptureGamepad, Candidate);
@@ -486,6 +503,7 @@ void UMythicControlsPage::BeginCapture(EMythicControl C, bool Pad) {
     bCandidateReleased = false;
     ReviewIssue = FText::GetEmpty();
     LastCommand.Reset();
+    bSelectedWithGamepad = UsingGamepad();
     bLastPad = Pad;
     LastKey = FindRowButton(C, Pad);
 
@@ -723,9 +741,17 @@ UWidget* UMythicControlsPage::NativeGetDesiredFocusTarget() const {
     }
     if (IsCapturing()) return Confirm ? static_cast<UWidget*>(Confirm.Get()):const_cast<UMythicControlsPage*>(this);
     if (LastCommand.IsValid()) return LastCommand->IsVisible() ? LastCommand.Get() : Reset.Get();
-    if (LastKey.IsValid() && LastKey->IsVisible()) return LastKey.Get();
-    const auto *Input = UCommonInputSubsystem::Get(GetOwningLocalPlayer());
-    const bool bPad = Input && Input->GetCurrentInputType() == ECommonInputType::Gamepad;
+    const bool bPad = UsingGamepad();
+    if (LastKey.IsValid()) {
+        if (bPad == bSelectedWithGamepad && LastKey->IsVisible()) return LastKey.Get();
+        for (const auto &Row : Rows) {
+            if (Row->Cell(bLastPad) != LastKey.Get()) continue;
+            auto *Cell = Row->Cell(bPad);
+            if (Cell->IsVisible() && !Cell->GetLocked()) return Cell;
+            if (auto *Entry = FindBindingSection(ControlGroup(Row->Control))) return Entry;
+            break;
+        }
+    }
     for (const auto &Row : Rows) {
         auto *Cell = Row->Cell(bPad);
         if (Cell->IsVisible() && !Cell->GetLocked()) return Cell;

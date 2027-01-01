@@ -43,6 +43,11 @@ UMythicMenuShell::UMythicMenuShell(const FObjectInitializer &ObjectInitializer)
     NextTabInputAction = NextAction.Object;
 }
 
+void UMythicMenuShell::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    PagePool.ReleaseAllSlateResources();
+}
+
 void UMythicMenuShell::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
@@ -94,7 +99,7 @@ void UMythicMenuShell::BuildPages() {
             continue;
         }
 
-        UCommonActivatableWidget *PageWidget = CreateWidget<UCommonActivatableWidget>(GetOwningPlayer(), Page.PageClass);
+        auto *PageWidget = PagePool.GetOrCreateInstance<UCommonActivatableWidget>(Page.PageClass);
         if (!PageWidget) {
             continue;
         }

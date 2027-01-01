@@ -15,6 +15,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/Image.h"
 #include "Components/RichTextBlock.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "Components/SizeBox.h"
@@ -224,7 +225,17 @@ void UMythicGameplayWheel::OpenFor(UMythicControlsComponent* Owner,const FMythic
     PageDirection = FilterStick();
     LastSelectionDirection=PageDirection;
     bAwaitFreshDirection=true; bCommitted=false; bOpen=true;
-    if (QuickUse.IsValid()) InventoryChanged = QuickUse->OnEntriesChanged.AddUObject(this, &ThisClass::RefreshCounts);
+    if (QuickUse.IsValid()) {
+        InventoryChanged = QuickUse->OnEntriesChanged.AddUObject(this, &ThisClass::RefreshCounts);
+        if (auto *Items = UGameInstance::GetSubsystem<UMythicItemizationDataRegistrySubsystem>(GetGameInstance())) {
+            if (!Items->IsCoreSemanticReady()) {
+                Items->OnReadinessChanged().AddWeakLambda(this, [this](EMythicItemizationReadiness Stage) {
+                    if (Stage == EMythicItemizationReadiness::CoreSemanticReady) RefreshPreviewEffect();
+                });
+            }
+            Items->OnSemanticDataChanged().AddWeakLambda(this, [this](uint64) { RefreshPreviewEffect(); });
+        }
+    }
     if (auto* Input=UCommonInputSubsystem::Get(GetOwningLocalPlayer())) DeviceHandle=Input->OnInputMethodChangedNative.AddUObject(this,&ThisClass::DeviceChanged);
     RefreshHints(OpeningKey.IsGamepadKey() ? ECommonInputType::Gamepad : ECommonInputType::MouseAndKeyboard);
     RefreshPage();
@@ -278,7 +289,13 @@ void UMythicGameplayWheel::ReleaseObservers() {
     auto Previous=MoveTemp(ModalProcessor); ModalProcessor.Reset(); if (Previous) Previous->Stop();
     FViewport::ViewportResizedEvent.Remove(ViewportHandle); ViewportHandle.Reset();
     if (GetWorld()) GetWorld()->GetTimerManager().ClearTimer(LayoutTimer);
-    if (QuickUse.IsValid()) QuickUse->OnEntriesChanged.Remove(InventoryChanged);
+    if (InventoryChanged.IsValid()) {
+        if (QuickUse.IsValid()) QuickUse->OnEntriesChanged.Remove(InventoryChanged);
+        if (auto *Items = UGameInstance::GetSubsystem<UMythicItemizationDataRegistrySubsystem>(GetGameInstance())) {
+            Items->OnReadinessChanged().RemoveAll(this);
+            Items->OnSemanticDataChanged().RemoveAll(this);
+        }
+    }
     if (auto* Input=UCommonInputSubsystem::Get(GetOwningLocalPlayer())) Input->OnInputMethodChangedNative.Remove(DeviceHandle);
     InventoryChanged.Reset();
     DeviceHandle.Reset();
@@ -514,7 +531,9 @@ void UMythicGameplayWheel::ResetPreview() {
     PreviewIcon->SetIcon(nullptr);
     PreviewName->SetText(FText::GetEmpty());
     PreviewCount->SetText(FText::GetEmpty());
+    UMythicUIManagerSubsystem::CancelTransition(PreviewEffect);
     PreviewEffect->SetText(FText::GetEmpty());
+    PreviewEffect->SetVisibility(ESlateVisibility::Collapsed);
     PreviewDescription->SetText(FText::GetEmpty());
 }
 
@@ -528,15 +547,25 @@ void UMythicGameplayWheel::RefreshItemPreview(bool bReady) {
     const auto& Entry=Entries[Index];
     PreviewName->SetText(Entry.Name);
     PreviewCount->SetText(FText::Format(NSLOCTEXT("Mythic", "WheelStock", "×{0}"),FText::AsNumber(Entry.Quantity)));
-    const auto *Use = Entry.Effect.Get();
-    const auto *Settings = UMythicUserSettings::Get();
-    const FText Effect = Use ? FMythicItemFacts::FormatEffect(Use->GetCombinedRichText(),
-        Settings && Settings->GetShowItemRollRanges()) : FText::GetEmpty();
-    PreviewEffect->SetText(Effect);
-    PreviewEffect->SetVisibility(Effect.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    RefreshPreviewEffect();
     PreviewDescription->SetText(Entry.Description);
     PaintRemedy(PreviewIcon, Entry);
     ShowChoicePart(ItemPreview, true);
+}
+
+void UMythicGameplayWheel::RefreshPreviewEffect() {
+    // The player may have moved to another stack while the stat definitions were loading.
+    const int32 Index = ItemIndex(Selected);
+    if (!bOpen || !Entries.IsValidIndex(Index) || !CanChoose(Selected)) return;
+    const auto *Use = Entries[Index].Effect.Get();
+    const auto *Items = UGameInstance::GetSubsystem<UMythicItemizationDataRegistrySubsystem>(GetGameInstance());
+    const auto *Settings = UMythicUserSettings::Get();
+    const FText Effect = Use && Items && Items->IsCoreSemanticReady()
+        ? FMythicItemFacts::ReadConsumable(*Use, Items, Settings && Settings->GetShowItemRollRanges())
+        : FText::GetEmpty();
+    PreviewEffect->SetText(Effect);
+    UMythicUIManagerSubsystem::Transition(PreviewEffect,
+        Effect.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
 void UMythicGameplayWheel::ChangePage(int32 Delta) {

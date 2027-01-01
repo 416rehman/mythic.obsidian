@@ -15,6 +15,7 @@
 #include "EnhancedInputSubsystems.h"
 #include "Input/CommonUIInputTypes.h"
 #include "InputAction.h"
+#include "Layout/WidgetPath.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
 #include "UI/Controls/MythicUIActionRouter.h"
 #include "UI/Inventory/MythicBackpackWidget.h"
@@ -23,6 +24,7 @@
 #include "UI/Widgets/MythicHoldIndicator.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
+#include "UI/Widgets/MythicTextEntry.h"
 
 #define LOCTEXT_NAMESPACE "MythicCollection"
 
@@ -69,10 +71,13 @@ bool FMythicCollectionFilter::IsActive() const {
     return !Words.IsEmpty() || Group != INDEX_NONE;
 }
 
-bool FMythicCollectionFilter::Accepts(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const {
-    if (Groups.IsValidIndex(Group) && !Choice.Tags.HasAny(Groups[Group].Includes)) return false;
+bool FMythicCollectionFilter::InGroup(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const {
+    return !Groups.IsValidIndex(Group) || Choice.Tags.HasAny(Groups[Group].Includes);
+}
+
+bool FMythicCollectionFilter::MatchesText(const FString &Text) const {
     for (const FString &Word : Words) {
-        if (!Choice.Search.Contains(Word, ESearchCase::IgnoreCase)) return false;
+        if (!Text.Contains(Word, ESearchCase::IgnoreCase)) return false;
     }
     return true;
 }
@@ -91,8 +96,10 @@ void UMythicCollectionBar::NativeOnInitialized() {
         HeadingRow->AddChildToHorizontalBox(PageTotals)->SetVerticalAlignment(VAlign_Center);
     }
     GroupSpan = TabRoom->GetWidthOverride();
-    Search->OnTextChanged.AddUniqueDynamic(this, &ThisClass::QueryChanged);
-    Search->OnTextCommitted.AddUniqueDynamic(this, &ThisClass::QueryCommitted);
+    // Keep focus until the IME has finished. SubmitSearch hands it to the actual result next frame.
+    SearchField->Editor->SetClearKeyboardFocusOnCommit(false);
+    SearchField->Editor->OnTextChanged.AddUniqueDynamic(this, &ThisClass::QueryChanged);
+    SearchField->Editor->OnTextCommitted.AddUniqueDynamic(this, &ThisClass::QueryCommitted);
     const auto AddTab = [this](const FText &Name, UTexture2D *Mark) {
         auto *Tab = NewObject<UInventoryTabVM>(this);
         Tab->Initialize(Name, Mark, {}, false, false, {});
@@ -102,7 +109,7 @@ void UMythicCollectionBar::NativeOnInitialized() {
     for (const auto &Group : Groups) AddTab(Group.Name, Group.Icon);
     UMythicPackTab::BindCaption(*GroupTabs, *GroupName, *TabPreview);
     GroupTabs->OnItemSelectionChanged().AddUObject(this, &ThisClass::SelectGroup);
-    ClearButton->OnClicked().AddUObject(this, &ThisClass::ClearFilters);
+    ClearButton->OnClicked().AddUObject(this, &ThisClass::ClearSearch);
     // Submitting a query can move focus from Search to Clear without leaving this bar.
     ClearButton->OnFocusReceived().AddWeakLambda(this, [this] {
         bPointingAtClear = false;
@@ -128,36 +135,39 @@ void UMythicCollectionBar::NativeOnInitialized() {
     for (auto *Glyph : {PreviousGlyph.Get(), NextGlyph.Get(), BeforeGroup.Get(), AfterGroup.Get(), SearchGlyph.Get()}) {
         FMythicActionRim::Attach(*Glyph);
     }
+    Listen(PreviousPage, *PreviousGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::Page, -1));
+    Listen(NextPage, *NextGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::Page, 1));
+    Listen(FindChoice, *SearchGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::FocusSearch));
+    BackGroup = Listen(PreviousGroup, *BeforeGroup, FSimpleDelegate::CreateUObject(this, &ThisClass::StepGroup, -1));
+    ForwardGroup = Listen(NextGroup, *AfterGroup, FSimpleDelegate::CreateUObject(this, &ThisClass::StepGroup, 1));
+    SyncGroupTabs();
 }
 
 void UMythicCollectionBar::NativeConstruct() {
     Super::NativeConstruct();
     GroupTabs->SetScrollbarVisibility(ESlateVisibility::Collapsed);
     if (Grid.IsValid()) Grid->SetScrollbarVisibility(ESlateVisibility::Collapsed);
-    Listen(PreviousPage, *PreviousGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::Page, -1));
-    Listen(NextPage, *NextGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::Page, 1));
-    Listen(PreviousGroup, *BeforeGroup, FSimpleDelegate::CreateUObject(this, &ThisClass::StepGroup, -1));
-    Listen(NextGroup, *AfterGroup, FSimpleDelegate::CreateUObject(this, &ThisClass::StepGroup, 1));
-    Listen(FindChoice, *SearchGlyph, FSimpleDelegate::CreateUObject(this, &ThisClass::FocusSearch));
     SetUpNavigation();
     UpdatePageHints();
 }
 
-void UMythicCollectionBar::Listen(const UInputAction *Action, UCommonActionWidget &Glyph, FSimpleDelegate Callback) {
-    if (!Action) return;
+FUIActionBindingHandle UMythicCollectionBar::Listen(const UInputAction *Action, UCommonActionWidget &Glyph,
+                                                  FSimpleDelegate Callback) {
+    if (!Action) return {};
     FBindUIActionArgs Args(Action, false, MoveTemp(Callback));
     Args.InputMode = ECommonInputMode::Menu;
-    Glyph.SetInputActionBinding(Bindings.Add_GetRef(RegisterUIActionBinding(Args)));
+    const auto Handle = RegisterUIActionBinding(Args);
+    Glyph.SetInputActionBinding(Handle);
+    return Handle;
 }
 
 void UMythicCollectionBar::NativeDestruct() {
-    for (auto &Handle : Bindings) Handle.Unregister();
-    Bindings.Reset();
     bSubmitting = false;
     Super::NativeDestruct();
 }
 
-void UMythicCollectionBar::Connect(UListView &List) {
+void UMythicCollectionBar::Connect(UListView &List, UCommonButtonBase *PageClear) {
+    ClearOnPage = PageClear;
     Grid = &List;
     if (auto *Window = Cast<UMythicRowWindow>(List.GetParent())) {
         Window->OnReflow.BindUObject(this, &ThisClass::FitResults);
@@ -186,18 +196,19 @@ void UMythicCollectionBar::Connect(UListView &List) {
 
 void UMythicCollectionBar::SetUpNavigation() {
     if (!Grid.IsValid()) return;
-    UWidget *GroupsOrSearch = Rotation.Num() > 1 ? static_cast<UWidget *>(GroupTabs.Get()) : Search.Get();
+    UWidget *GroupsOrSearch = HasGroupTabs() ? static_cast<UWidget *>(GroupTabs.Get()) : SearchField->Editor.Get();
     Grid->SetNavigationRuleExplicit(EUINavigation::Up, GroupsOrSearch);
-    GroupTabs->SetNavigationRuleExplicit(EUINavigation::Up, Search);
+    GroupTabs->SetNavigationRuleExplicit(EUINavigation::Up, SearchField->Editor);
     GroupTabs->SetNavigationRuleExplicit(EUINavigation::Down, Grid.Get());
-    UWidget *Below = Rotation.Num() > 1 ? static_cast<UWidget *>(GroupTabs.Get()) : Grid.Get();
-    Search->SetNavigationRuleExplicit(EUINavigation::Down, Below);
+    UWidget *Below = HasGroupTabs() ? static_cast<UWidget *>(GroupTabs.Get()) : Grid.Get();
+    if (!HasGroupTabs() && Results.IsEmpty() && Filter.IsActive() && ClearOnPage.IsValid()) Below = ClearOnPage.Get();
+    SearchField->Editor->SetNavigationRuleExplicit(EUINavigation::Down, Below);
     ClearButton->SetNavigationRuleExplicit(EUINavigation::Down, Below);
 }
 
 void UMythicCollectionBar::Reset() {
     TGuardValue<bool> Guard(bUpdating, true);
-    Search->SetText(FText());
+    SearchField->Editor->SetText(FText());
     Filter = {};
     LastMatch.Reset();
     ChoiceByGroup.Reset();
@@ -207,6 +218,7 @@ void UMythicCollectionBar::Reset() {
     Results.Reset();
     Source.Reset();
     Rotation.Reset();
+    SyncGroupTabs();
 }
 
 void UMythicCollectionBar::Present(TArray<FMythicCollectionChoice> Choices) {
@@ -234,9 +246,12 @@ void UMythicCollectionBar::Update(bool bNotify, bool bContinuingQuery) {
     if (bNotify && !bContinuingQuery && Grid.IsValid() && Grid->GetSelectedItem()) LastMatch = Grid->GetSelectedItem();
     Results.Reset(Source.Num());
     for (const FMythicCollectionChoice &Choice : Source) {
-        if (!Filter.Accepts(Choice, Groups)) continue;
+        if (!Filter.InGroup(Choice, Groups)) continue;
         auto *Item = Choice.Item.Get();
-        if (Item && (!MatchEntry.IsBound() || MatchEntry.Execute(Item, Filter.Words))) Results.Add(Item);
+        if (!Item) continue;
+        if (MatchEntry.IsBound() ? MatchEntry.Execute(Item, Filter.Words) : Filter.MatchesText(Choice.Search)) {
+            Results.Add(Item);
+        }
     }
     auto *Tab = Tabs[Filter.Group + 1].Get();
     GroupName->SetText(Tab->GetTabName());
@@ -245,8 +260,9 @@ void UMythicCollectionBar::Update(bool bNotify, bool bContinuingQuery) {
         GroupTabs->RequestScrollItemIntoView(Tab);
     }
     SetUpNavigation();
+    ClearButton->SetVisibility(!Filter.Words.IsEmpty() && !ClearOnPage.IsValid()
+        ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     LightControls();
-    ClearButton->SetVisibility(Filter.IsActive() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     ResultCount->SetText(Filter.IsActive()
         ? FText::Format(LOCTEXT("Count", "{0} / {1}"), Results.Num(), Source.Num())
         : FText::AsNumber(Results.Num()));
@@ -273,7 +289,17 @@ void UMythicCollectionBar::UpdateTabs() {
         TabRoom->SetWidthOverride(FMath::Min(GroupSpan, Items.Num() * TabRoom->GetHeightOverride()));
         if (auto *Current = GroupTabs->GetSelectedItem()) GroupTabs->RequestScrollItemIntoView(Current);
     }
-    TabRow->SetVisibility(Rotation.Num() > 1 ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
+    SyncGroupTabs();
+}
+
+void UMythicCollectionBar::SyncGroupTabs() {
+    // A hidden category row would consume the Journal's page keys and shoulder buttons.
+    for (auto Handle : {BackGroup, ForwardGroup}) {
+        if (!Handle.IsValid() || GetActionBindings().Contains(Handle) == HasGroupTabs()) continue;
+        if (HasGroupTabs()) AddActionBinding(Handle);
+        else RemoveActionBinding(Handle);
+    }
+    TabRow->SetVisibility(HasGroupTabs() ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 bool UMythicCollectionBar::IsBrowsing() const {
@@ -282,7 +308,7 @@ bool UMythicCollectionBar::IsBrowsing() const {
 
 void UMythicCollectionBar::FocusSearch() {
     if (!IsBrowsing() || IsSearching()) return;
-    Search->SetUserFocus(GetOwningPlayer());
+    SearchField->Editor->SetUserFocus(GetOwningPlayer());
 }
 
 void UMythicCollectionBar::SelectGroup(UObject *Tab) {
@@ -295,19 +321,18 @@ void UMythicCollectionBar::SelectGroup(UObject *Tab) {
 }
 
 void UMythicCollectionBar::StepGroup(int32 Direction) {
-    if (!IsBrowsing() || IsSearching() || Rotation.Num() < 2) return;
+    if (!IsBrowsing() || IsSearching() || !HasGroupTabs()) return;
     const int32 Next = (Rotation.IndexOfByKey(Filter.Group) + Direction + Rotation.Num()) % Rotation.Num();
     SelectGroup(Tabs[Rotation[Next] + 1]);
     ReturnToChoices();
 }
 
-void UMythicCollectionBar::ClearFilters() {
-    if (!Filter.IsActive()) return;
+void UMythicCollectionBar::ClearSearch() {
     TGuardValue<bool> Guard(bUpdating, true);
-    Filter = {};
-    Search->SetText(FText());
+    Filter.SetQuery(FString());
+    SearchField->Editor->SetText(FText());
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Back);
-    Update(true);
+    Update(true, true);
     ReturnToChoices();
 }
 
@@ -336,14 +361,17 @@ void UMythicCollectionBar::SubmitSearch() {
 }
 
 bool UMythicCollectionBar::IsSearching() const {
-    return HasCollectionFocus(*Search);
+    return HasCollectionFocus(*SearchField);
 }
 
-UWidget *UMythicCollectionBar::FocusedControl() const {
-    // CommonUI asks for focus again before the first key from a new device reaches the query.
-    if (IsSearching()) return Search;
-    if (HasCollectionFocus(*ClearButton)) return ClearButton;
-    if (HasCollectionFocus(*GroupTabs)) return GroupTabs;
+UWidget *UMythicCollectionBar::FocusedControl(const FWidgetPath *GettingFocus) const {
+    // A focus change is announced before Slate has committed its new path.
+    const auto Owns = [GettingFocus](const UWidget &Control) {
+        return GettingFocus ? GettingFocus->ContainsWidget(Control.GetCachedWidget().Get()) : HasCollectionFocus(Control);
+    };
+    if (Owns(*SearchField)) return SearchField->Editor;
+    if (Owns(*ClearButton)) return ClearButton;
+    if (Owns(*GroupTabs)) return GroupTabs;
     return nullptr;
 }
 
@@ -353,7 +381,7 @@ bool UMythicCollectionBar::HasControlsFocus() const {
 
 bool UMythicCollectionBar::PresentControlAction(FUIActionBindingHandle Accept) const {
     if (!HasControlsFocus()) return false;
-    const bool bClear = !bSubmitting && Filter.IsActive() && HasCollectionFocus(*ClearButton);
+    const bool bClear = !bSubmitting && ClearButton->IsVisible() && HasCollectionFocus(*ClearButton);
     if (bClear) Accept.SetDisplayName(ResetLabel->GetText());
     const bool bBrowse = !bSubmitting && !Results.IsEmpty() && HasCollectionFocus(*GroupTabs);
     if (bBrowse) Accept.SetDisplayName(NSLOCTEXT("MythicPack", "BrowseCategory", "Browse"));
@@ -382,19 +410,17 @@ void UMythicCollectionBar::ControlsChanged() {
 }
 
 bool UMythicCollectionBar::HandleBack() {
-    if (IsSearching()) {
-        // Escape can restore the edit box's original text before the filter gets a text event.
-        if (!Filter.Words.IsEmpty() || !Search->GetText().IsEmpty()) {
-            TGuardValue<bool> Guard(bUpdating, true);
-            Filter.SetQuery(FString());
-            Search->SetText(FText());
-            Update(true, true);
-        }
+    // Escape can restore the edit box's original text before the filter gets a text event.
+    if (!Filter.Words.IsEmpty() || !SearchField->Editor->GetText().IsEmpty()) {
+        ClearSearch();
+    } else if (IsSearching()) {
         ReturnToChoices();
-        return true;
+    } else if (Filter.Group != INDEX_NONE) {
+        SelectGroup(Tabs[0]);
+        ReturnToChoices();
+    } else {
+        return false;
     }
-    if (!Filter.IsActive()) return false;
-    ClearFilters();
     return true;
 }
 
@@ -403,20 +429,17 @@ bool UMythicCollectionBar::HandleAccept() {
     if (bSubmitting) return true;
     if (IsSearching()) SubmitSearch();
     else if (HasCollectionFocus(*GroupTabs)) ReturnToChoices();
-    else if (HasCollectionFocus(*ClearButton)) ClearFilters();
+    else if (ClearButton->IsVisible() && HasCollectionFocus(*ClearButton)) ClearSearch();
     return true;
 }
 
 void UMythicCollectionBar::LightControls() {
     const auto &Style = FMythicUIStyle::Get();
-    SearchHint->SetVisibility(Search->GetText().IsEmpty() && !IsSearching()
-        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-    SearchHint->SetColorAndOpacity(Style.InkLabel);
     const bool bFocused = HasCollectionFocus(*ClearButton);
-    const bool bHot = Filter.IsActive() && (bFocused || bPointingAtClear);
+    const bool bHot = ClearButton->IsVisible() && (bFocused || bPointingAtClear);
     const bool bPressed = ClearButton->IsPressed();
     ResetLabel->SetColorAndOpacity(bFocused || bPressed ? Style.AccentBright : bHot ? Style.Ink : Style.InkLabel);
-    UMythicUIManagerSubsystem::Transition(ResetLabel, Filter.IsActive()
+    UMythicUIManagerSubsystem::Transition(ResetLabel, ClearButton->IsVisible()
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed, {}, bPressed ? .72f : 1.f);
     UMythicUIManagerSubsystem::Transition(ClearLight, bHot
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed, {}, bPressed ? 1.f : bFocused ? .86f : .63f);
@@ -451,7 +474,12 @@ void UMythicCollectionBar::Reveal(UObject *Item) {
 }
 
 UWidget *UMythicCollectionBar::EmptyTarget() const {
-    return Filter.IsActive() ? static_cast<UWidget *>(ClearButton.Get()) : Search.Get();
+    if (Filter.Words.IsEmpty()) {
+        if (HasGroupTabs() && Filter.Group != INDEX_NONE) return GroupTabs;
+        return SearchField->Editor;
+    }
+    if (auto *Command = ClearOnPage.Get()) return Command;
+    return ClearButton;
 }
 
 void UMythicCollectionBar::ReturnToChoices() {
@@ -479,8 +507,8 @@ bool UMythicCollectionBar::PreviewShortcut(const FKeyEvent &Event) {
     if (MatchesKey(FindChoice)) FocusSearch();
     else if (MatchesKey(PreviousPage)) Page(-1);
     else if (MatchesKey(NextPage)) Page(1);
-    else if (MatchesKey(PreviousGroup)) StepGroup(-1);
-    else if (MatchesKey(NextGroup)) StepGroup(1);
+    else if (HasGroupTabs() && MatchesKey(PreviousGroup)) StepGroup(-1);
+    else if (HasGroupTabs() && MatchesKey(NextGroup)) StepGroup(1);
     else return false;
     return true;
 }

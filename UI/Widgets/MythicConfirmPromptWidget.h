@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Containers/Ticker.h"
 #include "UI/MythicActivatableWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicConfirmPromptWidget.generated.h"
 
 class UCommonButtonBase;
@@ -37,6 +38,10 @@ public:
     void Ask(const FText &Title, const FText &Body, const FText &Confirm, const FText &Decline,
              FMythicPromptAnswered Answered = {});
 
+    /** Back can cancel departure while the checkpoint is being written. */
+    void AwaitSave(FText Title, FText Body, FText Stay, FMythicPromptAnswered Cancel);
+    void CommitDeparture();
+
     /** Offer specific actions in place of a generic yes. Back still declines the entire question. */
     void AskChoices(const FText &Title, const FText &Body, const FText &Cancel, TArray<FMythicPromptChoice> Choices);
 
@@ -57,10 +62,12 @@ public:
     FText GetDeclineText() const { return DeclineText; }
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
+    virtual bool NativeOnHandleBackAction() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
 
     /** Name of the text inside Confirm Btn and Close Btn that shows the button's words. Change it when those buttons use another button Blueprint. */
@@ -91,16 +98,25 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> DismissSymbol;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool ChoicePool{*this};
+
     TWeakObjectPtr<UWidget> CoveredMenu;
     bool bMenuWasEnabled = false;
 
+    friend class FMythicPooledPromptTest;
+    void Choose(UMythicJourneyButton *Button);
+    TArray<FSimpleDelegate> ChoiceActions;
+
     void ShowButtons();
+    void ShowSave(FText Title, FText Body);
+    void OfferStay();
     void Report(EMythicPromptAnswer Given);
 
     FText ConfirmText;
     FText DeclineText;
     FMythicPromptAnswered OnAnswered;
     bool bAsking = false;
+    bool bSaving = false;
 
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UImage> Hourglass;
     double Deadline = 0.;

@@ -112,6 +112,7 @@ private:
     void RefreshPage();
     void Highlight(int32 Index);
     void RefreshItemPreview(bool bReady);
+    void RefreshPreviewEffect();
     void SelectDirection(FVector2D Direction,bool bStick);
     void ChangePage(int32 Delta);
     void DeviceChanged(ECommonInputType Type);

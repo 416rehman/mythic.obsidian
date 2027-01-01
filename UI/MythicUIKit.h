@@ -19,6 +19,24 @@ class USoundAttenuation;
 class UMythicGameplayWheel;
 enum class EMythicPingIntent : uint8;
 
+/** One name and mark per socket family. More specific grades can inherit a parent's mark. */
+USTRUCT(BlueprintType)
+struct FMythicGemMark {
+    GENERATED_BODY()
+
+    /** Name of the required stone in empty wells, combinations and spoken cues. Omit the grade. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sockets")
+    FText Family;
+
+    /** One transparent stone or curio. Include its crop when several marks share a sheet. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sockets")
+    FSlateBrush Portrait;
+
+    /** Tint for the mark in a socket. White preserves all colours in the portrait. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sockets")
+    FLinearColor Colour = FLinearColor::White;
+};
+
 USTRUCT(BlueprintType)
 struct FMythicSignalArt {
     GENERATED_BODY()
@@ -67,7 +85,10 @@ enum class EMythicInterfaceSound : uint8 {
     Quill,
     QuillLift,
     Knot,
-    Gilt
+    Gilt,
+    SecondWind,
+    Winded,
+    WardBreak
 };
 
 /** One player level for one or more sound classes. The preview belongs to the interface. */
@@ -172,7 +193,7 @@ USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicUIComponent {
     GENERATED_BODY()
 
-    /** Family.Variant, e.g. "Button.Primary", "Plate.Panel", "Scroll.Thumb". Unique across the kit. */
+    /** Unique name in the kit, such as Journey.Create or Scroll.Thumb. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Component")
     FName Id;
 
@@ -249,8 +270,13 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Stat.Attribute"))
     TMap<FGameplayTag, FSlateBrush> StatMarks;
 
-    /** Localised nouns for item types and socketable families. A more specific tag takes priority. */
-    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Itemization.Type,Itemization.Gem"))
+    /** Socket requirements and combinations use the family. A fitted stone keeps its full item name. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit", meta = (Categories = "Itemization.Gem"))
+    TMap<FGameplayTag, FMythicGemMark> SocketMarks;
+
+    /** Localised names on item cards. Include types, socket families, qualities, stations, bait and requirements.
+     * The closest named parent supplies the label for an unlisted variant. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Kit")
     TMap<FGameplayTag, FText> ItemKinds;
 
     /** Folder the catalogue is generated from and validated against. */
@@ -261,6 +287,8 @@ public:
     static const UMythicUIKit *Get();
 
     const FMythicUIComponent *Find(FName Id) const;
+    FText ItemLabel(FGameplayTag Tag) const;
+    const FMythicGemMark *SocketMark(FGameplayTag Tag) const;
 
     /**
      * A brush for a catalogued component. Returns a drawing-nothing brush and warns when the id is

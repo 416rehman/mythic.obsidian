@@ -329,18 +329,11 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic|DamageNumbers")
     void AddResolvedCombatText(const FMythicResolvedCombatTextEvent &Event);
 
-    /**
-     * Floats combat text off a world point ("Shield Broken!", "Winded!") or, with Origin Callout, an owner-only line
-     * such as "CHEATED DEATH" that rises and settles in the CalloutStyle look. Text is drawn verbatim. HUD notices,
-     * banners and feed lines still belong in the UMG/MVVM HUD; this is combat-moment feedback only.
-     */
+    /** Keep the localised wording, including its number formatting, until the last frame.
+     * Callouts settle over their owner. A normal hit moves with the damage-number settings. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|DamageNumbers")
-    void AddCombatText(FVector WorldLocation, const FString &Text, FLinearColor Color, float Lifetime = 1.0f,
+    void AddCombatText(FVector WorldLocation, const FText &Text, FLinearColor Color, float Lifetime = 1.0f,
                        EMythicCombatTextOrigin Origin = EMythicCombatTextOrigin::DirectDamage);
-
-    /** Localised-text form of AddCombatText for callers that already hold an FText, such as a rune callout RPC. */
-    void AddCombatText(FVector WorldLocation, const FText &Text, FLinearColor Color, float Lifetime,
-                       EMythicCombatTextOrigin Origin);
 
     /**
      * Floats a DODGE callout using the configured DodgeColor. The authority dodge path invokes this separately because

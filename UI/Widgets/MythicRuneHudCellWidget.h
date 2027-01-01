@@ -17,20 +17,16 @@ class MYTHIC_API UMythicRuneHudCellWidget : public UUserWidget {
     GENERATED_BODY()
 
 public:
-    void SetEntry(const FMythicRuneBadgeEntry &Entry);
+    void SetEntry(const FMythicRuneBadgeEntry &Entry, double Now);
+    void UpdateWindow(const FMythicRuneBadgeEntry &Entry, double Now);
 
     void SetStatus(const FMythicStatusBadgeEntry &Entry);
 
-    /** Fraction of the ring to fill, from 0 to 1. */
-    void SetProgress(float Progress);
-
-    void Clear();
-
-    /** The radial is volatile only while a timer drives it, so Slate stops caching a frame that changes anyway. */
-    void SetTicking(bool bTicking);
+    void Retire();
 
 protected:
     virtual void NativeOnInitialized() override;
+    virtual void NativeDestruct() override;
 
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UImage> Icon;
@@ -52,13 +48,25 @@ protected:
     FLinearColor CooldownTint = FLinearColor(0.35f, 0.35f, 0.35f, 1.0f);
 
 private:
-    void SetArtwork(const TSoftObjectPtr<UTexture2D> &Texture, const FLinearColor &Tint, bool bShowRing);
+    void SetArtwork(const TSoftObjectPtr<UTexture2D> &Texture, const FLinearColor &Tint);
+    void ShowMeter(bool bRunning, float Progress);
+    void SetTicking(bool bTicking);
     const FLinearColor &TintFor(EMythicRuneHudState State) const;
 
     UPROPERTY(Transient)
     TObjectPtr<UMaterialInstanceDynamic> RadialMaterial;
 
-    FSoftObjectPath ShownIcon;
+    void Reveal();
+    void Clear();
+    void ShowIcon();
+    TSoftObjectPtr<UTexture2D> ShownIcon;
+    TSharedPtr<struct FStreamableHandle> PendingIcon;
+    bool bPresented = false;
+#if WITH_ACCESSIBILITY
+    FText LastCondition;
+    bool bActiveStatus = false;
+#endif
+    bool bSweeping = false;
     float ShownProgress = -1.f;
     int32 ShownStacks = INDEX_NONE;
     bool bHasRing = false;

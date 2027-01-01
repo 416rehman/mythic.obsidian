@@ -347,17 +347,17 @@ bool FMythicCombatTextCalloutVerbatimTest::RunTest(const FString &Parameters) {
     TestEqual(TEXT("two identical callouts in one frame never merge"), Active.Num(), 2);
 
     Numbers->ClearAll();
-    Numbers->AddCombatText(Location, FString(TEXT("Cheated death: -500 gold!")), CalloutGold, 1.0f,
+    const FText Cost = FText::Format(INVTEXT("Cheated death: {0} gold!"), FText::AsNumber(-500));
+    Numbers->AddCombatText(Location, Cost, CalloutGold, 1.0f,
                            EMythicCombatTextOrigin::Callout);
-    if (const FMythicDamageNumberData *Entry = CombatTextTest_OnlyEntry(*this, Fixture, TEXT("a string callout"))) {
-        TestEqual(TEXT("the string entry point keeps punctuation and digits verbatim"),
-                  Entry->CachedText.ToString(), FString(TEXT("Cheated death: -500 gold!")));
-        TestTrue(TEXT("the string entry point routes to the callout motion"),
+    if (const FMythicDamageNumberData *Entry = CombatTextTest_OnlyEntry(*this, Fixture, TEXT("a localised callout"))) {
+        TestTrue(TEXT("The callout preserves the numeric history"), Entry->CachedText.IdenticalTo(Cost));
+        TestTrue(TEXT("An owner callout has its own motion"),
                  Entry->AnimStyle == EMythicDamageNumberAnimStyle::RiseAndSettle);
     }
 
     Numbers->ClearAll();
-    Numbers->AddCombatText(Location, FString(TEXT("Winded!")), CalloutGold, 1.0f);
+    Numbers->AddCombatText(Location, INVTEXT("Dodge"), CalloutGold, 1.0f);
     if (const FMythicDamageNumberData *Entry = CombatTextTest_OnlyEntry(*this, Fixture, TEXT("an ordinary combat text"))) {
         TestTrue(TEXT("combat text without an origin keeps the default motion"),
                  Entry->AnimStyle == EMythicDamageNumberAnimStyle::FloatUp);

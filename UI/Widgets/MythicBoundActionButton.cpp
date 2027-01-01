@@ -25,9 +25,7 @@ UMythicBoundActionButton::UMythicBoundActionButton(const FObjectInitializer &Obj
 void UMythicBoundActionButton::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
-    if (WidgetTree && Glyph && Text_ActionName) {
-        HoldIndicator.Attach(*WidgetTree, *Glyph, *Text_ActionName);
-    }
+    if (Glyph && Text_ActionName) HoldIndicator.Attach(*Glyph, *Text_ActionName);
     HoldIndicator.SetPromptPadding(bActionBarPromptOnly);
     RefreshHoldIndicator();
 }

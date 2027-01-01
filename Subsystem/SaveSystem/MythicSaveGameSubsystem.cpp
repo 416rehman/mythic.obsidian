@@ -1,6 +1,9 @@
 #include "MythicSaveGameSubsystem.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/LocalPlayer.h"
-#include "Algo/AnyOf.h"
+#include "Internationalization/BreakIterator.h"
+#include "Internationalization/Regex.h"
+#include "Internationalization/TextChar.h"
 #include "Subsystem/SaveSystem/MythicWorldSaveSubsystem.h"
 #include "Mythic/Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Kismet/GameplayStatics.h"
@@ -20,6 +23,7 @@
 #include "Mythic/GameModes/GameState/MythicGameState.h"
 #include "Mythic/Player/MythicPlayerState.h"
 #include "GameFramework/OnlineReplStructs.h"
+#include "OnlineSubsystemNames.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/GameStateBase.h"
 #include "Mythic/Itemization/Inventory/MythicInventoryComponent.h"
@@ -68,10 +72,15 @@ namespace {
     }
 
     UMythicSaveGameManifest *ReadManifest() {
-        if (UMythicSaveGameManifest *Saved = Cast<UMythicSaveGameManifest>(UGameplayStatics::LoadGameFromSlot(ManifestSlotName(), 0))) {
-            return Saved;
+        auto *System = IPlatformFeaturesModule::Get().GetSaveGameSystem();
+        if (!System) return nullptr;
+        const auto Status = System->DoesSaveGameExistWithResult(*ManifestSlotName(), 0);
+        if (Status == ISaveGameSystem::ESaveExistsResult::DoesNotExist) {
+            return Cast<UMythicSaveGameManifest>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGameManifest::StaticClass()));
         }
-        return Cast<UMythicSaveGameManifest>(UGameplayStatics::CreateSaveGameObject(UMythicSaveGameManifest::StaticClass()));
+        // A failed read must never turn a later save into an empty replacement roster.
+        if (Status != ISaveGameSystem::ESaveExistsResult::OK) return nullptr;
+        return Cast<UMythicSaveGameManifest>(UGameplayStatics::LoadGameFromSlot(ManifestSlotName(), 0));
     }
 
     const TCHAR *DescribeClaimRefusal(const FMythicCharacterSlotClaims::EClaimResult Result) {
@@ -661,6 +670,14 @@ bool UMythicSaveGameSubsystem::ReplaceUnusableCharacter(const FString &SlotName,
     return true;
 }
 
+bool UMythicSaveGameSubsystem::HasVisibleSaveActivity() const {
+    if (!WorldWrites.IsEmpty() || !PendingWorldLoadSlots.IsEmpty() || !PendingCharacterLoads.IsEmpty()) return true;
+    for (const auto &Entry : InFlightCharacterSaves) {
+        if (Entry.Value.bBroadcastPresentationEvents) return true;
+    }
+    return false;
+}
+
 void UMythicSaveGameSubsystem::HandleAsyncSaveFinished(const FString &SlotName, const int32 UserIndex, bool bSuccess) {
     if (!InFlightSaveSlots.Remove(SlotName)) return;
     UE_LOG(MythSaveLoad, Log, TEXT("Async Save Finished for %s: %s"), *SlotName, bSuccess ? TEXT("Success") : TEXT("Failed"));
@@ -857,6 +874,12 @@ FString UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(const FString &Acc
     return SanitizeSlotName(FString::Printf(TEXT("Character_%s"), *AccountId));
 }
 
+FString UMythicSaveGameSubsystem::ResolveLocalProfile(const FUniqueNetIdRepl &Account, int32 PlayerIndex) {
+    // The Null service can give a local player a different network ID on every launch.
+    if (Account.IsValid() && Account.GetType() != NULL_SUBSYSTEM) return ResolveAccountCharacterSlot(Account.ToString());
+    return PlayerIndex >= 0 ? FString::Printf(TEXT("GuestCharacter_%d"), PlayerIndex) : FString();
+}
+
 FString UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(const FGuid &VerifiedProfile) {
     return VerifiedProfile.IsValid() ? FString::Printf(TEXT("GuestCharacter_%s"), *VerifiedProfile.ToString()) : FString();
 }
@@ -877,13 +900,11 @@ FString UMythicSaveGameSubsystem::ResolveCharacterSlot(const APlayerState *Playe
         return HeldSlot;
     }
     const FUniqueNetIdRepl &NetId = PlayerState->GetUniqueId();
-    if (NetId.IsValid()) {
-        return ResolveAccountCharacterSlot(NetId.ToString());
-    }
     const APlayerController *Player = PlayerState->GetPlayerController();
-    const ULocalPlayer *Local = Player ? Player->GetLocalPlayer() : nullptr;
-    const int32 Index = Local ? Local->GetLocalPlayerIndex() : INDEX_NONE;
-    return Index >= 0 ? FString::Printf(TEXT("GuestCharacter_%d"), Index) : FString();
+    if (const ULocalPlayer *Local = Player ? Player->GetLocalPlayer() : nullptr) {
+        return ResolveLocalProfile(NetId, Local->GetLocalPlayerIndex());
+    }
+    return NetId.IsValid() ? ResolveAccountCharacterSlot(NetId.ToString()) : FString();
 }
 
 namespace {
@@ -891,7 +912,7 @@ FString LocalCharacterProfile(const APlayerController &Controller) {
     const ULocalPlayer *Local = Controller.GetLocalPlayer();
     if (!Local || !Controller.IsLocalController() || Controller.GetNetMode() == NM_Client) return {};
     const FUniqueNetIdRepl Account = Local->GetPreferredUniqueNetId();
-    if (Account.IsValid()) return UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(Account.ToString());
+    if (Account.IsValid()) return UMythicSaveGameSubsystem::ResolveLocalProfile(Account, Local->GetLocalPlayerIndex());
     return UMythicSaveGameSubsystem::ResolveCharacterSlot(Controller.PlayerState, FMythicCharacterSlotClaims());
 }
 }
@@ -937,7 +958,7 @@ void UMythicSaveGameSubsystem::CheckLocalCharacter(const APlayerController &Cont
     const auto *Manifest = GetManifest();
     if (!Manifest || !CanLiveInRoster(*Manifest, LocalCharacterProfile(Controller), CharacterId)
         || Manifest->CharacterSlots.FindChecked(CharacterId).bIsDead || SanitizeSlotName(CharacterId) != CharacterId) {
-        Complete.ExecuteIfBound(EMythicRosterState::Unavailable);
+        Complete.ExecuteIfBound(EMythicRosterState::Unavailable, FMythicFirstVisit());
         return;
     }
 
@@ -949,7 +970,16 @@ void UMythicSaveGameSubsystem::CheckLocalCharacter(const APlayerController &Cont
             if (State == EMythicRosterState::Ready && IsRetiredHarvestLineage(Slot, Save->CharacterData.HarvestReceiptLedger.LedgerEpoch)) {
                 State = EMythicRosterState::Unavailable;
             }
-            Complete.Execute(State);
+            FMythicFirstVisit Visit;
+            if (State == EMythicRosterState::Ready) {
+                Visit.DisplayName = Save->CharacterData.CharacterName;
+                if (Visit.DisplayName.IsEmpty() && CharacterManifest) {
+                    if (const auto *Entry = CharacterManifest->CharacterSlots.Find(Slot)) Visit.DisplayName = Entry->DisplayName;
+                }
+                if (Save->CharacterData.bHasAppearanceRecipe) Visit.Look = Save->CharacterData.AppearanceRecipe;
+                else if (const auto *Catalog = UMythicAppearanceCatalog::Get()) Visit.Look = Catalog->DefaultRecipe;
+            }
+            Complete.Execute(State, Visit);
         }));
 }
 
@@ -967,28 +997,87 @@ bool UMythicSaveGameSubsystem::SelectLocalCharacter(const APlayerController &Con
     return bWritten && bFound;
 }
 
-bool UMythicSaveGameSubsystem::CreateLocalCharacter(const APlayerController &Controller, const FString &Name, FText &Error) {
+FText UMythicSaveGameSubsystem::RosterReadError() {
+    return NSLOCTEXT("Mythic", "RosterReadError", "Couldn’t read saved characters.");
+}
+
+FText UMythicSaveGameSubsystem::LocalNameError(const FString &Name) {
+    // Joining letters is part of spelling in some scripts. Direction and line breaks belong to the label.
+    constexpr UTF32CHAR NonJoiner = U'\u200c';
+    constexpr UTF32CHAR Joiner = U'\u200d';
+    static const FRegexPattern Visible(TEXT("[^\\p{Default_Ignorable_Code_Point}\\p{Z}\\p{M}\\p{C}]"));
+    for (int32 Offset = 0; Offset < Name.Len();) {
+        int32 Width = 0;
+        const UTF32CHAR Ch = FTextChar::GetCodepoint(*Name + Offset, &Width);
+        if (!Width || (FTextChar::IsControl(Ch) && Ch != Joiner && Ch != NonJoiner)) {
+            return NSLOCTEXT("Mythic", "RosterNameControl", "Remove tabs, line breaks and other control characters.");
+        }
+        Offset += Width;
+    }
+    const FString Clean = Name.TrimStartAndEnd();
+    FRegexMatcher Ink(Visible, Clean);
+    if (Clean.IsEmpty() || (Ink.IsValid() && !Ink.FindNext())) {
+        return NSLOCTEXT("Mythic", "RosterNameEmpty", "Choose a name.");
+    }
+
+    const int32 Limit = UMythicPersistenceSettings::Get().MaxCharacterNameLength;
+    if (Clean.Len() > Limit) {
+        // A letter and its combining accents occupy a single place in the name.
+        const auto Characters = FBreakIterator::CreateCharacterBoundaryIterator();
+        Characters->SetStringRef(Clean);
+        Characters->ResetToBeginning();
+        int32 Count = 0;
+        while (Characters->MoveToNext() != INDEX_NONE) {
+            if (++Count > Limit) {
+                return FText::Format(NSLOCTEXT("Mythic", "RosterNameLength", "Choose a name up to {0} characters long."),
+                                     FText::AsNumber(Limit));
+            }
+        }
+    }
+    return FText::GetEmpty();
+}
+
+bool UMythicSaveGameSubsystem::CreateLocalCharacter(const APlayerController &Controller, const FString &Name,
+                                                     const FMythicAppearanceRecipe &Look, FText &Error) {
     const auto &Settings = UMythicPersistenceSettings::Get();
     const FString Profile = LocalCharacterProfile(Controller);
-    const FString Clean = Name.TrimStartAndEnd();
     if (Profile.IsEmpty() || HasWorldToSave()) {
         Error = NSLOCTEXT("Mythic", "RosterUnavailable", "Return to the title to create a character.");
-        return false;
-    }
-    if (Clean.IsEmpty() || Clean.Len() > Settings.MaxCharacterNameLength ||
-        Algo::AnyOf(Clean, [](TCHAR C) { return FChar::IsControl(C); })) {
-        Error = FText::Format(NSLOCTEXT("Mythic", "RosterNameLength", "Choose a name up to {0} characters long."),
-            FText::AsNumber(Settings.MaxCharacterNameLength));
         return false;
     }
     if (GetLocalCharacters(Controller).Num() >= Settings.LocalCharacterSlots) {
         Error = NSLOCTEXT("Mythic", "RosterFull", "All character slots are in use.");
         return false;
     }
-    const FString Slot = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    if (!HasReadableRoster()) {
+        Error = RosterReadError();
+        return false;
+    }
+    return StartCharacter(FGuid::NewGuid().ToString(EGuidFormats::Digits), Profile, Name, Look, Error);
+}
+
+bool UMythicSaveGameSubsystem::CreateVisitor(const FString &Slot, const FMythicFirstVisit &Visit, FText &Error) {
+    if (Slot.IsEmpty() || SanitizeSlotName(Slot) != Slot) return false;
+    return StartCharacter(Slot, FString(), Visit.DisplayName, Visit.Look, Error);
+}
+
+bool UMythicSaveGameSubsystem::StartCharacter(const FString &Slot, const FString &Profile, const FString &Name,
+                                              const FMythicAppearanceRecipe &Look, FText &Error) {
+    Error = LocalNameError(Name);
+    if (!Error.IsEmpty()) return false;
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    FMythicAppearancePublicState Outfit;
+    if (!Catalog || !Catalog->ValidatePersonalChange(Catalog->DefaultRecipe, Look) || !Catalog->ResolveOutfit(Look, {}, Outfit)) {
+        Error = NSLOCTEXT("Mythic", "RosterUnavailableLook", "This look is unavailable. Choose another.");
+        return false;
+    }
     FMythicCharacterMetadata Entry;
-    UMythicSaveGame *Save = MakeNewCharacter(Slot, Clean, FString(), false, Entry);
+    UMythicSaveGame *Save = MakeNewCharacter(Slot, Name.TrimStartAndEnd(), FString(), false, Entry);
     Entry.LocalProfile = Profile;
+    if (Save) {
+        Save->CharacterData.AppearanceRecipe = Look;
+        Save->CharacterData.bHasAppearanceRecipe = true;
+    }
     if (!Save || UGameplayStatics::DoesSaveGameExist(Slot, 0) || !WriteNewCharacter(*Save, Entry, FGuid())) {
         Error = NSLOCTEXT("Mythic", "RosterWriteFailed", "Could not save this character. Check free space and try again.");
         return false;

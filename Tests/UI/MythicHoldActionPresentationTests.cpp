@@ -5,6 +5,9 @@
 #include "CommonActionWidget.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
+#include "UI/Controls/MythicControlGlyph.h"
+#include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIStyle.h"
@@ -113,18 +116,29 @@ bool FMythicSharedHoldActionPresentationTest::RunTest(
     const UWidgetTree *WidgetTree = WidgetClass ? WidgetClass->GetWidgetTreeArchetype() : nullptr;
     const UCommonActionWidget *Glyph =
         WidgetTree ? Cast<UCommonActionWidget>(WidgetTree->FindWidget(TEXT("Glyph"))) : nullptr;
-    TestNotNull(TEXT("the shared action button uses the stock CommonUI glyph"), Glyph);
+    if (!TestNotNull(TEXT("the shared action button uses the stock CommonUI glyph"), Glyph)) return false;
+    const auto *ActionRow = Cast<UHorizontalBox>(Glyph->GetParent());
+    TestTrue(TEXT("Price and prompt have separate room"), ActionRow && ActionRow->GetParent() && WidgetTree->FindWidget(TEXT("ActionCost"))
+        && ActionRow->GetParent()->IsA<UOverlay>()
+        && ActionRow->GetParent()->GetParent() == WidgetTree->FindWidget(TEXT("ActionCost"))->GetParent());
+    TestNull(TEXT("A key never brings a second progress style"), Glyph->ProgressMaterialBrush.GetResourceObject());
 
-    UWidgetTree *Tree = NewObject<UWidgetTree>();
-    UHorizontalBox *Row = Tree->ConstructWidget<UHorizontalBox>();
-    Tree->RootWidget = Row;
-    UCommonActionWidget *InputGlyph = Tree->ConstructWidget<UCommonActionWidget>(
-        UCommonActionWidget::StaticClass(), TEXT("TestGlyph"));
-    UTextBlock *Label = Tree->ConstructWidget<UTextBlock>();
-    Row->AddChild(InputGlyph);
-    Row->AddChild(Label);
+    const auto *Rail = LoadObject<UWidgetBlueprintGeneratedClass>(nullptr,
+        TEXT("/Game/Mythic/UI/Nameplates/WBP_NameplateActionRail.WBP_NameplateActionRail_C"));
+    if (!TestTrue(TEXT("Authored action rail"), Rail && Rail->GetWidgetTreeArchetype())) return false;
+    auto *Tree = DuplicateObject<UWidgetTree>(Rail->GetWidgetTreeArchetype(), GetTransientPackage());
+    auto *InputGlyph = Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("PrimaryGlyph")));
+    auto *Label = Cast<UTextBlock>(Tree->FindWidget(TEXT("PrimaryActionText")));
+    auto *Reason = Cast<UTextBlock>(Tree->FindWidget(TEXT("PrimaryReason")));
+    if (!TestTrue(TEXT("A complete action and refusal"), InputGlyph && Label && Reason)) return false;
+    auto *Row = Cast<UHorizontalBox>(InputGlyph->GetParent());
+    if (!TestTrue(TEXT("A refusal has its own layer"), Row && Row == Label->GetParent()
+        && Row->GetParent() && Row->GetParent()->IsA<UOverlay>() && Row->GetParent() == Reason->GetParent())) return false;
+    TArray<UWidget *> Before;
+    Tree->GetAllWidgets(Before);
+    TestNull(TEXT("The action starts without legacy progress art"), InputGlyph->ProgressMaterialBrush.GetResourceObject());
     FMythicHoldIndicator Indicator;
-    Indicator.Attach(*Tree, *InputGlyph, *Label, true);
+    Indicator.Attach(*InputGlyph, *Label, Reason);
     const auto &Style = FMythicUIStyle::Get();
     auto *Rim = Cast<UMaterialInstanceDynamic>(InputGlyph->ProgressMaterialBrush.GetResourceObject());
     if (!TestNotNull(TEXT("CommonUI carries the kit material behind the binding"), Rim)) return false;
@@ -134,11 +148,6 @@ bool FMythicSharedHoldActionPresentationTest::RunTest(
         InputGlyph->ProgressMaterialBrush.DrawAs == ESlateBrushDrawType::NoDrawType);
     const auto Progress = [&] { return Rim->K2_GetScalarParameterValue(Style.HoldProgressParameter); };
     const auto Track = [&] { return Rim->K2_GetScalarParameterValue(Style.HoldTrackParameter); };
-
-    TestNull(TEXT("no text caption beside the verb"), Tree->FindWidget(TEXT("TestGlyphHoldCaption")));
-    TestNull(TEXT("no bar across the text"), Tree->FindWidget(TEXT("TestGlyphHoldProgress")));
-    UTextBlock *Reason = Cast<UTextBlock>(Tree->FindWidget(TEXT("TestGlyphFailureReason")));
-    if (!TestNotNull(TEXT("failure reason"), Reason)) return false;
 
     const UHorizontalBoxSlot *GlyphSlot = Cast<UHorizontalBoxSlot>(InputGlyph->Slot);
     const UHorizontalBoxSlot *LabelSlot = Cast<UHorizontalBoxSlot>(Label->Slot);
@@ -180,28 +189,53 @@ bool FMythicSharedHoldActionPresentationTest::RunTest(
     TestEqual(TEXT("the glyph and verb return together"), Row->GetRenderOpacity(), 1.f);
     TestEqual(TEXT("expired feedback is hidden"), Reason->GetVisibility(), ESlateVisibility::Collapsed);
 
-    UWidgetTree *RailTree = NewObject<UWidgetTree>();
-    UHorizontalBox *RailRow = RailTree->ConstructWidget<UHorizontalBox>();
-    RailTree->RootWidget = RailRow;
-    UCommonActionWidget *PrimaryGlyph = RailTree->ConstructWidget<UCommonActionWidget>();
-    UTextBlock *PrimaryLabel = RailTree->ConstructWidget<UTextBlock>();
-    UCommonActionWidget *SecondaryGlyph = RailTree->ConstructWidget<UCommonActionWidget>();
-    UTextBlock *SecondaryLabel = RailTree->ConstructWidget<UTextBlock>();
-    RailRow->AddChild(PrimaryGlyph);
-    RailRow->AddChild(PrimaryLabel);
-    RailRow->AddChild(SecondaryGlyph);
-    RailRow->AddChild(SecondaryLabel);
+    auto *Second = Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("SecondaryGlyph")));
+    auto *SecondVerb = Cast<UTextBlock>(Tree->FindWidget(TEXT("SecondaryActionText")));
+    auto *SecondReason = Cast<UTextBlock>(Tree->FindWidget(TEXT("SecondaryReason")));
+    if (!TestTrue(TEXT("The secondary action can explain a refusal"), Second && SecondVerb && SecondReason)) return false;
+    const auto *OtherRow = Cast<UHorizontalBox>(Second->GetParent());
+    if (!TestTrue(TEXT("A refusal affects only its own action"), OtherRow && OtherRow != Row
+        && OtherRow == SecondVerb->GetParent() && OtherRow->GetParent() && OtherRow->GetParent()->IsA<UOverlay>()
+        && OtherRow->GetParent() != Row->GetParent() && OtherRow->GetParent() == SecondReason->GetParent())) return false;
+    FMythicHoldIndicator Other;
+    Other.Attach(*Second, *SecondVerb, SecondReason);
+    Other.SetRequiresHold(true);
+    Other.SetProgress(.75f);
+    auto *OtherRim = Cast<UMaterialInstanceDynamic>(Second->ProgressMaterialBrush.GetResourceObject());
+    TestTrue(TEXT("A second hold has independent progress"), OtherRim && OtherRim != Rim &&
+        OtherRim->K2_GetScalarParameterValue(Style.HoldProgressParameter) == .75f && Progress() == 0.f);
+    TArray<UWidget *> After;
+    Tree->GetAllWidgets(After);
+    TestTrue(TEXT("Binding both actions preserves every authored widget and its order"), Before == After);
+    return true;
+}
 
-    FMythicHoldIndicator PrimaryIndicator;
-    FMythicHoldIndicator SecondaryIndicator;
-    PrimaryIndicator.Attach(*RailTree, *PrimaryGlyph, *PrimaryLabel);
-    SecondaryIndicator.Attach(*RailTree, *SecondaryGlyph, *SecondaryLabel);
-    TestEqual(TEXT("a world rail keeps one child per action"), RailRow->GetChildrenCount(), 2);
-    const UPanelWidget *PrimaryRow = PrimaryGlyph->GetParent();
-    const UPanelWidget *SecondaryRow = SecondaryGlyph->GetParent();
-    TestTrue(TEXT("the rail preserves tap and hold order"), PrimaryRow && SecondaryRow
-             && RailRow->GetChildAt(0) == PrimaryRow->GetParent()
-             && RailRow->GetChildAt(1) == SecondaryRow->GetParent());
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlKeyTest, "Mythic.Arch.UI.ControlKey",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicControlKeyTest::RunTest(const FString &) {
+    const auto *Class = LoadObject<UWidgetBlueprintGeneratedClass>(nullptr,
+        TEXT("/Game/Mythic/UI/Widgets/WBP_ControlGlyph.WBP_ControlGlyph_C"));
+    if (!TestTrue(TEXT("The CommonUI binding is designer editable"),
+        Class && Class->IsChildOf(UMythicControlGlyph::StaticClass()) && Class->GetWidgetTreeArchetype())) return false;
+    const auto *Defaults = Class->GetDefaultObject<UMythicControlGlyph>();
+    TestTrue(TEXT("An unassigned key leaves space inside the disc"),
+        Defaults->GlyphHeight > 0.f && Defaults->AssignScale > 0.f && Defaults->AssignScale < 1.f);
+    const auto *Tree = Class->GetWidgetTreeArchetype();
+    const auto *Button = Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("Button")));
+    const auto *Preview = Cast<UOverlay>(Tree->FindWidget(TEXT("Preview")));
+    const auto *Sample = Cast<UImage>(Tree->FindWidget(TEXT("ButtonPreview")));
+    const auto *Ground = Cast<UImage>(Tree->FindWidget(TEXT("Ground")));
+    if (!TestTrue(TEXT("The action, preview and fallback occupy a single row"),
+        Button && Preview && Sample && Ground && Tree->FindWidget(TEXT("Unbound")))) return false;
+    TestTrue(TEXT("Live and preview keys share a position"),
+        Button->GetParent() && Button->GetParent() == Preview->GetParent());
+    TestTrue(TEXT("The preview's ink is behind the key symbol"),
+        Preview->GetChildrenCount() == 2 && Preview->GetChildAt(0) == Ground && Preview->GetChildAt(1) == Sample);
+    const auto *Slot = Cast<UOverlaySlot>(Ground->Slot);
+    TestTrue(TEXT("The rim covers the key through resizing"), Slot
+        && Slot->GetHorizontalAlignment() == HAlign_Fill && Slot->GetVerticalAlignment() == VAlign_Fill);
+    TestNull(TEXT("CommonUI uses only the kit's live progress material"), Button->ProgressMaterialBrush.GetResourceObject());
     return true;
 }
 

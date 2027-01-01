@@ -7,6 +7,7 @@
 #include "Engine/LocalPlayer.h"
 #include "Player/MythicPlayerController.h"
 #include "Itemization/Inventory/InventorySlotDefinition.h"
+#include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
 #include "Itemization/Inventory/ViewModels/InventoryVM.h"
 #include "Misc/ScopeExit.h"
@@ -79,6 +80,72 @@ bool FMythicInventoryFooterNavigationTest::RunTest(const FString &Parameters) {
              NextBag->Navigation->Down.Rule == EUINavigationRule::Escape
                  && !NextBag->Navigation->Down.Widget.IsValid());
     AddInfo(TEXT("This checks the live widget navigation lifecycle; physical keyboard/controller boundary delivery requires PIE."));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGroupLabelsTest, "Mythic.Arch.UI.InventoryGroups",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicGroupLabelsTest::RunTest(const FString &) {
+    const auto *Source = LoadObject<UInventoryProfile>(nullptr,
+        TEXT("/Game/Mythic/Itemization/Profiles/Player/DA_InvProfile_Player.DA_InvProfile_Player"));
+    if (!TestNotNull(TEXT("player profile"), Source)) return false;
+    auto *Inventory = NewObject<UMythicInventoryComponent>();
+    auto *Profile = DuplicateObject<UInventoryProfile>(Source, Inventory);
+    Inventory->InventoryProfile = Profile;
+    FMythicInventorySlotEntry::VisitProfile(*Profile, [Inventory](const auto &Entry) {
+        Inventory->GetAllSlotsMutable().Add(Entry);
+    });
+    auto *View = NewObject<UInventoryVM>();
+    View->InitializeFromInventoryComponent(Inventory);
+    if (!TestTrue(TEXT("the bag and the loadout both have categories"),
+            !View->InventoryTabs.IsEmpty() && !View->EquipmentTabs.IsEmpty())) return false;
+
+    const auto CheckNames = [this, Profile](const auto &Tabs) {
+        int32 Previous = MIN_int32;
+        for (const auto &Tab : Tabs) {
+            const auto &Group = Profile->SlotGroups.FindChecked(Tab->GetGroupTag());
+            TestTrue(TEXT("authored group order"), Group.DisplayOrder >= Previous);
+            Previous = Group.DisplayOrder;
+            const FText Name = Tab->GetTabName();
+            TestFalse(TEXT("every category has a name"), Name.IsEmptyOrWhitespace());
+            TestFalse(TEXT("a category never prints the gameplay tag"), Name.ToString() == Tab->GetGroupTag().ToString());
+            if (!Group.GroupName.IsEmptyOrWhitespace()) {
+                TestTrue(TEXT("preserve the authored name"), Name.IdenticalTo(Group.GroupName));
+            }
+        }
+    };
+    CheckNames(View->InventoryTabs);
+    CheckNames(View->EquipmentTabs);
+
+    auto *Chosen = View->InventoryTabs.Last().Get();
+    const FGameplayTag Key = Chosen->GetGroupTag();
+    View->SelectionVM->SetSelectedTabVM(Chosen);
+    for (auto &Pair : Profile->SlotGroups) {
+        Pair.Value.GroupName = INVTEXT(" ");
+        Pair.Value.DisplayOrder = 0;
+    }
+    View->InitializeFromInventoryComponent(Inventory);
+    TestTrue(TEXT("selection survives a change of label and order"),
+        View->SelectionVM->GetSelectedTabVM() && View->SelectionVM->GetSelectedTabVM()->GetGroupTag() == Key);
+    CheckNames(View->InventoryTabs);
+    CheckNames(View->EquipmentTabs);
+
+    TSet<FString> Names;
+    const auto CheckDistinct = [this, &Names](const auto &Tabs) {
+        int32 Last = INDEX_NONE;
+        for (const auto &Tab : Tabs) {
+            if (!TestFalse(TEXT("a category owns slots"), Tab->Slots.IsEmpty())) continue;
+            const int32 Start = Tab->Slots[0]->GetAbsoluteIndex();
+            TestTrue(TEXT("tied groups keep slot order"), Start > Last);
+            Last = Start;
+            Names.Add(Tab->GetTabName().ToString());
+        }
+    };
+    CheckDistinct(View->InventoryTabs);
+    CheckDistinct(View->EquipmentTabs);
+    TestEqual(TEXT("each fallback identifies a different group"),
+              Names.Num(), View->InventoryTabs.Num() + View->EquipmentTabs.Num());
     return true;
 }
 

@@ -37,6 +37,22 @@ const FMythicUIComponent *UMythicUIKit::Find(FName Id) const {
     return Components.FindByPredicate([Id](const FMythicUIComponent &C) { return C.Id == Id; });
 }
 
+FText UMythicUIKit::ItemLabel(FGameplayTag Tag) const {
+    while (Tag.IsValid()) {
+        if (const auto *Label = ItemKinds.Find(Tag); Label && !Label->IsEmptyOrWhitespace()) return *Label;
+        Tag = Tag.RequestDirectParent();
+    }
+    return {};
+}
+
+const FMythicGemMark *UMythicUIKit::SocketMark(FGameplayTag Tag) const {
+    while (Tag.IsValid()) {
+        if (const auto *Mark = SocketMarks.Find(Tag)) return Mark;
+        Tag = Tag.RequestDirectParent();
+    }
+    return nullptr;
+}
+
 FSlateBrush UMythicUIKit::MakeBrush(FName Id, EMythicUIState State, FVector2D Size) const {
     FSlateBrush Brush;
     Brush.ImageSize = Size;
@@ -60,6 +76,13 @@ FSlateBrush UMythicUIKit::MakeBrush(FName Id, EMythicUIState State, FVector2D Si
 #if WITH_EDITOR
 EDataValidationResult UMythicUIKit::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
+
+    for (const auto &[Family, Mark] : SocketMarks) {
+        if (!Family.IsValid() || Mark.Family.IsEmptyOrWhitespace() || !Mark.Portrait.GetResourceObject()) {
+            Context.AddError(FText::Format(LOCTEXT("KitFamily", "Give socket family {0} a name and a portrait."), FText::FromName(Family.GetTagName())));
+            Result = EDataValidationResult::Invalid;
+        }
+    }
 
     TSet<FName> SeenIds;
     TSet<FString> Claimed;

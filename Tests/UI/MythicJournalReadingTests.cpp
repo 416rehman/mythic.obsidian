@@ -50,26 +50,31 @@ bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
     if (!TestEqual(TEXT("Steps match confirmed grants"), Pages[1].Lines.Num(), 2)
         || !TestEqual(TEXT("Unnamed and unresolved grants take no space"), Pages[0].Lines.Num(), 1)) return false;
     TestTrue(TEXT("Authored order with independent counts and optional status"),
-        Pages[1].Lines[0].Task == 3 && !Pages[1].Lines[0].Detail.IsEmpty()
+        Pages[1].Lines[0].Task == 3 && !Pages[1].Lines[0].DetailText().IsEmpty()
         && Pages[1].Lines[1].Task == 1 && Pages[1].Lines[1].bOptional);
     TestEqual(TEXT("Equal wording outside the quest keeps its tracking id"), Pages[0].Lines[0].Task, 2u);
     const auto &OpenLine = Pages[1].Lines[0];
     TestTrue(TEXT("Equal words may describe different actions"),
         OpenLine.Activity == GAS_EVENT_ITEM_ACQUIRED && Pages[0].Lines[0].Activity == GAS_EVENT_KILL);
     TestTrue(TEXT("A separate goal only accompanies a quantity"),
-        OpenLine.Detail.EqualTo(FText::AsNumber(1)) && !OpenLine.Goal.IsEmpty() && Pages[1].Lines[1].Goal.IsEmpty());
+        OpenLine.DetailText().EqualTo(FText::AsNumber(1)) && OpenLine.GoalText().ToString().Contains(FText::AsNumber(5).ToString())
+        && Pages[1].Lines[1].GoalText().IsEmpty());
     Tasks[1].bCompleted = true;
     Entry.State = EMythicQuestState::Failed;
     Pages = MythicJournal::Read(Journal, Tasks);
     for (const auto &Page : Pages) {
         for (const auto &Line : Page.Lines) {
             TestEqual(TEXT("Closed work has no action"), Line.Task, 0u);
-            TestTrue(TEXT("The result replaces the old symbol and count"), !Line.Activity.IsValid() && Line.Goal.IsEmpty());
+            TestTrue(TEXT("The result replaces the old symbol and count"), !Line.Activity.IsValid() && Line.GoalText().IsEmpty());
         }
     }
     for (const int32 Count : {10, 100, 1000}) {
         Tasks.Reset();
-        for (int32 I = 0; I < Count; ++I) Add(NewTask(TEXT("Collect a parcel")));
+        for (int32 I = 0; I < Count; ++I) {
+            auto *Parcel = NewTask(TEXT("Collect a parcel"));
+            Parcel->RequiredCount = I + 2;
+            Add(Parcel);
+        }
         Pages = MythicJournal::Read({}, Tasks);
         MythicJournal::Paginate(Pages, 6);
         if (!TestEqual(TEXT("Only as many leaves as needed"), Pages.Num(), (Count + 5) / 6)) return false;
@@ -86,6 +91,12 @@ bool FMythicJournalReadingTest::RunTest(const FString &Parameters) {
                 }
             }
         }
+        const auto &Last = Pages.Last();
+        TestTrue(TEXT("The last page only lists its remaining tasks"), Last.Range.Total == Count && Last.Range.Last == Count
+            && Last.Range.First == Count - Last.Lines.Num() + 1 && !Last.Range.Text().IsEmpty());
+        TestTrue(TEXT("The last step keeps its own count and target through pagination"),
+            Last.Lines.Last().Current == 1 && Last.Lines.Last().Required == Count + 1
+            && Last.Lines.Last().GoalText().ToString().Contains(FText::AsNumber(Count + 1).ToString()));
         TestEqual(TEXT("The index keys are unique"), Subjects.Num(), Pages.Num());
         TestEqual(TEXT("No grant falls off the end"), Seen, Count);
     }
@@ -98,7 +109,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicJournalSearchTest, "Mythic.UI.Journal.Fi
 bool FMythicJournalSearchTest::RunTest(const FString &) {
     MythicJournal::FPage Sheet;
     Sheet.Title.Caption = FText::AsCultureInvariant(TEXT("Tasks"));
-    Sheet.Range = FText::AsCultureInvariant(TEXT("1–3 / 5"));
+    Sheet.Range = {1, 3, 5};
     auto *Leaf = NewObject<UMythicJournalLeaf>();
     for (const TCHAR *Text : {TEXT("Deliver the wax"), TEXT("Find the crossing"), TEXT("Gather blue wax")}) {
         Sheet.Lines.AddDefaulted_GetRef().Caption = FText::AsCultureInvariant(Text);

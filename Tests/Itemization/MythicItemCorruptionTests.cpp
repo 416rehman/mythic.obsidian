@@ -1,12 +1,11 @@
 #include "Misc/AutomationTest.h"
 
-#include "Engine/Engine.h"
-#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Itemization/Inventory/Fragments/Passive/AffixesFragment.h"
 #include "Player/MythicPlayerController.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Tests/Progression/MythicAbilityWorldFixture.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicItemCorruptionTest,
                                  "Mythic.Itemization.Corruption",
@@ -20,19 +19,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicItemCorruptionTest,
  * real one rather than tested in isolation.
  */
 bool FMythicItemCorruptionTest::RunTest(const FString &Parameters) {
-    if (!TestNotNull(TEXT("engine is available"), GEngine)) {
-        return false;
-    }
-
-    UGameInstance *GameInstance = NewObject<UGameInstance>(GEngine);
-    GameInstance->InitializeStandalone();
-    UWorld *World = GameInstance->GetWorld();
-    if (!TestNotNull(TEXT("standalone world exists"), World)) {
-        return false;
-    }
+    FMythicAbilityTestWorld Fixture;
+    if (!Fixture.Start(*this)) return false;
 
     // SetOwner requires an owner that replicates subobjects through the registered list, as a player's controller does.
-    AActor *Owner = World->SpawnActor<AMythicPlayerController>();
+    AActor *Owner = Fixture.World->SpawnActor<AMythicPlayerController>();
     if (!TestNotNull(TEXT("an owner spawned"), Owner) || !TestTrue(TEXT("the owner holds authority"), Owner->HasAuthority())) {
         return false;
     }

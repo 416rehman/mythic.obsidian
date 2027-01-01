@@ -2,6 +2,8 @@
 
 #include "InventoryVM.h"
 
+#include "Algo/StableSort.h"
+
 #include "Mythic.h"
 #include "Itemization/Inventory/MythicInventoryComponent.h"
 #include "Itemization/Inventory/MythicItemInstance.h"
@@ -183,66 +185,42 @@ void UInventoryVM::Clear() {
     UE_LOG(Myth, Log, TEXT("InventoryVM cleared."));
 }
 
-TArray<TObjectPtr<UInventoryTabVM>> UInventoryVM::CreateVMs(const TArray<FMythicInventorySlotEntry> &allSlots, TSet<int32> SlotIndices) {
-    TMap<FGameplayTag, TObjectPtr<UInventoryTabVM>> GroupToTabMap;
-
-    auto AsArray = SlotIndices.Array();
-    AsArray.Sort();
-    for (int32 i = 0; i < AsArray.Num(); ++i) {
-        int32 AbsIndex = AsArray[i];
-        const FMythicInventorySlotEntry &Entry = allSlots[AbsIndex];
-
-        if (!Entry.SlotDefinition) {
-            continue;
+TArray<TObjectPtr<UInventoryTabVM>> UInventoryVM::CreateTabs(
+    TConstArrayView<FMythicInventorySlotEntry> Slots, TConstArrayView<int32> Indices, const FText &Fallback) {
+    TArray<TObjectPtr<UInventoryTabVM>> Tabs;
+    TMap<FGameplayTag, UInventoryTabVM *> Groups;
+    const auto *Profile = OwningInventoryComponent->InventoryProfile.Get();
+    for (int32 Index : Indices) {
+        const auto &Entry = Slots[Index];
+        auto *&Tab = Groups.FindOrAdd(Entry.GroupTag);
+        if (!Tab) {
+            const auto *Group = Profile ? Profile->SlotGroups.Find(Entry.GroupTag) : nullptr;
+            Tab = NewObject<UInventoryTabVM>(this);
+            Tab->Initialize(Group ? Group->GroupName : FText(), Group ? Group->Icon.Get() : nullptr,
+                            Entry.GroupTag, Entry.bCanPlayerTake, Entry.bCanPlayerPut, {});
+            Tabs.Add(Tab);
         }
-
-        TObjectPtr<UInventoryTabVM> *FoundTab = GroupToTabMap.Find(Entry.GroupTag);
-        if (FoundTab == nullptr) {
-            auto NewTabVM = NewObject<UInventoryTabVM>(this);
-
-            FText GroupName = FText::FromString(Entry.GroupTag.ToString());
-            UTexture2D *GroupIcon = nullptr;
-            bool bCanTake = true;
-            bool bCanPut = true;
-
-            if (OwningInventoryComponent && OwningInventoryComponent->InventoryProfile) {
-                const FInventorySlotGroup *Group = OwningInventoryComponent->InventoryProfile->SlotGroups.Find(Entry.GroupTag);
-                if (Group) {
-                    GroupName = Group->GroupName.IsEmpty() ? GroupName : Group->GroupName;
-                    GroupIcon = Group->Icon;
-                    bCanTake = Group->bCanPlayerTake;
-                    bCanPut = Group->bCanPlayerPut;
-                }
-            }
-
-            NewTabVM->Initialize(GroupName, GroupIcon, Entry.GroupTag, bCanTake, bCanPut, TArray<TObjectPtr<UItemSlotVM>>());
-            GroupToTabMap.Add(Entry.GroupTag, NewTabVM);
-            FoundTab = GroupToTabMap.Find(Entry.GroupTag);
-        }
-
-        if (FoundTab && *FoundTab) {
-            auto NewSlotVM = NewObject<UItemSlotVM>(this);
-            NewSlotVM->Initialize(Entry.SlottedItemInstance, this, Entry.SlotDefinition, AbsIndex);
-            (*FoundTab)->Slots.Add(NewSlotVM);
-
-            if (AbsoluteIndexToSlotVM.Num() <= AbsIndex) {
-                AbsoluteIndexToSlotVM.SetNum(AbsIndex + 1);
-            }
-            AbsoluteIndexToSlotVM[AbsIndex] = NewSlotVM;
-        }
+        auto *Slot = NewObject<UItemSlotVM>(this);
+        Slot->Initialize(Entry.SlottedItemInstance, this, Entry.SlotDefinition, Index);
+        Tab->Slots.Add(Slot);
+        AbsoluteIndexToSlotVM[Index] = Slot;
     }
 
-    TArray<TObjectPtr<UInventoryTabVM>> TabsArray;
-    GroupToTabMap.GenerateValueArray(TabsArray);
-
-    if (OwningInventoryComponent && OwningInventoryComponent->InventoryProfile) {
-        Algo::SortBy(TabsArray, [this](const UInventoryTabVM *Tab) -> int32 {
-            const FInventorySlotGroup *Group = OwningInventoryComponent->InventoryProfile->SlotGroups.Find(Tab->GroupTag);
+    // Ties follow physical slot order, independent of the active language.
+    if (Profile) {
+        Algo::StableSortBy(Tabs, [Profile](const UInventoryTabVM *Tab) {
+            const auto *Group = Profile->SlotGroups.Find(Tab->GroupTag);
             return Group ? Group->DisplayOrder : 0;
         });
     }
-
-    return TabsArray;
+    for (int32 Index = 0; Index < Tabs.Num(); ++Index) {
+        auto &Tab = *Tabs[Index];
+        if (Tab.GetTabName().IsEmptyOrWhitespace()) {
+            Tab.SetTabName(Tabs.Num() == 1 ? Fallback : FText::Format(
+                NSLOCTEXT("MythicInventory", "UnnamedGroup", "{0} {1}"), Fallback, FText::AsNumber(Index + 1)));
+        }
+    }
+    return Tabs;
 }
 
 UItemSlotVM *UInventoryVM::FindSlotByItemGuid(const FGuid &ItemGuid) const {
@@ -264,7 +242,7 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
     const auto *Previous = bSameOwner ? SelectionVM->GetSelectedTabVM() : nullptr;
     const FGameplayTag Group = Previous ? Previous->GetGroupTag() : FGameplayTag();
     const auto *Selected = Previous ? SelectionVM->GetSelectedSlotVM() : nullptr;
-    const int32 Index = Selected ? Selected->GetAbsoluteIndex() : INDEX_NONE;
+    const int32 SelectedIndex = Selected ? Selected->GetAbsoluteIndex() : INDEX_NONE;
     Clear();
     SetOwningInventoryComponent(InInventoryComponent);
 
@@ -274,22 +252,16 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
 
     const auto &AllSlots = InInventoryComponent->GetAllSlots();
 
-    TSet<int32> InventoryIndices;
-    TSet<int32> EquipmentIndices;
-    for (int32 SlotIdx = 0; SlotIdx < AllSlots.Num(); ++SlotIdx) {
-        const FMythicInventorySlotEntry &Entry = AllSlots[SlotIdx];
-        if (Entry.SlotDefinition) {
-            if (Entry.IsGearSlot()) {
-                EquipmentIndices.Add(SlotIdx);
-            }
-            else {
-                InventoryIndices.Add(SlotIdx);
-            }
-        }
+    AbsoluteIndexToSlotVM.SetNum(AllSlots.Num());
+    TArray<int32> Carried;
+    TArray<int32> Worn;
+    for (int32 Index = 0; Index < AllSlots.Num(); ++Index) {
+        const auto &Entry = AllSlots[Index];
+        if (Entry.SlotDefinition) (Entry.IsGearSlot() ? Worn : Carried).Add(Index);
     }
 
-    SetInventoryTabs(CreateVMs(AllSlots, InventoryIndices));
-    SetEquipmentTabs(CreateVMs(AllSlots, EquipmentIndices));
+    SetInventoryTabs(CreateTabs(AllSlots, Carried, NSLOCTEXT("MythicInventory", "CarriedGroup", "Items")));
+    SetEquipmentTabs(CreateTabs(AllSlots, Worn, NSLOCTEXT("MythicInventory", "WornGroup", "Equipment")));
 
     if (!SelectionVM) {
         SelectionVM = NewObject<UInventorySelectionVM>(this);
@@ -302,7 +274,9 @@ void UInventoryVM::InitializeFromInventoryComponent(UMythicInventoryComponent *I
         const auto &Active = Found ? *Found : InventoryTabs[0];
         SelectionVM->SetSelectedTabVM(Active);
         if (!Active->Slots.IsEmpty()) {
-            const auto *Slot = Active->Slots.FindByPredicate([Index](const auto &VM) { return VM->GetAbsoluteIndex() == Index; });
+            const auto *Slot = Active->Slots.FindByPredicate([SelectedIndex](const auto &VM) {
+                return VM->GetAbsoluteIndex() == SelectedIndex;
+            });
             SelectionVM->SetSelectedSlotVM(Slot ? Slot->Get() : Active->Slots[0].Get());
         }
     }

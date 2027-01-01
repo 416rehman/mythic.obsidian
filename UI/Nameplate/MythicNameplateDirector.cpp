@@ -2724,7 +2724,7 @@ void UMythicNameplateDirector::HandleSemanticDatabasesLoaded() {
         SemanticDatabaseLoad->GetLoadedAssets(Assets);
         for (const auto* Asset : Assets) {
             if (const auto* Role = Cast<UMythicNpcRoleDefinition>(Asset)) {
-                ArchetypeLabels.Add(Role->Archetype.RoleTag, FText::FromName(Role->Archetype.DisplayName));
+                ArchetypeLabels.Add(Role->Archetype.RoleTag, Role->Archetype.DisplayName);
             } else if (const auto* Kind = Cast<UMythicNpcKindDefinition>(Asset)) {
                 ArchetypeLabels.Add(Kind->Profile.KindTag, Kind->Profile.DisplayName);
             }

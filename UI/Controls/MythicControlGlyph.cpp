@@ -1,15 +1,11 @@
 #include "MythicControlGlyph.h"
 
-#include "Blueprint/WidgetTree.h"
 #include "CommonActionWidget.h"
 #include "CommonInputBaseTypes.h"
 #include "CommonInputSubsystem.h"
 #include "CommonTextBlock.h"
-#include "Components/HorizontalBox.h"
-#include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
 #include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
 #include "Components/SizeBox.h"
 #include "GameFramework/PlayerController.h"
 #include "Input/MythicControlsComponent.h"
@@ -19,32 +15,12 @@
 
 void UMythicControlGlyph::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    UHorizontalBox *Row = WidgetTree->ConstructWidget<UHorizontalBox>();
-    WidgetTree->RootWidget = Row;
-
-    ButtonBox = WidgetTree->ConstructWidget<USizeBox>();
-    UOverlay *Layers = WidgetTree->ConstructWidget<UOverlay>();
-    Button = WidgetTree->ConstructWidget<UCommonActionWidget>();
-    ButtonPreview = WidgetTree->ConstructWidget<UImage>();
-    ButtonPreview->SetVisibility(ESlateVisibility::Collapsed);
-    Layers->AddChildToOverlay(Button)->SetVerticalAlignment(VAlign_Center);
     FMythicActionRim::Attach(*Button);
-    // An unassigned key needs the same background as a bound action.
-    auto *Sample = WidgetTree->ConstructWidget<UOverlay>();
-    auto *Ground = WidgetTree->ConstructWidget<UImage>();
+    // Both views of the same binding share one material and the same gesture state.
     FSlateBrush Ink = Button->ProgressMaterialBrush;
     Ink.DrawAs = ESlateBrushDrawType::Image;
     Ink.SetImageSize(FVector2D::ZeroVector);
     Ground->SetBrush(Ink);
-    auto *Bed = Sample->AddChildToOverlay(Ground);
-    Bed->SetHorizontalAlignment(HAlign_Fill);
-    Bed->SetVerticalAlignment(VAlign_Fill);
-    Sample->AddChildToOverlay(ButtonPreview);
-    Layers->AddChildToOverlay(Sample)->SetVerticalAlignment(VAlign_Center);
-    ButtonBox->SetContent(Layers);
-    Row->AddChildToHorizontalBox(ButtonBox)->SetVerticalAlignment(VAlign_Center);
-    Unbound = FMythicUIStyle::MakeText(this, EMythicTextRole::Subtle);
-    Row->AddChildToHorizontalBox(Unbound)->SetVerticalAlignment(VAlign_Center);
     SetVisibility(ESlateVisibility::HitTestInvisible);
     Refresh();
 }
@@ -128,7 +104,7 @@ bool UMythicControlGlyph::SetKeyPreview(UImage *Image, const UCommonInputSubsyst
     if (!Key.IsValid()) {
         if (const auto *Kit = UMythicUIKit::Get()) {
             Brush = Kit->MakeBrush(TEXT("Journey.Create"), EMythicUIState::Normal, FVector2D(Height));
-            Image->SetRenderScale(FVector2D(.58));
+            Image->SetRenderScale(FVector2D(AssignScale));
         }
     } else if (Input && Platform && Platform->TryGetInputBrush(Brush, Key, Type, Input->GetCurrentGamepadName())) {
         const FVector2D Size = Brush.GetImageSize();
@@ -138,7 +114,7 @@ bool UMythicControlGlyph::SetKeyPreview(UImage *Image, const UCommonInputSubsyst
         Brush.SetImageSize(FVector2D(Height * Size.X / FMath::Max(1.0, Size.Y), Height));
     }
     const bool bDraw = Brush.GetResourceObject() != nullptr;
-    if (bDraw) Image->SetBrush(Brush);
+    Image->SetBrush(Brush);
     Image->SetVisibility(bDraw ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     return bDraw;
 }
@@ -156,12 +132,14 @@ void UMythicControlGlyph::Refresh() {
     const bool bPreview = DisplayInputType.IsSet() || bBindingHint;
 
     const auto Sample = bPreview ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-    ButtonPreview->GetParent()->SetVisibility(Sample);
+    Preview->SetVisibility(Sample);
     bool bShowGlyph = bBound;
     if (bPreview) {
         bShowGlyph = (bBound || PreviewKey.IsSet()) && SetKeyPreview(ButtonPreview, Input, Key, Type, GlyphHeight);
     } else {
         Button->SetEnhancedInputAction(Controls.IsValid() ? const_cast<UInputAction *>(Controls->GetInputAction(Control)) : nullptr);
+        // A bound key may have no picture in the current platform's brush set.
+        bShowGlyph = bBound && Button->GetIcon().GetResourceObject();
     }
 
     Button->SetVisibility(bPreview ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);

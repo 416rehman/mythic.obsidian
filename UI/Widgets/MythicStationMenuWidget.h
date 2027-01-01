@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "UI/Widgets/MythicTransferMenuWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicStationMenuWidget.generated.h"
 
 class UConversionRecipe;
@@ -104,12 +105,31 @@ protected:
     TObjectPtr<UMythicBarWidget> Bar_Progress;
 };
 
+/** One guaranteed effect of an unrolled product, using the same symbol as the finished item. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicProductBenefit : public UUserWidget {
+    GENERATED_BODY()
+
+public:
+    void Present(const FText &Reading, FGameplayTag Stat);
+    void Fit(float Width);
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> SignBox;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> Sign;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class URichTextBlock> Description;
+
+    /** A tool's work per swing has no stat tag. Use its hammer instead of an unrelated stat. */
+    UPROPERTY(EditDefaultsOnly, Category = "Crafting") FSlateBrush ToolMark;
+};
+
 /** Makes things at a crafting station: what can be made, what it takes, the player's orders and their finished goods. */
 UCLASS(Abstract, meta = (DisableNativeTick))
 class MYTHIC_API UMythicStationMenuWidget : public UMythicTransferMenuWidget {
     GENERATED_BODY()
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
@@ -151,9 +171,13 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UCommonTextBlock> Txt_ProductType;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UWrapBox> ProductTraits;
 
-    /** Text styles for the stat name, fixed Roll and optional Context range in the product preview. */
-    UPROPERTY(EditDefaultsOnly, Category = "Crafting|Product", meta = (RequiredAssetDataTags = "RowStructure=/Script/UMG.RichTextStyleRow"))
-    TObjectPtr<class UDataTable> BenefitStyles;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicRowWindow> ForecastWindow;
+
+    /** One wrap unit per guaranteed benefit. Its styles distinguish a fixed value from a possible range. */
+    UPROPERTY(EditDefaultsOnly, Category = "Crafting|Product")
+    TSubclassOf<UMythicProductBenefit> BenefitClass;
+
+    void FitForecast();
 
     /** What one piece takes. These rows are only read, so no key can land on them. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
@@ -186,6 +210,8 @@ protected:
     float ProgressInterval = 0.1f;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool ForecastPool{*this};
+
     const UMythicStationInventory &GetStation() const;
     friend struct FMythicCollectionStudy;
     UMythicStationLine *GetSelectedLine() const;

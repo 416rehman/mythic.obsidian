@@ -18,9 +18,9 @@ struct MYTHIC_API FMythicArchetypeRow : public FTableRowBase {
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype", meta = (Categories = "NPC.Role"))
     FGameplayTag RoleTag;
 
-    /** Human-readable label (debug/UI only). */
+    /** Localized name shown when someone recognises this role. Changing it leaves identity and saves intact. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype")
-    FName DisplayName;
+    FText DisplayName;
 
     /** Base relative weight before any context multiplier. 0 = disabled. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Archetype", meta = (ClampMin = "0.0"))

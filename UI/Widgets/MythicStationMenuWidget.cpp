@@ -1,10 +1,8 @@
 #include "UI/Widgets/MythicStationMenuWidget.h"
 #include "UI/MythicSignalPalette.h"
 
-#include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
 #include "Components/RichTextBlock.h"
-#include "Engine/DataTable.h"
 #include "Components/DynamicEntryBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
@@ -121,6 +119,11 @@ void UMythicStationRowWidget::NativeOnListItemObjectSet(UObject *ListItemObject)
     Show(CastChecked<UMythicStationLine>(ListItemObject)->Row);
 }
 
+void UMythicStationMenuWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    ForecastPool.ReleaseAllSlateResources();
+}
+
 void UMythicStationMenuWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     TrayList->OnItemClicked().AddUObject(this, &ThisClass::HandleItemClicked);
@@ -128,6 +131,7 @@ void UMythicStationMenuWidget::NativeOnInitialized() {
     SetLists({TrayList, RecipeList, OrderList});
     InlineWork->UseTilePortrait();
     ConnectCollection(*RecipeList, *Txt_RecipesEmpty);
+    ForecastWindow->OnReflow.BindUObject(this, &ThisClass::FitForecast);
     FCustomWidgetNavigationDelegate Return;
     Return.BindDynamic(this, &ThisClass::ReturnToRecipe);
     OrderList->SetNavigationRuleCustom(EUINavigation::Up, Return);
@@ -417,7 +421,11 @@ void UMythicStationMenuWidget::DescribeOutcome(const UConversionRecipe &Recipe) 
     const auto *Item = Product ? Product->GetDefinition() : nullptr;
     Txt_RecipeName->SetColorAndOpacity(Item ? UMythicItemIdentity::TitleInk(*Item) : Style.Ink);
     FText Kind = Item ? UMythicItemIdentity::Category(*Item) : FText();
-    TArray<FText> Benefits;
+    struct FBenefit {
+        FText Reading;
+        FGameplayTag Stat;
+    };
+    TArray<FBenefit, TInlineAllocator<4>> Benefits;
     if (Item && Product->Mode == EConversionProductMode::Create) {
         const auto *Settings = UMythicUserSettings::Get();
         const auto *Registry = GetGameInstance()->GetSubsystem<UMythicItemizationDataRegistrySubsystem>();
@@ -426,7 +434,7 @@ void UMythicStationMenuWidget::DescribeOutcome(const UConversionRecipe &Recipe) 
         const auto Show = [&](const auto &Grant, bool bPredictable) {
             const auto Trait = UMythicAffixViewDataLibrary::Forecast(Grant.Affix, Grant.Spec, *Registry, Type,
                 bPredictable ? Level : INDEX_NONE, Settings && Settings->GetShowItemRollRanges());
-            if (!Trait.IsEmpty()) Benefits.Add(Trait);
+            if (!Trait.IsEmpty()) Benefits.Add({Trait, Grant.Affix.Definition.TargetStatTag});
         };
         if (const auto *Gear = UItemDefinition::GetFragment<UAffixesFragment>(Item); Gear && Registry) {
             const auto Profile = Registry->FindCompiledProfile(Gear->AffixesConfig.AffixProfile.GetPrimaryAssetId());
@@ -447,27 +455,44 @@ void UMythicStationMenuWidget::DescribeOutcome(const UConversionRecipe &Recipe) 
             }
         }
         if (const auto *Tool = UItemDefinition::GetFragment<UHarvestToolFragment>(Item)) {
-            Benefits.Add(FText::Format(LOCTEXT("ToolForecast", "Tier <Roll>{0}</>  ·  <Roll>{1}</> work per swing"), Tool->ToolTier, Tool->BaseWork));
+            Benefits.Add({FText::Format(LOCTEXT("ToolForecast", "Tier <Roll>{0}</>  ·  <Roll>{1}</> work per swing"), Tool->ToolTier, Tool->BaseWork), {}});
         }
     }
     FMythicUIStyle::SetOptionalText(Txt_ProductType, Kind, Style.InkSubtle);
     while (ProductTraits->GetChildrenCount() < Benefits.Num()) {
-        auto *Label = WidgetTree->ConstructWidget<URichTextBlock>();
-        Label->SetTextStyleSet(BenefitStyles);
-        ProductTraits->AddChildToWrapBox(Label);
+        if (!ensure(BenefitClass)) break;
+        auto *Row = ForecastPool.GetOrCreateInstance<UMythicProductBenefit>(BenefitClass);
+        ProductTraits->AddChildToWrapBox(Row);
     }
-    // Auto-wrap would reuse the previous benefit's width and split a short stat into several lines.
-    const float FullLine = ProductTraits->GetCachedGeometry().GetLocalSize().X;
     for (int32 Index = 0; Index < ProductTraits->GetChildrenCount(); ++Index) {
-        auto *Label = CastChecked<URichTextBlock>(ProductTraits->GetChildAt(Index));
+        auto *Row = CastChecked<UMythicProductBenefit>(ProductTraits->GetChildAt(Index));
         const bool bShown = Benefits.IsValidIndex(Index);
-        Label->SetVisibility(bShown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        if (bShown) {
-            Label->SetWrapTextAt(FullLine);
-            Label->SetText(Benefits[Index]);
-        }
+        Row->SetVisibility(bShown ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (bShown) Row->Present(Benefits[Index].Reading, Benefits[Index].Stat);
     }
-    ProductTraits->SetVisibility(Benefits.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    ForecastWindow->SetVisibility(Benefits.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+    FitForecast();
+}
+
+void UMythicStationMenuWidget::FitForecast() {
+    const float Width = FMath::FloorToFloat(ForecastWindow->GetCachedGeometry().GetLocalSize().X);
+    if (Width <= 0.f || !ForecastWindow->IsVisible()) return;
+    for (auto *Child : ForecastPool.GetActiveWidgets()) {
+        if (Child->IsVisible()) CastChecked<UMythicProductBenefit>(Child)->Fit(Width);
+    }
+}
+
+void UMythicProductBenefit::Present(const FText &Reading, FGameplayTag Stat) {
+    Description->SetText(Reading);
+    const bool bShowIcon = !Stat.IsValid() || Sign->SetStat(Stat);
+    if (!Stat.IsValid()) Sign->SetBrush(ToolMark);
+    SignBox->SetVisibility(bShowIcon ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+}
+
+void UMythicProductBenefit::Fit(float Width) {
+    // Auto-wrap would carry a short benefit's measured width into the next recipe.
+    const float Limit = FMath::Max(1.f, Width - (SignBox->IsVisible() ? SignBox->GetWidthOverride() : 0.f));
+    if (Limit != Description->GetWrapTextAt()) Description->SetWrapTextAt(Limit);
 }
 
 void UMythicStationMenuWidget::ShowDetails() {

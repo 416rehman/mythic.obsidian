@@ -794,8 +794,8 @@ FMythicHarvestNodeId UMythicHarvestFocusComponent::GetDisplayedHarvestNode() con
 }
 
 bool UMythicHarvestFocusComponent::GetHarvestInteractionPromptCandidate(FVector &OutWorldAnchor) const {
-    if (!bHarvestPromptsAllowed || !CurrentFocus.bHasFocus || !FocusedResource.IsValid()
-        || !FocusedNodeId.IsValid()) {
+    if (!bHarvestPromptsAllowed || !CurrentFocus.bHasFocus || CurrentFocus.PromptText.IsEmptyOrWhitespace()
+        || !FocusedResource.IsValid() || !FocusedNodeId.IsValid()) {
         return false;
     }
     const UMythicLootSettings *Settings = GetDefault<UMythicLootSettings>();
@@ -820,12 +820,11 @@ void UMythicHarvestFocusComponent::SetHarvestInteractionPromptSuppressed(const b
 void UMythicHarvestFocusComponent::UpdatePromptPresentation() {
     FVector WorldAnchor;
     if (bHarvestInteractionPromptSuppressed || !GetHarvestInteractionPromptCandidate(WorldAnchor)) {
+        // Primary stops targeting this node immediately. Only the ink remains until the fade ends.
         DisplayedPromptNodeId = {};
-        if (PromptWidget) {
-            PromptWidget->SetFocusPresentation({});
-        }
-        if (PromptWidgetComponent) {
-            PromptWidgetComponent->SetVisibility(false);
+        if (PromptWidget && PromptWidgetComponent) {
+            UWidgetComponent *Layer = PromptWidgetComponent;
+            PromptWidget->Retire(FSimpleDelegate::CreateWeakLambda(Layer, [Layer] { Layer->SetVisibility(false); }));
         }
         return;
     }
@@ -854,8 +853,10 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation() {
         if (!PromptWidget) {
             return;
         }
+        PromptWidget->SetRenderOpacity(0.f);
         PromptWidgetComponent = NewObject<UWidgetComponent>(PromptOwner);
         PromptWidgetComponent->SetWidgetSpace(EWidgetSpace::Screen);
+        PromptWidgetComponent->SetOwnerPlayer(Controller->GetLocalPlayer());
         // Screen-space prompts take their size from the component, not the widget's own layout.
         PromptWidgetComponent->SetDrawAtDesiredSize(false);
         PromptWidgetComponent->SetDrawSize(Settings->PromptDrawSize);
@@ -868,8 +869,7 @@ void UMythicHarvestFocusComponent::UpdatePromptPresentation() {
     }
 
     PromptWidgetComponent->SetWorldLocation(WorldAnchor);
-    const bool bRevealPrompt = DisplayedPromptNodeId != FocusedNodeId;
-    PromptWidget->SetFocusPresentationWithReveal(CurrentFocus, bRevealPrompt);
+    PromptWidget->SetFocusPresentation(CurrentFocus);
     DisplayedPromptNodeId = FocusedNodeId;
     PromptWidgetComponent->SetVisibility(true);
 }

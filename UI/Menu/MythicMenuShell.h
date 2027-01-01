@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
 #include "UI/MythicActivatableWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicMenuShell.generated.h"
 
 class UCommonActivatableWidgetSwitcher;
@@ -93,6 +94,7 @@ public:
     FName GetFirstPageId() const;
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual UWidget *NativeGetDesiredFocusTarget() const override;
@@ -174,6 +176,8 @@ protected:
     FName PageActionSource;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool PagePool{*this};
+
     void BuildPages();
     void FocusPageNextFrame(FName PageId);
     void ShowPage(UWidget *Target, int32 Index);

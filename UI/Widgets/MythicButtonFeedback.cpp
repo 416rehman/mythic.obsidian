@@ -52,6 +52,9 @@ void UMythicButtonFeedback::ReleaseSlateResources(bool bReleaseChildren) {
         Button->OnIsSelectedChanged().RemoveAll(this);
         Button->OnClicked().RemoveAll(this);
     }
+    bPressTarget = false;
+    Pressure = 0.f;
+    RestingInk.Reset();
     OwnerButton.Reset();
     Mark.Reset();
     Label.Reset();
@@ -111,6 +114,28 @@ void UMythicButtonFeedback::PressureChanged(bool bInPress) {
     RefreshFeedback();
 }
 
+bool UMythicButtonFeedback::AdvancePress(float Step) {
+    if (!OwnerButton.IsValid()) return false;
+    const float Target = bPressTarget ? 1.f : 0.f;
+    Pressure = bPressTarget ? FMath::Min(1.f, Pressure + Step) : FMath::Max(0.f, Pressure - Step);
+    ApplyPress();
+    return Pressure != Target;
+}
+
+void UMythicButtonFeedback::ApplyPress() {
+    const float Weight = FMath::SmoothStep(0.f, 1.f, Pressure);
+    const auto &Style = FMythicUIStyle::Get();
+    for (auto *Image : {static_cast<UMythicClothImage *>(this), Cast<UMythicClothImage>(Mark.Get()), Picture.Get()}) {
+        if (!Image || !Image->IsVisible()) continue;
+        if (auto *Ink = Image->GetDynamicMaterial()) Ink->SetScalarParameterValue(Style.ClothPressParameter, Weight);
+    }
+    if (auto *Text = Label.Get(); Text && RestingInk.IsSet()) {
+        const FLinearColor Rest = RestingInk->GetSpecifiedColor();
+        const FLinearColor Held = Style.AccentBright.CopyWithNewOpacity(Rest.A);
+        Text->SetColorAndOpacity(FSlateColor(FMath::Lerp(Rest, Held, Weight)));
+    }
+}
+
 void UMythicButtonFeedback::SelectionChanged(bool) {
     RefreshFeedback();
 }
@@ -138,8 +163,8 @@ void UMythicButtonFeedback::RefreshFeedback() {
         ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (UWidget *Indicator = Mark.Get()) {
         UMythicUIManagerSubsystem::Transition(Indicator, bCurrent ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        if (auto *Point = Cast<UMythicClothImage>(Indicator)) Point->SetPressed(bPress);
     }
+    RestingInk.Reset();
     if (UCommonTextBlock *Text = Label.Get()) {
         // CommonUI may report hover under a resting pointer as a new screen opens.
         const UCommonButtonStyle *Skin = Button->GetStyleCDO();
@@ -151,20 +176,26 @@ void UMythicButtonFeedback::RefreshFeedback() {
         }
         if (!Style && (bCurrent || bHover)) Style = Skin->GetNormalHoveredTextStyle();
         if (!Style) Style = Skin->GetNormalTextStyle();
-        if (Style) Text->SetStyle(Style->GetClass());
+        if (Style) {
+            Text->SetStyle(Style->GetClass());
+            if (Text->GetColorAndOpacity().IsColorSpecified()) RestingInk = Text->GetColorAndOpacity();
+        }
     }
     const FLinearColor State(bCurrent, bHover, bSelected, bEnabled);
     if (auto *Print = Picture.Get()) {
-        if (bLit && !bPress) Print->Reveal();
-        Print->SetPressed(bPress);
+        if (bLit && !bPress && !bPressTarget) Print->Reveal();
         if (auto *Ink = Print->GetDynamicMaterial()) {
             Ink->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter, State);
         }
     }
     if (bLit) {
-        SetPressed(bPress);
         if (UMaterialInstanceDynamic *Light = GetDynamicMaterial()) {
             Light->SetVectorParameterValue(FMythicUIStyle::Get().ButtonStateParameter, State);
         }
+    }
+    if (Pressure > 0.f) ApplyPress();
+    if (bPressTarget != bPress) {
+        bPressTarget = bPress;
+        UMythicUIManagerSubsystem::AnimatePress(*this);
     }
 }

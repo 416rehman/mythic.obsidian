@@ -5,6 +5,7 @@
 #include "Engine/SkeletalMesh.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Rendering/SkeletalMeshRenderData.h"
+#include "Settings/MythicPopulationSettings.h"
 
 namespace {
 // The stock Polyart parts round bind translations independently on export.
@@ -36,6 +37,7 @@ void UMythicAppearanceMeshComponent::Paint(const UMythicAppearanceCatalog& Catal
             Material = GetPaletteMaterial(Slot, Binding.Material.IsNull() ? GetSkeletalMeshAsset()->GetMaterials()[Slot].MaterialInterface.Get() : Binding.Material.Get());
             if (!Material) continue;
             Material->ClearParameterValues();
+            UMythicPopulationSettings::Get().BaseCloth.Apply(*Material, Part->Id, Binding.Slot);
             Painted.Add(Slot, Material);
         }
         const auto* Color = Look.Colors.FindByPredicate([&Binding](const auto& Entry) { return Entry.Channel == Binding.Channel; });

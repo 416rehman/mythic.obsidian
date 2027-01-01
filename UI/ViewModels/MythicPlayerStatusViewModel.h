@@ -68,7 +68,14 @@ struct MYTHIC_API FMythicRuneBadgeEntry {
 
     FGameplayTag BadgeStatus;
 
-    // Local world seconds, so a view compares against the clock it already ticks with. End is 0 when nothing is timed.
+    // An expired server window can land at or below zero on a late joiner's clock.
+    UPROPERTY(BlueprintReadOnly, Category = "Rune")
+    bool bTimed = false;
+
+    void SetWindow(double ServerStart, double ServerEnd, double Offset);
+    float ProgressAt(double LocalTime) const;
+
+    /** Local world seconds. */
     UPROPERTY(BlueprintReadOnly, Category = "Rune")
     double StartTimeSeconds = 0.0;
 

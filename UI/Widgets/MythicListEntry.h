@@ -65,6 +65,7 @@ protected:
     virtual FReply NativeOnMouseButtonUp(const FGeometry &Geometry, const FPointerEvent &Event) override;
     virtual void NativeOnEntryReleased() override;
     void Press(bool bPressed);
+    virtual void PaintSelection(bool bSelected);
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> SelectionMark;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> HoverLight;

@@ -147,8 +147,29 @@ void UMythicLocalPlayer::ClearLoginRequest()
 	PendingUserNum = INDEX_NONE;
 }
 
+void UMythicLocalPlayer::PrepareVisit(const FMythicFirstVisit &Visit)
+{
+    VisitingUser = GetPreferredUniqueNetId();
+    PendingVisit = Visit;
+}
+
+void UMythicLocalPlayer::CancelVisit()
+{
+    VisitingUser = FUniqueNetIdRepl();
+    PendingVisit.Reset();
+}
+
+TOptional<FMythicFirstVisit> UMythicLocalPlayer::TakeVisit()
+{
+    TOptional<FMythicFirstVisit> Visit;
+    if (VisitingUser.IsValid() && VisitingUser == GetPreferredUniqueNetId()) Visit = MoveTemp(PendingVisit);
+    CancelVisit();
+    return Visit;
+}
+
 void UMythicLocalPlayer::PlayerRemoved()
 {
+    CancelVisit();
 	MenuView.Reset();
 	ClearLoginRequest();
 	Super::PlayerRemoved();

@@ -48,6 +48,14 @@ struct MYTHIC_API FMythicAppearanceRecipe {
     bool operator!=(const FMythicAppearanceRecipe& Other) const { return !(*this==Other); }
 };
 
+/** The only local choices used to start a character on another host. */
+USTRUCT()
+struct MYTHIC_API FMythicFirstVisit {
+    GENERATED_BODY()
+    UPROPERTY() FString DisplayName;
+    UPROPERTY() FMythicAppearanceRecipe Look;
+};
+
 /** Complete render description; contains no physical item GUID or private inventory information. */
 USTRUCT(BlueprintType)
 struct MYTHIC_API FMythicAppearancePartState {

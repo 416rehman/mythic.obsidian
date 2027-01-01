@@ -5,6 +5,7 @@
 
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Image.h"
+#include "Components/PanelWidget.h"
 #include "Components/RichTextBlock.h"
 #include "UI/MythicUIManagerSubsystem.h"
 #include "Components/ProgressBar.h"
@@ -39,11 +40,8 @@ namespace {
 FText ItemKind(const UItemDefinition &Definition) {
     const auto *Socketable = UItemDefinition::GetFragment<UMythicGemFragment>(&Definition);
     if (const auto *Kit = UMythicUIKit::Get()) {
-        FGameplayTag Kind = Socketable ? Socketable->GetGemType() : Definition.ItemType;
-        while (Kind.IsValid()) {
-            if (const FText *Name = Kit->ItemKinds.Find(Kind)) return *Name;
-            Kind = Kind.RequestDirectParent();
-        }
+        const auto Kind = Kit->ItemLabel(Socketable ? Socketable->GetGemType() : Definition.ItemType);
+        if (!Kind.IsEmpty()) return Kind;
     }
     return Socketable ? LOCTEXT("Gem", "Gem") : FText();
 }

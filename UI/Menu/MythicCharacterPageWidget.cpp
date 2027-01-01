@@ -2065,6 +2065,8 @@ void UMythicCharacterPageWidget::OpenAppearance() {
     if (IsFitting()) return;
     if (IsMutationPending() || !GetOwningPlayer()) return;
     CloseInventoryModal(false);
-    if (!AppearanceEditor) AppearanceEditor=CharacterPool.GetOrCreateInstance<UMythicAppearanceWidget>(UMythicAppearanceWidget::StaticClass());
+    if (!AppearanceEditor && AppearanceClass) {
+        AppearanceEditor = CharacterPool.GetOrCreateInstance<UMythicAppearanceWidget>(AppearanceClass);
+    }
     if (AppearanceEditor) AppearanceEditor->Open(this, FieldKit ? FieldKit->EditFocus() : nullptr);
 }

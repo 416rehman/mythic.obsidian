@@ -56,7 +56,7 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Cloth")
     FName ClothDyeParameter;
 
-    /** Focus dyes in settings order. The first preserves the artist's original red. Each RGB channel runs from zero to one. */
+    /** Focus dyes in settings order. The first preserves the authored colour of each mark. Each RGB channel runs from zero to one. */
     UPROPERTY(config, EditAnywhere, Category = "Cloth")
     TArray<FLinearColor> FocusDyes;
 
@@ -96,9 +96,13 @@ public:
     UPROPERTY(config, EditAnywhere, Category = "Buttons")
     FName ButtonStateParameter;
 
-    /** Name of the button scalar in real seconds. Each new activation restarts a short highlight along the line. */
+    /** Name of the button scalar in real seconds. Each new activation catches light on the selected action. */
     UPROPERTY(config, EditAnywhere, Category = "Buttons")
     FName ButtonActivationParameter;
+
+    /** Seconds for button ink, type and the focus point to settle. Larger values slow the press and return. Zero is immediate. */
+    UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0", Units = "s"))
+    float PressSeconds;
 
     /** Time in seconds to reveal a label, action or prompt. Increase for a slower fade. */
     UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0.01"))
@@ -111,6 +115,11 @@ public:
     /** Fade duration in seconds with reduced motion. Larger values take longer. */
     UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "0.01"))
     float ReducedFadeSeconds;
+
+    /** Fewest updates for a full interface fade. More steps soften hitches at low frame rates.
+     * Short reversals and reduced motion take proportionally fewer steps. */
+    UPROPERTY(config, EditAnywhere, Category = "Motion", meta = (ClampMin = "1", ClampMax = "8"))
+    int32 MinimumFadeSteps;
 
     /** Verb for putting the selected ability or rune into a socket. */
     UPROPERTY(config, EditAnywhere, Category = "Prompts")

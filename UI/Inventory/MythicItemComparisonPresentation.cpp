@@ -4,8 +4,10 @@
 #include "UI/MythicSignalPalette.h"
 
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIKit.h"
 #include "Engine/Texture2D.h"
 #include "Framework/Text/RichTextMarkupProcessing.h"
+#include "Internationalization/ITextGenerator.h"
 #include "Framework/Text/ITextDecorator.h"
 #include "Itemization/Inventory/Fragments/Actionable/ConsumableEffectFragment.h"
 #include "Itemization/Inventory/Fragments/Actionable/WeaponBlockFragment.h"
@@ -32,6 +34,9 @@
 #include "Itemization/Inventory/ViewModels/ItemComparisonVM.h"
 #include "Itemization/Inventory/ViewModels/MythicStatDelta.h"
 #include "Itemization/Affixes/MythicTags_Affixes.h"
+#include "Itemization/Affixes/MythicItemizationDataRegistrySubsystem.h"
+#include "Stats/MythicStatDefinition.h"
+#include "Stats/MythicTags_Stats.h"
 
 #define LOCTEXT_NAMESPACE "MythicItemFacts"
 
@@ -179,7 +184,10 @@ void FMythicItemFacts::AppendAffixes(TConstArrayView<FAffixDisplayData> Inspecte
 namespace {
 FText ReadableTag(FGameplayTag Tag) {
     if (!Tag.IsValid()) return {};
-    return FText::FromString(FName::NameToDisplayString(Tag.GetTagLeafName().ToString(), false));
+    const auto *Kit = UMythicUIKit::Get();
+    if (!Kit) return {};
+    if (const auto *Mark = Kit->SocketMark(Tag)) return Mark->Family;
+    return Kit->ItemLabel(Tag);
 }
 
 FText SocketName(const USocketsFragment *Sockets, int32 Index) {
@@ -191,7 +199,10 @@ FText SocketName(const USocketsFragment *Sockets, int32 Index) {
     if (Sockets->IsSocketFilled(Index)) return FMythicItemFacts::FittingName(*Sockets, Index);
     const auto Color = Sockets->GetSocketColor(Index);
     // Unrestricted empty settings already have individual, interactive wells.
-    return Color.IsValid() ? FText::Format(LOCTEXT("AvailableSocket", "Empty · {0}"), ReadableTag(Color)) : FText();
+    if (!Color.IsValid()) return {};
+    const auto Kind = ReadableTag(Color);
+    return Kind.IsEmpty() ? LOCTEXT("RestrictedSocket", "Restricted socket")
+        : FText::Format(LOCTEXT("AvailableSocket", "Empty · {0}"), Kind);
 }
 
 } // namespace
@@ -200,14 +211,33 @@ FText FMythicItemFacts::FittingName(const USocketsFragment &Sockets, int32 Index
     if (!Sockets.IsSocketFilled(Index)) return {};
     const auto *Stone = Sockets.GetStone(Index);
     const auto *Definition = Stone ? Stone->Definition.Get() : nullptr;
-    return Definition ? Definition->Name : ReadableTag(Sockets.GetSocketedGemType(Index));
+    if (Definition && !Definition->Name.IsEmptyOrWhitespace()) return Definition->Name;
+    const auto Kind = ReadableTag(Sockets.GetSocketedGemType(Index));
+    return Kind.IsEmpty() ? LOCTEXT("OccupiedSocket", "Filled socket") : Kind;
 }
 
-FText FMythicItemFacts::FormatEffect(const FText &Description, bool bShowRanges) {
-    if (Description.IsEmpty() || !Description.ToString().Contains(TEXT("<"))) return Description;
+namespace {
+// A translated effect can move a roll to a different sentence. Re-evaluate the actual runs
+// whenever Slate rebuilds the text. Only the description belongs to the item or save.
+class FMythicEffectReading final : public ITextGenerator {
+public:
+    FMythicEffectReading(const FText &Source, bool bRanges) : Description(Source), bShowRanges(bRanges) {}
+
+    virtual FString BuildLocalizedDisplayString() const override { return Read(Description.ToString()); }
+    virtual FString BuildInvariantDisplayString() const override { return Read(Description.BuildSourceString()); }
+    virtual FName GetTypeID() const override { return NAME_None; }
+    virtual void Serialize(FStructuredArchive::FRecord) override {}
+
+private:
+    FString Read(const FString &Source) const;
+    FText Description;
+    bool bShowRanges;
+};
+
+FString FMythicEffectReading::Read(const FString &Source) const {
     TArray<FTextLineParseResults> Lines;
     FString Output;
-    FDefaultRichTextMarkupParser::GetStaticInstance()->Process(Lines, Description.ToString(), Output);
+    FDefaultRichTextMarkupParser::GetStaticInstance()->Process(Lines, Source, Output);
     // Walk backwards so edits to an optional interval never invalidate the next range.
     for (int32 Index = Lines.Num() - 1; Index >= 0; --Index) {
         const int32 LineStart = Lines[Index].Range.BeginIndex;
@@ -236,7 +266,66 @@ FText FMythicItemFacts::FormatEffect(const FText &Description, bool bShowRanges)
         // Slate returns the rows as one string with their boundaries stored separately.
         if (Index > 0) Output.InsertAt(LineStart, TEXT('\n'));
     }
-    return FText::FromString(Output);
+    return Output;
+}
+}
+
+FText FMythicItemFacts::FormatEffect(const FText &Description, bool bShowRanges) {
+    if (Description.IsEmpty() || !Description.ToString().Contains(TEXT("<"))) return Description;
+    return FText::FromTextGenerator(MakeShared<FMythicEffectReading>(Description, bShowRanges));
+}
+
+namespace {
+FText ConsumableTime(const FMythicEffectDurationDisplayData &Time) {
+    if (Time.DurationType == EMassEffectLifetime::Instant) return {};
+    if (Time.DurationType == EMassEffectLifetime::Infinite) return NSLOCTEXT("Mythic", "Perm", "permanent");
+    if (!Time.bHasDuration) return LOCTEXT("VariableDuration", "for a variable duration");
+    const auto Seconds = FText::AsNumber(Time.Duration);
+    if (!Time.IsPeriodic()) return FText::Format(NSLOCTEXT("Mythic", "EffectTime", "for <Val>{0}\u00a0s</>"), Seconds);
+    if (Time.Period == 1.f) {
+        return FText::Format(NSLOCTEXT("Mythic", "EffectPerSecond", "per second for <Val>{0}\u00a0s</>"), Seconds);
+    }
+    return FText::Format(NSLOCTEXT("Mythic", "EffectPeriod", "every <Val>{0}\u00a0s</> for <Val>{1}\u00a0s</>"),
+                         FText::AsNumber(Time.Period), Seconds);
+}
+
+FText ConsumableChange(const FMythicEffectModifierDisplayData &Change, const FMythicStatRegistry &Stats) {
+    const FMythicStat Target = Change.Attribute == STAT_NOURISHMENT_CHANGE ? FMythicStat(STAT_NOURISHMENT) : Change.Attribute;
+    const auto *Stat = Stats.FindStat(Target);
+    if (!Stat || Stat->DisplayName.IsEmpty()) return {};
+    if (!Change.bHasMagnitude) return FText::Format(LOCTEXT("VariableAmount", "{0} varies"), Stat->DisplayName);
+    FMythicAffixValueViewData Value;
+    if (!Value.SetModifier(*Stat, Change.ModifierOp, Change.Magnitude)) return {};
+    return Value.FormatContribution();
+}
+}
+
+FText FMythicItemFacts::ReadConsumable(const UConsumableEffectFragment &Use,
+                                        const UMythicItemizationDataRegistrySubsystem *Registry, bool bShowRanges) {
+    TArray<FText> Lines;
+    for (const auto &Effect : Use.GetAllEffectDisplayData()) {
+        if (!Effect.DisplayTextOverride.IsEmpty()) {
+            Lines.Add(Effect.DisplayTextOverride);
+            continue;
+        }
+        TArray<FText> Changes;
+        for (const auto &Value : Effect.Modifiers) {
+            const FText Change = Registry ? ConsumableChange(Value, Registry->GetStatRegistry()) : FText();
+            Changes.Add(Change.IsEmpty() ? LOCTEXT("UnavailableEffect", "Effect unavailable") : Change);
+        }
+        if (Changes.IsEmpty()) continue;
+        FText Line = FText::Join(NSLOCTEXT("Mythic", "EffectSeparator", ", "), Changes);
+        const FText Time = ConsumableTime(Effect.Duration);
+        if (!Time.IsEmpty()) Line = FText::Format(NSLOCTEXT("Mythic", "EffectWithTime", "{0} {1}"), Line, Time);
+        Lines.Add(MoveTemp(Line));
+        if (Effect.Stacking.CanStack()) {
+            const int32 Limit = Effect.Stacking.StackLimit;
+            const FText Note = Limit <= 0 ? NSLOCTEXT("Mythic", "UnlimitedStacks", "No stack limit")
+                : FText::Format(NSLOCTEXT("Mythic", "EffectStacks", "Up to {0} stacks"), FText::AsNumber(Limit));
+            Lines.Add(FText::Format(NSLOCTEXT("Mythic", "StackNote", "<Stack>{0}</>"), Note));
+        }
+    }
+    return FormatEffect(FText::Join(FText::FromString(TEXT("\n")), Lines), bShowRanges);
 }
 
 namespace {
@@ -273,8 +362,12 @@ void ReadTalent(const FTalentSpec &Spec, bool bShowRanges, FText &Name, FText &R
 
 FText PairName(const FMythicSocketCombination &Recipe) {
     TArray<FText> Stones;
-    for (const auto &Tag : Recipe.Ingredients) Stones.Add(ReadableTag(Tag));
-    return FText::Join(FText::FromString(TEXT(" + ")), Stones);
+    for (const auto &Tag : Recipe.Ingredients) {
+        FText Name = ReadableTag(Tag);
+        if (Name.IsEmpty()) return LOCTEXT("SocketCombination", "Socket combination");
+        Stones.Add(MoveTemp(Name));
+    }
+    return FText::Join(LOCTEXT("CombinedStones", " + "), Stones);
 }
 
 void ReadFittedTalent(const FTalentSpec &Spec, const UMythicItemInstance *Host, bool bShowRanges,
@@ -321,7 +414,12 @@ void PreviewCombinations(const UMythicItemInstance &Item, const UMythicItemInsta
 
 FText ReadTags(const FGameplayTagContainer &Tags) {
     TArray<FText> Names;
-    for (const FGameplayTag Tag : Tags) Names.Add(ReadableTag(Tag));
+    for (const FGameplayTag Tag : Tags) {
+        FText Name = ReadableTag(Tag);
+        if (!Name.IsEmpty() && !Names.ContainsByPredicate([&](const FText &Other) { return Name.EqualTo(Other); })) {
+            Names.Add(MoveTemp(Name));
+        }
+    }
     return FText::Join(LOCTEXT("List", ", "), Names);
 }
 
@@ -480,9 +578,9 @@ void FMythicItemFacts::AppendDetails(const UMythicItemInstance &Inspected, const
         if (!Loose.IsEmpty() || !WornGem.IsEmpty()) AppendAffixes(Loose, WornGem, bShowRanges, bCompareAll, Out);
     }
     if (Stone && FittingHost) PreviewCombinations(Inspected, *FittingHost, bShowRanges, Out);
-    const auto Usage = [bShowRanges](const UMythicItemInstance *Item) -> FText {
+    const auto Usage = [bShowRanges, Registry](const UMythicItemInstance *Item) -> FText {
         const auto *Use = Item ? Item->GetFragment<UConsumableEffectFragment>() : nullptr;
-        return Use ? FormatEffect(Use->GetCombinedRichText(), bShowRanges) : FText();
+        return Use ? ReadConsumable(*Use, Registry, bShowRanges) : FText();
     };
     AddOptional(LOCTEXT("OnUse", "On use"), Usage(&Inspected), Usage(Equipped), EMythicItemLine::Power);
 
@@ -593,7 +691,7 @@ void FMythicItemFacts::OrderForComparison(TArray<FMythicItemFact> &Rows) {
 
 FText FMythicItemFacts::SlotLabel(const UMythicInventoryComponent &Inventory, int32 SlotIndex) {
     FMythicInventorySlotEntry Entry;
-    if (!Inventory.GetSlotEntry(SlotIndex, Entry) || !Entry.SlotDefinition) {
+    if (!Inventory.GetSlotEntry(SlotIndex, Entry) || !Entry.SlotDefinition || Entry.SlotDefinition->DisplayName.IsEmptyOrWhitespace()) {
         return FText::Format(NSLOCTEXT("MythicInventory", "SlotNumber", "Slot {0}"),
                              FText::AsNumber(SlotIndex + 1));
     }
@@ -609,12 +707,9 @@ FText FMythicItemFacts::SlotLabel(const UMythicInventoryComponent &Inventory, in
             }
         }
     }
-    const FText BaseName = Entry.SlotDefinition->DisplayName.IsEmpty()
-        ? FText::FromString(Entry.GroupTag.ToString())
-        : Entry.SlotDefinition->DisplayName;
     return TotalMatching > 1
         ? FText::Format(NSLOCTEXT("MythicInventory", "SharedSlot", "Slot {0}"), FText::AsNumber(Ordinal))
-        : BaseName;
+        : Entry.SlotDefinition->DisplayName;
 }
 
 #undef LOCTEXT_NAMESPACE

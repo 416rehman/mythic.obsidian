@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CommonUserWidget.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "Engine/EngineTypes.h"
 #include "UI/MythicActivatableWidget.h"
 #include "UI/Settings/MythicSettingDefinition.h"
@@ -10,22 +12,36 @@ class UCommonButtonBase;
 class UMythicControlsPage;
 class UCommonActionWidget;
 class UCommonButtonGroupBase;
-class UCommonButtonStyle;
 class UCommonTextBlock;
 class UMythicBoundActionButton;
 class UMythicSettingRowBase;
 class UPanelWidget;
 class UVerticalBox;
 class UHorizontalBox;
+class UHorizontalBoxSlot;
 class AMythicGameState;
 class AMythicPlayerState;
 class AGameStateBase;
 class UCommonActivatableWidget;
 
-/**
- * Behaviour for the settings screen. Constructs no widget trees: the Widget Blueprint owns the rail, the
- * list, the detail panel and every row. This class answers what to show and applies what changed.
- */
+/** Fractions of the page left for the section list and the open view. */
+struct FMythicSettingsMargins {
+    float Index = 0.f;
+    float View = 0.f;
+
+    static FMythicSettingsMargins Read(const UHorizontalBoxSlot &Rail, const UHorizontalBoxSlot &Page,
+                                       const UHorizontalBoxSlot &Body, const UHorizontalBoxSlot &Space);
+    FMythicSettingsMargins Fit(bool bIndexed, float PageRatio) const;
+};
+
+/** Repeated in the regular and live camera views. The controls tab provides its own column. */
+UCLASS(Abstract, meta = (DisableNativeTick))
+class MYTHIC_API UMythicSettingsColumn : public UCommonUserWidget {
+    GENERATED_BODY()
+public:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UVerticalBox> Fields;
+};
+
 UCLASS(Abstract, Blueprintable)
 class MYTHIC_API UMythicSettingsScreenBase : public UMythicActivatableWidget {
     GENERATED_BODY()
@@ -162,7 +178,11 @@ public:
     void OnPendingApplyChanged();
 
 protected:
+#if WITH_EDITOR
+    virtual void NativePreConstruct() override;
+#endif
     virtual void NativeOnInitialized() override;
+    virtual void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual void NativeDestruct() override;
     virtual bool NativeOnHandleBackAction() override;
@@ -181,6 +201,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
     TSubclassOf<UMythicSettingRowBase> GroupHeadingClass;
 
+    /** Host for one tab's fields, with spacing and alignment shared by the camera preview. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Settings")
+    TSubclassOf<UMythicSettingsColumn> ColumnClass;
+
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Settings")
     TSubclassOf<class UMythicJourneyButton> TabButtonClass;
 
@@ -197,6 +221,10 @@ protected:
     TObjectPtr<class UMaterialInterface> ResetGroupMark;
 
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> CompactTitle;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> PageWidth;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> RailBox;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Choices;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> StandardBody;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> OpenView;
 
     /** Explain the focused control next to its value. */
@@ -257,7 +285,6 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> LensRows;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> LensHelp;
 
-    /** Authored footer host; C++ fills it with bound buttons after action handles are registered. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidget))
     TObjectPtr<UHorizontalBox> ActionBar;
 
@@ -276,6 +303,7 @@ private:
      * visibility flip rather than an add/remove, which keeps tab changes out of the child-order
      * invalidation band entirely — the most expensive thing a Slate tree can do.
      */
+    UPROPERTY(Transient) FUserWidgetPool FieldPool{*this};
     void BuildScreen();
 
     void ApplyCategoryVisibility();
@@ -285,7 +313,6 @@ private:
     void PushChrome();
 
     /** Creates the three local footer buttons once, then rebinds them on every activation. */
-    void BuildActionBar();
 
     /** Updates labels, enabled states and explicit focus routes from the current staging transaction. */
     bool IsReadingBindings() const;
@@ -300,6 +327,7 @@ private:
     uint64 ResizeFrame = MAX_uint64;
     FDelegateHandle LayoutHandle;
     FDelegateHandle ResizeHandle;
+    FDelegateHandle CultureHandle;
     FDelegateHandle MonitorHandle;
     FDelegateHandle InterfaceHandle;
     FDelegateHandle DeviceHandle;
@@ -310,7 +338,6 @@ private:
     /** Unregisters activation-owned CommonUI bindings so reopening this same screen cannot duplicate them. */
     void ReleaseActionBindings();
 
-    UMythicBoundActionButton *CreateActionButton(TSubclassOf<UCommonButtonStyle> StyleClass);
 
     int32 PendingCategory = INDEX_NONE;
     void EnterCategory(int32 Index);
@@ -318,6 +345,10 @@ private:
     void HandleTabClicked(int32 CategoryIndex);
     void BuildSections();
     void FitCategoryStrip();
+    void ShowTabNames(bool bShow);
+    void RefreshLanguage();
+    void ScheduleReflow();
+    void FitFieldMargins();
     void UpdateCompactTitle();
     void PresentSection(int32 Index, int32 Category);
     void HighlightSection(const FText &Name);
@@ -325,6 +356,7 @@ private:
     UWidget *SectionTarget(int32 Index) const;
     void ShowFieldHelp(bool bShow);
     TArray<FText> SectionTitles;
+    FMythicSettingsMargins Margins;
     float FullStripWidth = 0.f;
 
     /** One column per tab in the same order as the category rail. */
@@ -381,13 +413,13 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<class UMythicSettingAccess> Draft;
 
-    UPROPERTY()
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UMythicBoundActionButton> ResetButton;
 
-    UPROPERTY()
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UMythicBoundActionButton> BackButton;
 
-    UPROPERTY()
+    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UMythicBoundActionButton> ApplyButton;
 
     UPROPERTY(meta = (BindWidget))

@@ -17,12 +17,19 @@ UMythicConfirmPromptWidget *UMythicLeaveTestGame::OpenLeavePrompt() {
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Components/VerticalBox.h"
+#include "GameFramework/GameModeBase.h"
 #include "GameModes/GameState/MythicGameState.h"
+#include "UI/FrontEnd/MythicTitleScreen.h"
 #include "HAL/FileManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/Paths.h"
+#include "Player/MythicCharacter_Player.h"
+#include "Player/MythicPlayerController.h"
 #include "Player/MythicPlayerState.h"
+#include "Player/Proficiency/ProficiencyComponent.h"
+#include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Settings/MythicPersistenceSettings.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Tests/Combat/MythicNpcTestWorld.h"
@@ -79,16 +86,47 @@ struct FSavedWorld {
 
     /** Signs every character in. A player's place in Players matches the character's place in Characters. */
     void SignIn(int32 Count) {
+        const auto Class = Open->World->GetAuthGameMode()->PlayerControllerClass;
         for (int32 Index = 0; Index < Count; ++Index) {
             if (!Characters.IsValidIndex(Index)) {
                 Characters.Add(UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(
                     FString::Printf(TEXT("AutomationLeave%d%s"), Index, *Slot)));
                 Saves->CreateNewCharacter(FString(), FString(), false, Characters[Index]);
             }
-            Players.Add(Open->World->SpawnActor<AMythicPlayerState>());
+            auto *Controller = Open->World->SpawnActor<AMythicPlayerController>(Class);
+            if (!Test.TestNotNull(TEXT("the game supplies a player controller"), Controller)) return;
+            auto *Player = Controller->GetPlayerState<AMythicPlayerState>();
+            if (!Player) {
+                Player = Open->World->SpawnActor<AMythicPlayerState>();
+                if (!Test.TestNotNull(TEXT("the controller has a player state"), Player)) return;
+                Controller->PlayerState = Player;
+                Player->SetOwner(Controller);
+            }
+            Players.Add(Player);
+            auto Enter = FMythicCharacterLoadComplete::CreateWeakLambda(Controller,
+                [this, Controller](EMythicCharacterLoadResult Result) {
+                    if (!Test.TestTrue(TEXT("the character loads"), Result == EMythicCharacterLoadResult::Loaded)) return;
+                    // A live character's stamina belongs to the body that enters after the load.
+                    auto *Body = Controller->GetWorld()->SpawnActor<AMythicCharacter_Player>();
+                    if (!Test.TestNotNull(TEXT("the character has a body"), Body)) return;
+                    Controller->Possess(Body);
+                    Test.TestTrue(TEXT("the player takes control"), Body->GetController() == Controller);
+                });
             Test.TestTrue(TEXT("the character starts loading"),
-                          Saves->RequestCharacterLoad(Players[Index], Characters[Index], {}));
+                          Saves->RequestCharacterLoad(Player, Characters[Index], MoveTemp(Enter)));
         }
+    }
+
+    UProficiencyComponent *Skills(int32 Index) const {
+        return CastChecked<AMythicPlayerController>(Players[Index]->GetOwner())->GetProficiencyComponent();
+    }
+
+    int32 CombatLevel(int32 Index) const {
+        auto *Tracks = Skills(Index);
+        const FProficiency *Combat = Tracks->FindCombatProficiency();
+        int32 Level = 0;
+        if (Combat) Tracks->TryGetLevelForDefinition(Combat->Definition, Level);
+        return Level;
     }
 
     void Leave() {
@@ -180,6 +218,11 @@ bool FMythicLeavingSavesEverythingTest::RunTest(const FString &) {
             World->Clock->Restore(*Left, true);
             World->Players[0]->SetPlayerName(TEXT("Host"));
             World->Players[1]->SetPlayerName(TEXT("Guest"));
+            auto *Skills = World->Skills(1);
+            const auto *Combat = Skills->FindCombatProficiency();
+            if (!TestNotNull(TEXT("the visiting player has a Combat track"), Combat)) return;
+            Skills->GrantCombatXP(UProficiencyDefinition::CalcCumulativeXPForLevel(2, Combat->Definition));
+            TestEqual(TEXT("the visitor reaches level two before leaving"), World->CombatLevel(1), 2);
             World->Leave();
             World->Leave();
             TestTrue(TEXT("the world stays open while it saves"), World->Saves->HasWorldToSave());
@@ -202,6 +245,8 @@ bool FMythicLeavingSavesEverythingTest::RunTest(const FString &) {
         Steps.When(TEXT("the saved characters"), [World] { return World->IsSettled(); }, [this, World] {
             TestEqual(TEXT("the host's last change is kept"), World->Players[0]->GetPlayerName(), FString(TEXT("Host")));
             TestEqual(TEXT("the guest's last change is kept"), World->Players[1]->GetPlayerName(), FString(TEXT("Guest")));
+            TestEqual(TEXT("the host keeps their own Combat level"), World->CombatLevel(0), 1);
+            TestEqual(TEXT("the visitor keeps the level earned during a save"), World->CombatLevel(1), 2);
         });
     });
 }
@@ -261,11 +306,19 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicStayingAfterAllTest, "Mythic.SaveSystem.
 bool FMythicStayingAfterAllTest::RunTest(const FString &) {
     using namespace MythicLeaveWorldTestsPrivate;
     return RunLeaveTest(*this, 1, [this](FSteps &Steps, const TSharedRef<FSavedWorld> &World) {
-        Steps.When(TEXT("the character"), [World] { return World->IsSettled(); }, [World] { World->Leave(); });
+        Steps.When(TEXT("the character"), [World] { return World->IsSettled(); }, [this, World] {
+            auto &Game = *World->Game;
+            Game.AskToQuit();
+            if (!TestNotNull(TEXT("the leave question opens"), Game.Prompt.Get())) return;
+            Game.Prompt->Answer(EMythicPromptAnswer::Confirmed);
+            Game.Prompt->Answer(EMythicPromptAnswer::Confirmed);
+            TestTrue(TEXT("a repeated accept cannot cancel departure"), Game.Prompt->IsAsking());
+        });
         Steps.When(TEXT("the save to start"), [World] { return World->Saves->GetInFlightSaveCount() > 0; },
-                   [World] { World->Saves->CancelLeaving(); });
+                   [World] { World->Game->Prompt->RequestBack(); });
         Steps.When(TEXT("that save to finish"), [World] { return World->IsSettled(); }, [this, World] {
-            TestTrue(TEXT("nobody leaves"), World->Outcomes.IsEmpty() && World->Saves->HasWorldToSave());
+            TestTrue(TEXT("back cancels departure"), !World->Game->Prompt->IsActivated()
+                && World->Game->Quits == 0 && World->Saves->HasWorldToSave());
             const auto *Index = FMythicSlotFrameFixture::Read(FMythicSlotFrameFixture::Index(World->Slot, 1));
             TestTrue(TEXT("the save that had started is kept"), Index && Index->CheckpointNumber == 1);
             World->LastCheckpoint = 2;
@@ -318,6 +371,9 @@ bool FMythicQuitPromptTest::RunTest(const FString &) {
         });
         Steps.When(TEXT("the game to close"), [World] { return World->Game->Quits == 2; }, [this, World] {
             TestFalse(TEXT("the world was saved before the game closed"), World->Saves->HasWorldToSave());
+            TestFalse(TEXT("a committed departure has no live Stay action"), World->Game->Prompt->IsAsking());
+            World->Game->Prompt->RequestBack();
+            TestTrue(TEXT("back cannot uncover play after saving"), World->Game->Prompt->IsActivated());
             World->Game->SaveAndQuit();
             TestEqual(TEXT("with nothing to save the game closes at once"), World->Game->Quits, 3);
         });
@@ -354,6 +410,35 @@ bool FMythicPooledPromptTest::RunTest(const FString &) {
     Prompt->Answer(EMythicPromptAnswer::Confirmed);
     Prompt->Answer(EMythicPromptAnswer::Confirmed);
     TestEqual(TEXT("one question takes one answer"), Game->Confirmed, 1);
+
+    Prompt = Game->OpenLeavePrompt();
+    int32 Count = 0;
+    FMythicPromptChoice Before{Words, nullptr, FSimpleDelegate::CreateLambda([&Count] { ++Count; })};
+    Prompt->AskChoices(Words, Words, Words, {Before, Before});
+    auto *List = Prompt->ChoiceList.Get();
+    if (!TestTrue(TEXT("two options appear"), List && List->GetChildrenCount() == 2)) return false;
+    auto *First = CastChecked<UMythicJourneyButton>(List->GetChildAt(0));
+    auto *Second = CastChecked<UMythicJourneyButton>(List->GetChildAt(1));
+    Prompt->AskChoices(Words, Words, Words, {{Words, nullptr, FSimpleDelegate::CreateLambda([&] {
+        Count += 10;
+        Prompt->Ask(Words, Words, Words, Words, Record);
+    })}});
+    if (!TestEqual(TEXT("only the current option remains"), List->GetChildrenCount(), 1)) return false;
+    auto *Current = CastChecked<UMythicJourneyButton>(List->GetChildAt(0));
+    TestTrue(TEXT("the button is reused"), Current == First || Current == Second);
+    TestTrue(TEXT("the choice listens to its own question"), Current->OnClicked().IsBoundToObject(Prompt));
+    Prompt->Choose(Current == First ? Second : First);
+    TestEqual(TEXT("the retired button is inert"), Count, 0);
+    Prompt->Choose(Current);
+    Prompt->Choose(Current);
+    TestEqual(TEXT("only the current answer fires, once"), Count, 10);
+    TestTrue(TEXT("the follow-up stays open on Cancel"), Prompt->IsActivated()
+        && Prompt->NativeGetDesiredFocusTarget() == Prompt->CloseBtn.Get());
+    Prompt->Answer(EMythicPromptAnswer::Declined);
+    TestTrue(TEXT("declining the follow-up reaches the current listener"), Answers ==
+        TArray{EMythicPromptAnswer::Dismissed, EMythicPromptAnswer::Declined});
+    TestTrue(TEXT("no prompt actions retained"), Prompt->ChoiceActions.IsEmpty());
+
     return true;
 }
 #endif

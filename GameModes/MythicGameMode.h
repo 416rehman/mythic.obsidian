@@ -10,6 +10,7 @@
 class UMythicSaveGameSubsystem;
 class AMythicPlayerController;
 struct FMythicGuestProof;
+struct FMythicFirstVisit;
 enum class EMythicWorldLeave : uint8;
 
 UCLASS(Config=Game)
@@ -30,6 +31,7 @@ public:
     /** Sends every remote player to their main menu with the reason, before this world closes its connections. */
     void SendPlayersHome(EMythicWorldLeave Outcome);
     virtual void OnPostLogin(AController *NewPlayer) override;
+    void FinishFirstVisit(AMythicPlayerController *Player, const FMythicFirstVisit *Visit);
     void FinishGuestLogin(AMythicPlayerController *Player, const FMythicGuestProof &Proof);
     virtual void RestartPlayer(AController *NewPlayer) override;
     virtual void HandleSeamlessTravelPlayer(AController*& Controller) override;
@@ -64,7 +66,16 @@ private:
 
     void ExpireGuestLogin(TWeakObjectPtr<AController> Player);
     FGuid ConsumeGuestChallenge(AController *Player);
+    struct FPendingVisitor {
+        FString Slot;
+        TWeakObjectPtr<APlayerState> State;
+        uint64 Deadline;
+    };
+    TMap<TWeakObjectPtr<AController>, FPendingVisitor> FirstVisits;
+    void ExpireFirstVisit(TWeakObjectPtr<AController> Player);
+    bool TakeFirstVisit(AController *Player, FPendingVisitor &Pending);
     void LoadLoginCharacter(AController *NewPlayer, const FString &Slot);
+    void AdmitCharacter(AController *NewPlayer, const FString &Slot);
 
     friend class UMythicWorldSaveSubsystem;
     void WorldRestoreFinished(bool bSuccess);

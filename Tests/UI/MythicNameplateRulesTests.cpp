@@ -3,6 +3,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Algo/Reverse.h"
+#include "Engine/AssetManager.h"
+#include "World/LivingWorld/Roles/MythicNpcRoleDefinition.h"
 #include "UI/Nameplate/MythicNameplateRules.h"
 #include "UI/Settings/MythicUserSettings.h"
 #include "UObject/UnrealType.h"
@@ -793,6 +795,25 @@ bool FMythicNameplateInteractionBindingTest::RunTest(const FString &Parameters) 
     Hold.HoldDurationSeconds = 0.65f;
     TestTrue(TEXT("Dismantle resolves to the same rail's hold"), Rail.FindInteractionAction(true) == &Hold);
     TestTrue(TEXT("Adding a hold preserves the disabled tap"), Rail.FindInteractionAction(false) == &Rail.Actions[1]);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRoleLabelTest, "Mythic.Arch.UI.RoleNames",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicRoleLabelTest::RunTest(const FString &) {
+    auto &Assets = UAssetManager::Get();
+    TArray<FPrimaryAssetId> Roles;
+    Assets.GetPrimaryAssetIdList(UMythicNpcRoleDefinition::PrimaryAssetType, Roles);
+    if (!TestFalse(TEXT("the spawn catalogue has roles"), Roles.IsEmpty())) return false;
+    for (const auto &Id : Roles) {
+        const auto *Role = Cast<UMythicNpcRoleDefinition>(Assets.GetPrimaryAssetPath(Id).TryLoad());
+        if (!TestNotNull(*Id.ToString(), Role)) continue;
+        const auto &Name = Role->Archetype.DisplayName;
+        TestTrue(TEXT("identity follows the role tag"), Id.PrimaryAssetName == Role->Archetype.RoleTag.GetTagName());
+        TestTrue(*Id.ToString(), !Name.IsEmptyOrWhitespace() &&
+            (Name.IsFromStringTable() || FTextInspector::ShouldGatherForLocalization(Name)));
+    }
     return true;
 }
 

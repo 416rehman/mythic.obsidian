@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Character/Appearance/MythicAppearanceTypes.h"
 #include "GameplayTagContainer.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/MythicDataAsset.h"
@@ -56,6 +57,10 @@ public:
     // skeletal mesh to use for the item when it is equipped on the character
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(DisplayName="EquippedMesh", MakeStructureDefaultValue="None"))
     TSoftObjectPtr<USkeletalMesh> EquippedMesh;
+
+    /** Original colours of this design. Resetting a dye restores its channel here. Unlisted channels use the fitted material. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Appearance", meta=(TitleProperty="Channel"))
+    TArray<FMythicAppearanceColor> OriginalDyes;
 
     /** 2d icon to use for the item when it is in the inventory */
     UPROPERTY(BlueprintReadWrite, EditAnywhere, meta=(DisplayName="2dIcon", MakeStructureDefaultValue="None"))

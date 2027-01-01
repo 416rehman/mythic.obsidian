@@ -12,7 +12,7 @@ class UCommonTextBlock;
 class UImage;
 class USizeBox;
 
-UCLASS(meta=(DisableNativeTick))
+UCLASS(Abstract, Blueprintable, meta = (DisableNativeTick))
 class MYTHIC_API UMythicControlGlyph : public UUserWidget {
     GENERATED_BODY()
 public:
@@ -26,14 +26,20 @@ public:
     /** Keeps the extra rim on the committing key through device changes. Guard completes it only when accepted. */
     void SetGesture(bool bSustained, bool bActive);
     void SetHoldProgress(float Progress, float Seconds);
-    UPROPERTY(EditAnywhere,BlueprintReadWrite) float GlyphHeight=22;
+    /** Height of a binding preview in design units. Keep it within the key's line and test larger text. */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Binding", meta=(ClampMin="1"))
+    float GlyphHeight = 0.f;
+
+    /** Fraction of the key occupied by the assign symbol. Smaller leaves more quiet space inside the key. */
+    UPROPERTY(EditDefaultsOnly, Category="Binding", meta=(ClampMin="0", ClampMax="1"))
+    float AssignScale = 0.f;
 
 protected:
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
 private:
-    static bool SetKeyPreview(UImage *Image, const UCommonInputSubsystem *Input,
+    bool SetKeyPreview(UImage *Image, const UCommonInputSubsystem *Input,
                               const FKey &Key, ECommonInputType Type, float Height);
     void Refresh();
     void DeviceChanged(ECommonInputType);
@@ -47,8 +53,10 @@ private:
     TWeakObjectPtr<UMythicControlsComponent> Controls;
     FDelegateHandle Changed;
     FDelegateHandle DeviceHandle;
-    UPROPERTY() TObjectPtr<UCommonActionWidget> Button;
-    UPROPERTY() TObjectPtr<USizeBox> ButtonBox;
-    UPROPERTY() TObjectPtr<UImage> ButtonPreview;
-    UPROPERTY() TObjectPtr<UCommonTextBlock> Unbound;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UOverlay> Preview;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Ground;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> Button;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<USizeBox> ButtonBox;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> ButtonPreview;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Unbound;
 };

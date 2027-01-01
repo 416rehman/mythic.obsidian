@@ -10,35 +10,8 @@
 #include "UI/ViewModels/MythicStatDisplay.h"
 
 namespace {
-bool IsMultiplyOperation(const EMassAbilityOperation Op) {
-    return Op == EMassAbilityOperation::MultiplyAdditive || Op == EMassAbilityOperation::MultiplyCompound
-        || Op == EMassAbilityOperation::DivideAdditive;
-}
-
 float ToTargetSpaceValue(const float Magnitude, const EMassAbilityOperation Op) {
     return Op == EMassAbilityOperation::DivideAdditive ? 1.0f / Magnitude : Magnitude;
-}
-
-float ContributionIdentity(const EMassAbilityOperation Op, const float StatNeutral) {
-    return IsMultiplyOperation(Op) ? 1.0f
-        : Op == EMassAbilityOperation::Override ? StatNeutral : 0.0f;
-}
-
-FText FormatModifierValue(const float Magnitude, const EMassAbilityOperation Op,
-                          const FMythicStatNumberPresentation &Presentation) {
-    const float EffectiveValue = ToTargetSpaceValue(Magnitude, Op);
-    switch (Op) {
-    case EMassAbilityOperation::AddBase:
-    case EMassAbilityOperation::AddFinal:
-        return MythicStatDisplay::FormatBonus(EffectiveValue, Presentation);
-    case EMassAbilityOperation::MultiplyAdditive:
-    case EMassAbilityOperation::MultiplyCompound:
-    case EMassAbilityOperation::DivideAdditive:
-        return MythicStatDisplay::FormatBonus(EffectiveValue - 1.0f, Presentation);
-    case EMassAbilityOperation::Override:
-    default:
-        return MythicStatDisplay::FormatValue(EffectiveValue, Presentation);
-    }
 }
 
 FText ResolveTemplate(const FText &Template, const FMythicAffixValueViewData &Value) {
@@ -118,10 +91,7 @@ bool BuildViewDataInternal(
     const FPrimaryAssetId DefinitionId = Snapshot.AffixDefinition.GetPrimaryAssetId();
     const UMythicAffixDefinition *Definition = Registry->FindAffix(DefinitionId);
     if (!Definition || !Definition->AffixTag.IsValid() || !Definition->TargetStat.IsValid()
-        || !MythicAffix::IsSupportedModifierOp(Definition->ModifierOp)
-        || !Definition->Quantization.IsValid()
-        || (MythicAffix::ModifierRequiresNonZeroMagnitude(Definition->ModifierOp)
-            && FMath::IsNearlyZero(Snapshot.Magnitude))) {
+        || !Definition->Quantization.IsValid()) {
         return false;
     }
 
@@ -155,23 +125,7 @@ bool BuildViewDataInternal(
     Candidate.SemanticCategoryTag = Category->CategoryTag;
 
     FMythicAffixValueViewData &Value = Candidate.Values.AddDefaulted_GetRef();
-    Value.StatTag = Stat->StatTag;
-    Value.StatLabel = Stat->DisplayName;
-    Value.ModifierOp = Definition->ModifierOp;
-    Value.RawValue = Snapshot.Magnitude;
-    Value.ComparisonValue = ToTargetSpaceValue(Snapshot.Magnitude, Definition->ModifierOp);
-    Value.FinalStatNeutralValue = Stat->NeutralValue;
-    Value.ContributionIdentity = ContributionIdentity(Definition->ModifierOp, Stat->NeutralValue);
-    Value.ComparisonDirection = Stat->ComparisonDirection;
-
-    const FMythicStatNumberPresentation Presentation =
-        MythicStatDisplay::ResolveModifierPresentation(*Stat, Definition->ModifierOp);
-    Value.NumberPresentation = Presentation;
-    Value.FormattedValue = FormatModifierValue(Snapshot.Magnitude,
-                                               Definition->ModifierOp, Presentation);
-    if (Value.FormattedValue.IsEmpty()) {
-        Value.FormattedValue = MythicStatDisplay::FormatValue(Snapshot.Magnitude, Presentation);
-    }
+    if (!Value.SetModifier(*Stat, Definition->ModifierOp, Snapshot.Magnitude)) return false;
     if (Progression && ItemLevel >= 1) {
         const int32 TierIndex = Snapshot.TierRank - 1;
         float RangeMin = 0.0f;
@@ -204,6 +158,43 @@ bool BuildViewDataInternal(
 }
 }
 
+bool FMythicAffixValueViewData::SetModifier(
+    const UMythicStatDefinition &Stat, EMassAbilityOperation Operation, float Magnitude) {
+    *this = {};
+    if (!MythicAffix::IsSupportedModifierOp(Operation) || !FMath::IsFinite(Magnitude)
+        || (MythicAffix::ModifierRequiresNonZeroMagnitude(Operation) && FMath::IsNearlyZero(Magnitude))) {
+        return false;
+    }
+    StatTag = Stat.StatTag;
+    StatLabel = Stat.DisplayName;
+    ModifierOp = Operation;
+    RawValue = Magnitude;
+    ComparisonValue = ToTargetSpaceValue(Magnitude, Operation);
+    FinalStatNeutralValue = Stat.NeutralValue;
+    ContributionIdentity = MythicStatDisplay::GetModifierContributionIdentity(Operation, Stat.NeutralValue);
+    ComparisonDirection = Stat.ComparisonDirection;
+    NumberPresentation = MythicStatDisplay::ResolveModifierPresentation(Stat, Operation);
+
+    // A real roll can fall below the comparison threshold. Always print it in the target stat's units.
+    FormattedValue = Operation == EMassAbilityOperation::Override || ComparisonValue == ContributionIdentity
+        ? MythicStatDisplay::FormatValue(ComparisonValue, NumberPresentation)
+        : MythicStatDisplay::FormatAward(ComparisonValue - ContributionIdentity, NumberPresentation);
+    return !FormattedValue.IsEmpty();
+}
+
+FText FMythicAffixValueViewData::FormatContribution() const {
+    if (StatLabel.IsEmpty() || FormattedValue.IsEmpty()) return {};
+    // An override gives an absolute value. The previous value belongs to the recipient.
+    if (ModifierOp == EMassAbilityOperation::Override) {
+        return FText::Format(NSLOCTEXT("Mythic", "EffectSet", "Set {0} to <Val>{1}</>"), StatLabel, FormattedValue);
+    }
+    const auto Change = MythicStatDisplay::Trend(ComparisonValue - ContributionIdentity, ComparisonDirection);
+    const FText Pattern = Change == EMythicStatTrend::Better ? NSLOCTEXT("Mythic", "EffectGain", "<Pos>{0}</> {1}")
+        : Change == EMythicStatTrend::Worse ? NSLOCTEXT("Mythic", "EffectLoss", "<Neg>{0}</> {1}")
+        : NSLOCTEXT("Mythic", "EffectValue", "<Val>{0}</> {1}");
+    return FText::Format(Pattern, FormattedValue, StatLabel);
+}
+
 void FMythicAffixValueViewData::SetRollBand(float Minimum, float Maximum) {
     bPerfectRoll = false;
     FormattedRange = FText::GetEmpty();
@@ -216,7 +207,7 @@ void FMythicAffixValueViewData::SetRollBand(float Minimum, float Maximum) {
     // Compare the original quantized roll. Adjacent legal rolls can print the same number.
     bPerfectRoll = (ComparisonDirection == EMythicStatComparisonDirection::HigherIsBetter && RawValue == Maximum)
         || (ComparisonDirection == EMythicStatComparisonDirection::LowerIsBetter && RawValue == Minimum);
-    const float Neutral = IsMultiplyOperation(ModifierOp) ? 1.f : 0.f;
+    const float Neutral = MythicStatDisplay::GetModifierContributionIdentity(ModifierOp, 0.f);
     FormattedRange = MythicStatDisplay::FormatRollRange(
         ToTargetSpaceValue(Minimum, ModifierOp) - Neutral, ToTargetSpaceValue(Maximum, ModifierOp) - Neutral,
         ModifierOp != EMassAbilityOperation::Override, NumberPresentation);
@@ -242,11 +233,9 @@ FText UMythicAffixViewDataLibrary::Forecast(const FCompiledAffix &Affix, const F
     }
     if (High < Low || (!bShowRange && Low != High)) return Stat->DisplayName;
     FMythicAffixValueViewData Preview;
-    Preview.ModifierOp = Definition.ModifierOp;
-    Preview.NumberPresentation = MythicStatDisplay::ResolveModifierPresentation(*Stat, Definition.ModifierOp);
+    if (!Preview.SetModifier(*Stat, Definition.ModifierOp, Low)) return Stat->DisplayName;
     Preview.SetRollBand(Low, High);
-    const auto Value = Low == High ? FormatModifierValue(Low, Definition.ModifierOp, Preview.NumberPresentation)
-        : Preview.FormattedRange;
+    const auto &Value = Low == High ? Preview.FormattedValue : Preview.FormattedRange;
     if (Value.IsEmpty()) return Stat->DisplayName;
     const auto Format = Low == High
         ? NSLOCTEXT("MythicAffixes", "FixedGrant", "{0} <Roll>{1}</>")

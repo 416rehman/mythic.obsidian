@@ -55,6 +55,12 @@ const FMythicAppearancePalette* UMythicAppearanceCatalog::FindPalette(FName Id,F
 }
 
 bool UMythicAppearanceCatalog::ValidatePersonalChange(const FMythicAppearanceRecipe& Before,const FMythicAppearanceRecipe& After) const {
+    if (!After.Body.IsValid()) return false;
+    const float Weight = After.Body.BodyMassIndex;
+    if (Weight != Before.Body.BodyMassIndex && Weight != 0.f) {
+        const auto Range = UMythicPopulationSettings::Get().BodyShapes.WeightRange;
+        if (Weight < Range.X || Weight > Range.Y) return false;
+    }
     const auto* Frame=FindFrame(After.Frame);
     if (After.Frame!=Before.Frame && !Frame) return false;
     if ((After.Head!=Before.Head || After.Frame!=Before.Frame) && (!Frame || After.Head!=Frame->HeadId)) return false;
@@ -101,7 +107,7 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
     TMap<FName,FMythicAppearancePartState> ByRegion;
     TSet<FName> EquippedRegions;
     bool bHideHair=false;
-    auto AddPart=[&](FName Id,const FMythicItemAppearanceData* ItemColors) {
+    auto AddPart=[&](FName Id,const FMythicAppearanceEquippedItem* Worn) {
         const auto* Part=FindPart(Id);
         if (!Part || (!Part->Frame.IsNone() && Part->Frame!=Frame->Id) || Part->Mesh.IsNull()) return false;
         FMythicAppearancePartState State; State.Part=Id;
@@ -112,8 +118,11 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
             if (Binding.Channel==Skin) { Palette=Recipe.SkinPalette; Fallback=DefaultRecipe.SkinPalette; }
             else if (Binding.Channel==Hair) { Palette=Recipe.HairPalette; Fallback=DefaultRecipe.HairPalette; }
             else if (Binding.Channel==Eyes) { Palette=Recipe.EyePalette; Fallback=DefaultRecipe.EyePalette; }
-            else if (ItemColors) {
-                if (const auto* Color=ItemColors->Colors.FindByPredicate([&](const auto& C){return C.Channel==Binding.Channel;})) Palette=Color->Palette;
+            else if (Worn) {
+                const auto Matches=[&](const FMythicAppearanceColor& Dye){ return Dye.Channel==Binding.Channel; };
+                if (const auto* Original=Worn->Item->OriginalDyes.FindByPredicate(Matches)) Fallback=Original->Palette;
+                const auto* Dye=Worn->Appearance.Colors.FindByPredicate(Matches);
+                Palette=Dye && !Dye->Palette.IsNone() ? Dye->Palette : Fallback;
             }
             if (!Palette.IsNone() && !FindPalette(Palette,Binding.PaletteDomain)) {
                 Warn(TEXT("A saved color is unavailable. Showing the original compatible color."));
@@ -140,7 +149,7 @@ bool UMythicAppearanceCatalog::ResolveOutfit(const FMythicAppearanceRecipe& Reci
         for (FName Id:Fit->Parts) {
             const auto* Part=FindPart(Id);
             if (!Part || EquippedRegions.Contains(Part->Region)) return false;
-            if (!AddPart(Id,&Item.Appearance)) return false;
+            if (!AddPart(Id,&Item)) return false;
             EquippedRegions.Add(Part->Region);
         }
         bHideHair|=Adapter->bCoversHair;

@@ -391,7 +391,6 @@ void UMythicStatSheetWidget::Rebuild() {
         if (Section.Lines.IsEmpty()) continue;
         if (auto *Header = GetOrCreateHeader(NewShape.Num())) {
             Header->SetHeader(Section.Heading, FText(), nullptr);
-            Header->SetCollapsible(false);
             Header->SetEmblem(CategoryMarks.Find(Section.CategoryTag));
             Header->SetVisibility(ESlateVisibility::HitTestInvisible);
         }

@@ -21,6 +21,7 @@ class UTexture2D;
 class UPanelWidget;
 class UItemSlotVM;
 class UMythicItemInstance;
+class UMythicIllustration;
 class UInventoryTabVM;
 class UInventoryVM;
 class UListView;
@@ -52,6 +53,9 @@ public:
     void ReturnFromGems();
     bool IsChoosingStone() const { return bFitting; }
     void DragAcrossCategory(UObject *Category);
+    /** The cursor has its own DPI scaler. Keep the brush proportions even during a press or resize. */
+    static FVector2D CarrySize(const FGeometry &Icon, FVector2D Natural, float Dpi);
+    UWidget *Carry(const UMythicIllustration &Source, const UMythicItemInstance &Item);
     void RevealItem(const FGuid &ItemId);
     void AllowSorting(bool bAllowed);
     void MountGear(UWidget *Header, UWidget *Side, UWidget *Base);
@@ -140,6 +144,7 @@ protected:
     UPROPERTY(Transient, meta = (BindWidgetAnimOptional)) TObjectPtr<UWidgetAnimation> Browse;
 
 private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> CarriedItem;
     FUIActionBindingHandle PreviousBinding;
     FUIActionBindingHandle NextBinding;
     FUIActionBindingHandle SortBinding;
@@ -215,6 +220,7 @@ class MYTHIC_API UMythicSlotDrag : public UDragDropOperation {
 public:
     UPROPERTY(Transient) FMythicInventorySourceLocator Source;
     UPROPERTY(Transient) TWeakObjectPtr<UMythicBackpackWidget> SourcePack;
+    void DragCancelled_Implementation(const FPointerEvent &PointerEvent) override;
 };
 
 /** The open world behind Gear receives only intentional world releases. */
@@ -243,10 +249,11 @@ protected:
     virtual void NativeOnDragLeave(const FDragDropEvent &Event, UDragDropOperation *Operation) override;
     virtual void NativeOnEntryReleased() override;
     virtual FReply NativeOnPreviewMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) override;
+    void NativeOnMouseCaptureLost(const FCaptureLostEvent &CaptureLostEvent) override;
     virtual void NativeOnDragDetected(const FGeometry &Geometry, const FPointerEvent &Event, UDragDropOperation *&Operation) override;
     virtual bool NativeOnDrop(const FGeometry &Geometry, const FDragDropEvent &Event, UDragDropOperation *Operation) override;
 
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<class UMythicIllustration> IconImage;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> IconImage;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicIllustration> GhostIcon;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> StackLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Pocket;
@@ -256,6 +263,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UPanelWidget> TierMarks;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> BrokenMark;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> JunkMark;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> EmptyFocus;
 
     /** Distance right and down from the pointer measured in icon widths and heights. Raise either from 0 to 1 to uncover more of a drop target. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inventory", meta = (ClampMin = "0", ClampMax = "1"))
@@ -270,10 +278,12 @@ protected:
     float DiscardContrastOpacity = .66f;
 
 private:
+    virtual void PaintSelection(bool bSelected) override;
     void RefreshMarks();
     void UnbindSlot();
     TWeakObjectPtr<UItemSlotVM> ItemSlot;
     FGuid PaintedItem;
+    bool bOccupiedSlot = false;
     UPROPERTY(Transient) FMythicInventorySourceLocator PressedItem;
     bool PressMatches() const;
     bool bFits = false;

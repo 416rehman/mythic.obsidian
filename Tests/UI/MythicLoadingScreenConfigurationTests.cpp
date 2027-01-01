@@ -9,13 +9,21 @@
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/EditableText.h"
+#include "Components/ListView.h"
 #include "Components/NamedSlot.h"
+#include "Components/ScrollBox.h"
 #include "Engine/Texture2D.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Materials/MaterialInterface.h"
 #if WITH_EDITOR
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Materials/Material.h"
+#include "Engine/Blueprint.h"
+#include "Itemization/Inventory/ItemDefinition.h"
+#include "Materials/MaterialExpressionCustom.h"
+#include "UObject/TextProperty.h"
+#include "Materials/MaterialFunctionInterface.h"
 #include "MaterialShared.h"
 #include "Misc/App.h"
 #include "RHIGlobals.h"
@@ -29,6 +37,7 @@
 #include "UI/FrontEnd/MythicArrivalScreen.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIKit.h"
+#include "UI/Widgets/MythicTextEntry.h"
 #include "Sound/SoundBase.h"
 #include "Sound/SoundClass.h"
 #include "Sound/SoundWave.h"
@@ -37,6 +46,7 @@
 #include "Sound/SoundNodeRandom.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
+#include "UI/Controls/MythicControlGlyph.h"
 #include "UObject/SoftObjectPath.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -308,6 +318,146 @@ bool FMythicInterfaceSoundTest::RunTest(const FString &Parameters) {
 }
 
 #if WITH_EDITOR
+static TArray<FAssetData> InterfaceWidgets() {
+    auto &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    FARFilter Filter;
+    Filter.PackagePaths = {TEXT("/Game/Mythic/UI"), TEXT("/Game/Mythic/Levels/MainMenu")};
+    Filter.ClassPaths.Add(FTopLevelAssetPath(TEXT("/Script/UMGEditor"), TEXT("WidgetBlueprint")));
+    Filter.bRecursivePaths = true;
+    Filter.bRecursiveClasses = true;
+    TArray<FAssetData> Widgets;
+    Registry.GetAssets(Filter, Widgets);
+    return Widgets;
+}
+
+static void ForEachScreenControl(const FAssetData &Asset,
+    TFunctionRef<void(UWidget *, const UWidgetBlueprintGeneratedClass *)> Visit) {
+    const auto *BP = Cast<UBlueprint>(Asset.GetAsset());
+    const auto *Type = BP ? Cast<UWidgetBlueprintGeneratedClass>(BP->GeneratedClass) : nullptr;
+    const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+    if (Tree) Tree->ForEachWidget([&](UWidget *Element) { Visit(Element, Type); });
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicScrollCuesTest, "Mythic.Arch.UI.ScrollCues",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicScrollCuesTest::RunTest(const FString &) {
+    const auto *ListStyle = FindFProperty<FStructProperty>(UListView::StaticClass(), TEXT("ScrollBarStyle"));
+    if (!TestNotNull(TEXT("List scroll style"), ListStyle)) return false;
+    int32 Count = 0;
+    for (const auto &Asset : InterfaceWidgets()) {
+        ForEachScreenControl(Asset, [&](UWidget *Element, const UWidgetBlueprintGeneratedClass *) {
+            const FScrollBarStyle *Style = nullptr;
+            if (auto *Box = Cast<UScrollBox>(Element)) Style = &Box->GetWidgetBarStyle();
+            else if (auto *List = Cast<UListView>(Element)) Style = ListStyle->ContainerPtrToValuePtr<FScrollBarStyle>(List);
+            if (!Style) return;
+            ++Count;
+            const auto *Rest = Cast<UMaterialInterface>(Style->NormalThumbImage.GetResourceObject());
+            const auto *Hover = Cast<UMaterialInterface>(Style->HoveredThumbImage.GetResourceObject());
+            const auto *Drag = Cast<UMaterialInterface>(Style->DraggedThumbImage.GetResourceObject());
+            TestTrue(Element->GetPathName() + TEXT(" has distinct material cues at rest, hover and drag"),
+                Rest && Hover && Drag && Rest != Hover && Hover != Drag && Rest != Drag);
+        });
+    }
+    AddInfo(FString::Printf(TEXT("Checked %d scroll cues"), Count));
+    return TestTrue(TEXT("Checked scrolling screens"), Count > 0);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicVisibleWordsTest, "Mythic.Arch.UI.VisibleWords",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicVisibleWordsTest::RunTest(const FString &) {
+    auto &Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+    const auto Check = [this](const UObject &Owner, FName Field, const FText &Value) {
+        if (Value.IsEmptyOrWhitespace() || Value.IsFromStringTable() || Value.ShouldGatherForLocalization()) return;
+        if (Value.ToString().IsNumeric()) return;
+        AddError(Owner.GetPathName() + TEXT(".") + Field.ToString() + TEXT(" has no translation identity"));
+    };
+
+    const auto Widgets = InterfaceWidgets();
+    if (!TestFalse(TEXT("Found the authored screens"), Widgets.IsEmpty())) return false;
+    for (const auto &Asset : Widgets) {
+        ForEachScreenControl(Asset, [&](UWidget *Element, const UWidgetBlueprintGeneratedClass *Type) {
+            if (const auto *Text = Cast<UEditableText>(Element)) {
+                TestTrue(Text->GetPathName() + TEXT(" uses the shared writing field"),
+                    Type->IsChildOf(UMythicTextEntry::StaticClass()));
+                const auto Hint = Text->WidgetStyle.HintColorAndOpacity;
+                TestTrue(Text->GetPathName() + TEXT(" has a legible hint separate from typed text"),
+                    Hint.IsColorSpecified() && Hint.GetSpecifiedColor().A >= .75f);
+            }
+            if (const auto *Key = Cast<UMythicControlGlyph>(Element)) {
+                TestTrue(Key->GetPathName(), Cast<UWidgetBlueprintGeneratedClass>(Key->GetClass()) && Key->GlyphHeight > 0.f);
+            }
+            for (const FName Field : {FName(TEXT("Text")), FName(TEXT("HintText")), FName(TEXT("ToolTipText")),
+                    FName(TEXT("AccessibleText")), FName(TEXT("AccessibleSummaryText"))}) {
+                const auto *Property = FindFProperty<FTextProperty>(Element->GetClass(), Field);
+                if (!Property) continue;
+                // Timed readings in the designer are replaced by the live countdown or queue on first use.
+                if (Field == TEXT("Text") && (Element->GetFName() == TEXT("RescueTime")
+                    || (Element->GetFName() == TEXT("Txt_Detail") && (Asset.AssetName == TEXT("WBP_StationRow")
+                        || Asset.AssetName == TEXT("WBP_StationTile"))))) continue;
+                Check(*Element, Field, Property->GetPropertyValue_InContainer(Element));
+            }
+        });
+    }
+
+    TArray<FAssetData> Goods;
+    Registry.GetAssetsByClass(UItemDefinition::StaticClass()->GetClassPathName(), Goods, true);
+    int32 Read = 0;
+    for (const auto &Asset : Goods) {
+        if (!Asset.PackageName.ToString().StartsWith(TEXT("/Game/Mythic/"))) continue;
+        const auto *Item = Cast<UItemDefinition>(Asset.GetAsset());
+        if (!TestNotNull(Asset.PackageName.ToString(), Item)) continue;
+        Check(*Item, TEXT("Name"), Item->Name);
+        Check(*Item, TEXT("Description"), Item->Description);
+        ++Read;
+    }
+    return TestTrue(TEXT("Checked game item copy"), Read > 0);
+}
+
+static TArray<FAssetData> InterfaceMaterials() {
+    FARFilter Filter;
+    Filter.PackagePaths.Add(TEXT("/Game/Mythic/UI"));
+    Filter.ClassPaths.Add(UMaterialInterface::StaticClass()->GetClassPathName());
+    Filter.bRecursivePaths = true;
+    Filter.bRecursiveClasses = true;
+    TArray<FAssetData> Assets;
+    FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssets(Filter, Assets);
+    return Assets;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicDesignerBrushTest, "Mythic.Arch.UI.DesignerBrushes",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicDesignerBrushTest::RunTest(const FString &) {
+    // The map uses a separate set of brushes for territory and parchment.
+    const TSet<FName> Map = {TEXT("M_UI_MapMark"), TEXT("M_UI_MapPaper"), TEXT("M_UI_MapTerritory"),
+        TEXT("M_UI_Parchment"), TEXT("M_UI_Sheet"), TEXT("M_UI_Sigil")};
+    TSet<const UObject *> Checked;
+    const auto Inspect = [this, &Checked](const auto *Graph) {
+        if (Checked.Contains(Graph)) return;
+        Checked.Add(Graph);
+        for (const auto &Node : Graph->GetExpressions()) {
+            if (IsValid(Node.Get()) && Node->IsA<UMaterialExpressionCustom>()) {
+                AddError(Graph->GetPathName() + TEXT(" hides brush controls inside ") + Node->GetName());
+            }
+        }
+    };
+    for (const auto &Entry : InterfaceMaterials()) {
+        auto *Style = Cast<UMaterialInterface>(Entry.GetAsset());
+        const auto *Base = Style ? Style->GetMaterial() : nullptr;
+        if (!TestNotNull(Entry.PackageName.ToString(), Base) || Map.Contains(Base->GetFName())) continue;
+        Inspect(Base);
+        TArray<UMaterialFunctionInterface *> Functions;
+        Style->GetDependentFunctions(Functions);
+        for (const auto *Function : Functions) {
+            if (Function && Function->GetPackage()->GetName().StartsWith(TEXT("/Game/Mythic/"))) Inspect(Function);
+        }
+    }
+    AddInfo(FString::Printf(TEXT("Inspected %d material and function graphs"), Checked.Num()));
+    return TestFalse(TEXT("Found designer brushes"), Checked.IsEmpty());
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicInterfaceMaterialsTest, "Mythic.UI.Rendering.AuthoredMaterials",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -317,13 +467,7 @@ bool FMythicInterfaceMaterialsTest::RunTest(const FString &) {
         return true;
     }
 
-    FARFilter Filter;
-    Filter.PackagePaths.Add(TEXT("/Game/Mythic/UI"));
-    Filter.ClassPaths.Add(UMaterialInterface::StaticClass()->GetClassPathName());
-    Filter.bRecursivePaths = true;
-    Filter.bRecursiveClasses = true;
-    TArray<FAssetData> Assets;
-    FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssets(Filter, Assets);
+    const auto Assets = InterfaceMaterials();
     int32 Checked = 0;
     for (const FAssetData &Asset : Assets) {
         const FString Name = Asset.PackageName.ToString();

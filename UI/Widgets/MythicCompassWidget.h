@@ -5,6 +5,7 @@
 #include "Blueprint/UserWidget.h"
 #include "UI/WarMap/MythicWarMapTypes.h"
 #include "World/LivingWorld/Territory/MythicDanger.h"
+#include "Blueprint/UserWidgetPool.h"
 #include "MythicCompassWidget.generated.h"
 
 class UCanvasPanel;
@@ -46,6 +47,18 @@ struct FMythicCompassKindStyle {
     int32 Capacity = 1;
 };
 
+/** One sign, place or quest on the local player's strip. */
+UCLASS(Abstract)
+class MYTHIC_API UMythicCompassMark : public UUserWidget {
+    GENERATED_BODY()
+
+public:
+    void SetSymbol(const FMythicCompassKindStyle &Style);
+
+private:
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UImage> Glyph;
+};
+
 UCLASS()
 class MYTHIC_API UMythicCompassWidget : public UUserWidget {
     GENERATED_BODY()
@@ -56,6 +69,7 @@ public:
     void RefreshMarkers();
 
 protected:
+    void ReleaseSlateResources(bool bReleaseChildren) override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
     virtual void NativeTick(const FGeometry &MyGeometry, float InDeltaTime) override;
@@ -117,6 +131,8 @@ protected:
     float DistanceFade = 0.35f;
 
 private:
+    UPROPERTY(Transient) FUserWidgetPool MarkPool{*this};
+
     void BuildPools();
     void UpdateStrip(const FVector &ViewLocation, float ViewYaw, float Width);
     void HandleRevealChanged(bool bShow);
@@ -126,7 +142,11 @@ private:
     UMythicWarMapSubsystem *GetWarMap() const;
 
     UPROPERTY(Transient)
-    TArray<TObjectPtr<UImage>> MarkerPool;
+    TArray<TObjectPtr<UMythicCompassMark>> MarkerPool;
+
+    /** Pooled once per simultaneous place. The kind supplies the glyph and its square footprint. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Compass")
+    TSubclassOf<UMythicCompassMark> MarkClass;
 
     struct FMythicCompassMarker {
         FVector2D WorldXY = FVector2D::ZeroVector;

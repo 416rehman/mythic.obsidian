@@ -2,7 +2,6 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
-#include "TimerManager.h"
 #include "UI/Nameplate/MythicNameplateTypes.h"
 #include "UI/Widgets/MythicHoldIndicator.h"
 
@@ -72,6 +71,9 @@ protected:
               meta = (BindWidgetOptional))
     TObjectPtr<UTextBlock> SecondaryActionText;
 
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> PrimaryReason;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> SecondaryReason;
+
 private:
     void ApplyEntry(UCommonActionWidget *Glyph, UTextBlock *Text,
                     FMythicHoldIndicator &Indicator, const FGameplayTag &InputTag,
@@ -82,7 +84,7 @@ private:
                                float FillDurationSeconds);
     bool HandleContextActionRejected(const FMythicEntityPresentationInstance &Subject, FGameplayTag Action,
                                      const FText &Reason, bool bPrecheck);
-    void UpdateFailure();
+    void UpdateFailure(const struct FMythicRefusalFrame &Frame);
     void ClearFailure();
 
     TWeakObjectPtr<AMythicPlayerController> BoundController;
@@ -91,10 +93,6 @@ private:
     FMythicHoldIndicator SecondaryIndicator;
     FGameplayTag ContinuingAction;
     FGameplayTag FailureAction;
-    FTimerHandle FailureTimer;
-    double FailureStartedAt = 0.0;
-    bool bShowingPrecheck = false;
-
     /** Last exact-subject DTO, retained only so stale placement/release checks remain deterministic. */
     UPROPERTY(Transient)
     FMythicNameplateActionRailProjection Projection;

@@ -11,6 +11,7 @@
 #include "MythicAffixViewData.generated.h"
 
 class UMythicItemizationDataRegistrySubsystem;
+class UMythicStatDefinition;
 
 /** Display-ready projection of the single stat modifier owned by an Affix Definition. */
 USTRUCT(BlueprintType, meta = (DisplayName = "Affix Stat Modifier View"))
@@ -37,7 +38,11 @@ struct MYTHIC_API FMythicAffixValueViewData {
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")
     bool bPerfectRoll = false;
 
+    /** Begin an item roll or crafting preview using the authored stat and a validated operation. */
+    bool SetModifier(const UMythicStatDefinition &Stat, EMassAbilityOperation Operation, float Magnitude);
     void SetRollBand(float Minimum, float Maximum);
+    /** One active effect with its localised stat name and the benefit of the actual change. */
+    FText FormatContribution() const;
 
     /** Permanent-stat operation currently authored by the live Affix Definition. */
     UPROPERTY(BlueprintReadOnly, Category = "Mythic|Affixes")

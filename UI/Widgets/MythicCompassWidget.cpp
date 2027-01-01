@@ -3,7 +3,6 @@
 #include "MythicCompassWidget.h"
 #include "UI/MythicSignalPalette.h"
 
-#include "Blueprint/WidgetTree.h"
 #include "CommonTextBlock.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -35,6 +34,11 @@ void PlaceCompassMark(UWidget *Mark, float X, float Alpha) {
 }
 }
 
+
+void UMythicCompassWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    MarkPool.ReleaseAllSlateResources();
+}
 
 void UMythicCompassWidget::NativeConstruct() {
     Super::NativeConstruct();
@@ -140,10 +144,16 @@ UMythicWarMapSubsystem *UMythicCompassWidget::GetWarMap() const {
     return LP ? LP->GetSubsystem<UMythicWarMapSubsystem>() : nullptr;
 }
 
+void UMythicCompassMark::SetSymbol(const FMythicCompassKindStyle &Style) {
+    Glyph->SetBrushFromMaterial(Style.Symbol);
+    Glyph->SetDesiredSizeOverride(FVector2D(Style.Size));
+}
+
 void UMythicCompassWidget::BuildPools() {
     if (bPoolsBuilt) {
         return;
     }
+    if (!ensure(MarkClass)) return;
     bPoolsBuilt = true;
     const float Axis = ScaleMaterial ? ScaleMaterial->K2_GetScalarParameterValue(FMythicUIStyle::Get().CompassLaneParameter) : 0.5f;
     for (const FMythicCompassKindStyle &Style : KindStyles) {
@@ -151,9 +161,8 @@ void UMythicCompassWidget::BuildPools() {
             continue;
         }
         for (int32 Index = 0; Index < Style.Capacity; ++Index) {
-            UImage *Mark = WidgetTree->ConstructWidget<UImage>();
-            Mark->SetBrushFromMaterial(Style.Symbol);
-            Mark->SetDesiredSizeOverride(FVector2D(Style.Size, Style.Size));
+            auto *Mark = MarkPool.GetOrCreateInstance<UMythicCompassMark>(MarkClass);
+            Mark->SetSymbol(Style);
             Mark->SetVisibility(ESlateVisibility::Collapsed);
             UCanvasPanelSlot *SlotOnStrip = Strip->AddChildToCanvas(Mark);
             SlotOnStrip->SetAnchors(FAnchors(0.0f, Axis));
@@ -226,6 +235,8 @@ void UMythicCompassWidget::UpdateStrip(const FVector &ViewLocation, float ViewYa
         const float X = FMythicCompass::CompassStripX(Bearing, HalfArcDegrees, Width);
         PlaceCompassMark(Letters[Index], X, Opacity(X));
     }
+
+    if (MarkerPool.IsEmpty()) return;
 
     // Do not let hidden neighbours spend a slot. A dense town can otherwise swallow the next road.
     struct FPlacedMark {

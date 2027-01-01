@@ -1,4 +1,5 @@
 #include "ItemDefinition.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
 #include "Engine/DataTable.h"
 #include "Itemization/MythicLootSettings.h"
 #include "UObject/UnrealType.h"
@@ -184,6 +185,17 @@ void UItemDefinition::PreSave(FObjectPreSaveContext SaveContext) {
 
 EDataValidationResult UItemDefinition::IsDataValid(FDataValidationContext &Context) const {
     EDataValidationResult Result = Super::IsDataValid(Context);
+
+    if (!OriginalDyes.IsEmpty()) {
+        const auto *Catalog = UMythicAppearanceCatalog::Get();
+        const auto *Gear = Catalog ? Catalog->FindGear(this) : nullptr;
+        if (!Gear || !Catalog->ValidateItemChanges(*Gear, OriginalDyes)
+            || OriginalDyes.ContainsByPredicate([](const auto &Dye) { return Dye.Palette.IsNone(); })) {
+            Context.AddError(NSLOCTEXT("ItemDefinition", "InvalidOriginalDye",
+                "Choose one original colour per channel from the palettes supported by every fit of this item."));
+            Result = EDataValidationResult::Invalid;
+        }
+    }
 
     FText WeaponActionError;
     if (!MythicWeaponAction::ValidateDefinition(this,&WeaponActionError)) {

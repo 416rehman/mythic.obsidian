@@ -22,13 +22,14 @@ FText UMythicRuneDescriber::DescribeBehaviour(const UMythicRuneDefinition *Rune,
         return Rune->Description;
     }
 
-    FString Source = Rune->Description.ToString();
     FAbilityDefinition Definition;
+    Definition.RichText = Rune->Description;
+    FFormatNamedArguments Previews;
     TArray<FRolledTagSpec> Rolled;
     for (const auto &[Key, Roll] : Rune->Parameters) {
         if (!Key.IsValid()) continue;
-        const FString Token = FString::Printf(TEXT("<#%s>"), *Key.ToString());
-        if (!Source.Contains(Token)) continue;
+        const FString Token = FAbilityDefinition::RollKey(Key);
+        if (!Definition.RichText.ToString().Contains(TEXT("<") + Token + TEXT(">"))) continue;
 
         float Value;
         if (Owner && Owner->GetRolledRuneValue(Rune, Key, Value)) {
@@ -38,14 +39,14 @@ FText UMythicRuneDescriber::DescribeBehaviour(const UMythicRuneDefinition *Rune,
         }
 
         // Before the first roll, the endpoints are the only values a player can see.
-        const FString High = Roll.FormatForDisplay(Roll.Max, true);
-        const FString Bounds = Roll.Min == Roll.Max ? High : Roll.FormatForDisplay(Roll.Min, false) + TEXT("–") + High;
-        Source.ReplaceInline(*Token, *FString::Printf(TEXT("<Roll>%s</>"), *Bounds));
+        const FText High = Roll.FormatForDisplay(Roll.Max, true);
+        const FText Bounds = Roll.Min == Roll.Max ? High : FText::Format(
+            NSLOCTEXT("MythicItems", "UnrolledBounds", "{0}–{1}"), Roll.FormatForDisplay(Roll.Min, false), High);
+        Previews.Add(Token, FText::Format(INVTEXT("<Roll>{0}</>"), Bounds));
     }
 
-    Definition.RichText = FText::FromString(MoveTemp(Source));
     FText Drawn;
-    return !Rolled.IsEmpty() && Definition.GetRichText(Drawn, Rolled) ? Drawn : Definition.RichText;
+    return Definition.GetRichText(Drawn, Rolled, MoveTemp(Previews)) ? Drawn : Rune->Description;
 }
 
 FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicUnlockRuleSet *Rules,
@@ -95,6 +96,6 @@ FText UMythicRuneDescriber::DescribeSealedSocket(int32 SlotIndex, const UMythicU
                       ? FText::Format(NSLOCTEXT("Mythic", "EarnRunePosition", "Earn {0}"), Name)
                       : FText::Format(NSLOCTEXT("Mythic", "UnlockRunePosition", "{0} · {1}"), Name, Description));
     }
-    OutDeedName = FText::Join(FText::FromString(TEXT(", ")), Names);
-    return FText::Join(FText::FromString(TEXT("\n")), Lines);
+    OutDeedName = FText::Join(NSLOCTEXT("Mythic", "RuneDeedSeparator", ", "), Names);
+    return FText::Join(INVTEXT("\n"), Lines);
 }

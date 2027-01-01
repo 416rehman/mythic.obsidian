@@ -10,9 +10,6 @@
 #include "PrimaryGameLayout.h"
 #include "Widgets/CommonActivatableWidgetContainer.h"
 #include "Components/NamedSlot.h"
-#include "Components/Overlay.h"
-#include "Components/OverlaySlot.h"
-#include "UI/Widgets/MythicCombatUtilityOverlay.h"
 #include "UI/Widgets/MythicContainerMenuWidget.h"
 #include "Components/PanelWidget.h"
 #include "Input/CommonUIInputTypes.h"
@@ -57,41 +54,18 @@ void UMythicHUDLayout::NativeOnInitialized() {
     SetIsFocusable(false); bAutoRestoreFocus=false; bSupportsActivationFocus=true;
     Super::NativeOnInitialized();
 
-    if (WorldOverlaySlot && WidgetTree && !WorldOverlayStack) {
-        UWidget *Existing = WorldOverlaySlot->GetContent();
-        if (Existing) Existing->RemoveFromParent();
-        WorldOverlayStack = WidgetTree->ConstructWidget<UOverlay>();
-        WorldOverlayStack->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-        WorldOverlaySlot->AddChild(WorldOverlayStack);
-        const auto AddWorldLayer = [this](UWidget *Widget) {
-            if (!Widget) return;
-            auto *Layer = WorldOverlayStack->AddChildToOverlay(Widget);
-            Layer->SetHorizontalAlignment(HAlign_Fill);
-            Layer->SetVerticalAlignment(VAlign_Fill);
-        };
-        AddWorldLayer(Existing);
-        NameplateLayer = Cast<UMythicNameplateLayer>(Existing);
-        if (!NameplateLayer && NameplateLayerClass) {
-            NameplateLayer = WorldLayers.GetOrCreateInstance<UMythicNameplateLayer>(NameplateLayerClass);
-            AddWorldLayer(NameplateLayer);
-        }
-        if (PartySignalsClass) {
-            CombatUtilityOverlay = WorldLayers.GetOrCreateInstance<UMythicCombatUtilityOverlay>(PartySignalsClass);
-            AddWorldLayer(CombatUtilityOverlay);
-        }
-        if (const auto *Kit = UMythicUIKit::Get(); Kit && Kit->GameplayWheelClass) {
-            GameplayWheel = WorldLayers.GetOrCreateInstance<UMythicGameplayWheel>(Kit->GameplayWheelClass);
-            if (GameplayWheel) {
-                // The director keeps its current target while the wheel owns the verbs.
-                GameplayWheel->OnActivated().AddWeakLambda(this, [this] {
-                    if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::Collapsed);
-                    SetSalienceTicking(true);
-                });
-                GameplayWheel->OnDeactivated().AddWeakLambda(this, [this] {
-                    if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::SelfHitTestInvisible);
-                    SetSalienceTicking(true);
-                });
-            }
+    if (const auto *Kit = UMythicUIKit::Get(); Kit && Kit->GameplayWheelClass) {
+        GameplayWheel = WorldLayers.GetOrCreateInstance<UMythicGameplayWheel>(Kit->GameplayWheelClass);
+        if (GameplayWheel) {
+            // The director keeps its current target while the wheel owns the verbs.
+            GameplayWheel->OnActivated().AddWeakLambda(this, [this] {
+                if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::Collapsed);
+                SetSalienceTicking(true);
+            });
+            GameplayWheel->OnDeactivated().AddWeakLambda(this, [this] {
+                if (NameplateLayer) UMythicUIManagerSubsystem::Transition(NameplateLayer, ESlateVisibility::SelfHitTestInvisible);
+                SetSalienceTicking(true);
+            });
         }
     }
 

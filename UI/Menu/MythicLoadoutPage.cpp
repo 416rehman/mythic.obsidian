@@ -180,7 +180,11 @@ void UMythicLoadoutPage::RefreshHeader() {
 
     if (Txt_CharacterName) {
         const auto *Player = PC->GetPlayerState<AMythicPlayerState>();
-        Txt_CharacterName->SetText(Player ? Player->GetRosterName() : FText::GetEmpty());
+        const FText Name = Player ? Player->GetRosterName() : FText::GetEmpty();
+        Txt_CharacterName->SetText(Name);
+        FMythicUIStyle::Describe(*EditButton, Name.IsEmpty()
+            ? NSLOCTEXT("MythicLoadout", "CustomizeSelf", "Customize appearance")
+            : FText::Format(NSLOCTEXT("MythicLoadout", "CustomizeName", "Customize appearance of {0}"), Name));
     }
 
     const int32 Level = PC->GetPlayerLevel();

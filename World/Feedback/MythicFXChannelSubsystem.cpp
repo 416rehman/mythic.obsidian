@@ -5,6 +5,7 @@
 #include "GAS/Cues/MythicCue.h"
 #include "Player/MythicPlayerController.h"
 #include "Settings/MythicReplicationSettings.h"
+#include "Subsystem/MythicAuthorityWorldSubsystem.h"
 #include "System/MythicAssetManager.h"
 
 #include "NiagaraDataChannel.h"
@@ -40,6 +41,13 @@ void UMythicFXChannelSubsystem::Initialize(FSubsystemCollectionBase &Collection)
         CullDistance = Settings->WorldFXCullDistance;
         MaxEventsPerFrame = Settings->WorldFXMaxEventsPerFrame;
     }
+}
+
+void UMythicFXChannelSubsystem::OnWorldBeginPlay(UWorld &InWorld) {
+    Super::OnWorldBeginPlay(InWorld);
+    // Warm the shared library before the first actors begin play, including after a guest travels.
+    // The title has its own effects and never needs the combat library.
+    if (UMythicAuthorityWorldSubsystem::IsPlayMap(InWorld)) UMythicAssetManager::Get().LoadCues();
 }
 
 void UMythicFXChannelSubsystem::Deinitialize() {

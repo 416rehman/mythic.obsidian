@@ -113,8 +113,6 @@ class MYTHIC_API UMythicNameplateVisualStyle : public UPrimaryDataAsset {
     GENERATED_BODY()
 
 public:
-    UMythicNameplateVisualStyle();
-
     /** Approved composite font for the dominant one-line identity label. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Typography")
     FSlateFontInfo IdentityFont;
@@ -217,10 +215,11 @@ public:
     const FMythicNameplateIconToken *ResolveThreatIcon(
         EMythicThreatBand Threat) const;
 
-private:
-    /** Strong reference to the single project Rich Text image set used to validate fixed-slot parity. */
-    UPROPERTY()
+#if WITH_EDITORONLY_DATA
+    /** Shared rich text symbols used for validation. Keep their silhouettes, colours and sizes consistent with the HUD. */
+    UPROPERTY(EditAnywhere, Category = "Semantic Icons", meta = (RequiredAssetDataTags = "RowStructure=/Script/UMG.RichImageRow"))
     TObjectPtr<UDataTable> RichTextImageSet;
+#endif
 
 #if WITH_EDITOR
     virtual EDataValidationResult IsDataValid(

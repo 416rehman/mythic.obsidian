@@ -1,6 +1,5 @@
 #include "UI/Widgets/MythicHoldIndicator.h"
 
-#include "Blueprint/WidgetTree.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "UI/MythicUIKit.h"
 #include "UI/MythicUIManagerSubsystem.h"
@@ -9,7 +8,6 @@
 #include "CommonInputSettings.h"
 #include "ICommonInputModule.h"
 #include "Components/HorizontalBox.h"
-#include "Components/HorizontalBoxSlot.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/TextBlock.h"
@@ -19,11 +17,18 @@
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
 void FMythicActionRim::BindNavigation(UCommonActionWidget &Choose, UCommonActionWidget &Back) {
-    const auto &Input = ICommonInputModule::GetSettings();
+    BindChoose(Choose);
+    BindBack(Back);
+}
+
+void FMythicActionRim::BindChoose(UCommonActionWidget &Choose) {
     Attach(Choose);
+    Choose.SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputClickAction());
+}
+
+void FMythicActionRim::BindBack(UCommonActionWidget &Back) {
     Attach(Back);
-    Choose.SetEnhancedInputAction(Input.GetEnhancedInputClickAction());
-    Back.SetEnhancedInputAction(Input.GetEnhancedInputBackAction());
+    Back.SetEnhancedInputAction(ICommonInputModule::GetSettings().GetEnhancedInputBackAction());
 }
 
 void FMythicActionRim::Attach(UCommonActionWidget &Glyph) {
@@ -71,81 +76,16 @@ void FMythicHoldWord::Show(UTextBlock &Widget, const FText &Verb, bool bCanCance
         }), 0.f);
 }
 
-void FMythicHoldIndicator::Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph, UTextBlock &Label,
-                                  const bool bSupportsFailure) {
-    UHorizontalBox *Parent = Cast<UHorizontalBox>(Glyph.GetParent());
-    if (!Parent || Label.GetParent() != Parent || Body.IsValid()) {
-        return;
-    }
-    const int32 FirstIndex = Parent->GetChildIndex(&Glyph);
-    const int32 LastIndex = Parent->GetChildIndex(&Label);
-    if (FirstIndex == INDEX_NONE || LastIndex <= FirstIndex) {
-        return;
-    }
-
-    UOverlay *Overlay = Tree.ConstructWidget<UOverlay>();
-    Overlay->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-    UHorizontalBox *Row = Parent;
-    if (Tree.RootWidget == Parent && FirstIndex == 0 && LastIndex == Parent->GetChildrenCount() - 1) {
-        Tree.RootWidget = Overlay;
-    } else {
-        TArray<TPair<UWidget *, UPanelSlot *>, TInlineAllocator<3>> EntryWidgets;
-        for (int32 Index = FirstIndex; Index <= LastIndex; ++Index) {
-            UWidget *Child = Parent->GetChildAt(Index);
-            EntryWidgets.Emplace(Child, Child->Slot.Get());
-        }
-        for (int32 Index = LastIndex; Index >= FirstIndex; --Index) {
-            Parent->RemoveChildAt(Index);
-        }
-        UHorizontalBoxSlot *PromptSlot = CastChecked<UHorizontalBoxSlot>(
-            Parent->InsertChildAt(FirstIndex, Overlay, EntryWidgets[0].Value));
-        PromptSlot->SetVerticalAlignment(VAlign_Center);
-        if (bSupportsFailure) {
-            PromptSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-            PromptSlot->SetPadding(FMargin(FMythicUIStyle::Get().SpaceXS, 0.0f));
-        }
-        Row = Tree.ConstructWidget<UHorizontalBox>();
-        Row->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-        for (const auto &Entry : EntryWidgets) {
-            Row->AddChild(Entry.Key, Entry.Value);
-        }
-    }
-
-    UHorizontalBoxSlot *GlyphSlot = CastChecked<UHorizontalBoxSlot>(Glyph.Slot);
-    UHorizontalBoxSlot *LabelSlot = CastChecked<UHorizontalBoxSlot>(Label.Slot);
-    GlyphSlot->SetVerticalAlignment(VAlign_Center);
-    LabelSlot->SetVerticalAlignment(VAlign_Center);
-    if (bSupportsFailure) {
-        GlyphSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-        GlyphSlot->SetPadding(FMargin(0.0f, 0.0f, FMythicUIStyle::Get().SpaceXS, 0.0f));
-        LabelSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-        LabelSlot->SetPadding(FMargin(0.0f));
-    }
-
-    UOverlaySlot *RowSlot = Overlay->AddChildToOverlay(Row);
-    RowSlot->SetHorizontalAlignment(HAlign_Fill);
-    RowSlot->SetVerticalAlignment(VAlign_Center);
+void FMythicHoldIndicator::Attach(UCommonActionWidget &Glyph, UTextBlock &Label, UTextBlock *Reason) {
+    auto *Row = Cast<UHorizontalBox>(Glyph.GetParent());
+    auto *Overlay = Row ? Cast<UOverlay>(Row->GetParent()) : nullptr;
+    if (!ensure(Overlay && Label.GetParent() == Row && (!Reason || Reason->GetParent() == Overlay))) return;
     FMythicActionRim::Attach(Glyph);
-
-    if (bSupportsFailure) {
-        const FName ReasonName(*FString::Printf(TEXT("%sFailureReason"), *Glyph.GetName()));
-        UTextBlock *Reason = Tree.ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), ReasonName);
-        Reason->SetColorAndOpacity(FSlateColor(MythicInteractionColors::Text));
-        Reason->SetVisibility(ESlateVisibility::Collapsed);
-        Reason->SetAutoWrapText(true);
-        Reason->SetJustification(ETextJustify::Center);
-        Reason->SetShadowOffset(Label.GetShadowOffset());
-        Reason->SetShadowColorAndOpacity(Label.GetShadowColorAndOpacity());
-        UOverlaySlot *ReasonSlot = Overlay->AddChildToOverlay(Reason);
-        ReasonSlot->SetHorizontalAlignment(HAlign_Fill);
-        ReasonSlot->SetVerticalAlignment(VAlign_Center);
-        FailureText = Reason;
-    }
-
     Body = Overlay;
     Content = Row;
     Symbol = &Glyph;
     Verb = &Label;
+    FailureText = Reason;
     SetLabelFont(Label.GetFont());
     SetPromptPadding(true);
 }
@@ -210,15 +150,15 @@ void FMythicHoldIndicator::SetFailurePresentation(
     if (UTextBlock *Label = Verb.Get()) {
         const auto &Style = FMythicUIStyle::Get();
         Label->SetShadowColorAndOpacity(FMath::Lerp(MythicInteractionColors::Graphite, Style.Negative,
-            bStill || (Preferences && Preferences->GetQuietFlashes()) ? 0.f : FMath::Clamp(FlashOpacity, 0.f, 1.f)));
+            Preferences && Preferences->GetQuietFlashes() ? 0.f : FMath::Clamp(FlashOpacity, 0.f, 1.f)));
     }
     if (UTextBlock *Reason = FailureText.Get()) {
         const bool bExplain = TextOpacity > 0.f && !Reason->GetText().IsEmpty();
         if (UWidget *Row = Content.Get()) {
             // Keep the row in layout so a refusal never pushes the second action away from the pointer.
-            Row->SetRenderOpacity(bExplain ? 0.f : 1.f);
+            Row->SetRenderOpacity(bExplain ? 1.f - FMath::SmoothStep(0.f, .5f, TextOpacity) : 1.f);
         }
-        Reason->SetRenderOpacity(bStill ? 1.f : TextOpacity);
+        Reason->SetRenderOpacity(FMath::SmoothStep(.5f, 1.f, TextOpacity));
         Reason->SetRenderTranslation(FVector2D(0.f, bStill ? 0.f : -Rise));
         Reason->SetVisibility(bExplain ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     }

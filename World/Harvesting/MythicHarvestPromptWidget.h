@@ -2,7 +2,6 @@
 
 #include "Blueprint/UserWidget.h"
 #include "CoreMinimal.h"
-#include "Engine/TimerHandle.h"
 #include "World/Harvesting/MythicHarvestFocusComponent.h"
 
 #include "MythicHarvestPromptWidget.generated.h"
@@ -20,23 +19,26 @@ class MYTHIC_API UMythicHarvestPromptWidget : public UUserWidget {
     GENERATED_BODY()
 
 public:
-    /** Applies one resolved focus snapshot; an unfocused snapshot collapses the prompt without touching gameplay. */
+    /** Show the resolved action. Lost focus retires the picture without keeping a usable action. */
     UFUNCTION(BlueprintCallable, Category = "Harvest|Prompt")
     void SetFocusPresentation(const FMythicHarvestFocusPresentation &InFocus);
 
-    void SetFocusPresentationWithReveal(const FMythicHarvestFocusPresentation &InFocus, bool bReveal);
+    void Retire(FSimpleDelegate WhenHidden = {});
     bool TryPlayUnavailableFeedback();
     void ResetUnavailableFeedback();
 
 protected:
-    virtual void NativeOnInitialized() override;
     virtual void NativeDestruct() override;
 
     /** Required label carrying the component-formatted line, e.g. "Requires Axe" or "Chop Oak". */
     UPROPERTY(BlueprintReadOnly, Category = "Harvest|Prompt", meta = (BindWidget))
     TObjectPtr<UTextBlock> PromptLabel;
 
-    /** Optional required-tool icon; absent art leaves the line readable on its own. */
+    /** Live primary input for a reachable action, including automatic tool equip. */
+    UPROPERTY(BlueprintReadOnly, Category = "Harvest|Prompt", meta = (BindWidget))
+    TObjectPtr<UCommonActionWidget> PrimaryGlyph;
+
+    /** A missing or broken tool takes the place of the action glyph. */
     UPROPERTY(BlueprintReadOnly, Category = "Harvest|Prompt", meta = (BindWidgetOptional))
     TObjectPtr<UImage> ToolIcon;
 
@@ -45,19 +47,8 @@ protected:
     void OnFocusPresentationChanged(const FMythicHarvestFocusPresentation &Focus);
 
 private:
-    void UpdateReveal();
-    void ResetReveal();
-    void UpdateUnavailableFeedback();
+    void UpdateUnavailableFeedback(const struct FMythicRefusalFrame &Frame);
 
-    UPROPERTY(Transient)
-    TObjectPtr<UCommonActionWidget> PrimaryGlyph;
-
-    FTimerHandle RevealTimer;
-    FVector2D RestingScale = FVector2D(1.0);
-    float RestingOpacity = 1.0f;
-    double RevealStartedAt = 0.0;
-    FTimerHandle UnavailableFeedbackTimer;
-    FVector2D RestingTranslation = FVector2D::ZeroVector;
-    double FeedbackStartedAt = 0.0;
+    TOptional<FVector2D> RestingTranslation;
     bool bShowingUnavailable = false;
 };

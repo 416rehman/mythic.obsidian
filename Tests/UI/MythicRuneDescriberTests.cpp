@@ -26,6 +26,12 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneDescriberTestTalentLeech, "Rune.Param.Auto
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_RuneDescriberTestTalentPower, "Rune.Param.Automation.Describer.TalentPower");
 
 namespace {
+FText Hundredths(double Value) {
+    FNumberFormattingOptions Format;
+    Format.SetMinimumFractionalDigits(2).SetMaximumFractionalDigits(2);
+    return FText::AsNumber(Value, &Format);
+}
+
 FGameplayTag DescriberRegisteredTag(const TCHAR *Name) {
     return FGameplayTag::RequestGameplayTag(FName(Name), false);
 }
@@ -124,10 +130,11 @@ bool FMythicRuneDescriberBehaviourTest::RunTest(const FString &Parameters) {
     int32 Checked = 0;
 
     {
-        const FString Bounds = FString::Printf(
-            TEXT("Travel <Roll>8–12 m</> to arm your next strike: it deals <Roll>400–600%%</> extra damage. "
-                 "Raise your block within <Roll>0.25–0.45 s</> to parry. %s stays."),
-            *Unrolled);
+        const FString Bounds = FText::Format(
+            INVTEXT("Travel <Roll>{0}–{1} m</> to arm your next strike: it deals <Roll>{2}–{3}</> extra damage. "
+                    "Raise your block within <Roll>{4}–{5} s</> to parry. {6} stays."),
+            FText::AsNumber(8), FText::AsNumber(12), FText::AsNumber(400), FText::AsPercent(6.),
+            Hundredths(.25), Hundredths(.45), FText::FromString(Unrolled)).ToString();
         TestEqual(TEXT("the preview never promises an unrolled value"),
                   UMythicRuneDescriber::DescribeBehaviour(Rune, nullptr).ToString(), Bounds);
         TestEqual(TEXT("the first equip shows the bounds as primary figures"),
@@ -143,10 +150,13 @@ bool FMythicRuneDescriberBehaviourTest::RunTest(const FString &Parameters) {
                       Fixture.Runes->GetRolledRuneValue(Rune, TAG_RuneDescriberTestWindow, Read))) {
             return false;
         }
-        const FString Rolled = FString::Printf(
-            TEXT("Travel <Roll>9 m</><Context>[8-12]</> to arm your next strike: it deals <Roll>450%%</><Context>[400-600]</> extra damage. "
-                 "Raise your block within <Roll>0.30 s</><Context>[0.25-0.45]</> to parry. %s stays."),
-            *Unrolled);
+        const auto Rolled = FText::Format(
+            INVTEXT("Travel <Roll>{0} m</><Context>[{1}–{2}]</> to arm your next strike: "
+                    "it deals <Roll>{3}</><Context>[{4}–{5}]</> extra damage. "
+                    "Raise your block within <Roll>{6} s</><Context>[{7}–{8}]</> to parry. {9} stays."),
+            FText::AsNumber(9), FText::AsNumber(8), FText::AsNumber(12), FText::AsPercent(4.5),
+            FText::AsNumber(400), FText::AsNumber(600), Hundredths(.3), Hundredths(.25),
+            Hundredths(.45), FText::FromString(Unrolled)).ToString();
         TestEqual(TEXT("an owner with a roll set reads its own numbers against the range"),
                   UMythicRuneDescriber::DescribeBehaviour(Rune, Fixture.Runes).ToString(), Rolled);
         Checked += 1;
@@ -158,11 +168,11 @@ bool FMythicRuneDescriberBehaviourTest::RunTest(const FString &Parameters) {
         Window->Description = FText::FromString(FString::Printf(TEXT("Parry within %s."), *DescriberPlaceholder(TAG_RuneDescriberTestWindow)));
         TestEqual(TEXT("sub-second bounds keep the decimals and unit"),
                   UMythicRuneDescriber::DescribeBehaviour(Window, nullptr).ToString(),
-                  FString(TEXT("Parry within <Roll>0.25–0.45 s</>.")));
+                  FText::Format(INVTEXT("Parry within <Roll>{0}–{1} s</>."), Hundredths(.25), Hundredths(.45)).ToString());
         Window->Parameters[TAG_RuneDescriberTestWindow].Max = 0.25f;
         TestEqual(TEXT("a fixed effect has only one value"),
                   UMythicRuneDescriber::DescribeBehaviour(Window, nullptr).ToString(),
-                  FString(TEXT("Parry within <Roll>0.25 s</>.")));
+                  FText::Format(INVTEXT("Parry within <Roll>{0} s</>."), Hundredths(.25)).ToString());
         Checked += 2;
     }
 
@@ -215,21 +225,38 @@ bool FMythicRuneDescriberTalentRichTextTest::RunTest(const FString &Parameters) 
     if (!TestTrue(TEXT("a talent's rich text still resolves"), Talent.GetRichText(Drawn, Rolled))) {
         return false;
     }
-    TestEqual(TEXT("at the defaults a talent reads exactly as before"), Drawn.ToString(),
-              FString(TEXT("<Roll>15%</><Context>[10-25]</> of damage dealt returns as health and grants <Roll>8</><Context>[4-9]</> power")));
+    const auto Power = FText::Format(INVTEXT("<Roll>{0}</><Context>[{1}–{2}]</>"),
+                                     FText::AsNumber(8), FText::AsNumber(4), FText::AsNumber(9));
+    TestEqual(TEXT("units belong to the value and the limits share its scale"), Drawn.ToString(),
+              FText::Format(INVTEXT("<Roll>{0}</><Context>[{1}–{2}]</> of damage dealt returns as health and grants {3} power"),
+                  FText::AsPercent(.15), FText::AsNumber(10), FText::AsNumber(25), Power).ToString());
+
+    TArray<FHistoricTextFormatData> History;
+    FTextInspector::GetHistoricFormatData(Drawn, History);
+    TestTrue(TEXT("The talent keeps the designer's wording for a language change"), History.ContainsByPredicate(
+        [&](const FHistoricTextFormatData &Entry) { return Entry.SourceFmt.GetSourceText().IdenticalTo(Talent.RichText); }));
+    {
+        FAbilityDefinition Again = Talent;
+        const FString Placeholder = DescriberPlaceholder(TAG_RuneDescriberTestTalentPower);
+        Again.RichText = FText::FromString(FString::Printf(TEXT("<b>%s</> or %s"), *Placeholder, *Placeholder));
+        FText Repeated;
+        TestTrue(TEXT("One roll can appear twice"), Again.GetRichText(Repeated, { Rolled[1] }));
+        TestEqual(TEXT("Formatting preserves the other markup"), Repeated.ToString(),
+            FText::Format(INVTEXT("<b>{0}</> or {0}"), Power).ToString());
+    }
 
     // A fractional value at zero decimals still prints whole, as it always has.
     Rolled[1].Value = 8.7f;
     TestTrue(TEXT("the rich text resolves with a fractional roll"), Talent.GetRichText(Drawn, Rolled));
-    TestTrue(TEXT("a whole-number talent roll never shows a fraction"), Drawn.ToString().Contains(TEXT("<Roll>8</><Context>[4-9]</>")));
+    TestTrue(TEXT("a whole-number talent roll never shows a fraction"), Drawn.ToString().Contains(Power.ToString()));
 
     auto Range = DescriberRoll(250.f, 500.f, false, false, 2, TEXT(" m"));
     Range.DisplayScale = .01f;
     FNumberFormattingOptions Display;
     Display.MaximumFractionalDigits = 2;
-    TestEqual(TEXT("distance reads in metres"), Range.FormatForDisplay(333.f, true),
+    TestEqual(TEXT("distance reads in metres"), Range.FormatForDisplay(333.f, true).ToString(),
         FText::AsNumber(3.33, &Display).ToString() + TEXT(" m"));
-    TestEqual(TEXT("whole metre endpoint"), Range.FormatForDisplay(500.f, false), FText::AsNumber(5).ToString());
+    TestEqual(TEXT("whole metre endpoint"), Range.FormatForDisplay(500.f, false).ToString(), FText::AsNumber(5).ToString());
 
     Rolled.Emplace(TAG_RuneDescriberTestDistance, 10.0f);
     TestFalse(TEXT("a rolled tag the text never mentions is still refused"), Talent.GetRichText(Drawn, Rolled));
@@ -242,7 +269,13 @@ bool FMythicRuneDescriberTalentRichTextTest::RunTest(const FString &Parameters) 
     Window.Emplace(TAG_RuneDescriberTestWindow, 0.35f);
     TestTrue(TEXT("a rune's rich text resolves"), Rune.GetRichText(Drawn, Window));
     TestEqual(TEXT("decimals and a unit apply to the value, decimals alone to the range"), Drawn.ToString(),
-              FString(TEXT("<Roll>0.35 s</><Context>[0.25-0.45]</>")));
+              FText::Format(INVTEXT("<Roll>{0} s</><Context>[{1}–{2}]</>"),
+                  Hundredths(.35), Hundredths(.25), Hundredths(.45)).ToString());
+    auto &Fixed = Rune.ParameterRolls.FindChecked(TAG_RuneDescriberTestWindow);
+    Fixed.Min = Fixed.Max = Window[0].Value;
+    TestTrue(TEXT("a fixed rune still resolves"), Rune.GetRichText(Drawn, Window));
+    TestEqual(TEXT("a fixed effect never repeats two identical limits"), Drawn.ToString(),
+              FText::Format(INVTEXT("<Roll>{0} s</>"), Hundredths(.35)).ToString());
 
     return true;
 }

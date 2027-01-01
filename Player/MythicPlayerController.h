@@ -17,6 +17,7 @@
 #include "World/Harvesting/MythicHarvestTypes.h"
 #include "World/Entity/MythicEntityPresentationTypes.h"
 #include "Player/MythicGuestProof.h"
+#include "Character/Appearance/MythicAppearanceTypes.h"
 #include "MythicPlayerController.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FMythicHudNoticeRaised, const FMythicHudNotice &, Notice);
@@ -173,6 +174,12 @@ public:
 
     UFUNCTION(Server, Reliable)
     void ServerProveGuest(const FMythicGuestProof &Proof);
+
+    UFUNCTION(Client, Reliable)
+    void ClientRequestFirstVisit();
+
+    UFUNCTION(Server, Reliable)
+    void ServerAnswerFirstVisit(bool bFromRoster, const FMythicFirstVisit &Visit);
 
     virtual void ClientWasKicked_Implementation(const FText &KickReason) override;
     virtual void ClientReturnToMainMenuWithTextReason_Implementation(const FText &ReturnReason) override;
@@ -574,7 +581,10 @@ public:
     UFUNCTION(BlueprintImplementableEvent, Category = "Harvesting")
     void OnHarvestFeedback(const FMythicHarvestClientFeedback &Feedback);
 
-    /** Presents the rare shield-break callout; absorbed magnitudes use the unreliable resolved-combat-text batch. */
+    DECLARE_MULTICAST_DELEGATE(FWardBroken);
+    FWardBroken OnWardBroken;
+
+    /** Local fracture and sound. The resource sample still owns the amount. */
     UFUNCTION(Client, Reliable, Category = "Combat")
     void ClientShowShieldBroken();
 
@@ -694,6 +704,8 @@ public:
     bool IsOverloadedForFastTravel() const;
 
 private:
+    TOptional<FMythicFirstVisit> FirstVisit;
+
     UPROPERTY(Transient)
     FMythicAwardQueue WaitingAwards;
 

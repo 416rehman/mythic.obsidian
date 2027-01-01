@@ -46,9 +46,13 @@ public:
     void SetRoutedHover(TOptional<bool> Inside);
 
 private:
+    friend class UMythicUIManagerSubsystem;
+
     void FocusChanged(bool bInFocus);
     void HoverChanged(bool bInHover);
     void PressureChanged(bool bInPress);
+    bool AdvancePress(float Step);
+    void ApplyPress();
     void SelectionChanged(bool bSelected);
     void Activated();
 
@@ -60,4 +64,7 @@ private:
     bool bPointerOver = false;
     bool bRouted = false;
     bool bDown = false;
+    bool bPressTarget = false;
+    float Pressure = 0.f;
+    TOptional<FSlateColor> RestingInk;
 };

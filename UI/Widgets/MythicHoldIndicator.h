@@ -7,11 +7,12 @@ class UCommonActionWidget;
 class UOverlay;
 class UTextBlock;
 class UWidget;
-class UWidgetTree;
 
 /** CommonUI owns the bound key. The same rim shows a tap, a timed press or continuous guard. */
 struct FMythicActionRim {
     static void Attach(UCommonActionWidget &Glyph);
+    static void BindChoose(UCommonActionWidget &Choose);
+    static void BindBack(UCommonActionWidget &Back);
     static void BindNavigation(UCommonActionWidget &Choose, UCommonActionWidget &Back);
     static void SetGesture(UCommonActionWidget &Glyph, bool bSustained);
     static void Fill(UCommonActionWidget &Glyph, const UWidget &Source, float Progress, float Seconds);
@@ -29,9 +30,8 @@ private:
 /** Keeps the active verb, binding, progress and rejection on the same action. */
 class FMythicHoldIndicator {
 public:
-    /** Wraps the glyph and label in their authored order before Slate builds. */
-    void Attach(UWidgetTree &Tree, UCommonActionWidget &Glyph, UTextBlock &Label,
-                bool bSupportsFailure = false);
+    /** Connects an authored key and verb. World actions can replace the pair with a refusal. */
+    void Attach(UCommonActionWidget &Glyph, UTextBlock &Label, UTextBlock *Reason = nullptr);
     FMythicHoldWord Word;
     void SetRequiresHold(bool bRequired);
     void SetProgress(float Percent, float FillDurationSeconds = 0.0f);

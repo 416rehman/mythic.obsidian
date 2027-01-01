@@ -15,6 +15,7 @@
 class UAnimSequenceTransformProviderData;
 class UDataTable;
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UMassEntityConfigAsset;
 class UMythicContextActionDefinition;
 class UMythicEntityIdentityDefinition;
@@ -181,6 +182,24 @@ struct MYTHIC_API FMythicToneTuning {
     /** Change at the limit of the tone slider, as a share from zero to one. At 0.15 a color gets up to 15 percent lighter or darker. */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tone", meta = (ClampMin = "0", ClampMax = "1"))
     float Reach = 0.f;
+};
+
+/** The neutral cloth worn before gear covers a body part. Hands and feet share the material and use the same mask for nails. */
+USTRUCT(BlueprintType)
+struct MYTHIC_API FMythicBaseCloth {
+    GENERATED_BODY()
+
+    /** Base part IDs with a garment mask. Leave out bare limbs and every equipped piece. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) TArray<FName> Parts;
+    /** Slot containing the cloth mask on these parts. Other slots retain their original colours. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName Slot;
+    /** Material vector controlling the garment mask. Must exist on the base and instanced materials. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FName Parameter;
+    /** Packed dye. Red shifts hue by turns, green and blue multiply saturation and value, alpha adds contrast.
+     * Raise blue to lighten the cloth on players, previews and NPCs without changing skin. */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly) FLinearColor Dye = FLinearColor(0.f, 1.f, 1.f, 0.f);
+
+    void Apply(UMaterialInstanceDynamic& Material, FName PartId, FName MaterialSlot) const;
 };
 
 /** How builds spread over a population, and how far each slider may go at a given weight. Every person draws their own values from their seed. */
@@ -767,6 +786,10 @@ public:
     /** How the builds of people vary. Each person keeps their own build, and their clothes follow it. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
     FMythicBodyTuning BodyShapes;
+
+    /** Undyed cloth shared by the fitting room, players and NPCs. Only the named base parts have this colour. */
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")
+    FMythicBaseCloth BaseCloth;
 
     /** Animation channels by rig layout. Each layout maps the same actions to its provider's clips and layers. */
     UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, Category = "Presentation")

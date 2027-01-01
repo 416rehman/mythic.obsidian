@@ -29,22 +29,34 @@ public:
     explicit FMythicAnalogCursor(const UCommonUIActionRouterBase& Router)
         : FCommonAnalogCursor(Router) {}
 
-    // Layout changes generate synthetic mouse moves. Only physical input runs the preprocessor.
+    // Raw movement can arrive even when the pointer is at a screen edge.
     virtual bool HandleMouseMoveEvent(FSlateApplication& Slate, const FPointerEvent& Event) override {
         if (int32(Event.GetUserIndex()) == GetOwnerUserIndex() && !Event.IsTouchEvent() && !Event.GetCursorDelta().IsNearlyZero()) {
+            ParkedPointer.Reset();
             MouseFrame = GFrameCounter;
         }
         return FCommonAnalogCursor::HandleMouseMoveEvent(Slate, Event);
     }
 
     bool HasPointerMove() const {
-        // The first move off a gamepad can reach us before Common Input has changed devices.
-        return MouseFrame == GFrameCounter
-            && ActionRouter.GetInputSubsystem().GetCurrentInputType() == ECommonInputType::MouseAndKeyboard;
+        if (ActionRouter.GetInputSubsystem().GetCurrentInputType() != ECommonInputType::MouseAndKeyboard) return false;
+        if (MouseFrame == GFrameCounter) return true;
+
+        // A layout pass can reach a new OS point before its move message. Switching back
+        // from the pad also creates a delta, from the virtual cursor to the resting mouse.
+        const auto &Slate = FSlateApplication::Get();
+        if (Slate.GetCursorUser()->GetUserIndex() != GetOwnerUserIndex() || !Slate.IsUsingPlatformCursorForCursorUser()) return false;
+        const FVector2f Current = UE::Slate::CastToVector2f(Slate.GetCursorPos());
+        return Current != UE::Slate::CastToVector2f(Slate.GetLastCursorPos()) && (!ParkedPointer || *ParkedPointer != Current);
     }
 
     virtual bool HandleKeyDownEvent(FSlateApplication& Slate, const FKeyEvent& Event) override {
-        if (int32(Event.GetUserIndex()) == GetOwnerUserIndex()) MouseFrame = MAX_uint64;
+        if (int32(Event.GetUserIndex()) == GetOwnerUserIndex()) {
+            MouseFrame = MAX_uint64;
+            if (const auto Platform = Slate.GetPlatformCursor()) {
+                ParkedPointer = UE::Slate::CastToVector2f(Platform->GetPosition());
+            }
+        }
         const auto KeepAlive = AsShared();
         if (bDeinitializing) return false;
         if (IsAccept(Event) && !Event.IsRepeat() && FCommonAnalogCursor::IsRelevantInput(Event)) {
@@ -159,6 +171,7 @@ private:
     mutable TOptional<FMousePress> MousePress;
     TOptional<FKeyEvent> ForcedRelease;
     bool bDeinitializing = false;
+    TOptional<FVector2f> ParkedPointer;
     uint64 MouseFrame = MAX_uint64;
     uint64 NextSerial = 0;
 };

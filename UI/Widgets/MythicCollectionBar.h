@@ -8,7 +8,7 @@
 
 class UCommonActionWidget;
 class UCommonButtonBase;
-class UEditableText;
+class UMythicTextEntry;
 class UInputAction;
 class UListView;
 class UInventoryTabVM;
@@ -48,7 +48,8 @@ struct MYTHIC_API FMythicCollectionFilter {
     int32 Group = INDEX_NONE;
 
     void SetQuery(const FString &Query);
-    bool Accepts(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const;
+    bool InGroup(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const;
+    bool MatchesText(const FString &Text) const;
     bool IsActive() const;
     static int32 PageTarget(int32 Selected, int32 Count, int32 PageSize, int32 Direction);
 };
@@ -59,7 +60,8 @@ class MYTHIC_API UMythicCollectionBar : public UMythicActivatableWidget {
     GENERATED_BODY()
 
 public:
-    void Connect(UListView &List);
+    /** A page with its own Clear command can take focus on an empty search. */
+    void Connect(UListView &List, UCommonButtonBase *PageClear = nullptr);
     void Present(TArray<FMythicCollectionChoice> Choices);
     void Reset();
     bool IsFiltered() const { return Filter.IsActive(); }
@@ -68,7 +70,7 @@ public:
     bool PreviewShortcut(const FKeyEvent &Event);
     bool HasControlsFocus() const;
     bool PresentControlAction(FUIActionBindingHandle Accept) const;
-    UWidget *FocusedControl() const;
+    UWidget *FocusedControl(const FWidgetPath *GettingFocus = nullptr) const;
     UWidget *EmptyTarget() const;
     bool IsSearching() const;
     UObject *PreviousChoice() const;
@@ -76,7 +78,7 @@ public:
     static bool IsInView(const UListView &List, UObject *Item);
     void UpdatePageHints();
     const TArray<UObject *> &Matches() const { return Results; }
-    /** A result may contain several entries. Check that one entry matches before counting the whole result. */
+    /** Replaces flat text search for results with several independent entries. Called even for an empty query. */
     TDelegate<bool(UObject *, TConstArrayView<FString>)> MatchEntry;
     FSimpleDelegate OnFilterChanged;
     FSimpleDelegate OnControlsFocusChanged;
@@ -89,13 +91,12 @@ protected:
     virtual void NativeOnAddedToFocusPath(const FFocusEvent &Event) override;
     virtual void NativeOnRemovedFromFocusPath(const FFocusEvent &Event) override;
 
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UEditableText> Search;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicTextEntry> SearchField;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class UHorizontalBox> HeadingRow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> CategoryLabel;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PageTotals;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> TabRow;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<class USizeBox> TabRoom;
-    UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> SearchHint;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PreviousGlyphDock;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> NextGlyphDock;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UListView> GroupTabs;
@@ -150,9 +151,11 @@ private:
     void StepGroup(int32 Direction);
     void FocusSearch();
     bool IsBrowsing() const;
+    bool HasGroupTabs() const { return Rotation.Num() > 1; }
     void UpdateTabs();
+    void SyncGroupTabs();
     void FitResults();
-    void ClearFilters();
+    void ClearSearch();
     void ReturnToChoices();
     void SubmitSearch();
     void SetUpNavigation();
@@ -161,10 +164,12 @@ private:
 
     void ControlsChanged();
     void LightControls();
-    void Listen(const UInputAction *Action, UCommonActionWidget &Glyph, FSimpleDelegate Callback);
+    FUIActionBindingHandle Listen(const UInputAction *Action, UCommonActionWidget &Glyph, FSimpleDelegate Callback);
     UPROPERTY(Transient) TArray<TObjectPtr<UInventoryTabVM>> Tabs;
-    TArray<FUIActionBindingHandle> Bindings;
+    FUIActionBindingHandle BackGroup;
+    FUIActionBindingHandle ForwardGroup;
     TWeakObjectPtr<UListView> Grid;
+    TWeakObjectPtr<UCommonButtonBase> ClearOnPage;
     TMap<int32, TWeakObjectPtr<UObject>> ChoiceByGroup;
     TWeakObjectPtr<UObject> LastMatch;
     TWeakObjectPtr<UObject> PendingReveal;

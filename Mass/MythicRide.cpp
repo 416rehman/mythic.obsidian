@@ -104,7 +104,7 @@ const UMythicNpcKindDefinition* UMythicDomesticPopulation::AvailableMount(FMassE
     const auto Feet = Manager.GetFragmentDataChecked<FTransformFragment>(Entity).GetTransform().GetLocation();
     const auto& Shape = Manager.GetFragmentDataChecked<FMythicCombatCapsuleFragment>(Entity);
     if (!bCalling || FVector::DistSquared(At, Shape.CenterAt(Feet)) <= FMath::Square(Kind->Riding.CallDistance)) return Kind;
-    if (Failure) *Failure = NSLOCTEXT("Mount", "BeyondCall", "Your mount is too far away. Move closer to call it.");
+    if (Failure) *Failure = NSLOCTEXT("Mount", "BeyondCall", "Your mount is out of earshot.");
     return nullptr;
 }
 

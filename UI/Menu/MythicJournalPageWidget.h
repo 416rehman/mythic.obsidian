@@ -29,12 +29,25 @@ namespace MythicJournal {
     struct FLine {
         FText Caption;
         FText Detail;
-        FText Goal;
+        int32 Current = 0;
+        int32 Required = 0;
         FGameplayTag Activity;
         EMark Mark = EMark::Quill;
         uint32 Task = 0;
         int32 Coins = 0;
         bool bOptional = false;
+
+        FText DetailText() const;
+        FText GoalText() const;
+    };
+
+    struct FPageRange {
+        int32 First = 0;
+        int32 Last = 0;
+        int32 Total = 0;
+
+        bool IsEmpty() const { return Total == 0; }
+        FText Text() const;
     };
 
     /** A task without a quest or faction belongs to the shared list. */
@@ -70,7 +83,7 @@ namespace MythicJournal {
         FSubject Subject;
         FLine Title;
         FText Story;
-        FText Range;
+        FPageRange Range;
         TArray<FLine> Lines;
     };
 
@@ -85,6 +98,7 @@ class MYTHIC_API UMythicJournalLeaf : public UMVVMViewModelBase {
 public:
     MythicJournal::FSubject Subject;
     MythicJournal::FLine Heading;
+    MythicJournal::FPageRange Range;
     int32 Page = INDEX_NONE;
     int32 MatchingLine = INDEX_NONE;
     bool bStartsStanding = false;
@@ -154,11 +168,11 @@ public:
     void SelectQuest(UMythicQuestDefinition *Quest);
 
     void SelectFaction(FMythicFactionId Faction);
+    virtual bool TryHandleNestedBackAction() override;
 
 protected:
     virtual void NativeOnInitialized() override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
-    virtual bool NativeOnHandleBackAction() override;
     virtual void NativeOnActivated() override;
     virtual void NativeOnDeactivated() override;
     virtual void NativeDestruct() override;
@@ -191,6 +205,7 @@ private:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> IndexCount;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> EmptyState_Journal;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> DetailRail;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ChapterQuill;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Chapter;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Debt;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> Bounty;

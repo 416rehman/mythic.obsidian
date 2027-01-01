@@ -4,7 +4,6 @@
 
 #include "CoreMinimal.h"
 #include "CommonUserWidget.h"
-#include "GameplayTagContainer.h"
 #include "Styling/SlateBrush.h"
 #include "Blueprint/UserWidgetPool.h"
 #include "MythicSocketRowWidget.generated.h"
@@ -15,24 +14,6 @@ class UMythicItemInstance;
 class UMythicRuneSocketWidget;
 class UGridPanel;
 class UCommonTextBlock;
-
-/** A single illustration per family. Matching also covers grades below the parent tag. */
-USTRUCT(BlueprintType)
-struct FMythicGemMark {
-    GENERATED_BODY()
-
-    /** Gem gameplay tag whose authored mark and colour this row presents. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Sockets", meta = (Categories = "Itemization.Gem"))
-    FGameplayTag GemType;
-
-    /** Gem illustration, including its UV region in a shared sheet. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Sockets")
-    FSlateBrush Portrait;
-
-    /** Player-facing tint applied to this gem type's socket mark. */
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mythic|Sockets")
-    FLinearColor Colour = FLinearColor::White;
-};
 
 /** Pooled wells for a pair of items. Only the player's selected item accepts changes. */
 UCLASS(Blueprintable)
@@ -87,10 +68,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Sockets", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float RestrictedMarkOpacity = 0.35f;
 
-    /** Data-driven colour-to-mark presentation map used by filled and restricted socket wells. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Sockets")
-    TArray<FMythicGemMark> GemMarks;
-
 private:
     int32 FindDropTarget(const FDragDropEvent &Event) const;
     void ClearDropTarget();
@@ -101,8 +78,6 @@ private:
     void FocusWell(int32 Index, bool bOn);
 
     void ShowFitting(int32 Index);
-
-    const FMythicGemMark *FindMark(const FGameplayTag &GemType) const;
 
     UPROPERTY(Transient)
     TArray<TObjectPtr<UMythicRuneSocketWidget>> Wells;

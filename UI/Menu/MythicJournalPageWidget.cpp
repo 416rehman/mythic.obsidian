@@ -6,6 +6,7 @@
 #include "CommonInputSettings.h"
 #include "CommonTextBlock.h"
 #include "Components/ListView.h"
+#include "Components/OverlaySlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/ScrollBox.h"
 #include "Framework/Application/SlateApplication.h"
@@ -30,6 +31,21 @@
 #define LOCTEXT_NAMESPACE "MythicJournal"
 
 namespace MythicJournal {
+    // Only visible steps and index rows need localised numbers.
+    FText FLine::DetailText() const {
+        return Required > 1 ? FText::AsNumber(Current) : Detail;
+    }
+
+    FText FLine::GoalText() const {
+        return Required > 1 ? FText::Format(LOCTEXT("Goal", "/ {0}"), FText::AsNumber(Required)) : FText::GetEmpty();
+    }
+
+    FText FPageRange::Text() const {
+        if (IsEmpty()) return FText::GetEmpty();
+        return FText::Format(LOCTEXT("Range", "{0}–{1} / {2}"),
+            FText::AsNumber(First), FText::AsNumber(Last), FText::AsNumber(Total));
+    }
+
     static void AddTask(FPage &Page, const FObjectiveProgress &Progress, bool bActive) {
         const auto &Task = *Progress.Definition;
         const auto Text = Task.GetCalloutText(Progress.bCompleted);
@@ -44,10 +60,8 @@ namespace MythicJournal {
             Line.Task = Progress.TrackingId;
             Line.Activity = Task.GetActivityTag();
             if (Task.bOptional) Line.Mark = EMark::Optional;
-            if (Task.RequiredCount > 1) {
-                Line.Detail = FText::AsNumber(Progress.CurrentCount);
-                Line.Goal = FText::Format(LOCTEXT("Goal", "/ {0}"), FText::AsNumber(Task.RequiredCount));
-            }
+            Line.Current = Progress.CurrentCount;
+            Line.Required = Task.RequiredCount;
         } else {
             Line.Mark = EMark::Lost;
         }
@@ -70,8 +84,7 @@ namespace MythicJournal {
                 Page.Subject.Sheet = First / Limit;
                 Page.Title = Source.Title;
                 Page.Story = Source.Story;
-                Page.Range = FText::Format(LOCTEXT("Range", "{0}–{1} / {2}"),
-                    FText::AsNumber(First + 1), FText::AsNumber(Last), FText::AsNumber(Total));
+                Page.Range = {First + 1, Last, Total};
                 Page.Lines.Reserve(Last - First);
                 for (int32 I = First; I < Last; ++I) Page.Lines.Add(MoveTemp(Source.Lines[I]));
             }
@@ -142,6 +155,11 @@ using MythicJournal::FLine;
 using MythicJournal::FSubject;
 
 namespace {
+    // CommonUI can leave focus on the button inside the row.
+    bool Reading(const UWidget &Widget, APlayerController *Player) {
+        return Widget.HasUserFocus(Player) || Widget.HasUserFocusedDescendants(Player);
+    }
+
     void Note(UCommonTextBlock &Block, const FText &Text) {
         Block.SetText(Text);
         Block.SetVisibility(Text.IsEmptyOrWhitespace() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
@@ -151,9 +169,9 @@ namespace {
 bool UMythicJournalLeaf::Match(const FPage &Source, TConstArrayView<FString> Words) {
     MatchingLine = INDEX_NONE;
     Heading = Source.Title;
-    if (!Source.Range.IsEmpty()) {
-        Heading.Detail = Source.Range;
-        if (!Subject.Quest.IsValid() && !Subject.Faction.IsValid()) Heading.Caption = Source.Lines[0].Caption;
+    Range = Source.Range;
+    if (!Range.IsEmpty() && !Subject.Quest.IsValid() && !Subject.Faction.IsValid()) {
+        Heading.Caption = Source.Lines[0].Caption;
     }
     if (Words.IsEmpty()) return true;
 
@@ -175,8 +193,12 @@ bool UMythicJournalLeaf::Match(const FPage &Source, TConstArrayView<FString> Wor
     });
     if (MatchingLine == INDEX_NONE) return false;
     const FText &Caption = Source.Lines[MatchingLine].Caption;
-    if (Subject.Quest.IsValid() || Subject.Faction.IsValid()) Heading.Detail = Caption;
-    else Heading.Caption = Caption;
+    if (Subject.Quest.IsValid() || Subject.Faction.IsValid()) {
+        Heading.Detail = Caption;
+        Range = {};
+    } else {
+        Heading.Caption = Caption;
+    }
     return true;
 }
 
@@ -187,7 +209,7 @@ void UMythicJournalIndexRow::NativeOnListItemObjectSet(UObject *Object) {
 
 void UMythicJournalIndexRow::Write(const UMythicJournalLeaf &Leaf) {
     Caption->SetText(Leaf.Heading.Caption);
-    Note(*Detail, Leaf.Heading.Detail);
+    Note(*Detail, Leaf.Range.IsEmpty() ? Leaf.Heading.Detail : Leaf.Range.Text());
     StandingHeading->SetVisibility(Leaf.bStartsStanding ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (auto *Ink = Mark->GetDynamicMaterial()) {
         Ink->SetScalarParameterValue(TEXT("Sign"), static_cast<float>(Leaf.Heading.Mark));
@@ -221,8 +243,8 @@ void UMythicJournalLine::RefreshCommand(bool bFocused) {
 void UMythicJournalLine::Write(const FLine &Line) {
     Press.Display(Line.Task);
     Caption->SetText(Line.Caption);
-    Note(*Detail, Line.Detail);
-    Note(*Goal, Line.Goal);
+    Note(*Detail, Line.DetailText());
+    Note(*Goal, Line.GoalText());
     if (Optional) Optional->SetVisibility(Line.bOptional ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (CoinGroup) {
         CoinGroup->SetVisibility(Line.Coins > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
@@ -231,7 +253,7 @@ void UMythicJournalLine::Write(const FLine &Line) {
     if (KeyRoom) KeyRoom->SetVisibility(TaskId() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
     if (Verb) {
         Verb->SetText(Line.Mark == EMark::Pin ? LOCTEXT("Unfollow", "Unfollow") : LOCTEXT("Follow", "Follow"));
-        RefreshCommand(HasUserFocus(GetOwningPlayer()));
+        RefreshCommand(Reading(*this, GetOwningPlayer()));
     }
     if (auto *Ink = Mark->GetDynamicMaterial()) {
         const auto *Cell = ActivityCells.Find(Line.Activity);
@@ -267,8 +289,8 @@ FReply UMythicJournalPageWidget::NativeOnPreviewKeyDown(const FGeometry &Geometr
     return Super::NativeOnPreviewKeyDown(Geometry, Event);
 }
 
-bool UMythicJournalPageWidget::NativeOnHandleBackAction() {
-    return (Find->IsVisible() && Find->HandleBack()) || Super::NativeOnHandleBackAction();
+bool UMythicJournalPageWidget::TryHandleNestedBackAction() {
+    return Find->IsVisible() && Find->HandleBack();
 }
 
 void UMythicJournalPageWidget::NativeOnActivated() {
@@ -396,10 +418,7 @@ void UMythicJournalPageWidget::BuildIndex() {
         Leaf->Page = I;
         Leaf->bStartsStanding = I && Page.Subject.Faction.IsValid() && !Pages[I - 1].Subject.Faction.IsValid();
         bLong |= !Page.Range.IsEmpty();
-        auto &Choice = Choices.Emplace_GetRef(Leaf, Page.Title.Caption);
-        Choice.Include(Page.Title.Detail);
-        Choice.Include(Page.Story);
-        for (const FLine &Line : Page.Lines) Choice.Include(Line.Caption);
+        Choices.Emplace(Leaf, FText::GetEmpty());
     }
     Find->SetVisibility(bLong || Pages.Num() > LinesPerLeaf || Find->IsFiltered() || Find->HasControlsFocus()
         ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
@@ -410,6 +429,11 @@ void UMythicJournalPageWidget::BuildIndex() {
     const auto Margin = bIndex ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible;
     LeadingSpace->SetVisibility(Margin);
     TrailingSpace->SetVisibility(Margin);
+    ChapterQuill->SetVisibility(Margin);
+    if (auto *ReadingSlot = Cast<UOverlaySlot>(DetailRail->Slot)) {
+        ReadingSlot->SetHorizontalAlignment(bIndex ? HAlign_Fill : HAlign_Center);
+        ReadingSlot->SetVerticalAlignment(bIndex ? VAlign_Fill : VAlign_Center);
+    }
 }
 
 void UMythicJournalPageWidget::RefreshMatches(bool bRebuilt) {
@@ -457,10 +481,10 @@ void UMythicJournalPageWidget::ReadJournal() {
     if (bUpdating || !IsActivated() || !StepClass) return;
     TGuardValue<bool> Updating(bUpdating, true);
     auto *Player = GetOwningPlayer();
-    const bool bAtIndex = Index->HasUserFocus(Player) || Index->HasUserFocusedDescendants(Player);
-    const auto *Reading = Steps.FindByPredicate([Player](const auto &Line) { return Line->HasUserFocus(Player); });
-    const bool bAtLine = Reading != nullptr;
-    const uint32 ReadingId = bAtLine ? (*Reading)->TaskId() : 0;
+    const bool bAtIndex = Reading(*Index, Player);
+    const auto *Focused = Steps.FindByPredicate([Player](const auto &Line) { return Reading(*Line, Player); });
+    const uint32 ReadingId = Focused ? (*Focused)->TaskId() : 0;
+    const bool bOnPage = bAtIndex || Focused || HasUserFocus(Player);
     const auto Previous = Pages.IsValidIndex(Current) ? TOptional<FSubject>(Pages[Current].Subject) : Selection;
     const auto *Chosen = Tracker.IsValid() ? Tracker->GetFollowedTask() : nullptr;
 
@@ -491,19 +515,19 @@ void UMythicJournalPageWidget::ReadJournal() {
     Note(*IndexCount, Subjects <= 1 || Find->IsVisible() ? FText::GetEmpty() : FText::AsNumber(Subjects));
     RefreshMatches(true);
 
-    if (bAtLine && Pages.IsValidIndex(Current)) {
+    if (ReadingId && Pages.IsValidIndex(Current)) {
         for (int32 I = 0; I < Pages[Current].Lines.Num(); ++I) {
-            if (ReadingId && Steps[I]->TaskId() == ReadingId) {
-                Steps[I]->SetUserFocus(Player);
+            if (Steps[I]->TaskId() == ReadingId) {
+                if (!Reading(*Steps[I], Player)) Steps[I]->SetUserFocus(Player);
                 Transcript->ScrollWidgetIntoView(Steps[I], false);
                 return;
             }
         }
     }
-    if (bAtIndex || HasUserFocus(Player) || bAtLine) {
+    if (bOnPage) {
         UWidget *Target = NativeGetDesiredFocusTarget();
         if (!Target) Target = this;
-        if (!Target->HasUserFocus(Player)) Target->SetUserFocus(Player);
+        if (!Reading(*Target, Player)) Target->SetUserFocus(Player);
     }
 }
 
@@ -512,7 +536,7 @@ void UMythicJournalPageWidget::ShowEntry(bool bTurning, bool bSearching) {
     if (!Find->IsFiltered()) Selection = Page.Subject;
     const bool bFaction = Page.Subject.Faction.IsValid();
     Index->SetNavigationRuleBase(EUINavigation::Right, EUINavigationRule::Stop);
-    Note(*SheetNumber, Page.Range);
+    Note(*SheetNumber, Page.Range.Text());
     Note(*Txt_QuestTitle, Page.Title.Caption);
     Note(*Txt_QuestState, Page.Title.Detail);
     Note(*Txt_QuestBody, Page.Story);

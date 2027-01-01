@@ -462,6 +462,7 @@ const UMythicNpcPresentationSubsystem::FPartResource* UMythicNpcPresentationSubs
         if (!Parent || Parent->Parent != Base) return nullptr;
         auto* Material = UMaterialInstanceDynamic::Create(Parent, this);
         Material->SetScalarParameterValue(MythicMassPalette::SlotMaskParameter, Mask);
+        Settings.BaseCloth.Apply(*Material, Definition.Id, Binding.Slot);
         Part.MaterialOverrides[Slot] = Material;
         Resource.Materials.Emplace(Material);
     }

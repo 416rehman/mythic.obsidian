@@ -15,6 +15,9 @@ class UStackBox;
 class UMythicSettingsScreenBase;
 class UMythicSettingAccess;
 
+/** Temporary values can move a live model without staging a preference. */
+DECLARE_DELEGATE_TwoParams(FMythicNumberSample, float /*Value*/, bool /*bCommit*/);
+
 /** One focus target for a setting. Its Widget Blueprint owns the layout, art and pointer controls. */
 UCLASS(Abstract, Blueprintable)
 class MYTHIC_API UMythicSettingRowBase : public UCommonUserWidget {
@@ -24,6 +27,10 @@ public:
     /** Re-reads the live value and tells the Blueprint to redraw. Used after Restore Defaults. */
     UFUNCTION(BlueprintCallable, Category = "Mythic|Settings")
     void Redraw();
+
+    void SetLocalSlider(const FMythicSettingDefinition& Field, float Value, float Original, FMythicNumberSample Changed);
+    FSimpleDelegate OnLocalFocus;
+    TDelegate<bool()> CanFollowPointer;
 
     /** Cancel the current numeric edit while preserving the other staged settings. */
     bool CancelNumberEdit();
@@ -58,6 +65,9 @@ public:
 
     /** Leave room for the live view by placing the control below the label. */
     void StackForPreview();
+#if WITH_EDITOR
+    void PreviewSetting(const FMythicSettingDefinition &Field, bool bFocused);
+#endif
 
     /** Offer search and direct selection when repeated steps would be slow. */
     UPROPERTY(EditDefaultsOnly, Category = "Setting")
@@ -136,6 +146,14 @@ public:
     void OnActionTriggered();
 
 protected:
+#if WITH_EDITORONLY_DATA
+    /** Example from the live catalogue for a row opened on its own in the Designer. */
+    UPROPERTY(EditDefaultsOnly, Category = "Designer")
+    TObjectPtr<UMythicSettingsCatalog> PreviewCatalog;
+#endif
+#if WITH_EDITOR
+    virtual void NativePreConstruct() override;
+#endif
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
     virtual void ReleaseSlateResources(bool bReleaseChildren) override;
@@ -159,6 +177,9 @@ protected:
 
     UPROPERTY(meta = (BindWidgetOptional))
     TObjectPtr<class UUniformGridPanel> PaletteGuide;
+
+    friend class FMythicPalettePreviewTest;
+    friend class FMythicAppearanceLayoutTest;
 
     /** Widget for one sample in the colour preview. It shows a combat symbol or an item slot above its name. */
     UPROPERTY(EditDefaultsOnly, Category = "Signals")
@@ -261,6 +282,16 @@ protected:
 
     UPROPERTY(Transient)
     TObjectPtr<UMythicSettingAccess> Draft;
+
+    struct FLocalNumber {
+        float Value;
+        float Original;
+        FMythicNumberSample Sample;
+    };
+    TOptional<FLocalNumber> Local;
+    float ReadNumber() const;
+    void WriteNumber(float Value);
+    void EndDrag();
 
     /** Tells the screen a staged change is waiting, and redraws this row. */
     void NotifyChanged();

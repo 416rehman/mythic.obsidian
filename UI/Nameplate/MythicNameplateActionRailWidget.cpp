@@ -4,6 +4,7 @@
 #include "Components/TextBlock.h"
 #include "Engine/World.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Nameplate/MythicNameplateRules.h"
 #include "UI/Nameplate/MythicNameplateVisualStyle.h"
 #include "CommonActionWidget.h"
@@ -12,11 +13,11 @@
 
 void UMythicNameplateActionRailWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
-    if (WidgetTree && PrimaryGlyph && PrimaryActionText) {
-        PrimaryIndicator.Attach(*WidgetTree, *PrimaryGlyph, *PrimaryActionText, true);
+    if (PrimaryGlyph && PrimaryActionText) {
+        PrimaryIndicator.Attach(*PrimaryGlyph, *PrimaryActionText, PrimaryReason);
     }
-    if (WidgetTree && SecondaryGlyph && SecondaryActionText) {
-        SecondaryIndicator.Attach(*WidgetTree, *SecondaryGlyph, *SecondaryActionText, true);
+    if (SecondaryGlyph && SecondaryActionText) {
+        SecondaryIndicator.Attach(*SecondaryGlyph, *SecondaryActionText, SecondaryReason);
     }
     Projection.Actions.Reserve(2);
     SetVisibility(ESlateVisibility::Collapsed);
@@ -89,48 +90,27 @@ bool UMythicNameplateActionRailWidget::HandleContextActionRejected(
         return false;
     }
     ClearFailure();
+    const bool bExplain = !bPrecheck && !Reason.IsEmpty();
+    if (!UMythicUIManagerSubsystem::BeginRefusal(*this, bExplain,
+        FMythicRefusalResponse::CreateUObject(this, &ThisClass::UpdateFailure))) return false;
     FailureAction = Action;
-    FailureStartedAt = FPlatformTime::Seconds();
-    bShowingPrecheck = bPrecheck;
-    Indicator->SetFailureText(bPrecheck ? FText::GetEmpty() : Reason);
-    Indicator->SetFailurePresentation(bPrecheck ? 0.0f : 1.0f, 0.0f, 1.0f);
-    const auto &Style = FMythicUIStyle::Get();
-    GetWorld()->GetTimerManager().SetTimer(FailureTimer, this, &ThisClass::UpdateFailure,
-        1.0f / FMath::Max(Style.RefusalFramesPerSecond, 1), true);
+    Indicator->SetFailureText(bExplain ? Reason : FText::GetEmpty());
     return true;
 }
 
-void UMythicNameplateActionRailWidget::UpdateFailure() {
-    FMythicHoldIndicator *Indicator = FindIndicator(FailureAction);
-    const float Elapsed = static_cast<float>(FPlatformTime::Seconds() - FailureStartedAt);
-    const auto &Style = FMythicUIStyle::Get();
-    const float FailurePulseDuration = Style.RefusalPulseSeconds;
-    const float Duration = bShowingPrecheck ? FailurePulseDuration : Style.RefusalSeconds + FailurePulseDuration;
-    if (!Indicator || !IsVisible() || Elapsed >= Duration) {
+void UMythicNameplateActionRailWidget::UpdateFailure(const FMythicRefusalFrame &Frame) {
+    if (Frame.bFinished) {
         ClearFailure();
-        return;
+    } else if (auto *Indicator = FindIndicator(FailureAction)) {
+        Indicator->SetFailurePresentation(Frame.Text, RenderPreferences.bReducedMotion ? 0.f : Frame.Rise,
+            Frame.Pulse, RenderPreferences.bReducedMotion ? 0.f : Frame.Nudge);
     }
-    const float Pulse = FMath::SmoothStep(0.0f, FailurePulseDuration, Elapsed);
-    if (bShowingPrecheck) {
-        const float Nudge = RenderPreferences.bReducedMotion ? 0.0f
-            : Style.SpaceXS * (1.0f - Pulse) * FMath::Sin(Elapsed * 2.0f * PI / FailurePulseDuration);
-        Indicator->SetFailurePresentation(0.0f, 0.0f, 1.0f - Pulse, Nudge);
-        return;
-    }
-    Indicator->SetFailurePresentation(
-        1.0f - FMath::SmoothStep(Style.RefusalSeconds, Duration, Elapsed),
-        RenderPreferences.bReducedMotion ? 0.0f : Style.SpaceXS * (1.f - Pulse),
-        1.0f - Pulse);
 }
 
 void UMythicNameplateActionRailWidget::ClearFailure() {
-    if (!FailureAction.IsValid()) {
-        return;
-    }
+    if (!FailureAction.IsValid()) return;
+    UMythicUIManagerSubsystem::CancelRefusal(*this);
     FailureAction = FGameplayTag();
-    if (UWorld *World = GetWorld()) {
-        World->GetTimerManager().ClearTimer(FailureTimer);
-    }
     for (FMythicHoldIndicator *Indicator : {&PrimaryIndicator, &SecondaryIndicator}) {
         Indicator->SetFailurePresentation(0.0f, 0.0f, 0.0f);
         Indicator->SetFailureText(FText::GetEmpty());

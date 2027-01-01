@@ -40,14 +40,18 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
     Choice.Include(NSLOCTEXT("MythicTests", "Material", "Wood"));
     FMythicCollectionFilter Filter;
     Filter.SetQuery(TEXT("  WooD    IRon  "));
-    TestTrue(TEXT("a name and a required material can be found in either order"), Filter.Accepts(Choice, {}));
+    TestTrue(TEXT("a name and a required material can be found in either order"), Filter.MatchesText(Choice.Search));
     Filter.Group = 0;
     FMythicCollectionGroup Group;
-    TestFalse(TEXT("a name match outside the chosen group stays out"), Filter.Accepts(Choice, MakeArrayView(&Group, 1)));
+    TestFalse(TEXT("a name match outside the chosen group stays out"), Filter.InGroup(Choice, MakeArrayView(&Group, 1)));
+    Filter.SetQuery(FString());
+    TestTrue(TEXT("clearing the words stays in the chosen category"), Filter.Words.IsEmpty()
+        && Filter.IsActive() && !Filter.InGroup(Choice, MakeArrayView(&Group, 1)));
+    Filter.SetQuery(TEXT("iron"));
     Filter.Group = INDEX_NONE;
-    TestTrue(TEXT("returning to all groups keeps the same words"), Filter.Accepts(Choice, {}));
+    TestTrue(TEXT("returning to all groups keeps the same words"), Filter.InGroup(Choice, {}) && Filter.MatchesText(Choice.Search));
     Filter.SetQuery(TEXT("iron axe silver"));
-    TestFalse(TEXT("all search words are required"), Filter.Accepts(Choice, {}));
+    TestFalse(TEXT("all search words are required"), Filter.MatchesText(Choice.Search));
     Filter.SetQuery(TEXT("   "));
     TestFalse(TEXT("white space is an empty search"), Filter.IsActive());
     for (int32 Count : {0, 1, 10, 30, 100, 200, 500, 1000}) {
@@ -69,6 +73,8 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
 #include "Mythic.h"
 #include "Engine/World.h"
 #include "HAL/IConsoleManager.h"
+#include "Components/ListView.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "Itemization/Conversion/ConversionRecipe.h"
 #include "Itemization/Conversion/MythicStationInventory.h"
 #include "Itemization/Inventory/ItemDefinition.h"
@@ -92,6 +98,38 @@ struct FMythicCollectionStudy {
             if (It->GetWorld() == &World && It->IsActivated()) return *It;
         }
         return nullptr;
+    }
+
+    static void Directory(UMythicTitleScreen &Title, int32 Count) {
+        // The rows have no session or friend handles. Never mix them with real search results.
+        if (Title.Page != EMythicJourneyPage::Join || Title.IsCodePage() || Title.bWaiting || Title.bSearching
+            || Title.TurningTo || Title.ActiveListing || Title.CanUseOnlinePlay() || Count > 1000) return;
+        const auto HasHandle = [](const UObject *Object) {
+            const auto *Row = Cast<UMythicJourneyVM>(Object);
+            return Row && (Row->Result || Row->FriendId);
+        };
+        if (Title.BrowseResults.ContainsByPredicate(HasHandle)
+            || Title.Records->GetListItems().ContainsByPredicate(HasHandle)) return;
+        TGuardValue<bool> Changing(Title.bChangingPage, true);
+        UMythicUIManagerSubsystem::CancelTransition(Title.FindGame);
+        Title.FindGame->Reset();
+        Title.FindGame->SetVisibility(ESlateVisibility::Collapsed);
+        Title.BrowseResults.Reset();
+        Title.Records->ClearSelection();
+        Title.Records->ClearListItems();
+        for (int32 Index = 0; Index < Count; ++Index) {
+            const FString Id = FString::FromInt(Index);
+            // Duplicate host names, one full world and a unique match at the far end.
+            const FString Name = Index == Count - 1 ? FString(TEXT("Goldenleaf")) : Index < 2
+                ? FString(TEXT("Rowan")) : FString::Printf(TEXT("Briar %d"), Index + 1);
+            const bool bFull = Index == 0 && Count > 1;
+            auto *Row = Title.Add(EMythicJourneyRecord::World, Id, FText::FromString(Name),
+                FText::FromString(bFull ? TEXT("Full") : TEXT("2 / 4 playing")));
+            Row->bAvailable = !bFull;
+        }
+        Title.bSearching = true;
+        Title.SearchFinished(true, FText());
+        UE_LOG(Myth, Display, TEXT("Offline Join study with %d rows, %d indexed."), Count, Title.BrowseResults.Num());
     }
 
     static void Abilities(UMythicAbilityPickerWidget &Picker, int32 Count) {
@@ -190,10 +228,15 @@ struct FMythicCollectionStudy {
 
     static void Run(const TArray<FString> &Args, UWorld *World) {
         FString Profile;
-        if (!World || World->WorldType != EWorldType::PIE || World->GetNetMode() != NM_Standalone
+        if (!World || World->WorldType != EWorldType::PIE
             || !FParse::Value(FCommandLine::Get(), TEXT("UserDir="), Profile) || Profile.IsEmpty() || Args.Num() != 2) return;
         int32 Count = 0;
-        if (!LexTryParseString(Count, *Args[1]) || Count <= 0) return;
+        if (!LexTryParseString(Count, *Args[1]) || Count < 0) return;
+        if (Args[0] == TEXT("Join")) {
+            if (auto *Title = Active<UMythicTitleScreen>(*World)) Directory(*Title, Count);
+            return;
+        }
+        if (!Count || World->GetNetMode() != NM_Standalone) return;
         auto *Player = Cast<AMythicPlayerController>(World->GetFirstPlayerController());
         if (!Player) return;
         if (auto *Picker = Active<UMythicAbilityPickerWidget>(*World); Picker && Args[0] == TEXT("Abilities")) Abilities(*Picker, Count);
@@ -208,7 +251,7 @@ struct FMythicCollectionStudy {
 
 static FAutoConsoleCommandWithWorldAndArgs GMythicCollectionStudy(
     TEXT("Mythic.Test.Collection"),
-    TEXT("In isolated standalone PIE, extend the open Abilities, Runes, Recipes, Stock or Orders collection to a count. Orders spend materials."),
+    TEXT("In isolated PIE, populate offline Join. In standalone PIE, extend Abilities, Runes, Recipes, Stock or Orders. Orders spend materials."),
     FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&FMythicCollectionStudy::Run), ECVF_Cheat);
 
 #endif

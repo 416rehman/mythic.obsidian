@@ -37,6 +37,7 @@
 #include "System/MythicGameInstance.h"
 #include "UI/FrontEnd/MythicPartyScreen.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
+#include "World/Death/MythicCorpseConfig.h"
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Settings/MythicSettingDefinition.h"
 #include "UI/Settings/MythicSettingRowBase.h"
@@ -63,10 +64,17 @@
 #include "UI/Inventory/MythicItemDetailsWidget.h"
 #include "UI/Menu/MythicAbilityPickerWidget.h"
 #include "UI/Menu/MythicCharacterPageWidget.h"
+#include "UI/Menu/MythicAppearanceWidget.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Engine/SkeletalMesh.h"
+#include "ReferenceSkeleton.h"
+#include "Subsystem/SaveSystem/MythicSaveGameSubsystem.h"
+#include "Settings/MythicPersistenceSettings.h"
 #include "UI/Menu/MythicLoadoutPage.h"
 #include "Itemization/MythicTags_Inventory.h"
 #include "Itemization/Sockets/MythicTags_Sockets.h"
 #include "UI/MythicUIKit.h"
+#include "UI/Widgets/MythicSectionHeader.h"
 #include "UI/Widgets/MythicBarWidget.h"
 #include "UI/Widgets/MythicClothImage.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
@@ -75,6 +83,9 @@
 #include "UI/Widgets/MythicConfirmPromptWidget.h"
 #include "UI/Widgets/MythicMenuFrame.h"
 #include "CommonActionWidget.h"
+#include "Components/TextBlock.h"
+#include "Itemization/MythicLootSettings.h"
+#include "World/Harvesting/MythicHarvestPromptWidget.h"
 #include "UI/Widgets/MythicStorageMenuWidget.h"
 #include "UI/Widgets/MythicVendorMenuWidget.h"
 #include "UI/Widgets/MythicStationMenuWidget.h"
@@ -97,10 +108,17 @@
 #include "Materials/MaterialParameterCollection.h"
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "UI/Widgets/MythicWorldClockWidget.h"
+#include "UI/Nameplate/MythicNameplateLayer.h"
+#include "UI/Nameplate/MythicNameplatePolicy.h"
+#include "UI/Nameplate/MythicNameplateVisualStyle.h"
+#include "UI/Widgets/MythicCombatUtilityOverlay.h"
 #include "UI/Widgets/MythicCompassWidget.h"
+#include "UI/Widgets/MythicIllustration.h"
 #include "UI/MythicUIStyle.h"
+#include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "UI/Menu/MythicProficiencyPageWidget.h"
+#include "UI/Menu/MythicRouteInk.h"
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "UI/Menu/MythicRunePickerWidget.h"
 #include "UI/Dialogue/MythicDialoguePanel.h"
@@ -145,12 +163,107 @@ void GatherAuthoredDefaults(TArray<const T *> &Out) {
     }
 }
 
+const UWidgetBlueprintGeneratedClass *MenuRoute_WidgetClass(const UObject *Host, FName Name) {
+    const auto *Field = FindFProperty<FClassProperty>(Host->GetClass(), Name);
+    return Field ? Cast<UWidgetBlueprintGeneratedClass>(Field->GetPropertyValue_InContainer(Host)) : nullptr;
+}
+
 bool IsAuthoredBackHandler(const UCommonActivatableWidget *Widget) {
     static const FBoolProperty *BackHandlerProperty =
         FindFProperty<FBoolProperty>(UCommonActivatableWidget::StaticClass(), TEXT("bIsBackHandler"));
     return Widget && BackHandlerProperty
         && BackHandlerProperty->GetPropertyValue_InContainer(Widget);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicFadeTest,
+    "Mythic.Arch.UI.FadeSteps", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicFadeTest::RunTest(const FString &) {
+    const auto &Style = FMythicUIStyle::Get();
+    if (!TestTrue(TEXT("A full fade needs intermediate frames"), Style.MinimumFadeSteps > 1
+        && Style.RevealSeconds > 0 && Style.RetireSeconds > 0 && Style.ReducedFadeSeconds > 0)) return false;
+    using FFade = UMythicUIManagerSubsystem::FTransition;
+    for (bool bReveal : {true, false}) {
+        const float Span = bReveal ? Style.RevealSeconds : Style.RetireSeconds;
+        FFade Full;
+        Full.Start = bReveal ? 0.f : 1.f;
+        Full.End = 1.f - Full.Start;
+        Full.Time(Span, 0.f, false);
+        Full.Advance(Span);
+        TestTrue(TEXT("A stall cannot finish a new transition"),
+            Full.Elapsed > 0.f && FMath::IsNearlyEqual(Full.Elapsed * Style.MinimumFadeSteps, Span));
+        FFade Return;
+        Return.Start = FMath::Lerp(Full.Start, Full.End, FMath::SmoothStep(0.f, Span, Full.Elapsed));
+        Return.End = Full.Start;
+        Return.Time(Span, 0.f, false);
+        Return.Advance(Span);
+        TestTrue(TEXT("A small reversal settles within one step"), Return.Elapsed >= Return.Duration);
+
+        FFade Reduced;
+        Reduced.End = 1.f;
+        Reduced.Time(Span, Span, true);
+        Reduced.Advance(Span + Span);
+        TestTrue(TEXT("A stall consumes the entire delay and only one step"),
+            FMath::IsNearlyEqual(Reduced.Elapsed, Full.Elapsed));
+        TestTrue(TEXT("Reduced motion takes less time"), Reduced.Duration < Full.Duration);
+        FFade Dim;
+        Dim.End = .5f;
+        Dim.Time(Span, 0.f, false);
+        TestTrue(TEXT("A half-strength mark takes half the time"), FMath::IsNearlyEqual(Dim.Duration * 2, Span));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicRefusalTest,
+    "Mythic.Arch.UI.RefusedPress", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicRefusalTest::RunTest(const FString &) {
+    const auto &Style = FMythicUIStyle::Get();
+    const float Span = Style.RefusalPulseSeconds;
+    if (!TestTrue(TEXT("The pulse has time to move"), Span > 0.f)) return false;
+    const auto First = FMythicRefusalFrame::At(0.f, true);
+    const auto Press = FMythicRefusalFrame::At(Span * .25f, false);
+    const auto Read = FMythicRefusalFrame::At(Span + Style.RefusalSeconds * .5f, true);
+    const auto Last = FMythicRefusalFrame::At((Span + Style.RefusalSeconds) + Span, true);
+    TestTrue(TEXT("Enter without a full brightness frame"), !First.bFinished && First.Text == 0 && First.Pulse == 0);
+    TestTrue(TEXT("A blocked action leaves its original label in place"), Press.Nudge > 0 && Press.Pulse > 0 && Press.Text == 0);
+    TestTrue(TEXT("A precheck needs no reading delay"), FMythicRefusalFrame::At(Span, false).bFinished);
+    TestTrue(TEXT("The explanation settles long enough to read"), Read.Text == 1 && Read.Pulse == 0 && Read.Rise == 0);
+    TestTrue(TEXT("The final frame leaves no offset or flash"), Last.bFinished && Last.Nudge == 0 && Last.Text == 0 && Last.Pulse == 0);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicGroupHeadingsTest,
+    "Mythic.Arch.UI.GroupHeadings", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicGroupHeadingsTest::RunTest(const FString &) {
+    TArray<const UMythicSectionHeader *> Headers;
+    GatherAuthoredDefaults(Headers);
+    if (!TestFalse(TEXT("Sections have authored headers"), Headers.IsEmpty())) return false;
+    for (const auto *Header : Headers) {
+        const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Header->GetClass())->GetWidgetTreeArchetype();
+        TestFalse(Header->GetName() + TEXT(" leaves focus to the rows"), Header->IsFocusable());
+        TestNull(Header->GetName() + TEXT(" has no inactive toggle"), Tree->FindWidget(TEXT("Img_Chevron")));
+        TestNull(Header->GetName() + TEXT(" has no rollover for a static caption"), Tree->FindWidget(TEXT("Img_HoverBacking")));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicHarvestCueTest,
+    "Mythic.Arch.UI.HarvestCue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicHarvestCueTest::RunTest(const FString &) {
+    const auto *Screen = Cast<UWidgetBlueprintGeneratedClass>(GetDefault<UMythicLootSettings>()->PromptWidgetClass.LoadSynchronous());
+    const auto *Tree = Screen ? Screen->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("Harvest uses the configured prompt"), Tree)) return false;
+
+    const auto *Action = Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("PrimaryGlyph")));
+    const auto *Tool = Cast<UImage>(Tree->FindWidget(TEXT("ToolIcon")));
+    TestNotNull(TEXT("A verb or tool requirement is readable without the icon"), Cast<UTextBlock>(Tree->FindWidget(TEXT("PromptLabel"))));
+    TestTrue(TEXT("The live key and required tool share one place in the authored layout"),
+        Action && Tool && Action->GetParent() && Action->GetParent() == Tool->GetParent());
+    return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicJourneyTest,
@@ -165,6 +278,12 @@ bool FMythicJourneyTest::RunTest(const FString &) {
         const auto Entry = List->GetEntryWidgetClass();
         TestTrue(TEXT("recycled entries show the live identity and selection"),
             Entry && Entry->IsChildOf(UMythicJourneyRow::StaticClass()));
+        const auto *Row = Cast<UWidgetBlueprintGeneratedClass>(Entry.Get());
+        const auto *RowTree = Row ? Row->GetWidgetTreeArchetype() : nullptr;
+        const auto *Identity = RowTree ? Cast<UCommonTextBlock>(RowTree->FindWidget(TEXT("NameText"))) : nullptr;
+        TestTrue(TEXT("Names with the same prefix keep their distinguishing suffix in a single line"),
+            Identity && !Identity->GetAutoWrapText()
+            && Identity->GetTextOverflowPolicy() == ETextOverflowPolicy::MiddleEllipsis);
     };
 
     TArray<const UMythicTitleScreen *> Titles;
@@ -172,24 +291,79 @@ bool FMythicJourneyTest::RunTest(const FString &) {
     if (!TestEqual(TEXT("one title screen"), Titles.Num(), 1)) return false;
     const auto *Title = Titles[0];
     CheckList(Title->GetClass(), TEXT("Records"));
+    const auto *TitleTree = CastChecked<UWidgetBlueprintGeneratedClass>(Title->GetClass())->GetWidgetTreeArchetype();
+    const auto *Directory = TitleTree->FindWidget(TEXT("Records"));
+    const auto *Query = TitleTree->FindWidget(TEXT("FindGame"));
+    const auto *Feedback = TitleTree->FindWidget(TEXT("JourneyNote"));
+    auto *Journey = Cast<UVerticalBox>(TitleTree->FindWidget(TEXT("Journey")));
+    TestTrue(TEXT("A search keeps the same position when its feedback appears"),
+        Journey && Query && Feedback && Query->GetParent() == Journey && Feedback->GetParent() == Journey
+        && Journey->GetChildIndex(Query) < Journey->GetChildIndex(Feedback));
+    TestTrue(TEXT("The directory fits complete entries into the available space"),
+        Directory && Cast<UMythicRowWindow>(Directory->GetParent()));
+    const auto *Credits = TitleTree->FindWidget(TEXT("Credits"));
+    if (!TestNotNull(TEXT("Credits share the front end's page transition"), Credits)) return false;
+    TestEqual(TEXT("Credits don't occupy space on arrival"), Credits->GetVisibility(), ESlateVisibility::Collapsed);
+    for (const FName Mark : {FName(TEXT("GameSignature")), FName(TEXT("EngineSignature"))}) {
+        const auto *Image = Cast<UImage>(TitleTree->FindWidget(Mark));
+        TestTrue(Mark.ToString(), Image && Image->GetBrush().GetResourceObject());
+    }
+    for (const FName Name : {FName(TEXT("GameStudio")), FName(TEXT("EngineIntroduction")), FName(TEXT("EngineStudio"))}) {
+        const auto *Caption = Cast<UTextBlock>(TitleTree->FindWidget(Name));
+        TestTrue(Name.ToString() + TEXT(" can be translated"), Caption && Caption->GetText().ShouldGatherForLocalization());
+    }
+    const auto *Choose = TitleTree->FindWidget(TEXT("ChooseCue"));
+    TestTrue(TEXT("The entire hint scales and hides together"),
+        Choose && Cast<UScaleBox>(Choose->GetParent()) && Choose->GetParent() == TitleTree->FindWidget(TEXT("ChooseSpace")));
+    TestNull(TEXT("No separate Back caption duplicates the command"), TitleTree->FindWidget(TEXT("DismissCue")));
+    for (const auto *Name : {TEXT("ReturnBtn"), TEXT("QuitBtn")}) {
+        const auto *Button = Cast<UMythicJourneyButton>(TitleTree->FindWidget(Name));
+        const auto *Type = Button ? Cast<UWidgetBlueprintGeneratedClass>(Button->GetClass()) : nullptr;
+        const auto *Tree = Type ? Type->GetWidgetTreeArchetype() : nullptr;
+        TestTrue(FString(Name) + TEXT(" shows its own bound device shortcut"),
+                 Tree && Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("Shortcut"))));
+    }
+    const float PressTime = FMythicUIStyle::Get().PressSeconds;
+    TestTrue(TEXT("Button pressure settles before the page finishes opening"),
+        PressTime > 0.f && PressTime <= FMythicUIStyle::Get().RevealSeconds);
     const auto *Settings = CastFieldChecked<FClassProperty>(Title->GetClass()->FindPropertyByName(TEXT("SettingsScreen")));
     const auto *SettingsType = Cast<UClass>(Settings->GetObjectPropertyValue_InContainer(Title));
     const auto *Screen = SettingsType ? Cast<UMythicSettingsScreenBase>(SettingsType->GetDefaultObject()) : nullptr;
     const auto *Catalog = Screen ? Screen->GetCatalog() : nullptr;
     if (!TestNotNull(TEXT("title opens the real settings catalogue"), Catalog)) return false;
-    const auto *Control = CastFieldChecked<FClassProperty>(Title->GetClass()->FindPropertyByName(TEXT("ComfortControl")));
-    const auto *Stepper = Cast<UWidgetBlueprintGeneratedClass>(Control->GetObjectPropertyValue_InContainer(Title));
-    if (!TestNotNull(TEXT("compact first-visit controls"), Stepper)) return false;
-    const auto *Tree = Stepper->GetWidgetTreeArchetype();
-    TestNotNull(TEXT("The quick controls fade at the scroll edge"), Cast<UMythicScrollRow>(Tree->RootWidget));
-    for (FName Part : {FName(TEXT("Btn_Left")), FName(TEXT("Btn_Right")), FName(TEXT("Text_Value"))}) {
-        TestNotNull(Part.ToString(), Tree->FindWidget(Part));
+    for (TFieldIterator<FTextProperty> Field(UMythicSettingsScreenBase::StaticClass(), EFieldIteratorFlags::ExcludeSuper); Field; ++Field) {
+        const FText& Copy = *Field->ContainerPtrToValuePtr<FText>(Screen);
+        TestTrue(Field->GetName() + TEXT(" can change with the active language"),
+            Copy.IsEmpty() || !Copy.IsCultureInvariant());
     }
-    TestNull(TEXT("the numeric editor cannot steal first-visit navigation"), Tree->FindWidget(TEXT("Edit_Value")));
+    const auto *Sheet = Cast<USizeBox>(TitleTree->FindWidget(TEXT("TitleCloth")));
+    const auto *Backing = Cast<USizeBox>(TitleTree->FindWidget(TEXT("StandardCloth")));
+    const auto *Edge = Cast<UMythicClothImage>(TitleTree->FindWidget(TEXT("WelcomeIndigo")));
+    TestTrue(TEXT("The backing under the logo stays in place when the wide layer recedes"),
+        Sheet && Edge && Backing && Edge->GetParent() == Backing->GetParent()
+        && Backing->GetWidthOverride() < Sheet->GetWidthOverride()
+        && Cast<UMythicClothImage>(Backing->GetContent()) && Edge->GetVisibility() == ESlateVisibility::Collapsed);
+    const auto *Prints = CastFieldChecked<FMapProperty>(Title->GetClass()->FindPropertyByName(TEXT("CommandPrints")));
+    using EPrint = EMythicJourneyCommand;
+    const auto &Icons = *Prints->ContainerPtrToValuePtr<TMap<EPrint, TObjectPtr<UMaterialInterface>>>(Title);
+    TSet<const UMaterialInterface *> Marks;
+    for (EPrint Key : {EPrint::Find, EPrint::Reveal, EPrint::Conceal, EPrint::Code}) {
+        if (const auto *Mark = Icons.FindRef(Key).Get()) Marks.Add(Mark);
+    }
+    TestEqual(TEXT("Looking up a session, showing, hiding and entering codes have distinct signs"), Marks.Num(), 4);
+    const auto *Welcome = Cast<UScrollBox>(TitleTree->FindWidget(TEXT("ComfortRows")));
+    const auto *Chapter = Cast<USizeBox>(TitleTree->FindWidget(TEXT("ChapterWidth")));
+    TestTrue(TEXT("The chapter can change size without resizing the fading cloth"),
+        Backing && Chapter && Chapter->GetParent() == Backing->GetParent()
+        && Chapter->GetWidthOverride() == Backing->GetWidthOverride());
+    TestTrue(TEXT("Long preferences scroll independently of both commands"),
+             Welcome && Journey && Welcome->GetParent() == Journey
+             && Welcome->GetClipping() == EWidgetClipping::ClipToBounds);
     const auto *Options = CastFieldChecked<FArrayProperty>(Title->GetClass()->FindPropertyByName(TEXT("ComfortOptions")));
     const auto &Keys = *Options->ContainerPtrToValuePtr<TArray<FName>>(Title);
     for (FName Key : {FName(TEXT("UIScale")), FName(TEXT("InterfaceVolume")), FName(TEXT("bReducedInterfaceMotion")),
-                      FName(TEXT("bHighContrastInterface")), FName(TEXT("CameraShakeIntensity"))}) {
+                      FName(TEXT("bHighContrastInterface")), FName(TEXT("CameraShakeIntensity")),
+                      FName(TEXT("bSoundCaptions")), FName(TEXT("SignalPalette"))}) {
         TestTrue(*Key.ToString(), Keys.Contains(Key));
     }
     TSet<FName> Seen;
@@ -200,8 +374,13 @@ bool FMythicJourneyTest::RunTest(const FString &) {
             return Field.Source == EMythicSettingSource::Property && Field.SourceName == Key;
         });
         if (TestNotNull(Key.ToString(), Def)) {
-            TestNotNull(TEXT("the full page has a control for every first-visit setting"),
-                Screen->GetRowClassFor(Def->Control).Get());
+            const auto *Class = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Def->Control).Get());
+            if (!TestNotNull(TEXT("the first visit shares the full settings control"), Class)) return false;
+            const auto *Tree = Class->GetWidgetTreeArchetype();
+            TestNotNull(TEXT("The controls fade at the scroll edge"), Cast<UMythicScrollRow>(Tree->RootWidget));
+            const auto Part = Def->Control == EMythicSettingControl::Slider ? TEXT("TrackBox")
+                : Def->Control == EMythicSettingControl::Toggle ? TEXT("Btn_Switch") : TEXT("Btn_Value");
+            TestNotNull(Key.ToString(), Tree->FindWidget(Part));
         }
     }
 
@@ -411,11 +590,25 @@ bool FMythicSkyHudTest::RunTest(const FString &) {
     if (!TestFalse(TEXT("A gameplay HUD is authored"), Layouts.IsEmpty())) return false;
     for (const auto *Layout : Layouts) {
         const auto *Root = CastChecked<UWidgetBlueprintGeneratedClass>(Layout->GetClass())->GetWidgetTreeArchetype();
+        const auto *Names = Cast<UMythicNameplateLayer>(Root->FindWidget(TEXT("NameplateLayer")));
+        const auto *Signals = Cast<UMythicCombatUtilityOverlay>(Root->FindWidget(TEXT("PartySignals")));
+        if (!TestTrue(TEXT("Party cues and nameplates share an authored world layer"),
+            Names && Signals && Names->GetParent() && Names->GetParent() == Signals->GetParent())) return false;
+        const auto *PlateStyle = Names->GetVisualStyle();
+        const auto *Policy = Names->GetNameplatePolicy();
+        TestTrue(TEXT("The layer and its policy both resolve designer styles"),
+            Policy && Policy->VisualStyle && PlateStyle && !PlateStyle->HasAnyFlags(RF_ClassDefaultObject));
+        TestTrue(TEXT("Actions and names have authored renderers"),
+            MenuRoute_WidgetClass(Names, TEXT("NameplateWidgetClass")) && MenuRoute_WidgetClass(Names, TEXT("ActionRailWidgetClass")));
         const auto *Sky = Cast<UMythicWorldClockWidget>(Root->FindWidget(TEXT("WorldClock")));
         const auto *Bearing = Cast<UMythicCompassWidget>(Root->FindWidget(TEXT("Compass")));
         if (!TestTrue(TEXT("The HUD binds both instruments"), Sky && Bearing)) return false;
         const auto *Dial = CastChecked<UWidgetBlueprintGeneratedClass>(Sky->GetClass())->GetWidgetTreeArchetype();
         const auto *Strip = CastChecked<UWidgetBlueprintGeneratedClass>(Bearing->GetClass())->GetWidgetTreeArchetype();
+        const auto *Mark = MenuRoute_WidgetClass(Bearing, TEXT("MarkClass"));
+        TestTrue(TEXT("A place takes the size of its symbol without a stretching panel"),
+            Mark && Cast<UImage>(Mark->GetWidgetTreeArchetype()->RootWidget) &&
+            Mark->GetWidgetTreeArchetype()->RootWidget->GetFName() == TEXT("Glyph"));
         const auto *Face = Cast<UImage>(Dial->FindWidget(TEXT("Img_Face")));
         const auto *Plate = Cast<UImage>(Strip->FindWidget(TEXT("Plate")));
         const auto *Time = Dial->FindWidget(TEXT("Txt_Time"));
@@ -663,11 +856,9 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
         && Tree->FindWidget(TEXT("Grants")) && Tree->FindWidget(TEXT("PreviousLeaf"))
         && Tree->FindWidget(TEXT("NextLeaf")) && Tree->FindWidget(TEXT("Folio")));
     const auto *Drawings = FindFProperty<FMapProperty>(Page->GetClass(), TEXT("Drawings"));
-    const auto *Bends = FindFProperty<FArrayProperty>(Page->GetClass(), TEXT("BendParameters"));
     const auto *Button = FindFProperty<FClassProperty>(Page->GetClass(), TEXT("MilestoneClass"));
-    if (!Drawings || !Bends || !Button) return false;
+    if (!Drawings || !Button) return false;
     const auto &Studies = *Drawings->ContainerPtrToValuePtr<TMap<FGameplayTag, FMythicTradeDrawing>>(Page);
-    const auto &Positions = *Bends->ContainerPtrToValuePtr<TArray<FName>>(Page);
     const auto *Seal = Cast<UWidgetBlueprintGeneratedClass>(Button->GetObjectPropertyValue_InContainer(Page));
     TestTrue(TEXT("A reader can focus each seal"), Seal && Seal->IsChildOf(UMythicMilestoneLine::StaticClass())
         && HasRoom(Seal->GetWidgetTreeArchetype(), TEXT("NoteFit"))
@@ -696,7 +887,7 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
     }
     const auto *Field = Cast<UOverlay>(Tree->FindWidget(TEXT("Field")));
     const auto *Marks = Tree->FindWidget(TEXT("Stops"));
-    const auto *Path = Tree->FindWidget(TEXT("Road"));
+    const auto *Path = Cast<UMythicRouteInk>(Tree->FindWidget(TEXT("Road")));
     TestTrue(TEXT("Only the live road and the stops occupy the field"), Field && Path && Marks
         && Field->GetChildrenCount() == 2 && Field->GetChildAt(0) == Path && Field->GetChildAt(1) == Marks);
     const auto *Art = Tree->FindWidget(TEXT("ArtFit"));
@@ -738,13 +929,21 @@ bool FMythicProficiencyReadingsTest::RunTest(const FString &) {
         for (const auto *Key : {TEXT("Previous"), TEXT("Travelled"), TEXT("ShowHead"), TEXT("Tracing")}) {
             TestTrue(Key, Brush->GetScalarParameterValue(FName(Key), Value));
         }
-        for (const FName Bend : Positions) {
-            FLinearColor Knot;
-            TestTrue(Bend.ToString(), Brush->GetVectorParameterValue(Bend, Knot));
-        }
+        FLinearColor Unused;
+        TestFalse(TEXT("The material no longer scans the route per pixel"), Brush->GetVectorParameterValue(TEXT("BendA"), Unused));
+        TestTrue(TEXT("The stroke has a designer-adjustable width"), Brush->GetScalarParameterValue(TEXT("PenWidth"), Value) && Value > 0.f);
     }
+    if (!Path) return false;
+    TestFalse(TEXT("One point needs the common route"), Path->CanDraw(MakeArrayView(Plain.Bends).Left(1)));
+    TArray<FVector2D> Broken = Plain.Bends;
+    Broken[1] = Broken[0];
+    TestFalse(TEXT("A collapsed bend needs the common route"), Path->CanDraw(Broken));
+    Broken = Plain.Bends;
+    Broken[1].X = -1.;
+    TestFalse(TEXT("An off-page bend needs the common route"), Path->CanDraw(Broken));
+    TestTrue(TEXT("Long courses fit the same brush"), Path->CanDraw(Dense));
     auto CourseCapacity = [&](const TArray<FVector2D> &Bends) {
-        if (!TestTrue(TEXT("The brush has room for the curve"), Bends.Num() > 1 && Bends.Num() <= Positions.Num())) return 0;
+        if (!TestTrue(TEXT("Each course fits a single ink stroke"), Path->CanDraw(Bends))) return 0;
         FMythicTradeRoad Road;
         Road.Measure(Bends, Extent);
         for (int32 Knot = 0; Knot < Bends.Num(); ++Knot) {
@@ -1092,7 +1291,7 @@ bool FMythicTaskReadingsTest::RunTest(const FString &) {
         const auto *Limit = Instruction ? Cast<USizeBox>(Instruction->GetParent()) : nullptr;
         TestTrue(TEXT("Long instructions stay short on the HUD"), Wraps(Tasks, Name)
             && Limit && Limit->GetMaxDesiredHeight() > 0 && Limit->GetMaxDesiredHeight() <= 72.f
-            && Instruction->GetTextOverflowPolicy() == ETextOverflowPolicy::Ellipsis);
+            && Instruction->GetTextOverflowPolicy() == ETextOverflowPolicy::MultilineEllipsis);
         TestNotNull(TEXT("Progress has a separate place"),
             Cast<UCommonTextBlock>(Tasks->FindWidget(*FString::Printf(TEXT("Txt_Count_%d"), Index))));
         const auto *Done = Cast<UImage>(Tasks->FindWidget(*FString::Printf(TEXT("Img_Done_%d"), Index)));
@@ -1148,8 +1347,9 @@ bool FMythicMenuLayersTest::RunTest(const FString &) {
             }
             if (!bOwnFooter) continue;
             TestTrue(Name + TEXT(" handles Back locally"), IsAuthoredBackHandler(Screen));
-            for (const FName Symbol : {FName(TEXT("ChooseSymbol")), FName(TEXT("DismissSymbol"))}) {
-                TestNotNull(Name + Symbol.ToString(), Cast<UCommonActionWidget>(Tree->FindWidget(Symbol)));
+            TestNotNull(Name + TEXT("Choose"), Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("ChooseSymbol"))));
+            if (!Screen->IsA<UMythicTitleScreen>()) {
+                TestNotNull(Name + TEXT("Back"), Cast<UCommonActionWidget>(Tree->FindWidget(TEXT("DismissSymbol"))));
             }
             // CommonUI can advertise the same Back binding through either property.
             for (const auto *Flag : {TEXT("bDisplayInActionBar"), TEXT("bIsBackActionDisplayedInActionBar")}) {
@@ -1174,11 +1374,23 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSharedItemSurfacesTest,
 bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
     const auto *Kit = UMythicUIKit::Get();
     if (!TestNotNull(TEXT("shared interface catalogue"), Kit)) return false;
+    for (const auto &[Kind, Label] : Kit->ItemKinds) {
+        TestTrue(Kind.ToString(), Kind.IsValid() && !Label.IsEmptyOrWhitespace()
+            && (Label.IsFromStringTable() || Label.ShouldGatherForLocalization()));
+    }
+    TestTrue(TEXT("Ore has its own localised noun"), Kit->ItemKinds.Contains(ITEMIZATION_TYPE_MINING_ORE));
     const auto *Material = Kit->ItemKinds.Find(ITEMIZATION_TYPE_MINING);
     const auto *Stone = Kit->ItemKinds.Find(ITEMIZATION_TYPE_MINING_GEM);
     const auto *Gem = Kit->ItemKinds.Find(ITEMIZATION_GEM);
     TestTrue(TEXT("Mined Obsidian and a socketable gem have distinct item types"),
         Material && Gem && !Gem->EqualTo(Stone ? *Stone : *Material));
+    for (const FGameplayTag &Kind : {ITEMIZATION_GEM_RUBY.GetTag(), ITEMIZATION_GEM_SAPPHIRE.GetTag(), ITEMIZATION_GEM_OBSIDIAN.GetTag(),
+            ITEMIZATION_GEM_MONKEYS_PAW.GetTag(), ITEMIZATION_GEM_DRAGONFIRE.GetTag(), ITEMIZATION_GEM_STARPIECE.GetTag()}) {
+        const auto *Mark = Kit->SocketMark(Kind);
+        TestTrue(Kind.ToString(), Mark && Mark->Family.ShouldGatherForLocalization()
+            && Mark->Portrait.GetResourceObject() && Gem && !Mark->Family.EqualTo(*Gem));
+    }
+    TestTrue(TEXT("An absent requirement stays invisible"), Kit->ItemLabel({}).IsEmpty());
     const auto *Pocket = Kit->Find(TEXT("Cell.Pocket"));
     const auto *Card = Kit->Find(TEXT("Item.Hide"));
     if (!TestNotNull(TEXT("connected slots"), Pocket) || !TestNotNull(TEXT("item surface"), Card)) return false;
@@ -1266,6 +1478,16 @@ bool FMythicSharedItemSurfacesTest::RunTest(const FString &) {
                               TEXT("Tools"), TEXT("BagGrid"), TEXT("Compartments")}) {
         TestNotNull(Part, Pack->FindWidget(Part));
     }
+    const auto *Empty = Cast<UImage>(Tile->FindWidget(TEXT("EmptyFocus")));
+    const auto *Occupied = Cast<UImage>(Tile->FindWidget(TEXT("SelectionMark")));
+    TestTrue(TEXT("Focus on an empty space has its own mark, clear of the stamp"),
+        Empty && Occupied && Empty->GetBrush().GetResourceObject()
+        && Empty->GetBrush().GetResourceObject() != Occupied->GetBrush().GetResourceObject());
+    const auto *Foot = Cast<USizeBox>(Pack->FindWidget(TEXT("ToolFrame")));
+    const auto *Belt = Pack->FindWidget(TEXT("ToolScale"));
+    TestTrue(TEXT("The tool row scales with the space reserved for the character"),
+        Foot && Foot->IsWidthOverride() && Foot->IsHeightOverride() && Cast<UScaleBox>(Foot->GetParent())
+        && Belt && Belt->GetParent() == Foot->GetContent());
     const auto *Fold = Cast<UMythicClothImage>(Pack->FindWidget(TEXT("UpperFold")));
     const auto *Ground = Cast<UMythicClothImage>(Pack->FindWidget(TEXT("PackGround")));
     const auto *Corner = Fold ? Cast<USizeBox>(Fold->GetParent()) : nullptr;
@@ -1418,7 +1640,7 @@ bool FMythicCollectionLayoutTest::RunTest(const FString &) {
         const auto *Bar = Cast<UMythicCollectionBar>(Tree->FindWidget(TEXT("CollectionBar")));
         if (!TestNotNull(TEXT("Shared filters"), Bar)) return;
         const auto *Controls = CastChecked<UWidgetBlueprintGeneratedClass>(Bar->GetClass())->GetWidgetTreeArchetype();
-        for (const auto *Part : {TEXT("Search"), TEXT("SearchHint"), TEXT("GroupTabs"), TEXT("ClearButton"),
+        for (const auto *Part : {TEXT("SearchField"), TEXT("GroupTabs"), TEXT("ClearButton"),
             TEXT("ResultCount"), TEXT("PreviousGlyphDock"), TEXT("NextGlyphDock"), TEXT("ClearLight")}) {
             TestNotNull(Part, Controls->FindWidget(Part));
         }
@@ -1591,7 +1813,35 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
     if (!Pair || !Row || !Market || !Workshop || !Storage || !Condition || !Pack || !Recipe) return false;
     const auto *Product = Cast<UCommonTextBlock>(Workshop->FindWidget(TEXT("Txt_ProductType")));
     TestTrue(TEXT("long product categories can wrap"), Product && Product->GetAutoWrapText());
+    const FVector2D Natural(80., 40.);
+    const auto Root = FGeometry::MakeRoot(FVector2f(96.f, 96.f), FSlateLayoutTransform(1.25f));
+    const auto Pressed = Root.MakeChild(FSlateRenderTransform(FScale2f(.75f, 1.25f)));
+    TestTrue(TEXT("A pressed item clears the pointer at its original aspect with DPI applied once"),
+        UMythicBackpackWidget::CarrySize(Pressed, Natural, 1.25f).Equals(FVector2D(72., 36.), .01));
+    TestTrue(TEXT("A tall item fits the other axis after resize"),
+        UMythicBackpackWidget::CarrySize(Root, FVector2D(40., 80.), 1.25f).Equals(FVector2D(48., 96.), .01));
+    TestTrue(TEXT("A missing viewport cannot start a drag"),
+        UMythicBackpackWidget::CarrySize(Root, Natural, 0.f).IsZero());
+    const auto *Carry = Cast<UMythicIllustration>(Pack->FindWidget(TEXT("CarriedItem")));
+    TestTrue(TEXT("The pack lends its own hidden illustration to the cursor"),
+        Carry && Carry->GetVisibility() == ESlateVisibility::Collapsed && Cast<UOverlay>(Carry->GetParent()));
     const auto *Traits = Cast<UWrapBox>(Workshop->FindWidget(TEXT("ProductTraits")));
+    TestTrue(TEXT("Recipe descriptions reflow on resize"), Traits && Cast<UMythicRowWindow>(Traits->GetParent()));
+    TArray<const UMythicStationMenuWidget *> Stations;
+    GatherAuthoredDefaults(Stations);
+    for (const auto *Station : Stations) {
+        const auto *Benefit = MenuRoute_WidgetClass(Station, TEXT("BenefitClass"));
+        if (!TestNotNull(TEXT("The crafting forecast is an editable widget"), Benefit)) return false;
+        const auto *Parts = Benefit->GetWidgetTreeArchetype();
+        const auto *Icon = Cast<UMythicIllustration>(Parts->FindWidget(TEXT("Sign")));
+        const auto *Box = Icon ? Cast<USizeBox>(Icon->GetParent()) : nullptr;
+        const auto *Inset = Icon ? Cast<USizeBoxSlot>(Icon->Slot) : nullptr;
+        const auto *Description = Cast<URichTextBlock>(Parts->FindWidget(TEXT("Description")));
+        TestTrue(TEXT("The stat symbol stays square with a gap before the forecast"), Box && Inset &&
+            Inset->GetPadding().Right > 0.f && FMath::IsNearlyEqual(Box->GetWidthOverride() - Inset->GetPadding().Right, Box->GetHeightOverride()));
+        TestTrue(TEXT("One benefit gets independent type for an amount and its range"),
+            Description && Description->GetTextStyleSet() && !Description->GetAutoWrapText());
+    }
     TestTrue(TEXT("each guaranteed benefit wraps as a unit with room between two forecasts"),
         Traits && Traits->GetInnerSlotPadding().X > 0.f && Traits->GetInnerSlotPadding().Y > 0.f);
     const auto *ReadingSpace = Cast<USizeBox>(Workshop->FindWidget(TEXT("DetailRoom")));
@@ -1667,7 +1917,14 @@ bool FMythicPriceAndChoiceTest::RunTest(const FString &) {
             const auto *Fit = Cast<UScaleBox>(Key->GetParent());
             const auto *Shelf = Cast<USizeBox>(Tree->FindWidget(TEXT("KeyShelf")));
             const auto *Print = Cast<USizeBox>(Tree->FindWidget(TEXT("PowerPrint")));
-            TestTrue(TEXT("the chord uses its own shelf below the ability"),
+            for (const auto *Layer : {TEXT("PressedArt"), TEXT("ImpactArt")}) {
+                const auto *Painting = Tree->FindWidget(Layer);
+                const auto *Position = Painting ? Cast<UOverlaySlot>(Painting->Slot) : nullptr;
+                TestTrue(FString::Printf(TEXT("%s stays centred over its binding"), Layer),
+                    Position && Position->GetHorizontalAlignment() == HAlign_Center
+                    && Position->GetVerticalAlignment() == VAlign_Center);
+            }
+            TestTrue(TEXT("The binding has its own shelf below the ability"),
                 Shelf && Print && Fit && Fit->GetParent() == Shelf && Fit->GetStretchDirection() == EStretchDirection::Both
                 && Shelf->GetWidthOverride() >= Print->GetWidthOverride()
                 && Shelf->GetHeightOverride() < Print->GetHeightOverride());
@@ -2008,6 +2265,236 @@ bool MenuRoute_ContextMapsAction(const UInputMappingContext *Context, const UObj
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLocalNameTest,
+    "Mythic.Arch.UI.CharacterName", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicLocalNameTest::RunTest(const FString &) {
+    const int32 Limit = UMythicPersistenceSettings::Get().MaxCharacterNameLength;
+    if (!TestTrue(TEXT("A character can be named"), Limit > 0)) return false;
+    const auto Valid = [](const FString &Text) { return UMythicSaveGameSubsystem::LocalNameError(Text).IsEmpty(); };
+    const FString Full = FString::ChrN(Limit, TEXT('a'));
+    TestTrue(TEXT("Trim the edges before counting"), Valid(TEXT("  ") + Full + TEXT("  ")));
+    TestTrue(TEXT("A final combining accent fits"), Valid(Full + TEXT("\u0301")));
+    TestFalse(TEXT("An extra letter after the accent exceeds the limit"), Valid(Full + TEXT("\u0301a")));
+    TestFalse(TEXT("No empty names"), Valid(TEXT("   ")));
+    TestFalse(TEXT("Pasted control characters are refused"), Valid(TEXT("a\t")));
+    TestFalse(TEXT("An accent alone has no base"), Valid(TEXT("\u0301")));
+    TestFalse(TEXT("An invisible separator cannot form a name"), Valid(TEXT("\u200b")));
+    TestFalse(TEXT("Joining marks alone cannot form a name"), Valid(TEXT("\u200c\u200d")));
+    TestFalse(TEXT("A line separator cannot break the roster"), Valid(TEXT("a\u2028")));
+    TestFalse(TEXT("A pasted override cannot reverse the level beside the name"), Valid(TEXT("a\u202e")));
+    TestTrue(TEXT("A letter with a vowel mark is visible"), Valid(TEXT("\u0646\u064f")));
+    if (Limit >= 3) {
+        TestTrue(TEXT("A space inside the name is allowed"), Valid(TEXT("A B")));
+        TestTrue(TEXT("A word can include an intentional break between letters"), Valid(TEXT("\u0646\u200c\u0627")));
+        TestTrue(TEXT("Conjuncts can use a joiner"), Valid(TEXT("\u0915\u094d\u200d\u0937")));
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicLensTest, "Mythic.UI.Portrait.AuthoredSkeletons",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicLensTest::RunTest(const FString &) {
+    TArray<const UMythicAppearanceWidget *> Rooms;
+    GatherAuthoredDefaults(Rooms);
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    if (!TestTrue(TEXT("Living portrait and body choices"), Rooms.Num() == 1 && Catalog && !Catalog->Frames.IsEmpty())) return false;
+    const auto &Lens = Rooms[0]->Lens;
+    if (!TestTrue(TEXT("Framing has a usable range"), Lens.ZoomSteps > 0 && Lens.BodyFill > 0.f && Lens.BodyFill < 1.f
+        && Lens.ZoomSeconds > 0.f && Lens.FieldOfView > 0.f && Lens.FieldOfView < 90.f && Lens.EyeLine > 0.f)) return false;
+    for (const auto &Frame : Catalog->Frames) {
+        auto Recipe = Catalog->DefaultRecipe;
+        Recipe.Frame = Frame.Id;
+        Recipe.Head = Frame.HeadId;
+        FMythicAppearancePublicState Outfit;
+        if (!TestTrue(TEXT("The creation outfit resolves"), Catalog->ResolveOutfit(Recipe, {}, Outfit))) continue;
+        const USkeletalMesh *Mesh = nullptr;
+        for (const auto &Piece : Outfit.Parts) {
+            const auto *Part = Catalog->FindPart(Piece.Part);
+            if (Part && Part->Region == FName(TEXT("Head"))) {
+                Mesh = Part->Mesh.LoadSynchronous();
+                break;
+            }
+        }
+        if (!TestNotNull(TEXT("The fitted head is loadable"), Mesh)) continue;
+        const auto &Rig = Mesh->GetRefSkeleton();
+        const int32 Head = Rig.FindBoneIndex(Lens.Head);
+        const int32 Left = Rig.FindBoneIndex(Lens.LeftEye);
+        const int32 Right = Rig.FindBoneIndex(Lens.RightEye);
+        if (!TestTrue(Frame.Id.ToString(), Head != INDEX_NONE && Left != INDEX_NONE && Right != INDEX_NONE && Left != Right)) continue;
+        const FVector Pivot = Rig.GetBoneAbsoluteTransform(Head).GetLocation();
+        const double Eyes = (Rig.GetBoneAbsoluteTransform(Left).GetLocation().Z + Rig.GetBoneAbsoluteTransform(Right).GetLocation().Z) * .5;
+        if (!TestTrue(TEXT("Eyes sit above the ground"), Eyes > 0.)) continue;
+        const auto Standing = Lens.Compose(Pivot, Eyes, 0.f);
+        TestTrue(TEXT("The full view leaves ground below the feet"), Standing.Focus.Z < Standing.Height * .5);
+        const auto& Feet = FMythicCorpseConfig::Get().Bones;
+        for (FName Bone : {Feet.LeftFoot, Feet.RightFoot}) {
+            const int32 Index = Rig.FindBoneIndex(Bone);
+            if (!TestTrue(Bone.ToString(), Index != INDEX_NONE)) continue;
+            const FVector Ankle = Rig.GetBoneAbsoluteTransform(Index).GetLocation().RotateAngleAxis(-90., FVector::UpVector);
+            const auto Project = [&](const FMythicPortraitView& View, const FVector& Direction) {
+                const float Width = View.Height * .75f;
+                const float Distance = Width * .5f / FMath::Tan(FMath::DegreesToRadians(Lens.FieldOfView * .5f));
+                return View.FloorUV(Ankle, Direction, Width, Distance);
+            };
+            const auto Front = Project(Standing, FVector::ForwardVector);
+            const auto Back = Project(Standing, -FVector::ForwardVector);
+            const auto Close = Project(Lens.Compose(Pivot, Eyes, Lens.ZoomSteps), FVector::ForwardVector);
+            TestTrue(TEXT("A foot and its contact cross sides together"),
+                (Front.X - .5f) * (Back.X - .5f) < 0.f && Front.Y < 1.f && Back.Y < 1.f && Close.Y > 1.f);
+        }
+        float Last = TNumericLimits<float>::Max();
+        for (int32 Step = -1; Step <= Lens.ZoomSteps + 1; ++Step) {
+            const auto View = Lens.Compose(Pivot, Eyes, Step);
+            TestTrue(TEXT("A closer step magnifies the figure"), View.Height > 0.f && View.Height < Last);
+            Last = View.Height;
+            const double Top = View.Focus.Z + View.Height * .5;
+            TestTrue(TEXT("Eyes and crown stay in view"), Top + UE_KINDA_SMALL_NUMBER >= Eyes + Lens.Crown && Top - View.Height < Eyes);
+            if (Step >= Lens.ZoomSteps) {
+                TestTrue(TEXT("The close view follows this head"), FMath::IsNearlyEqual((Top - Eyes) / View.Height,
+                    static_cast<double>(Lens.EyeLine), static_cast<double>(UE_KINDA_SMALL_NUMBER)));
+            }
+        }
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAppearanceLayoutTest,
+    "Mythic.Arch.UI.FittingRoom", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FMythicAppearanceLayoutTest::RunTest(const FString &) {
+    TArray<const UMythicCharacterPageWidget *> Pages;
+    GatherAuthoredDefaults(Pages);
+    if (!TestFalse(TEXT("Gear has a page"), Pages.IsEmpty())) return false;
+    TArray<const UMythicTitleScreen *> Titles;
+    GatherAuthoredDefaults(Titles);
+    if (!TestEqual(TEXT("The title has one first arrival"), Titles.Num(), 1)) return false;
+    const auto *Title = CastChecked<UWidgetBlueprintGeneratedClass>(Titles[0]->GetClass())->GetWidgetTreeArchetype();
+    const auto *Creator = Cast<UMythicAppearanceWidget>(Title->FindWidget(TEXT("Creator")));
+    if (!TestNotNull(TEXT("Start with a name and a live model"), Creator)) return false;
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    if (!TestNotNull(TEXT("Appearance names come from the appearance catalogue"), Catalog)) return false;
+    for (const auto &Frame : Catalog->Frames) TestTrue(Frame.Id.ToString(), Frame.Label.ShouldGatherForLocalization());
+    for (const auto &Dye : Catalog->Palettes) TestTrue(Dye.Id.ToString(), Dye.Label.ShouldGatherForLocalization());
+    for (const auto &Part : Catalog->Parts) {
+        for (const auto &Binding : Part.Materials) {
+            TestTrue(Part.Id.ToString(), Binding.Label.ShouldGatherForLocalization());
+        }
+    }
+    for (const auto *Page : Pages) {
+        const auto *Room = MenuRoute_WidgetClass(Page, TEXT("AppearanceClass"));
+        if (!TestNotNull(TEXT("Gear opens an authored fitting room"), Room)) return false;
+        const auto *Choice = MenuRoute_WidgetClass(Room->GetDefaultObject(), TEXT("ChoiceClass"));
+        if (!TestNotNull(TEXT("The fitting room has a selector"), Choice)) return false;
+        const auto *Sample = MenuRoute_WidgetClass(Choice->GetDefaultObject(), TEXT("SampleClass"));
+        if (!TestNotNull(TEXT("The selector has a direct dye choice"), Sample)) return false;
+
+        const auto *Layout = Room->GetWidgetTreeArchetype();
+        const auto *Looks = Layout->FindWidget(TEXT("Choices"));
+        const auto *Features = Layout->FindWidget(TEXT("Features"));
+        TestTrue(TEXT("The two lists occupy the same space when fading between them"), Looks && Features
+            && Cast<UOverlay>(Looks->GetParent()) && Features->GetParent() == Looks->GetParent()
+            && Features->GetParent()->GetParent() == Layout->FindWidget(TEXT("ChoiceScroll")));
+        TestTrue(TEXT("Character creation and Gear share the same fitting room"), Creator->GetClass() == Room);
+        TestTrue(TEXT("The name, random look and light have their own controls"),
+            Layout->FindWidget(TEXT("NewName")) && Layout->FindWidget(TEXT("Randomise")) && Layout->FindWidget(TEXT("LightChoice")));
+        const auto *LightSlot = Cast<USizeBox>(Layout->FindWidget(TEXT("LightSpan")));
+        const auto *LightButton = Layout->FindWidget(TEXT("LightChoice"));
+        const auto *LightClass = LightButton ? Cast<UWidgetBlueprintGeneratedClass>(LightButton->GetClass()) : nullptr;
+        const auto *ButtonTree = LightClass ? LightClass->GetWidgetTreeArchetype() : nullptr;
+        const auto *Touch = ButtonTree ? Cast<USizeBox>(ButtonTree->FindWidget(TEXT("OptionTouch"))) : nullptr;
+        const auto *Sign = ButtonTree ? Cast<UCommonTextBlock>(ButtonTree->FindWidget(TEXT("Sign"))) : nullptr;
+        TestTrue(TEXT("A longer light name fits within a stable target"),
+            LightSlot && LightSlot->GetWidthOverride() > 0.f && Touch && Touch->GetHeightOverride() > 0.f
+            && Sign && !Sign->GetAutoWrapText() && ButtonTree->FindWidget(TEXT("CaptionFit")));
+        const auto *Design = Room->GetDefaultObject<UMythicAppearanceWidget>();
+        TestFalse(TEXT("A preview before possession has a body to animate"), Design->StartingBody.IsNull());
+        const auto *Picture = Cast<UImage>(Layout->FindWidget(TEXT("PreviewImage")));
+        const auto *Portrait = Picture ? Cast<UMaterialInterface>(Picture->GetBrush().GetResourceObject()) : nullptr;
+        float Weight = 0.f;
+        TestTrue(TEXT("The standing view starts without shoulder shading"), Portrait && !Design->CloseParameter.IsNone()
+            && Portrait->GetScalarParameterValue(Design->CloseParameter, Weight) && FMath::IsNearlyZero(Weight));
+        FLinearColor Contacts;
+        TestTrue(TEXT("Both footprints start outside the image before a pose is available"),
+            Portrait && !Design->FootprintParameter.IsNone()
+            && Portrait->GetVectorParameterValue(Design->FootprintParameter, Contacts)
+            && Contacts.G < 0.f && Contacts.A < 0.f);
+        const auto *Busy = Cast<UMythicClothImage>(Layout->FindWidget(TEXT("PreviewBusy")));
+        TestTrue(TEXT("The loading mark shares the model area without resizing it"), Busy && Picture
+            && Busy->GetParent() == Layout->FindWidget(TEXT("Model")) && Busy->GetBrush().GetResourceObject());
+        TestTrue(TEXT("The fill faces the head when the viewer turns"),
+            FVector::DotProduct(Design->Lens.FillFromView.Vector(), FVector::ForwardVector) > 0.);
+        TestTrue(TEXT("Day, dusk and night light are available"), Design->Lighting.Num() >= 3);
+        for (const auto& Light : Design->Lighting) {
+            TestTrue(TEXT("Each light has a translatable name"), Light.Label.ShouldGatherForLocalization());
+            TestTrue(TEXT("The shaded eye keeps some light"), Light.Fill > 0.f && Light.Bounce.GetLuminance() > 0.f);
+        }
+
+        TSet<FName> Names;
+        for (const auto& Group : Design->Sections) {
+            TestTrue(TEXT("Each section has a name and controls"), Group.Label.ShouldGatherForLocalization() && !Group.Fields.IsEmpty());
+            for (const auto& Field : Group.Fields) {
+                TestTrue(Field.Feature.ToString(), !Names.Contains(Field.Feature) && Field.Label.ShouldGatherForLocalization()
+                    && FindFProperty<FFloatProperty>(FMythicBodyShape::StaticStruct(), Field.Feature));
+                Names.Add(Field.Feature);
+            }
+        }
+        for (TFieldIterator<FFloatProperty> Member(FMythicBodyShape::StaticStruct()); Member; ++Member) {
+            TestTrue(Member->GetName() + TEXT(" has a control"), Names.Contains(Member->GetFName()));
+        }
+        if (!TestTrue(TEXT("A local slider is authored"), Design->SliderClass != nullptr)) return false;
+        TStrongObjectPtr<UMythicSettingRowBase> Slider(NewObject<UMythicSettingRowBase>(GetTransientPackage(), Design->SliderClass));
+        if (!TestTrue(TEXT("The slider binds"), Slider->Initialize())) return false;
+        FMythicSettingDefinition Field;
+        Field.SourceName = GET_MEMBER_NAME_CHECKED(FMythicBodyShape, Cheeks);
+        Field.Control = EMythicSettingControl::Slider;
+        Field.MinValue = -1.f;
+        Field.MaxValue = 1.f;
+        float Shape = 0.f;
+        int32 Writes = 0;
+        Slider->SetLocalSlider(Field, -.5f, -.5f, FMythicNumberSample::CreateLambda([&](float Value, bool bCommit) {
+            Shape = Value;
+            if (bCommit) ++Writes;
+        }));
+        Slider->DragPointer = 0;
+        Slider->PreviewNormalised(.75f);
+        TestEqual(TEXT("A drag previews without accepting"), Shape, .5f);
+        Slider->EndDrag();
+        TestEqual(TEXT("Capture loss restores the beginning of the drag"), Shape, -.5f);
+        TestEqual(TEXT("An interrupted preview stages nothing"), Writes, 0);
+        Slider->DragPointer = 0;
+        Slider->PreviewNormalised(.25f);
+        Slider->SetNormalisedValue(.75f);
+        Slider->EndDrag();
+        TestEqual(TEXT("A release takes the final position"), Shape, .5f);
+        TestEqual(TEXT("One release changes the draft once"), Writes, 1);
+        Slider->Local.Reset();
+        const auto *Left = Layout->FindWidget(TEXT("TurnLeft"));
+        const auto *Right = Layout->FindWidget(TEXT("TurnRight"));
+        TestTrue(TEXT("Turn signs point in opposite directions"), Left && Right
+            && Left->GetRenderTransform().Scale.X * Right->GetRenderTransform().Scale.X < 0.f);
+        const auto *Caption = Cast<USizeBox>(Layout->FindWidget(TEXT("ToolCaption")));
+        TestTrue(TEXT("An empty hint keeps its space below the viewing tools"),
+            Caption && Cast<UOverlay>(Caption->GetContent()) && Caption->GetMinDesiredHeight() > 0.f);
+        const auto *Fit = Picture ? Cast<USizeBox>(Picture->GetParent()) : nullptr;
+        TestTrue(TEXT("The live portrait retains its capture ratio when resized"),
+            Fit && Cast<UScaleBox>(Fit->GetParent()) && Fit->IsWidthOverride() && Fit->IsHeightOverride()
+            && Fit->GetHeightOverride() > 0.f && Fit->GetWidthOverride() * 4 == Fit->GetHeightOverride() * 3);
+        TestTrue(TEXT("Back can return to editing without accepting a dye"),
+            Layout->FindWidget(TEXT("KeepEditing")) && Layout->FindWidget(TEXT("Discard"))
+            && Layout->FindWidget(TEXT("SaveAndExit")));
+        const auto *SampleTree = Sample->GetWidgetTreeArchetype();
+        const auto *Spot = Cast<UImage>(SampleTree->FindWidget(TEXT("Dye")));
+        const auto *Material = Spot ? Cast<UMaterialInterface>(Spot->GetBrush().GetResourceObject()) : nullptr;
+        FLinearColor Tint;
+        TestTrue(TEXT("The dye takes a palette colour, with a separate shape for selection"),
+            Material && Material->GetVectorParameterValue(FName(TEXT("Swatch")), Tint)
+            && SampleTree->FindWidget(TEXT("SelectedMark")));
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicRunePickerContentTest,
     "Mythic.Content.RunePicker",
@@ -2082,6 +2569,20 @@ bool FMythicRunePickerContentTest::RunTest(const FString &Parameters) {
         TestTrue(*FString::Printf(TEXT("%s has a SocketClass"), *Where), MenuRoute_ReadClassIsSet(Page, TEXT("SocketClass")));
         const auto *BP = Cast<UWidgetBlueprintGeneratedClass>(Page->GetClass());
         const auto *Tree = BP ? BP->GetWidgetTreeArchetype() : nullptr;
+        if (!TestNotNull(TEXT("The Gear page has a layout"), Tree)) return false;
+        const auto *Edit = Tree->FindWidget(TEXT("EditButton"));
+        const auto *Overlay = Edit ? Cast<UOverlay>(Edit->GetParent()) : nullptr;
+        const auto *Hit = Edit ? Cast<UOverlaySlot>(Edit->Slot) : nullptr;
+        const auto *Name = Tree->FindWidget(TEXT("Txt_CharacterName"));
+        const auto *Mirror = Cast<UImage>(Tree->FindWidget(TEXT("Mirror")));
+        const auto *Level = Tree->FindWidget(TEXT("Txt_Level"));
+        const auto *Lane = Overlay ? Cast<UHorizontalBoxSlot>(Overlay->Slot) : nullptr;
+        TestTrue(TEXT("The entire name and mark open appearance"), Hit && Overlay && Name && Name->GetParent()
+            && Name->GetParent()->GetParent() == Overlay && Mirror && Mirror->GetParent() == Name->GetParent()
+            && Hit->GetHorizontalAlignment() == HAlign_Fill && Hit->GetVerticalAlignment() == VAlign_Fill
+            && Overlay->GetChildAt(Overlay->GetChildrenCount() - 1) == Edit);
+        TestTrue(TEXT("Level stays outside the name hit area"),
+            Lane && Lane->GetSize().SizeRule == ESlateSizeRule::Fill && Level && Overlay->GetParent() == Level->GetParent());
         for (const FName Part : {FName("KitPreview"), FName("KitTitle"), FName("KitEffect"), FName("KitSymbol")}) {
             TestNotNull(*FString::Printf(TEXT("%s has %s"), *Where, *Part.ToString()), Tree ? Tree->FindWidget(Part) : nullptr);
         }

@@ -269,6 +269,7 @@ void UMythicInterfaceAudioSubsystem::Queue(EGesture Gesture) {
             case EGesture::Adjust:
             case EGesture::Fasten:
             case EGesture::Release:
+            case EGesture::SecondWind:
                 return EGesture::Change;
             default:
                 return Sound;

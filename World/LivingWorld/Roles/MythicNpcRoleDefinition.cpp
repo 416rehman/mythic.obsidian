@@ -16,7 +16,7 @@ void UMythicNpcRoleDefinition::Validate(TArray<FString>& Errors, bool bLoadItems
         Errors.Add(FString::Printf(TEXT("%s: %s"), *GetPathName(), *Reason));
     };
 
-    if (!Archetype.RoleTag.MatchesTag(TAG_NPC_ROLE) || Archetype.RoleTag == TAG_NPC_ROLE || Archetype.DisplayName.IsNone()) {
+    if (!Archetype.RoleTag.MatchesTag(TAG_NPC_ROLE) || Archetype.RoleTag == TAG_NPC_ROLE || Archetype.DisplayName.IsEmptyOrWhitespace()) {
         Reject(TEXT("Choose a registered NPC.Role child tag and a display name."));
     }
     if (DutyHours.bEnabled && (!FMath::IsWithinInclusive(DutyHours.StartHour, 0.f, 24.f)

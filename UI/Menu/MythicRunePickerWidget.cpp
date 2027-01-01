@@ -49,6 +49,11 @@ FText RunePicker_SealedLine(int32 SlotIndex, FText &OutDeed) {
 }
 }
 
+void UMythicRunePickerWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    SocketPool.ReleaseAllSlateResources();
+}
+
 void UMythicRunePickerWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
 
@@ -115,7 +120,7 @@ void UMythicRunePickerWidget::BuildStrip() {
     }
     const int32 Count = FMath::Clamp(StripSocketCount, 1, 8);
     for (int32 i = 0; i < Count; ++i) {
-        UMythicRuneSocketWidget *Socket = CreateWidget<UMythicRuneSocketWidget>(this, SocketClass);
+        auto *Socket = SocketPool.GetOrCreateInstance<UMythicRuneSocketWidget>(SocketClass);
         if (!Socket) {
             continue;
         }

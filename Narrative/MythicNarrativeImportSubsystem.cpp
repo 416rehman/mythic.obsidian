@@ -16,38 +16,33 @@
 #include "Player/Proficiency/ProficiencyDefinition.h"
 #include "Mythic/Mythic.h"
 
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
 #include "GameplayTagContainer.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
+namespace {
+// A console command belongs to the process. Each window has its own story and Journal.
+FAutoConsoleCommandWithWorld ReloadNarrativeCommand(
+    TEXT("Mythic.ReloadNarrative"),
+    TEXT("Reload the story definitions for this world from the Story content folder."),
+    FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld *World) {
+        auto *Game = World ? World->GetGameInstance() : nullptr;
+        if (auto *Stories = UGameInstance::GetSubsystem<UMythicNarrativeImportSubsystem>(Game)) {
+            Stories->ReloadNarrative();
+        }
+    }));
+}
 
 void UMythicNarrativeImportSubsystem::Initialize(FSubsystemCollectionBase &Collection) {
     Super::Initialize(Collection);
-
-    // Register only when no other instance already owns the name. Two PIE game instances in one editor
-    // process both registering (and later both unregistering) the same command is how a stale pointer walks
-    // the console registry and takes the whole editor down on PIE teardown.
-    if (!IConsoleManager::Get().FindConsoleObject(TEXT("Mythic.ReloadNarrative"))) {
-        ReloadCommand = IConsoleManager::Get().RegisterConsoleCommand(
-            TEXT("Mythic.ReloadNarrative"),
-            TEXT("Re-scan <ProjectContentDir>/Story for *.json storyline files and rebuild narrative definitions."),
-            FConsoleCommandDelegate::CreateWeakLambda(this, [this]() { ReloadNarrative(); }),
-            ECVF_Default);
-    }
-
     ReloadNarrative();
 }
 
 void UMythicNarrativeImportSubsystem::Deinitialize() {
-    if (ReloadCommand) {
-        // Unregister only if our object is still the one registered; a sibling instance may have torn it down.
-        if (IConsoleManager::Get().FindConsoleObject(TEXT("Mythic.ReloadNarrative")) == ReloadCommand) {
-            IConsoleManager::Get().UnregisterConsoleObject(ReloadCommand);
-        }
-        ReloadCommand = nullptr;
-    }
     ClearBuiltDefinitions();
     Super::Deinitialize();
 }

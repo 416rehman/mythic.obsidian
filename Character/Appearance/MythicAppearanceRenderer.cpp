@@ -227,9 +227,17 @@ void UMythicAppearanceRenderer::Apply(const FMythicAppearancePublicState& State,
         GetWorld()->GetTimerManager().SetTimer(LoadDeadline, this, &ThisClass::ShowFallback,
             GetDefault<UMythicAppearanceSettings>()->FirstPoseTimeout, false);
     }
-    Load=UAssetManager::GetStreamableManager().RequestAsyncLoad(Dependencies,FStreamableDelegate::CreateLambda([Weak,Expected,State]() {
-        if (auto* Self=Weak.Get(); Self && Self->Generation==Expected && IsValid(Self->GetOwner())) Self->BuildCandidate(Expected,State);
-    }));
+    // The first local pose holds the travel cover. A crowd streaming in must not queue ahead of that pose.
+    const auto* Pawn = Cast<APawn>(GetOwner());
+    const bool bFirstLocalPose = CurrentParts.IsEmpty() && !bPreparedAmbientBody
+        && (PreviewDriver || (Pawn && Pawn->IsPlayerControlled() && Pawn->IsLocallyControlled()));
+    const auto Priority = bFirstLocalPose ? FStreamableManager::AsyncLoadHighPriority
+                                         : FStreamableManager::DefaultAsyncLoadPriority;
+    Load = UAssetManager::GetStreamableManager().RequestAsyncLoad(Dependencies,
+        FStreamableDelegate::CreateLambda([Weak, Expected, State]() {
+            if (auto* Self = Weak.Get(); Self && Self->Generation == Expected && IsValid(Self->GetOwner()))
+                Self->BuildCandidate(Expected, State);
+        }), Priority);
     if (Expected == Generation && !Load.IsValid()) ShowFallback();
 }
 

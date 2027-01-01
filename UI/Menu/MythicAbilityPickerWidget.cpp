@@ -3,7 +3,6 @@
 #include "UI/Settings/MythicUserSettings.h"
 #include "MythicLoadoutPage.h"
 #include "Animation/WidgetAnimation.h"
-#include "Blueprint/WidgetTree.h"
 #include "CommonButtonBase.h"
 #include "CommonTextBlock.h"
 #include "Components/Button.h"
@@ -64,6 +63,11 @@ UMythicSkillComponent* UMythicAbilityPickerWidget::FindSkills() const {
     return PS ? PS->GetSkillComponent() : nullptr;
 }
 UMythicSkillDefinition* UMythicAbilityPickerWidget::SelectedDefinition() const { return Library.IsValidIndex(SelectedIndex) ? Library[SelectedIndex]->Definition.Get() : nullptr; }
+void UMythicAbilityPickerWidget::ReleaseSlateResources(bool bReleaseChildren) {
+    Super::ReleaseSlateResources(bReleaseChildren);
+    EntryPool.ReleaseAllSlateResources();
+}
+
 void UMythicAbilityPickerWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     if (AbilityList) {
@@ -80,13 +84,17 @@ void UMythicAbilityPickerWidget::NativeOnInitialized() {
             }
         });
     }
-    if (SocketClass && SocketStrip) for (int32 i=0;i<UMythicSkillComponent::SlotCount;++i) {
-        auto* Socket=CreateWidget<UMythicRuneSocketWidget>(this,SocketClass);
-        Socket->SetSlotIndex(i); Socket->SetInteractive(true);
-        Socket->BindAbilityKey();
-        Socket->OnPressed.AddUniqueDynamic(this,&ThisClass::SelectSocket);
-        Socket->OnFocusChanged.AddUniqueDynamic(this, &ThisClass::OnSocketFocus);
-        SocketStrip->AddChild(Socket); StripSockets.Add(Socket);
+    if (SocketClass && SocketStrip) {
+        for (int32 Index = 0; Index < UMythicSkillComponent::SlotCount; ++Index) {
+            auto *Socket = EntryPool.GetOrCreateInstance<UMythicRuneSocketWidget>(SocketClass);
+            Socket->SetSlotIndex(Index);
+            Socket->SetInteractive(true);
+            Socket->BindAbilityKey();
+            Socket->OnPressed.AddUniqueDynamic(this, &ThisClass::SelectSocket);
+            Socket->OnFocusChanged.AddUniqueDynamic(this, &ThisClass::OnSocketFocus);
+            SocketStrip->AddChild(Socket);
+            StripSockets.Add(Socket);
+        }
     }
     if (DetailSocket) DetailSocket->SetInteractive(false);
     if (Dismiss) Dismiss->OnClicked.AddUniqueDynamic(this,&ThisClass::Close);
@@ -107,7 +115,9 @@ void UMythicAbilityPickerWidget::BuildLibrary() {
     }
     // Detail rows are pooled once when metadata becomes ready; selection only retexts them.
     if (ModifierRowClass && ModifierHost) for (int32 i=0;i<MaximumModifiers;++i) {
-        auto* Row=CreateWidget<UUserWidget>(this,ModifierRowClass); ModifierHost->AddChild(Row); ModifierRows.Add(Row);
+        auto *Row = EntryPool.GetOrCreateInstance(ModifierRowClass);
+        ModifierHost->AddChild(Row);
+        ModifierRows.Add(Row);
         auto* Button=Cast<UCommonButtonBase>(Row->GetWidgetFromName(TEXT("RowButton"))); ModifierButtons.Add(Button);
         if (Button) {
             Button->OnClicked().AddWeakLambda(this, [this, i]() { ToggleModifier(i); });

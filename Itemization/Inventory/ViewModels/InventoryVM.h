@@ -190,7 +190,8 @@ public:
 
 private:
     void RefreshSlotView(UMythicInventoryComponent *Inventory, int32 AbsoluteIndex);
-    TArray<TObjectPtr<UInventoryTabVM>> CreateVMs(const TArray<FMythicInventorySlotEntry> &allSlots, TSet<int32> InventoryIndices);
+    TArray<TObjectPtr<UInventoryTabVM>> CreateTabs(TConstArrayView<FMythicInventorySlotEntry> Slots,
+                                                   TConstArrayView<int32> Indices, const FText &Fallback);
 
     FTimerHandle TransactionLockTimerHandle;
 };

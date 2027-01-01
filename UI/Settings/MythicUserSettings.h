@@ -856,7 +856,7 @@ private:
     UPROPERTY(Config)
     bool bHighContrastInterface = false;
 
-    /** Index into the focus dyes, starting at zero for the original scarf. A different dye changes selection marks only. */
+    /** Colour of the selection mark. Zero uses the original ink. Signal colours are independent. */
     UPROPERTY(Config)
     uint8 FocusColour = 0;
 

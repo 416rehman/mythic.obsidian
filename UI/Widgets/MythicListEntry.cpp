@@ -144,9 +144,10 @@ void UMythicRowWindow::FinishLayout() {
         return;
     }
     auto *List = Cast<UListView>(GetContent());
-    if (!List || !List->GetCachedWidget()) return;
-    List->SetScrollbarVisibility(ESlateVisibility::Collapsed);
+    if (List && !List->GetCachedWidget()) return;
+    if (List) List->SetScrollbarVisibility(ESlateVisibility::Collapsed);
     OnReflow.ExecuteIfBound();
+    if (!List) return;
 
     // Slate can restore the previous end offset while recycling the old rows.
     const int32 Index = List->GetIndexForItem(List->GetSelectedItem());
@@ -266,6 +267,10 @@ void UMythicListEntry::PaintPocket(UImage &SurfaceImage, UPanelWidget &Badges, F
 void UMythicListEntry::ShowSelection(bool bSelected) {
     bShowingSelection = bSelected;
     UMythicUIManagerSubsystem::Transition(HoverLight, ESlateVisibility::Collapsed);
+    PaintSelection(bSelected);
+}
+
+void UMythicListEntry::PaintSelection(bool bSelected) {
     UMythicUIManagerSubsystem::Transition(SelectionMark,
         bSelected ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
@@ -287,6 +292,7 @@ FReply UMythicListEntry::NativeOnMouseButtonUp(const FGeometry &Geometry, const 
 
 void UMythicListEntry::NativeOnEntryReleased() {
     Press(false);
+    bShowingSelection = false;
     UMythicUIManagerSubsystem::CancelTransition(SelectionMark);
     UMythicUIManagerSubsystem::CancelTransition(HoverLight);
     SelectionMark->SetVisibility(ESlateVisibility::Collapsed);

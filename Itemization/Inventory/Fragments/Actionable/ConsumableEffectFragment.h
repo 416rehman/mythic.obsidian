@@ -15,10 +15,6 @@ struct MYTHIC_API FMythicEffectModifierDisplayData {
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     FMythicStat Attribute;
 
-    /** The stat the player receives. An internal change such as eating can feed a different stat. */
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    FText StatName;
-
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     EMassAbilityOperation ModifierOp = EMassAbilityOperation::AddBase;
 
@@ -26,18 +22,7 @@ struct MYTHIC_API FMythicEffectModifierDisplayData {
     float Magnitude = 0.0f;
 
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    EMythicEffectAmountSource MagnitudeSource = EMythicEffectAmountSource::Number;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    bool bIsPercentage = false;
-
-    UPROPERTY(BlueprintReadOnly, Category = "Effect")
-    bool bIsPositive = true;
-
-    FText GetAttributeDisplayName() const;
-    FText GetMagnitudeText() const;
-    FText GetFormattedText() const;
-    FText GetRichText() const;
+    bool bHasMagnitude = false;
 };
 
 USTRUCT(BlueprintType)
@@ -54,7 +39,8 @@ struct MYTHIC_API FMythicEffectDurationDisplayData {
     float Period = 0.0f;
 
     bool IsPeriodic() const { return Period > 0.0f && DurationType != EMassEffectLifetime::Instant; }
-    FText GetFormattedText() const;
+    UPROPERTY(BlueprintReadOnly, Category = "Effect")
+    bool bHasDuration = false;
 };
 
 USTRUCT(BlueprintType)
@@ -68,8 +54,6 @@ struct MYTHIC_API FMythicEffectStackingDisplayData {
     int32 StackLimit = 0;
 
     bool CanStack() const { return StackingType != EMassEffectGrouping::Independent && StackLimit != 1; }
-    FText GetFormattedText() const;
-    FText GetRichText() const;
 };
 
 USTRUCT(BlueprintType)
@@ -85,7 +69,9 @@ struct MYTHIC_API FMythicEffectDisplayData {
     UPROPERTY(BlueprintReadOnly, Category = "Effect")
     FMythicEffectStackingDisplayData Stacking;
 
-    FText GetRichText() const;
+    /** Authored explanation for effects whose result depends on the target. */
+    UPROPERTY(BlueprintReadOnly, Category = "Effect")
+    FText DisplayTextOverride;
 };
 
 USTRUCT(BlueprintType)
@@ -160,19 +146,10 @@ public:
 #endif
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
-    static FMythicEffectDisplayData GetEffectDisplayDataFromEntry(const FConsumableEffectEntry &Entry);
-
-    UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
-    static FMythicEffectDisplayData GetEffectDisplayData(TSubclassOf<UMythicEffect> EffectClass);
-
-    UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     FMythicEffectDisplayData GetPrimaryEffectDisplayData() const;
 
     UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
     TArray<FMythicEffectDisplayData> GetAllEffectDisplayData() const;
-
-    UFUNCTION(BlueprintPure, Category = "Mythic|Consumable")
-    FText GetCombinedRichText() const;
 
 private:
     // The order is part of stack equality and the saved wheel selection.

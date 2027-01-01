@@ -11,20 +11,24 @@
 
 #include "MythicUIManagerSubsystem.generated.h"
 
+/** A blocked press can move the mark briefly, or cross-fade a reason into its place. */
+struct FMythicRefusalFrame {
+    float Text = 0.f;
+    float Pulse = 0.f;
+    float Nudge = 0.f;
+    float Rise = 0.f;
+    bool bFinished = true;
+
+    static FMythicRefusalFrame At(float Elapsed, bool bExplain);
+};
+
+DECLARE_DELEGATE_OneParam(FMythicRefusalResponse, const FMythicRefusalFrame &);
+
+class UMythicButtonFeedback;
 class UPrimaryGameLayout;
 class UCommonActivatableWidgetContainerBase;
 class FSubsystemCollectionBase;
 class UObject;
-
-static FSlateBrush OverridenFocusBrush;
-
-UENUM()
-enum ESlateColorOverride: uint8 {
-    Selector,
-    Selection,
-    InactiveSelection,
-    PressedSelection,
-};
 
 UCLASS()
 class UMythicUIManagerSubsystem : public UGameUIManagerSubsystem {
@@ -40,7 +44,14 @@ public:
     virtual void NotifyPlayerDestroyed(UCommonLocalPlayer *Player) override;
 
     /** Reverses from the current opacity. Leaving content is inert immediately. A new target cancels the old completion. */
-    static void Transition(UWidget *Widget, ESlateVisibility Target, FSimpleDelegate Settled = {}, float ShownOpacity = 1.f);
+    static void Transition(UWidget *Widget, ESlateVisibility Target, FSimpleDelegate Settled = {},
+                           float ShownOpacity = 1.f, float RevealDelay = 0.f);
+
+    /** Only buttons moving between rest and full pressure join the running transition clock. */
+    static void AnimatePress(UMythicButtonFeedback &Feedback);
+
+    static bool BeginRefusal(UWidget &Owner, bool bExplain, FMythicRefusalResponse Update);
+    static void CancelRefusal(UWidget &Owner);
 
     /** Defers focus work until the next interface frame, including when the world is paused. */
     static void NextFrame(FSimpleDelegate Task);
@@ -84,30 +95,43 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Mythic UI Manager")
     void RemoveWidgetInstanceFromLayer(FGameplayTag LayerName, const APlayerController *Controller, UCommonActivatableWidget *Widget);
 
-    /************** SLATE OVERRIDES **************/
-    // Overrides the Focus brush in the FCoreStyle.
-    UFUNCTION(BlueprintCallable, Category="Mythic UI Manager | Slate Overrides")
-    static void SetFocusBrush(FSlateBrush InBrush);
-
-    // Overrides the various colors in the FCoreStyle.
-    UFUNCTION(BlueprintCallable, Category="Mythic UI Manager | Slate Overrides")
-    static void SetColorOverride(ESlateColorOverride InColorOverride, FLinearColor InColor);
-
 private:
     // Gear can open immediately after travel, before a cold shader finishes loading.
     UPROPERTY(Transient) TObjectPtr<class UMaterialInterface> PortraitMaterial;
     UPROPERTY(Transient) TObjectPtr<class UMythicStatSummaryLibrary> StatSummaries;
+
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FMythicFieldIndicatorsTest;
+    friend class FMythicFadeTest;
+#endif
 
     struct FTransition {
         float Start = 0.f;
         float End = 0.f;
         float Elapsed = 0.f;
         float Duration = 0.f;
+        float StepLimit = 0.f;
+        uint64 StartFrame = GFrameCounter;
+
+        void Time(float FullDuration, float Delay, bool bReduced);
+        void Advance(float DeltaSeconds);
         ESlateVisibility Target = ESlateVisibility::Collapsed;
         FSimpleDelegate Settled;
     };
 
+    struct FRefusal {
+        FMythicRefusalResponse Update;
+        bool bExplain;
+        float Elapsed = 0.f;
+        float NextSample = 0.f;
+    };
+
+    TMap<TWeakObjectPtr<UWidget>, FRefusal> Refusals;
+    void AdvanceRefusals(float DeltaSeconds);
+    void StartTransitions();
     bool AdvanceTransitions(float DeltaSeconds);
+    bool StepTransitions(float DeltaSeconds, uint64 Frame);
+    TArray<TWeakObjectPtr<UMythicButtonFeedback>, TInlineAllocator<4>> Presses;
     TMap<TWeakObjectPtr<UWidget>, FTransition> Transitions;
     FTSTicker::FDelegateHandle TransitionTick;
 

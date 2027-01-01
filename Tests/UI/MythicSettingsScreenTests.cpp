@@ -4,6 +4,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Components/Image.h"
 #include "UI/Widgets/MythicMenuFrame.h"
+#include "UI/Widgets/MythicSignalSample.h"
 #include "UI/Menu/MythicEscapeMenuWidget.h"
 #include "UI/Menu/MythicMenuShell.h"
 #include "CommonActionWidget.h"
@@ -11,10 +12,12 @@
 #include "InputAction.h"
 #include "CommonButtonBase.h"
 #include "Components/Button.h"
+#include "Components/ButtonSlot.h"
 #include "CommonTextBlock.h"
 #include "Materials/MaterialInterface.h"
 #include "UI/MythicUIStyle.h"
 #include "UI/MythicUIKit.h"
+#include "Itemization/Inventory/ItemDefinition.h"
 #include "Components/UniformGridPanel.h"
 #include "Engine/Engine.h"
 #include "Engine/LocalPlayer.h"
@@ -22,6 +25,7 @@
 #include "UI/Controls/MythicControlsPage.h"
 #include "UI/Widgets/MythicListEntry.h"
 #include "Components/ScrollBox.h"
+#include "Components/ScrollBoxSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Spacer.h"
@@ -30,6 +34,7 @@
 #include "UI/FrontEnd/MythicTitleScreen.h"
 #include "Components/WrapBox.h"
 #include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
 #include "Components/EditableTextBox.h"
 #include "UI/Controls/MythicControlGlyph.h"
 #include "UI/Widgets/MythicButtonFeedback.h"
@@ -42,6 +47,16 @@
 #include "UI/Dialogue/MythicSubtitleWidget.h"
 #include "UI/Widgets/MythicBoundActionButton.h"
 #include "UObject/UnrealType.h"
+#if WITH_EDITOR
+#include "Engine/TextureRenderTarget2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "MaterialShared.h"
+#include "Misc/App.h"
+#include "Misc/ScopeExit.h"
+#include "RHIGlobals.h"
+#include "Slate/WidgetRenderer.h"
+#include "TextureResource.h"
+#endif
 
 namespace {
 const TCHAR *ShellPath = TEXT("/Game/Mythic/UI/Menu/WBP_MenuShell.WBP_MenuShell_C");
@@ -132,6 +147,13 @@ bool FMythicControlsPresentationTest::RunTest(const FString &Parameters) {
         const auto &Bar = Scroll->GetWidgetBarStyle();
         TestTrue(TEXT("The scroll thumb has a wide hit area and no track"), Scroll->GetScrollbarThickness().X >= 12.f
             && Bar.VerticalBackgroundImage.DrawAs == ESlateBrushDrawType::NoDrawType);
+        const auto *Rows = Scroll->GetChildAt(0);
+        const auto *Content = Rows ? Cast<UScrollBoxSlot>(Rows->Slot) : nullptr;
+        if (!TestNotNull(TEXT("The scrolling rows reserve a gutter"), Content)) return false;
+        const float Width = FMath::Max(float(Bar.VerticalTopSlotImage.GetImageSize().X), float(Scroll->GetScrollbarThickness().X));
+        const FMargin Margin = Scroll->GetScrollbarPadding();
+        TestTrue(TEXT("Showing the thumb never shifts the controls or covers a button"),
+            FMath::IsNearlyZero(Width + Margin.Left + Margin.Right) && Content->GetPadding().Right >= Width);
         const auto *Rest = Bar.NormalThumbImage.GetResourceObject();
         const auto *Hover = Bar.HoveredThumbImage.GetResourceObject();
         const auto *Drag = Bar.DraggedThumbImage.GetResourceObject();
@@ -231,6 +253,34 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
 
     const auto *Tabs = Cast<UWrapBox>(Tree->FindWidget(TEXT("Tabs")));
     const auto *Sections = Tree->FindWidget(TEXT("Rail"));
+    const auto Column = [Tree](FName Name) {
+        const auto *Part = Tree->FindWidget(Name);
+        return Part ? Cast<UHorizontalBoxSlot>(Part->Slot) : nullptr;
+    };
+    const auto *Rail = Column(TEXT("RailBox"));
+    const auto *Page = Column(TEXT("Choices"));
+    const auto *Body = Column(TEXT("StandardBody"));
+    const auto *Outside = Column(TEXT("OpenView"));
+    if (!TestTrue(TEXT("The page and its fields have adjustable margins"), Rail && Page && Body && Outside)) return false;
+    for (const auto *Panel : {Rail, Page, Body, Outside}) {
+        TestTrue(TEXT("Settings share available width"), Panel->GetSize().SizeRule == ESlateSizeRule::Fill);
+    }
+    const auto Margins = FMythicSettingsMargins::Read(*Rail, *Page, *Body, *Outside);
+    TestTrue(TEXT("The index and open view both leave room for the settings"),
+             Margins.Index > 0.f && Margins.View > 0.f && Margins.Index + Margins.View < 1.f);
+    const auto *WidthBox = Cast<USizeBox>(Tree->FindWidget(TEXT("PageWidth")));
+    TestTrue(TEXT("The designer sets the preferred reading width"), WidthBox && WidthBox->GetWidthOverride() > 0.f);
+    const float Reading = 1.f - Margins.Index - Margins.View;
+    const float Narrow = (1.f - Margins.Index) / Reading;
+    for (const float Ratio : {1.f, (1.f + Narrow) * .5f, Narrow, Narrow * 2.f}) {
+        const auto Indexed = Margins.Fit(true, Ratio);
+        const auto Single = Margins.Fit(false, Ratio);
+        TestTrue(TEXT("A page without sections centres the same width of controls"),
+                 Single.Index == Single.View && FMath::IsNearlyEqual(Single.Index + Single.View, Indexed.Index + Indexed.View));
+        TestTrue(TEXT("Full and compact tabs give the fields room before they take space from the section list"),
+                 Indexed.Index == Margins.Index && FMath::IsNearlyEqual(1.f - Indexed.Index - Indexed.View,
+                 FMath::Min(Reading * Ratio, 1.f - Margins.Index)));
+    }
     TestTrue(TEXT("Categories can wrap and the section rail can scroll independently"),
         Tabs && Sections && Tabs->GetParent() == Tree->FindWidget(TEXT("TabCues"))
         && Sections->GetParent() == Tree->FindWidget(TEXT("SectionScroll")));
@@ -250,6 +300,12 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
         const auto *RowClass = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Kind).Get());
         const auto *Row = RowClass ? RowClass->GetWidgetTreeArchetype() : nullptr;
         if (!TestNotNull(TEXT("A field is authored in UMG"), Row)) return false;
+#if WITH_EDITORONLY_DATA
+        const auto *Preview = RowClass->GetDefaultObject<UUserWidget>();
+        TestTrue(RowClass->GetName() + TEXT(" opens at row size in Designer"),
+            Preview && Preview->DesignSizeMode == EDesignPreviewSizeMode::Custom
+            && Preview->DesignTimeSize.X > Preview->DesignTimeSize.Y && Preview->DesignTimeSize.Y > 0.);
+#endif
         const auto *Fields = Cast<UStackBox>(Row->FindWidget(TEXT("FieldLayout")));
         const UWidget *Label = Row->FindWidget(TEXT("Text_Label"));
         if (Kind == EControl::Select) {
@@ -275,6 +331,10 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
             const auto *Value = Cast<UCommonTextBlock>(Row->FindWidget(TEXT("Text_Value")));
             const auto *Fit = Value ? Cast<UMythicRowWindow>(Value->GetParent()) : nullptr;
             const auto *Face = Image(TEXT("OptionFace"));
+            const auto *Guide = Row->FindWidget(TEXT("PaletteGuide"));
+            TestTrue(TEXT("Focus and the change mark belong to the control, clear of the samples"),
+                Pointer && Pending && Guide && Pointer->GetParent() == Fields->GetParent()
+                && Pending->GetParent() == Fields->GetParent() && Guide->GetParent() != Fields->GetParent());
             TestTrue(TEXT("Choices wrap in their measured width without shrinking the type"), Fit && !Value->GetAutoWrapText());
             TestNotNull(TEXT("An unavailable choice has its own mark"), Material(Image(TEXT("ReadOnlyMark"))));
             TestTrue(TEXT("The painted current choice is a direct target"), Fit && Material(Face) && Fit->GetParent()
@@ -285,18 +345,157 @@ bool FMythicSettingMarksTest::RunTest(const FString &Parameters) {
         }
         const auto *Track = Image(TEXT("Img_Track"));
         if (!TestNotNull(TEXT("The field has a live material"), Material(Track))) return false;
+        if (Kind == EControl::Toggle) {
+            const auto *Space = Cast<UOverlaySlot>(Track->Slot);
+            TestTrue(TEXT("The switch keeps its own proportions inside a larger target"),
+                Space && Space->GetHorizontalAlignment() == HAlign_Center && Space->GetVerticalAlignment() == VAlign_Center
+                && Track->GetBrush().GetImageSize().X > Track->GetBrush().GetImageSize().Y);
+        }
         if (Kind == EControl::Slider) {
             const auto *Grip = Image(TEXT("Img_Knob"));
             const auto *Place = Cast<UOverlaySlot>(Track->Slot);
             if (!TestNotNull(TEXT("The fill is under the grip"), Place) ||
                 !TestNotNull(TEXT("The grip has a face"), Material(Grip))) return false;
-            const float Radius = Grip->GetBrush().GetImageSize().X * .5f;
+            const FVector2D Size = Grip->GetBrush().GetImageSize();
+            TestEqual(TEXT("A grip is square at rest"), Size.X, Size.Y);
+            const float Radius = Size.X * .5f;
             TestTrue(TEXT("Both ends of the stroke agree with the hit test"),
                 Radius > 0.f && Place->GetPadding().Left == Radius && Place->GetPadding().Right == Radius);
         }
     }
     return true;
 }
+
+#if WITH_EDITOR
+namespace {
+UImage *ControlPaint(const UMythicSettingsScreenBase &Screen, EMythicSettingControl Kind, FName Name) {
+    const auto *Class = Cast<UWidgetBlueprintGeneratedClass>(Screen.GetRowClassFor(Kind).Get());
+    const auto *Tree = Class ? Class->GetWidgetTreeArchetype() : nullptr;
+    const auto *Source = Tree ? Cast<UImage>(Tree->FindWidget(Name)) : nullptr;
+    if (!Source) return nullptr;
+    auto *Image = NewObject<UImage>();
+    Image->SetBrush(Source->GetBrush());
+    auto *Ink = Image->GetDynamicMaterial();
+    if (!Ink) return nullptr;
+    Ink->EnsureIsComplete();
+    auto *Shader = Ink->GetMaterialResource(GMaxRHIShaderPlatform);
+    if (!Shader) return nullptr;
+    Shader->FinishCompilation();
+    Ink->SetScalarParameterValue(FMythicUIStyle::Get().ClothMotionParameter, 1.f);
+    return Image;
+}
+
+// The switch track spans the full width. Only the raised stud covers more than half the height.
+int32 PaintSpan(FWidgetRenderer &Renderer, UImage &Image, FIntPoint Size, bool bStud, int32 &Left) {
+    auto *Target = Renderer.DrawWidget(Image.TakeWidget(), FVector2D(Size.X, Size.Y));
+    auto *Resource = Target ? Target->GameThread_GetRenderTargetResource() : nullptr;
+    TArray<FColor> Pixels;
+    if (!Resource || !Resource->ReadPixels(Pixels) || Pixels.Num() != Size.X * Size.Y) return 0;
+    Left = Size.X;
+    int32 Right = 0;
+    for (int32 X = 0; X < Size.X; ++X) {
+        int32 Depth = 0;
+        for (int32 Y = 0; Y < Size.Y; ++Y) {
+            if (Pixels[Y * Size.X + X].A >= 128) ++Depth;
+        }
+        if (Depth > (bStud ? Size.Y / 2 : 0)) {
+            Left = FMath::Min(Left, X);
+            Right = X + 1;
+        }
+    }
+    return FMath::Max(0, Right - Left);
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicSwitchShapeTest, "Mythic.Arch.UI.Settings.PaintedSwitch",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicSwitchShapeTest::RunTest(const FString &) {
+    if (!FApp::CanEverRender() || GUsingNullRHI) {
+        AddInfo(TEXT("A rendering editor is required to measure the switch."));
+        return true;
+    }
+
+    const auto *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("Settings"), Screen)) return false;
+    const auto Field = [Screen](EMythicSettingControl Kind, FName Name) -> UWidget * {
+        const auto *Class = Cast<UWidgetBlueprintGeneratedClass>(Screen->GetRowClassFor(Kind).Get());
+        const auto *Tree = Class ? Class->GetWidgetTreeArchetype() : nullptr;
+        return Tree ? Tree->FindWidget(Name) : nullptr;
+    };
+    using EControl = EMythicSettingControl;
+    const auto *Number = Cast<USizeBox>(Field(EControl::Slider, TEXT("ValueBox")));
+    const auto *Word = Cast<USizeBox>(Field(EControl::Toggle, TEXT("ValueSize")));
+    if (!TestTrue(TEXT("Switch words and slider values use the same column"),
+                  Word && Number && Word->IsWidthOverride() && Number->IsWidthOverride()
+                  && Word->GetWidthOverride() == Number->GetWidthOverride())) return false;
+
+    const auto *Button = Cast<UButton>(Field(EControl::Toggle, TEXT("Btn_Switch")));
+    const auto *Mark = Field(EControl::Toggle, TEXT("Switch"));
+    const auto *Padding = Mark ? Cast<UButtonSlot>(Mark->Slot) : nullptr;
+    const auto *Box = Cast<UHorizontalBoxSlot>(Number->Slot);
+    const auto *Knob = Cast<UImage>(Field(EControl::Slider, TEXT("Img_Knob")));
+    if (!TestTrue(TEXT("Both stops have a visible target"), Button && Padding && Box && Knob)) return false;
+    const float SliderInset = Number->GetWidthOverride() + Box->GetPadding().Left + .5f * Knob->GetBrush().GetImageSize().X;
+    const float SwitchInset = Button->GetStyle().NormalPadding.Right + Padding->GetPadding().Right;
+    auto *Track = ControlPaint(*Screen, EControl::Toggle, TEXT("Img_Track"));
+    if (!TestNotNull(TEXT("The switch has an adjustable brush and compiled shader"), Track)) return false;
+    auto *Renderer = new FWidgetRenderer();
+    ON_SCOPE_EXIT { BeginCleanup(Renderer); };
+    const auto &Style = FMythicUIStyle::Get();
+    const auto Fill = Track->GetBrush().GetImageSize();
+    const FIntPoint Size(FMath::RoundToInt(Fill.X), FMath::RoundToInt(Fill.Y));
+    for (const bool bOn : {false, true}) {
+        Track->GetDynamicMaterial()->SetVectorParameterValue(Style.ButtonStateParameter, FLinearColor(bOn, 0.f, 0.f, 1.f));
+        int32 Left = 0;
+        const int32 Span = PaintSpan(*Renderer, *Track, Size, true, Left);
+        TestTrue(TEXT("The stud fits its height"), Span > Size.Y / 4 && Span <= Size.Y);
+        TestTrue(bOn ? TEXT("Closed on the right") : TEXT("Open on the left"),
+            bOn ? Left >= Size.X / 2 : Left + Span <= Size.X / 2);
+        if (bOn) {
+            const float StudInset = SwitchInset + Size.X - Left - .5f * Span;
+            TestTrue(FString::Printf(TEXT("On and full volume align (%g and %g from the right)"), StudInset, SliderInset),
+                     FMath::IsNearlyEqual(StudInset, SliderInset, 2.f));
+        }
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicControlAspectTest, "Mythic.Arch.UI.Settings.FixedMarks",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicControlAspectTest::RunTest(const FString &) {
+    if (!FApp::CanEverRender() || GUsingNullRHI) {
+        AddInfo(TEXT("A rendering editor is required to measure the grip and steps."));
+        return true;
+    }
+    const auto *Screen = ResolveSettingsScreen();
+    if (!TestNotNull(TEXT("Settings"), Screen)) return false;
+    auto *Renderer = new FWidgetRenderer();
+    ON_SCOPE_EXIT { BeginCleanup(Renderer); };
+    const auto &Style = FMythicUIStyle::Get();
+    const auto Compare = [this, Screen, Renderer, &Style](EMythicSettingControl Kind, FName Name) {
+        auto *Mark = ControlPaint(*Screen, Kind, Name);
+        if (!TestNotNull(Name.ToString(), Mark)) return;
+        for (const bool bPressed : {false, true}) {
+            auto *Ink = Mark->GetDynamicMaterial();
+            Ink->SetVectorParameterValue(Style.ButtonStateParameter, FLinearColor(0.f, bPressed, 0.f, 1.f));
+            Ink->SetScalarParameterValue(Style.ClothPressParameter, bPressed);
+            for (const int32 Height : {24, 48}) {
+                int32 Left = 0;
+                const int32 Square = PaintSpan(*Renderer, *Mark, {Height, Height}, false, Left);
+                const int32 Wide = PaintSpan(*Renderer, *Mark, {2 * Height, Height}, false, Left);
+                TestTrue(FString::Printf(TEXT("%s at %d px, pressed %d, width %d then %d"), *Name.ToString(),
+                    Height, bPressed, Square, Wide), Square >= Height / 5 && FMath::Abs(Square - Wide) <= 2);
+            }
+        }
+    };
+    Compare(EMythicSettingControl::Slider, TEXT("Img_Knob"));
+    Compare(EMythicSettingControl::Select, TEXT("Img_Left"));
+    Compare(EMythicSettingControl::Select, TEXT("Img_Right"));
+    return !HasAnyErrors();
+}
+#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FMythicSettingsPresentationTest,
@@ -506,6 +705,10 @@ bool FMythicPalettePreviewTest::RunTest(const FString &Parameters) {
     TestTrue(TEXT("The same choice field can show the ten real samples"),
         Tree && Cast<UUniformGridPanel>(Tree->FindWidget(TEXT("PaletteGuide"))));
     auto *Draft = NewObject<UMythicSettingAccess>(NewObject<ULocalPlayer>(GEngine));
+    const auto *Row = Type ? Type->GetDefaultObject<UMythicSettingRowBase>() : nullptr;
+    const auto *Swatch = Row ? Row->SignalExampleClass.GetDefaultObject() : nullptr;
+    const auto *Portrait = Swatch ? Kit->ItemPortraits.Find(Swatch->GradeExample) : nullptr;
+    TestTrue(TEXT("Even an unmarked common pocket has a real item"), Portrait && Portrait->GetResourceObject());
     const int32 Saved = FMythicSignalPalette::Selected();
     const auto Options = Draft->GetAvailableOptions(*Choice);
     TestTrue(TEXT("Original plus a choice of palettes"), Kit->SignalPalettes.Num() >= 2 && Options.Num() == 1 + Kit->SignalPalettes.Num());
@@ -809,6 +1012,17 @@ bool FMythicSettingsActionFooterContractTest::RunTest(const FString &Parameters)
              Style.ActionButtonMinWidth >= 160.0f && Style.ActionButtonMinWidth <= 280.0f);
     TestTrue(TEXT("footer actions retain visible separation"), Style.ActionButtonGap >= 8.0f);
 
+    const auto *Screen = ResolveSettingsScreen();
+    const auto *Layout = Screen ? Cast<UWidgetBlueprintGeneratedClass>(Screen->GetClass()) : nullptr;
+    const auto *Form = Layout ? Layout->GetWidgetTreeArchetype() : nullptr;
+    if (!TestNotNull(TEXT("Authored settings screen"), Form)) return false;
+    const auto *Bar = Form->FindWidget(TEXT("ActionBar"));
+    for (const TCHAR *Name : {TEXT("BackButton"), TEXT("ResetButton"), TEXT("ApplyButton")}) {
+        const auto *Button = Cast<UMythicBoundActionButton>(Form->FindWidget(FName(Name)));
+        const auto *Space = Button ? Cast<USizeBox>(Button->GetParent()) : nullptr;
+        TestTrue(FString::Printf(TEXT("%s keeps its own place on the footer"), Name),
+            Bar && Space && Space->GetParent() == Bar);
+    }
     UClass *ActionClass = Style.ActionButtonClass.LoadSynchronous();
     TestNotNull(TEXT("the configured action button class resolves"), ActionClass);
     if (ActionClass) {

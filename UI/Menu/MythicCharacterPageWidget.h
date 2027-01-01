@@ -163,6 +163,10 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Character")
     TSubclassOf<UMythicItemDetailsWidget> ItemDetailsClass;
 
+    /** Fitting room opened from the mirror beside the character name. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Character")
+    TSubclassOf<UMythicAppearanceWidget> AppearanceClass;
+
 private:
 
     enum class EInventoryPageState : uint8 {

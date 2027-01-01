@@ -6,7 +6,6 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "MythicNarrativeImportSubsystem.generated.h"
 
-struct IConsoleCommand;
 class UObjectiveDefinition;
 class UMythicQuestDefinition;
 class UMythicStorylineDefinition;
@@ -96,6 +95,4 @@ private:
     TMap<FGameplayTag, FString> GraphIdByNpcTag;
 
     TArray<FString> OrderedGraphIds;
-
-    IConsoleCommand *ReloadCommand = nullptr;
 };

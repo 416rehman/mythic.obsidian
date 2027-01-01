@@ -1,6 +1,7 @@
 // Copyright Stellar Games. All Rights Reserved.
 
 #include "MythicProficiencyPageWidget.h"
+#include "UI/Menu/MythicRouteInk.h"
 
 #include "CommonTextBlock.h"
 #include "Algo/BinarySearch.h"
@@ -41,7 +42,6 @@ FText LevelLabel(int32 Level) {
 FVector2D FMythicTradeRoad::PointAt(TConstArrayView<FVector2D> Bends, float Distance) {
     if (Bends.Num() < 2) return Bends.IsEmpty() ? FVector2D::ZeroVector : Bends[0];
 
-    // The ink material follows the same Catmull-Rom curve between the artist's bends.
     const int32 Last = Bends.Num() - 1;
     const float Segment = FMath::Clamp(Distance, 0.f, 1.f) * Last;
     const int32 I = FMath::Min(FMath::FloorToInt(Segment), Last - 1);
@@ -173,10 +173,13 @@ TSoftObjectPtr<UTexture2D> UMythicGrantLine::SymbolFor(const FProficiencyGrantPr
     return {};
 }
 
-void UMythicGrantLine::Present(const FProficiencyGrantPreview &Grant) {
+void UMythicGrantLine::Present(const FProficiencyGrantPreview &Grant, float WrapWidth) {
     if (!Picture->SetStat(Grant.Stat) && !UMythicIllustration::Paint(Picture, Grant.Portrait)) {
         Picture->SetIcon(SymbolFor(Grant));
     }
+    // A banner sizes to its text. Auto wrap would reuse the preceding award's width.
+    Wording->SetAutoWrapText(WrapWidth <= 0.f);
+    Wording->SetWrapTextAt(WrapWidth);
     Wording->SetText(Grant.Description);
 }
 
@@ -286,6 +289,11 @@ void UMythicProficiencyPageWidget::ReleaseSlateResources(bool bReleaseChildren) 
     Super::ReleaseSlateResources(bReleaseChildren);
     SealPool.ReleaseAllSlateResources();
     GrantPool.ReleaseAllSlateResources();
+}
+
+void UMythicProficiencyPageWidget::NativePreConstruct() {
+    Super::NativePreConstruct();
+    if (IsDesignTime() && Road) Road->Follow(CommonLand.Bends);
 }
 
 void UMythicProficiencyPageWidget::NativeOnInitialized() {
@@ -466,8 +474,7 @@ void UMythicProficiencyPageWidget::OpenTrade() {
 TConstArrayView<FVector2D> UMythicProficiencyPageWidget::CurrentBends() const {
     if (bLong) return LongRoad;
     const auto *Route = Drawings.Find(DisplayedTrade);
-    return Route && Route->Bends.Num() >= 2 && Route->Bends.Num() <= BendParameters.Num()
-        ? Route->Bends : CommonLand.Bends;
+    return Route && Road->CanDraw(Route->Bends) ? Route->Bends : CommonLand.Bends;
 }
 
 void UMythicProficiencyPageWidget::TraceRoad(const FProficiencySummary &Progress) {
@@ -476,18 +483,15 @@ void UMythicProficiencyPageWidget::TraceRoad(const FProficiencySummary &Progress
     bLong = false;
     Course.Measure(CurrentBends(), Extent);
     Capacity = Course.Capacity(Spacing);
-    if (Progress.MaxLevel > Capacity && LongRoad.Num() >= 2 && LongRoad.Num() <= BendParameters.Num()) {
+    if (Progress.MaxLevel > Capacity && Road->CanDraw(LongRoad)) {
         bLong = true;
         Course.Measure(CurrentBends(), Extent);
         Capacity = Course.Capacity(Spacing);
     }
     const auto Bends = CurrentBends();
-    auto *Ink = Road->GetDynamicMaterial();
-    if (!Ink || Bends.Num() > BendParameters.Num()) return;
-    Ink->SetScalarParameterValue(BendCountParameter, Bends.Num());
-    for (int32 Index = 0; Index < Bends.Num(); ++Index) {
-        const auto &Bend = Bends[Index];
-        Ink->SetVectorParameterValue(BendParameters[Index], FLinearColor(Bend.X, Bend.Y, 0.f, 0.f));
+    Road->Follow(Bends);
+    if (auto *Ink = Road->GetDynamicMaterial()) {
+        Ink->SetScalarParameterValue(BendCountParameter, Bends.Num());
     }
 }
 

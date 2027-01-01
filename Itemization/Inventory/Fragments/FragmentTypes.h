@@ -66,29 +66,8 @@ struct MYTHIC_API FRollDefinition {
     UPROPERTY(BlueprintReadOnly, EditDefaultsOnly, Category="Presentation")
     FText DisplaySuffix;
 
-    // The number as the rich text prints it. At zero decimals the value truncates to an int, which is what talents
-    // have always shown; the unit only follows the rolled value, never the range, matching the % convention.
-    FString FormatForDisplay(float Value, bool bWithUnit) const {
-        const float Shown = Value * DisplayScale * (bIsPercentage ? 100.0f : 1.0f);
-        FString Number;
-        if (DisplayDecimals > 0) {
-            FNumberFormattingOptions Options;
-            Options.UseGrouping = false;
-            Options.MinimumFractionalDigits = DisplayScale == 1.0f ? DisplayDecimals : 0;
-            Options.MaximumFractionalDigits = DisplayDecimals;
-            Number = FText::AsNumber(Shown, &Options).ToString();
-        }
-        else {
-            Number = FString::Printf(TEXT("%d"), static_cast<int>(Shown));
-        }
-        if (bWithUnit) {
-            if (bIsPercentage) {
-                Number += TEXT("%");
-            }
-            Number += DisplaySuffix.ToString();
-        }
-        return Number;
-    }
+    /** The translated unit belongs to the printed roll, never to its comparison bounds. */
+    FText FormatForDisplay(float Value, bool bWithUnit) const;
 
     bool Serialize(FArchive &Ar) {
         if (!Ar.IsSaveGame()) {
@@ -187,37 +166,15 @@ struct FAbilityDefinition {
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
     TMap<FGameplayTag, FRollDefinition> ParameterRolls;
 
-    // Rich text representation of the ability and its rolled stats. To calculate the rolled value, the following <> tags can be used:
-    //
-    // Example: "<#GAS.Damage> Damage dealt is returned as health" -> "<RichText>10%</RichText><Optional>[Min-Max]</Optional> Damage is returned as health"
+    /** Each <#Gameplay.Tag> stands for one roll. Translations can move or repeat the placeholder. */
     UPROPERTY(BlueprintReadWrite, EditDefaultsOnly, SaveGame)
-    FText RichText = FText::FromString("???");
+    FText RichText;
 
-    // False when the text is empty, mentions no placeholder for a rolled tag, or rolls a tag it has no range for.
-    bool GetRichText(FText &OutRichText, const TArray<FRolledTagSpec> &RolledAttributes) const {
-        if (RichText.IsEmpty()) {
-            return false;
-        }
+    static FString RollKey(FGameplayTag Tag) { return FString::Printf(TEXT("#%s"), *Tag.ToString()); }
 
-        FString Source = RichText.ToString();
-
-        for (const FRolledTagSpec &AttributeRoll : RolledAttributes) {
-            const FString ToReplace = FString::Printf(TEXT("<#%s>"), *AttributeRoll.Tag.ToString());
-            const FRollDefinition *RollDef = ParameterRolls.Find(AttributeRoll.Tag);
-            if (!RollDef || !Source.Contains(ToReplace)) {
-                return false;
-            }
-
-            const FString Replacement = FString::Printf(TEXT("<Roll>%s</><Context>[%s-%s]</>"),
-                                                        *RollDef->FormatForDisplay(AttributeRoll.Value, true),
-                                                        *RollDef->FormatForDisplay(RollDef->Min, false),
-                                                        *RollDef->FormatForDisplay(RollDef->Max, false));
-            Source = Source.Replace(*ToReplace, *Replacement);
-        }
-
-        OutRichText = FText::FromString(Source);
-        return true;
-    }
+    /** Each named token receives either its bound preview or its rolled value. */
+    MYTHIC_API bool GetRichText(FText &OutRichText, const TArray<FRolledTagSpec> &RolledAttributes,
+                                 FFormatNamedArguments Previews = {}) const;
 
     bool operator==(const FAbilityDefinition &Other) const {
         if (ParameterRolls.Num() != Other.ParameterRolls.Num()) {

@@ -64,6 +64,7 @@ public:
 
     /** The same units for the track preview, saved value and optional suffix on keyboard input. */
     static FText FormatNumber(const FMythicSettingDefinition &Def, float Raw);
+    static int32 ResolveDefaultOptionIndex(TConstArrayView<FMythicSettingOption> Options, float Default);
     static TOptional<float> ParseNumber(const FMythicSettingDefinition &Def, FString Input);
 
     /** True when the value is its authored default, so a row can mark itself as changed. */

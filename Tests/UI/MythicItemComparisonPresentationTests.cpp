@@ -3,7 +3,11 @@
 #include "Misc/AutomationTest.h"
 #include "Internationalization/BreakIterator.h"
 
+#include "Itemization/Affixes/MythicAffixDefinition.h"
 #include "Itemization/Inventory/ViewModels/MythicTags_ItemMetrics.h"
+#include "Stats/MythicStatDefinition.h"
+#include "System/MythicAssetManager.h"
+#include "UI/ViewModels/MythicAffixViewData.h"
 #include "UI/Inventory/MythicItemComparisonPresentation.h"
 #include "UI/MythicUIStyle.h"
 #include "Player/MythicLocalPlayer.h"
@@ -238,6 +242,83 @@ bool FMythicSideBySideComparisonTest::RunTest(const FString &) {
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicAuthoredRollTest, "Mythic.UI.Items.AuthoredRolls",
+    EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
+
+bool FMythicAuthoredRollTest::RunTest(const FString &) {
+    using EOp = EMassAbilityOperation;
+    auto &Assets = UAssetManager::Get();
+    const auto Read = [&Assets](FName Tag) {
+        const auto Path = Assets.GetPrimaryAssetPath(FPrimaryAssetId(UMythicAssetManager::StatDefinitionType, Tag));
+        return Cast<UMythicStatDefinition>(Path.TryLoad());
+    };
+    const auto *Armor = Read(TEXT("Stat.Attribute.Armor"));
+    const auto *Crit = Read(TEXT("Stat.Attribute.CriticalHitChance"));
+    const auto *Power = Read(TEXT("Stat.Attribute.Power"));
+    const auto *Duration = Read(TEXT("Stat.Attribute.BurnDurationMultiplier"));
+    const auto *Damage = Read(TEXT("Stat.Attribute.DamagePerHit"));
+    if (!TestTrue(TEXT("the card has authored stats"), Armor && Crit && Power && Duration && Damage)) return false;
+
+    const auto Range = [](int32 From, FText To) {
+        return FText::Format(NSLOCTEXT("MythicStats", "RollRange", "[{0}–{1}]"), FText::AsNumber(From), To).ToString();
+    };
+    FNumberFormattingOptions Signed;
+    Signed.SetAlwaysSign(true);
+    FMythicAffixValueViewData Roll;
+    TestTrue(TEXT("armour roll"), Roll.SetModifier(*Armor, EOp::AddBase, 12.f));
+    TestTrue(TEXT("authored name"), !Roll.StatLabel.IsEmpty() && Roll.StatLabel.IdenticalTo(Armor->DisplayName));
+    TestEqual(TEXT("a gain reads as good"), Roll.ComparisonDirection, EMythicStatComparisonDirection::HigherIsBetter);
+    TestEqual(TEXT("signed points"), Roll.FormattedValue.ToString(), FText::AsNumber(12, &Signed).ToString());
+    TestTrue(TEXT("chance roll"), Roll.SetModifier(*Crit, EOp::AddBase, .15f));
+    TestEqual(TEXT("percentage"), Roll.FormattedValue.ToString(), FText::AsPercent(.15, &Signed).ToString());
+    const auto Benefit = Roll.FormatContribution().ToString();
+    TestTrue(TEXT("Chance uses the same displayed percent on a remedy"),
+        Benefit.Contains(Crit->DisplayName.ToString()) && Benefit.Contains(Roll.FormattedValue.ToString()));
+    Roll.SetRollBand(.1f, .25f);
+    TestEqual(TEXT("chance uses one local unit"), Roll.FormattedRange.ToString(), Range(10, FText::AsPercent(.25)));
+    TArray<FHistoricTextFormatData> History;
+    FTextInspector::GetHistoricFormatData(Roll.FormattedRange, History);
+    TestFalse(TEXT("limits keep their format history"), History.IsEmpty());
+    TestTrue(TEXT("power roll"), Roll.SetModifier(*Power, EOp::AddBase, 8.f));
+    TestTrue(TEXT("a new roll starts without the previous range"), Roll.FormattedRange.IsEmpty());
+    Roll.SetRollBand(4.f, 9.f);
+    TestEqual(TEXT("whole points"), Roll.FormattedValue.ToString(), FText::AsNumber(8, &Signed).ToString());
+    TestEqual(TEXT("power range"), Roll.FormattedRange.ToString(), Range(4, FText::AsNumber(9)));
+    TestTrue(TEXT("burn duration"), Roll.SetModifier(*Duration, EOp::AddBase, .1f));
+    Roll.SetRollBand(.06f, .16f);
+    TestEqual(TEXT("adding percentage points"), Roll.FormattedValue.ToString(), FText::AsPercent(.1, &Signed).ToString());
+    TestEqual(TEXT("matching units"), Roll.FormattedRange.ToString(), Range(6, FText::AsPercent(.16)));
+
+    TestTrue(TEXT("division"), Roll.SetModifier(*Duration, EOp::DivideAdditive, 2.f));
+    Roll.SetRollBand(1.f, 2.f);
+    TestEqual(TEXT("a larger divisor reduces the result"), Roll.FormattedValue.ToString(), FText::AsPercent(-.5, &Signed).ToString());
+    TestEqual(TEXT("range in target space"), Roll.FormattedRange.ToString(), Range(-50, FText::AsPercent(0.)));
+    Roll.ComparisonDirection = EMythicStatComparisonDirection::LowerIsBetter;
+    TestTrue(TEXT("Halving a harmful duration is a benefit"), Roll.FormatContribution().ToString().Contains(TEXT("<Pos>")));
+    Roll.ComparisonDirection = EMythicStatComparisonDirection::HigherIsBetter;
+    TestTrue(TEXT("Halving a beneficial duration is a loss"), Roll.FormatContribution().ToString().Contains(TEXT("<Neg>")));
+    Roll.ComparisonDirection = EMythicStatComparisonDirection::Neutral;
+    TestTrue(TEXT("An unordered change stays neutral"), Roll.FormatContribution().ToString().Contains(TEXT("<Val>")));
+    TestTrue(TEXT("An override states the target without predicting the change"),
+        Roll.SetModifier(*Power, EOp::Override, 5.f) && Roll.FormatContribution().ToString().Contains(TEXT("<Val>")));
+    TestFalse(TEXT("no divide by zero"), Roll.SetModifier(*Duration, EOp::DivideAdditive, 0.f));
+    TestTrue(TEXT("An invalid divisor leaves no offer"), Roll.FormatContribution().IsEmpty());
+    TestTrue(TEXT("invalid rolls leave nothing behind"), Roll.StatLabel.IsEmpty() && Roll.FormattedRange.IsEmpty());
+
+    FMythicAffixMagnitudeBand Band;
+    Band.Min = 6.f;
+    Band.Max = 11.f;
+    Band.ScaleMode = EMythicAffixScaleMode::Linear;
+    Band.LinearPerItemLevel = 1.f;
+    float Minimum = 0.f;
+    float Maximum = 0.f;
+    TestTrue(TEXT("item level"), UMythicAffixDefinition::ResolveMagnitudeBand(Band, 50, Minimum, Maximum));
+    TestTrue(TEXT("damage roll"), Roll.SetModifier(*Damage, EOp::AddBase, 60.f));
+    Roll.SetRollBand(Minimum, Maximum);
+    TestEqual(TEXT("scaled limits"), Roll.FormattedRange.ToString(), Range(56, FText::AsNumber(61)));
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicPerfectRollTest, "Mythic.UI.Items.PerfectRoll",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
@@ -250,7 +331,8 @@ bool FMythicPerfectRollTest::RunTest(const FString &) {
     TestTrue(TEXT("perfect top endpoint"), Value.bPerfectRoll && !Value.FormattedRange.IsEmpty());
     Value.NumberPresentation.Format = EMythicStatFormat::Percent;
     Value.SetRollBand(.05f, .12f);
-    TestEqual(TEXT("one unit per range"), Value.FormattedRange.ToString(), FString(TEXT("[5–12%]")));
+    TestEqual(TEXT("one unit per range"), Value.FormattedRange.ToString(),
+              FText::Format(NSLOCTEXT("MythicStats", "RollRange", "[{0}–{1}]"), FText::AsNumber(5), FText::AsPercent(.12)).ToString());
     Value.RawValue = 1.99999f;
     Value.SetRollBand(1.f, 2.f);
     TestFalse(TEXT("rounded near miss"), Value.bPerfectRoll);
@@ -308,6 +390,12 @@ bool FMythicItemReadingTest::RunTest(const FString &) {
     TestEqual(TEXT("Shown ranges keep their style with one space, even with adjacent tags"),
               FMythicItemFacts::FormatEffect(Description, true).ToString(),
               FString(TEXT("Adds <Roll>5</>\u00a0<Context>[3\u22126]</> in <Roll>9\u00a0s</>\u00a0<Context>[6\u221212\u00a0s]</>.")));
+    const auto Timed = FText::Format(INVTEXT("<Roll>{0} s</> <Context>[1-4]</>"), FText::AsNumber(2.5));
+    const FText TimedReading = FMythicItemFacts::FormatEffect(Timed, false);
+    TestEqual(TEXT("A rolled duration uses the local decimal separator"),
+        TimedReading.ToString(), FString(TEXT("<Roll>")) + FText::AsNumber(2.5).ToString() + TEXT("\u00a0s</>"));
+    TestEqual(TEXT("A different display language cannot replace the source wording"),
+        TimedReading.BuildSourceString(), FString(TEXT("<Roll>")) + FText::AsNumber(2.5).BuildSourceString() + TEXT("\u00a0s</>"));
     const auto Unrolled = FText::FromString(TEXT("Restore <Roll>10–20%</> within <Roll>4–6 s</>."));
     TestEqual(TEXT("unrolled endpoints stay with each other even when extra ranges are off"),
         FMythicItemFacts::FormatEffect(Unrolled, false).ToString(),

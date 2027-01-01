@@ -55,6 +55,7 @@ public:
     void InitializeControls(UMythicControlsComponent* Owner);
     bool IsCapturing() const { return CaptureControl!=EMythicControl::Count; }
     void CancelCapture();
+    void RefreshCancelHint();
     bool CanRestoreKey() const;
     bool CanClearKey() const;
     void RestoreKey();
@@ -93,6 +94,7 @@ private:
     void RefreshFooterNavigation();
     void PublishFocusHelp(UCommonButtonBase* Button);
     TWeakObjectPtr<UWidget> FollowingSetting;
+    bool UsingGamepad() const;
     void BeginCapture(EMythicControl Control,bool bGamepad);
     bool StartCaptureInput();
     void StopCaptureInput();
@@ -163,6 +165,8 @@ private:
     FKey Original;
     FKey PendingBack;
     double BackPressedAt = 0.0;
+    // The player can use either device to edit either column.
+    bool bSelectedWithGamepad = false;
     bool bLastPad = false;
     FText ReviewIssue;
     EMythicControl CaptureControl=EMythicControl::Count;

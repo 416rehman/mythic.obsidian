@@ -1,6 +1,11 @@
 
 #include "Misc/AutomationTest.h"
+#include "Character/Appearance/MythicAppearanceCatalog.h"
+#include "Misc/ScopeExit.h"
 #include "Engine/GameInstance.h"
+#include "GameFramework/OnlineReplStructs.h"
+#include "OnlineSubsystemNames.h"
+#include "OnlineSubsystemTypes.h"
 #include "Kismet/GameplayStatics.h"
 #include "Subsystem/SaveSystem/MythicSaveGame.h"
 #include "Tests/SaveSystem/MythicSlotFrameFixture.h"
@@ -21,6 +26,19 @@ bool FMythicPerPlayerSaveSlotTest::RunTest(const FString &Parameters) {
     // EOS ids join two account ids with a bar, which no save file name may hold.
     TestFalse(TEXT("an EOS-style id resolves to a slot that is a valid file name"),
               UMythicSaveGameSubsystem::ResolveAccountCharacterSlot(TEXT("0002a1b2|0003c4d5")).Contains(TEXT("|")));
+
+    const auto Local = [](const TCHAR *Id, FName Service, int32 Index) {
+        const FUniqueNetIdRef User = FUniqueNetIdString::Create(FString(Id), Service);
+        return UMythicSaveGameSubsystem::ResolveLocalProfile(FUniqueNetIdRepl(User), Index);
+    };
+    const FString Offline = UMythicSaveGameSubsystem::ResolveLocalProfile({}, 0);
+    TestFalse(TEXT("The first offline player has a profile"), Offline.IsEmpty());
+    TestEqual(TEXT("A LAN id keeps the offline roster"), Local(TEXT("first"), NULL_SUBSYSTEM, 0), Offline);
+    TestEqual(TEXT("Restarting the LAN service keeps that roster"), Local(TEXT("later"), NULL_SUBSYSTEM, 0), Offline);
+    TestNotEqual(TEXT("A second local player has a separate roster"), Local(TEXT("first"), NULL_SUBSYSTEM, 1), Offline);
+    TestTrue(TEXT("No roster without a local player or account"), Local(TEXT("later"), NULL_SUBSYSTEM, INDEX_NONE).IsEmpty());
+    TestEqual(TEXT("An account keeps its own roster"), Local(TEXT("accountA"), TEXT("TestAccount"), 1), SlotA);
+    TestNotEqual(TEXT("Changing accounts does not adopt the offline roster"), SlotA, Offline);
 
     const FString FirstGuest = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(FGuid::NewGuid());
     TestNotEqual(TEXT("two guest profiles have different slots"), FirstGuest,
@@ -92,5 +110,47 @@ bool FMythicCreateNewCharacterStubTest::RunTest(const FString &Parameters) {
     }
     TestFalse(TEXT("manifest entry is gone after delete"), bStillListed);
 
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FMythicFirstVisitTest, "Mythic.Arch.UI.FirstVisit",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FMythicFirstVisitTest::RunTest(const FString &) {
+    const auto *Catalog = UMythicAppearanceCatalog::Get();
+    if (!TestNotNull(TEXT("the appearance catalogue is ready"), Catalog)) return false;
+    auto *Saves = NewObject<UMythicSaveGameSubsystem>(NewObject<UGameInstance>());
+    const FString Slot = UMythicSaveGameSubsystem::ResolveGuestCharacterSlot(FGuid::NewGuid());
+    if (!TestFalse(TEXT("the test visit has its own slot"), UGameplayStatics::DoesSaveGameExist(Slot, 0))) return false;
+    ON_SCOPE_EXIT {
+        if (UGameplayStatics::DoesSaveGameExist(Slot, 0)) Saves->DeleteCharacter(Slot);
+    };
+
+    FText Error;
+    FMythicFirstVisit Visit;
+    Visit.DisplayName = TEXT("  ");
+    Visit.Look = Catalog->DefaultRecipe;
+    TestFalse(TEXT("the host refuses a blank name"), Saves->CreateVisitor(Slot, Visit, Error));
+    Visit.DisplayName = TEXT("  Maia Vale  ");
+    Visit.Look.Head = TEXT("MissingFirstVisitHead");
+    TestFalse(TEXT("the host refuses an invalid look"), Saves->CreateVisitor(Slot, Visit, Error));
+    TestFalse(TEXT("no partial character was created"), UGameplayStatics::DoesSaveGameExist(Slot, 0));
+
+    Visit.Look = Catalog->DefaultRecipe;
+    Visit.Look.Hair = Visit.Look.Hair == TEXT("Bald") ? TEXT("Adventurer") : TEXT("Bald");
+    if (!TestTrue(TEXT("the server wrote the first visit"), Saves->CreateVisitor(Slot, Visit, Error))) return false;
+    TestTrue(TEXT("an earlier refusal is cleared"), Error.IsEmpty());
+    const auto SavedLook = Visit.Look;
+    Visit.DisplayName = TEXT("Other");
+    Visit.Look = Catalog->DefaultRecipe;
+    TestFalse(TEXT("a returning guest cannot replace the host's character"), Saves->CreateVisitor(Slot, Visit, Error));
+    const auto *Loaded = FMythicSlotFrameFixture::Read(Slot);
+    if (!TestNotNull(TEXT("the host can read the visit"), Loaded)) return false;
+    const auto &Character = Loaded->CharacterData;
+    TestEqual(TEXT("the slot came from the server"), Character.CharacterID, Slot);
+    TestEqual(TEXT("the first name survived"), Character.CharacterName, FString(TEXT("Maia Vale")));
+    TestTrue(TEXT("the original look survived"), Character.bHasAppearanceRecipe && Character.AppearanceRecipe == SavedLook);
+    TestTrue(TEXT("the host still supplies starting gear"), Character.bStartingLoadoutPending);
     return true;
 }

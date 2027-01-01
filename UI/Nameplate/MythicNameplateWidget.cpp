@@ -1,9 +1,10 @@
 #include "UI/Nameplate/MythicNameplateWidget.h"
 #include "UI/MythicSignalPalette.h"
 
-#include "Blueprint/WidgetTree.h"
+#include "UI/MythicUIManagerSubsystem.h"
+#include "UI/MythicUIStyle.h"
 #include "Components/HorizontalBox.h"
-#include "Components/HorizontalBoxSlot.h"
+#include "Engine/Texture2D.h"
 #include "Components/Image.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
@@ -117,23 +118,13 @@ const FMythicNameplateIconToken *ResolvePrimarySemanticIcon(
 }
 } // namespace
 
-void UMythicNameplateWidget::NativeOnInitialized() {
-    Super::NativeOnInitialized();
-    PrewarmStatusBadges();
-}
-
 void UMythicNameplateWidget::NativeConstruct() {
     Super::NativeConstruct();
-    // NativeOnInitialized is one-shot, but pooled widgets can reconstruct
-    // after their HUD layer is removed and re-added.
-    PrewarmStatusBadges();
     RefreshNativeBindings();
 }
 
 void UMythicNameplateWidget::NativeDestruct() {
     ResetStatusBadges();
-    // Dynamic badge children remain owned by WidgetTree and are retained for
-    // the next reconstruction of this prewarmed pool slot.
     Super::NativeDestruct();
 }
 
@@ -235,7 +226,6 @@ void UMythicNameplateWidget::ResetNativeBindings() {
     ApplyOptionalIcon(SemanticIcon, SemanticIconBox, nullptr);
     ApplyOptionalText(LevelText, FText::GetEmpty());
     ApplyOptionalText(HealthPercentText, FText::GetEmpty());
-    ApplyOptionalText(StatusText, FText::GetEmpty());
     ResetStatusBadges();
     if (HealthBar) {
         HealthBar->PresentHealth(0.f, false, RenderPreferences.bReducedMotion);
@@ -277,16 +267,9 @@ void UMythicNameplateWidget::ApplyVisualStyle(
                             SecondaryTextColor);
     ConfigureSingleLineText(HealthPercentText, SecondaryFont,
                             SecondaryTextColor);
-    ConfigureSingleLineText(StatusText, SecondaryFont,
-                            PrimaryTextColor);
-    ConfigureSingleLineText(StatusOverflowText, SecondaryFont,
-                            SecondaryTextColor);
-
-    for (UTextBlock *Label : StatusBadgeLabels) {
-        ConfigureSingleLineText(Label, SecondaryFont, PrimaryTextColor);
-    }
-    for (UTextBlock *Stack : StatusBadgeStacks) {
-        ConfigureSingleLineText(Stack, SecondaryFont, PrimaryTextColor);
+    ConfigureSingleLineText(StatusOverflowText, SecondaryFont, SecondaryTextColor);
+    for (int32 I = 0, N = ConditionCount(); I < N; ++I) {
+        if (auto *Mark = ConditionAt(I)) Mark->SetInk(SecondaryFont, PrimaryTextColor);
     }
 
     if (HealthBar) {
@@ -297,182 +280,79 @@ void UMythicNameplateWidget::ApplyVisualStyle(
     }
 }
 
-void UMythicNameplateWidget::PrewarmStatusBadges() {
-    if (!StatusBadgeHost || !WidgetTree || !StatusBadgeRoots.IsEmpty()) {
-        return;
-    }
-
-    StatusBadgeRoots.Reserve(StatusBadgeCapacity);
-    StatusBadgeIconBoxes.Reserve(StatusBadgeCapacity);
-    StatusBadgeIcons.Reserve(StatusBadgeCapacity);
-    StatusBadgeLabels.Reserve(StatusBadgeCapacity);
-    StatusBadgeStacks.Reserve(StatusBadgeCapacity);
-
-    for (int32 Index = 0; Index < StatusBadgeCapacity; ++Index) {
-        UHorizontalBox *BadgeRoot =
-            WidgetTree->ConstructWidget<UHorizontalBox>();
-        USizeBox *IconBox = WidgetTree->ConstructWidget<USizeBox>();
-        UImage *Icon = WidgetTree->ConstructWidget<UImage>();
-        UTextBlock *Label = WidgetTree->ConstructWidget<UTextBlock>();
-        UTextBlock *Stack = WidgetTree->ConstructWidget<UTextBlock>();
-        if (!BadgeRoot || !IconBox || !Icon || !Label || !Stack) {
-            break;
-        }
-
-        IconBox->SetWidthOverride(18.0f);
-        IconBox->SetHeightOverride(18.0f);
-        IconBox->AddChild(Icon);
-        BadgeRoot->AddChildToHorizontalBox(IconBox);
-        if (UHorizontalBoxSlot *LabelSlot =
-                BadgeRoot->AddChildToHorizontalBox(Label)) {
-            LabelSlot->SetPadding(FMargin(3.0f, 0.0f, 0.0f, 0.0f));
-            LabelSlot->SetVerticalAlignment(VAlign_Center);
-        }
-        if (UHorizontalBoxSlot *StackSlot =
-                BadgeRoot->AddChildToHorizontalBox(Stack)) {
-            StackSlot->SetPadding(FMargin(2.0f, 0.0f, 0.0f, 0.0f));
-            StackSlot->SetVerticalAlignment(VAlign_Center);
-        }
-        if (UHorizontalBoxSlot *RootSlot =
-                StatusBadgeHost->AddChildToHorizontalBox(BadgeRoot)) {
-            RootSlot->SetPadding(FMargin(0.0f, 0.0f, 5.0f, 0.0f));
-            RootSlot->SetVerticalAlignment(VAlign_Center);
-        }
-
-        Label->SetAutoWrapText(false);
-        Label->SetTextOverflowPolicy(ETextOverflowPolicy::Ellipsis);
-        Stack->SetAutoWrapText(false);
-        BadgeRoot->SetVisibility(ESlateVisibility::Collapsed);
-
-        StatusBadgeRoots.Add(BadgeRoot);
-        StatusBadgeIconBoxes.Add(IconBox);
-        StatusBadgeIcons.Add(Icon);
-        StatusBadgeLabels.Add(Label);
-        StatusBadgeStacks.Add(Stack);
-    }
-
-    StatusOverflowText = WidgetTree->ConstructWidget<UTextBlock>();
-    if (StatusOverflowText) {
-        StatusOverflowText->SetAutoWrapText(false);
-        StatusOverflowText->SetTextOverflowPolicy(
-            ETextOverflowPolicy::Ellipsis);
-        StatusOverflowText->SetVisibility(ESlateVisibility::Collapsed);
-        if (UHorizontalBoxSlot *OverflowSlot =
-                StatusBadgeHost->AddChildToHorizontalBox(
-                    StatusOverflowText)) {
-            OverflowSlot->SetVerticalAlignment(VAlign_Center);
-        }
-    }
-    StatusBadgeHost->SetVisibility(ESlateVisibility::Collapsed);
+void UMythicNameplateCondition::SetInk(const FSlateFontInfo &Font, const FLinearColor &Color) {
+    ConfigureSingleLineText(Caption, Font, Color);
+    ConfigureSingleLineText(Count, Font, Color);
 }
 
-void UMythicNameplateWidget::RefreshStatusBadges(
-    const FMythicNameplateProjection &Projection) {
-    if (!StatusBadgeHost || StatusBadgeRoots.IsEmpty()) {
-        ApplyOptionalText(
-            StatusText,
-            Projection.Statuses.IsEmpty()
-                ? FText::GetEmpty()
-                : Projection.Statuses[0].ResolvedLabel);
-        return;
+void UMythicNameplateCondition::Present(const FMythicNameplateStatusCandidate &Status, bool bShowName) {
+    // Only the director can disclose an icon. An unavailable mark uses the resolved label immediately.
+    UTexture2D *Texture = Status.Icon.Get();
+    if (Icon->GetBrush().GetResourceObject() != Texture) Icon->SetBrushFromTexture(Texture);
+    auto Tint = Status.DisplayColor.GetClamped();
+    Tint.A = 1.f;
+    Icon->SetColorAndOpacity(Tint);
+    Bounds->SetVisibility(Texture ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+    ApplyOptionalText(Caption, !Texture || bShowName ? Status.ResolvedLabel : FText());
+    ApplyOptionalText(Count, Status.StackCount > 1
+        ? FText::Format(LOCTEXT("StatusStack", "×{0}"), FText::AsNumber(Status.StackCount)) : FText());
+#if WITH_ACCESSIBILITY
+    FMythicUIStyle::Describe(*this, Status.StackCount > 1
+        ? FText::Format(LOCTEXT("StatusStackReading", "{0}. Stacks {1}"), Status.ResolvedLabel, FText::AsNumber(Status.StackCount))
+        : Status.ResolvedLabel);
+#endif
+    if (!IsVisible()) UMythicUIManagerSubsystem::Transition(this, ESlateVisibility::HitTestInvisible);
+}
+
+void UMythicNameplateCondition::Clear() {
+    // The plate fades as a unit. A different subject must never inherit even one frame of this icon.
+    if (IsVisible()) {
+        UMythicUIManagerSubsystem::CancelTransition(this);
+        SetVisibility(ESlateVisibility::Collapsed);
     }
+    if (Icon->GetBrush().GetResourceObject()) Icon->SetBrushFromTexture(nullptr);
+    Icon->SetColorAndOpacity(FLinearColor::White);
+    Bounds->SetVisibility(ESlateVisibility::Collapsed);
+    ApplyOptionalText(Caption, FText());
+    ApplyOptionalText(Count, FText());
+#if WITH_ACCESSIBILITY
+    FMythicUIStyle::Describe(*this, FText());
+#endif
+}
 
-    ApplyOptionalText(StatusText, FText::GetEmpty());
-    const int32 VisibleCount = FMath::Min3(
-        Projection.Statuses.Num(), StatusBadgeRoots.Num(),
-        StatusBadgeCapacity);
-    for (int32 Index = 0; Index < StatusBadgeRoots.Num(); ++Index) {
-        UHorizontalBox *Root = StatusBadgeRoots[Index];
-        USizeBox *IconBox = StatusBadgeIconBoxes[Index];
-        UImage *Icon = StatusBadgeIcons[Index];
-        UTextBlock *Label = StatusBadgeLabels[Index];
-        UTextBlock *Stack = StatusBadgeStacks[Index];
-        if (Index >= VisibleCount) {
-            if (Icon) {
-                Icon->SetBrushFromTexture(nullptr);
-            }
-            if (Root) {
-                Root->SetVisibility(ESlateVisibility::Collapsed);
-            }
-            continue;
-        }
+int32 UMythicNameplateWidget::ConditionCount() const {
+    return StatusBadgeHost && StatusOverflowText ? StatusBadgeHost->GetChildIndex(StatusOverflowText) : 0;
+}
 
-        const FMythicNameplateStatusCandidate &Status =
-            Projection.Statuses[Index];
-        UTexture2D *ResidentIcon = Status.Icon.Get();
-        const bool bHasResidentIcon = ResidentIcon != nullptr;
-        if (Icon) {
-            Icon->SetBrushFromTexture(ResidentIcon, false);
-            FLinearColor IconTint = Status.DisplayColor.GetClamped();
-            // Status identity belongs to the glyph, not a colored rail or
-            // backplate. Keep the glyph opaque and let the owning nameplate's
-            // distance/transition opacity fade the complete badge uniformly.
-            IconTint.A = 1.0f;
-            Icon->SetColorAndOpacity(IconTint);
-        }
-        if (IconBox) {
-            IconBox->SetVisibility(bHasResidentIcon
-                ? ESlateVisibility::SelfHitTestInvisible
-                : ESlateVisibility::Collapsed);
-        }
+UMythicNameplateCondition *UMythicNameplateWidget::ConditionAt(int32 Index) const {
+    return StatusBadgeHost ? Cast<UMythicNameplateCondition>(StatusBadgeHost->GetChildAt(Index)) : nullptr;
+}
 
-        const bool bShowResolvedLabel =
-            !bHasResidentIcon
-            || (RenderPreferences.bShowStatusText && Index == 0);
-        ApplyOptionalText(Label, bShowResolvedLabel
-            ? Status.ResolvedLabel : FText::GetEmpty());
-        ApplyOptionalText(
-            Stack,
-            Status.StackCount > 1
-                ? FText::Format(LOCTEXT("StatusStack", "x{0}"),
-                                FText::AsNumber(Status.StackCount))
-                : FText::GetEmpty());
-        if (Root) {
-            Root->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+void UMythicNameplateWidget::RefreshStatusBadges(const FMythicNameplateProjection &Projection) {
+    if (!StatusBadgeHost) return;
+    for (int32 Index = 0, N = ConditionCount(); Index < N; ++Index) {
+        auto *Mark = ConditionAt(Index);
+        if (!Mark) continue;
+        if (Projection.Statuses.IsValidIndex(Index)) {
+            Mark->Present(Projection.Statuses[Index], RenderPreferences.bShowStatusText && Index == 0);
+        } else if (Mark->IsVisible()) {
+            Mark->Clear();
         }
     }
-
-    ApplyOptionalText(
-        StatusOverflowText,
-        Projection.StatusOverflowCount > 0
-            ? FText::Format(LOCTEXT("StatusOverflow", "+{0}"),
-                            FText::AsNumber(
-                                Projection.StatusOverflowCount))
-            : FText::GetEmpty());
-    StatusBadgeHost->SetVisibility(
-        VisibleCount > 0 || Projection.StatusOverflowCount > 0
-            ? ESlateVisibility::SelfHitTestInvisible
-            : ESlateVisibility::Collapsed);
+    const bool bOverflow = Projection.StatusOverflowCount > 0;
+    ApplyOptionalText(StatusOverflowText, bOverflow
+        ? FText::Format(LOCTEXT("StatusOverflow", "+{0}"), FText::AsNumber(Projection.StatusOverflowCount)) : FText());
+    StatusBadgeHost->SetVisibility(!Projection.Statuses.IsEmpty() || bOverflow
+        ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UMythicNameplateWidget::ResetStatusBadges() {
-    for (int32 Index = 0; Index < StatusBadgeRoots.Num(); ++Index) {
-        if (StatusBadgeIcons.IsValidIndex(Index)
-            && StatusBadgeIcons[Index]) {
-            StatusBadgeIcons[Index]->SetBrushFromTexture(nullptr);
-            StatusBadgeIcons[Index]->SetColorAndOpacity(
-                FLinearColor::White);
-        }
-        if (StatusBadgeIconBoxes.IsValidIndex(Index)
-            && StatusBadgeIconBoxes[Index]) {
-            StatusBadgeIconBoxes[Index]->SetVisibility(
-                ESlateVisibility::Collapsed);
-        }
-        if (StatusBadgeLabels.IsValidIndex(Index)) {
-            ApplyOptionalText(StatusBadgeLabels[Index], FText::GetEmpty());
-        }
-        if (StatusBadgeStacks.IsValidIndex(Index)) {
-            ApplyOptionalText(StatusBadgeStacks[Index], FText::GetEmpty());
-        }
-        if (StatusBadgeRoots[Index]) {
-            StatusBadgeRoots[Index]->SetVisibility(
-                ESlateVisibility::Collapsed);
-        }
+    if (!StatusBadgeHost) return;
+    for (int32 I = 0, N = ConditionCount(); I < N; ++I) {
+        if (auto *Mark = ConditionAt(I); Mark && Mark->IsVisible()) Mark->Clear();
     }
-    ApplyOptionalText(StatusOverflowText, FText::GetEmpty());
-    if (StatusBadgeHost) {
-        StatusBadgeHost->SetVisibility(ESlateVisibility::Collapsed);
-    }
+    ApplyOptionalText(StatusOverflowText, FText());
+    StatusBadgeHost->SetVisibility(ESlateVisibility::Collapsed);
 }
 
 #undef LOCTEXT_NAMESPACE

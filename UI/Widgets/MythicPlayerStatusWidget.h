@@ -16,6 +16,23 @@ class UMythicRuneHudCellWidget;
 class UMythicControlGlyph;
 class UMythicCombatUtilityComponent;
 
+/** The damage RPC and the replicated resource sample may arrive in either order. */
+struct FMythicWardBreak {
+    void Announce() { bPending = true; }
+    void Observe(float Fraction) {
+        if (bPending && Fraction <= 0.f) {
+            bBroken = true;
+            bPending = false;
+        }
+        if (Fraction > 0.f) bBroken = false;
+    }
+    bool IsBroken() const { return bBroken; }
+
+private:
+    bool bPending = false;
+    bool bBroken = false;
+};
+
 USTRUCT()
 struct FMythicVitalBar {
     GENERATED_BODY()
@@ -29,9 +46,18 @@ struct FMythicVitalBar {
     float Target = 1.0f;
     float Chip = 1.0f;
     int32 PresentedValue = INDEX_NONE;
+    int32 PresentedMaximum = INDEX_NONE;
+    bool bWarning = false;
+
+    /** The fraction can stay fixed while gear changes both numbers. */
+    bool UpdateReading(float Current, float Maximum = 0.f, bool bWarn = false);
 
     float HitFlash = 0.0f;
     float HealGlow = 0.0f;
+
+    /** Bend the feather or part the shield without displacing the liquid level. */
+    float Strain = 0.f;
+    bool StepStrain(bool bSpent, float DeltaSeconds, bool bInstant);
 };
 
 UCLASS()
@@ -97,9 +123,6 @@ protected:
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Colours")
     FLinearColor Recovery = FLinearColor(.43f, .84f, .22f);
 
-    UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
-    TObjectPtr<UWidget> Icon_Exhausted;
-
     /** First status badge. Additional badges inherit its Blueprint class and spacing. */
     UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional))
     TObjectPtr<UMythicRuneHudCellWidget> StatusCell;
@@ -132,15 +155,15 @@ protected:
     float ChipHoldSeconds = 0.12f;
 
     /** How fast the hit flash fades. A hit should read instantly and be gone before the next one. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Orb", meta = (ClampMin = "0.1"))
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Gauge", meta = (ClampMin = "0.1"))
     float HitFlashDecayPerSecond = 4.5f;
 
     /** How fast the heal glow fades. Slower than a hit — healing is a relief, not an alarm. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Orb", meta = (ClampMin = "0.1"))
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Gauge", meta = (ClampMin = "0.1"))
     float HealGlowDecayPerSecond = 5.56f;
 
     /** Ignore tiny regeneration increments when lighting the recovered portion. */
-    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Orb", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|HUD|Gauge", meta = (ClampMin = "0.0", ClampMax = "1.0"))
     float HealGlowMinJump = 0.06f;
 
     UFUNCTION(BlueprintImplementableEvent, Category = "Mythic|HUD")
@@ -169,8 +192,6 @@ private:
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UImage> HelpReceipt;
     UPROPERTY(meta = (BindWidget))
-    TObjectPtr<UImage> HelpProgress;
-    UPROPERTY(meta = (BindWidget))
     TObjectPtr<UCommonTextBlock> HelpWord;
     UPROPERTY(meta = (BindWidget))
     TObjectPtr<UMythicControlGlyph> GiveInButton;
@@ -196,11 +217,11 @@ private:
     void ProjectRescue();
     TWeakObjectPtr<class UMythicLifeComponent> Life;
     double NextBeat = 0.;
+    double LastBeat = 0.;
     int32 SecondsShown = INDEX_NONE;
     bool bFallen = false;
     bool bDowned = false;
     void RefreshBars();
-    int32 PresentedMaxHealth = INDEX_NONE;
     void RetryBind();
 
     UFUNCTION()
@@ -217,11 +238,17 @@ private:
     bool bAnimatingBars = false;
     bool bLowHealth = false;
     bool bShowingWard = false;
+    bool bReducedMotion = false;
+    FMythicWardBreak Ward;
+    FTimerHandle WardTimer;
+    void AnnounceBreak();
+    void ClearBreak();
+    void RefreshWard();
+    void UpdateReadouts();
     bool bShowStaminaNumber = false;
+    bool bActiveRune = false;
 
     bool DecayStates(FMythicVitalBar &Bar, float DeltaSeconds);
-
-    static void ApplyFlag(UWidget *Widget, bool bActive);
 
     void RefreshStatusBadges();
     void PrepareStatusBadges();

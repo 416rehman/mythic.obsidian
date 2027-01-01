@@ -51,6 +51,10 @@ struct MYTHIC_API FMythicItemFacts {
     /** Keep authored emphasis and suppress optional roll ranges in every reading. */
     static FText FormatEffect(const FText &Description, bool bShowRanges);
 
+    /** The inspection card and the quick-use wheel both show the rolled batch. */
+    static FText ReadConsumable(const class UConsumableEffectFragment &Use,
+                                const class UMythicItemizationDataRegistrySubsystem *Registry, bool bShowRanges);
+
     /** Both weapons use the attack fragment's own projection, including the complete damage range. */
     static void AppendAttacks(const FMythicWeaponAttackViewData &Inspected, const FMythicWeaponAttackViewData &Equipped,
                               TArray<FMythicItemFact> &Out);
