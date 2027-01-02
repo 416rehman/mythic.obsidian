@@ -15,6 +15,7 @@
 #include "Components/ListView.h"
 #include "Components/TileView.h"
 #include "Components/WrapBox.h"
+#include "Components/WrapBoxSlot.h"
 #include "Components/ScaleBox.h"
 #include "Layout/ArrangedChildren.h"
 #include "Components/VerticalBox.h"
@@ -88,12 +89,14 @@
 #include "Components/TextBlock.h"
 #include "Itemization/MythicLootSettings.h"
 #include "World/Harvesting/MythicHarvestPromptWidget.h"
+#include "UI/Widgets/MythicStallMenuWidget.h"
 #include "UI/Widgets/MythicStorageMenuWidget.h"
 #include "UI/Widgets/MythicVendorMenuWidget.h"
 #include "UI/Widgets/MythicStationMenuWidget.h"
 #include "UI/Menu/MythicRuneSocketWidget.h"
 #include "CommonTextBlock.h"
 #include "Components/SizeBox.h"
+#include "Components/StackBox.h"
 #include "Components/SizeBoxSlot.h"
 #include "Components/Spacer.h"
 #include "UI/Widgets/MythicAbilityHudWidget.h"
@@ -309,11 +312,20 @@ bool FMythicJourneyTest::RunTest(const FString &) {
         Directory && Backdrop && Backdrop->bExtendBackdrop && !Backdrop->bAnchorLeft
         && Backdrop->GetParent() == TitleTree->RootWidget && Directory->GetParent() == TitleTree->RootWidget
         && Journey && Directory != Journey);
+    const auto *HeadingText = Cast<UCommonTextBlock>(TitleTree->FindWidget(TEXT("JourneyTitle")));
+    const auto *HeadingFit = HeadingText ? Cast<UScaleBox>(HeadingText->GetParent()) : nullptr;
+    const auto *HeadingSlot = HeadingFit ? Cast<UHorizontalBoxSlot>(HeadingFit->Slot) : nullptr;
+    TestTrue(TEXT("A translated chapter title stays within its share of the heading, clear of search"),
+        HeadingSlot && HeadingSlot->GetSize().SizeRule == ESlateSizeRule::Fill
+        && HeadingFit->GetStretch() == EStretch::ScaleToFit && HeadingFit->GetStretchDirection() == EStretchDirection::DownOnly
+        && HeadingText->GetWrapTextAt() > 0.f);
     const auto *Band = Cast<UWrapBox>(TitleTree->FindWidget(TEXT("SearchBand")));
     const auto *SearchRoom = Cast<USizeBox>(TitleTree->FindWidget(TEXT("QueryRoom")));
+    const auto *QuerySlot = SearchRoom ? Cast<UWrapBoxSlot>(SearchRoom->Slot) : nullptr;
     const auto *Order = TitleTree->FindWidget(TEXT("OrderControls"));
     TestTrue(TEXT("Sort can move to a second line before the search field loses its space"),
-        Band && SearchRoom && Order && Query && SearchRoom->GetWidthOverride() > 0.f && Query->GetParent() == SearchRoom
+        Band && QuerySlot && Order && Query && SearchRoom->GetWidthOverride() > 0.f
+        && QuerySlot->GetFillSpanWhenLessThan() >= SearchRoom->GetWidthOverride() && Query->GetParent() == SearchRoom
         && SearchRoom->GetParent() == Band && Order->GetParent() == Band);
     for (const auto *Target : {TEXT("PreviousOrder"), TEXT("CycleOrder"), TEXT("NextOrder")}) {
         const auto *Button = Cast<UCommonButtonBase>(TitleTree->FindWidget(Target));
@@ -340,6 +352,20 @@ bool FMythicJourneyTest::RunTest(const FString &) {
         && Cast<UMaterialInterface>(Light->GetBrush().GetResourceObject()));
     const auto *GameRow = Games ? Cast<UWidgetBlueprintGeneratedClass>(Games->GetEntryWidgetClass().Get()) : nullptr;
     const auto *DirectoryEntryTree = GameRow ? GameRow->GetWidgetTreeArchetype() : nullptr;
+    const auto *Facts = DirectoryEntryTree ? Cast<UStackBox>(DirectoryEntryTree->FindWidget(TEXT("TravelFacts"))) : nullptr;
+    const auto *People = DirectoryEntryTree ? Cast<USizeBox>(DirectoryEntryTree->FindWidget(TEXT("HeadCount"))) : nullptr;
+    const auto *Ping = DirectoryEntryTree ? Cast<USizeBox>(DirectoryEntryTree->FindWidget(TEXT("ConnectionTime"))) : nullptr;
+    const auto *Height = DirectoryEntryTree ? Cast<USizeBox>(DirectoryEntryTree->FindWidget(TEXT("RecordHeight"))) : nullptr;
+    const auto *Record = Facts ? Facts->GetParent() : nullptr;
+    const auto *RowSlot = Record ? Cast<UOverlaySlot>(Record->Slot) : nullptr;
+    const auto *Breakpoint = GameRow ? FindFProperty<FFloatProperty>(GameRow, TEXT("SideBySideWidth")) : nullptr;
+    TestTrue(TEXT("The row can stack players and ping beside the name without getting taller"),
+        Facts && People && Ping && Height && RowSlot && Breakpoint && SearchRoom
+        && Facts->GetChildrenCount() == 2 && Facts->GetChildAt(0) == People && Facts->GetChildAt(1) == Ping
+        && People->GetHeightOverride() > 0.f && Ping->GetHeightOverride() > 0.f
+        && People->GetHeightOverride() + Ping->GetHeightOverride() + RowSlot->GetPadding().GetTotalSpaceAlong<Orient_Vertical>()
+            <= Height->GetHeightOverride()
+        && Breakpoint->GetPropertyValue_InContainer(GameRow->GetDefaultObject()) > SearchRoom->GetWidthOverride());
     const auto *LockMark = DirectoryEntryTree ? DirectoryEntryTree->FindWidget(TEXT("Restricted")) : nullptr;
     const auto *GuestMark = DirectoryEntryTree ? DirectoryEntryTree->FindWidget(TEXT("PeopleMark")) : nullptr;
     TestTrue(TEXT("A locked game keeps the same reading space as an open game"),
@@ -1763,16 +1789,44 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMythicCounterLayoutTest,
 bool FMythicCounterLayoutTest::RunTest(const FString &) {
     const auto *Mapping = FindFProperty<FObjectProperty>(UCommonActivatableWidget::StaticClass(), TEXT("InputMapping"));
     if (!TestNotNull(TEXT("CommonUI input context"), Mapping)) return false;
-    const UObject *Inspection = nullptr;
-    auto Check = [this, Mapping, &Inspection]<class T>() {
+    const auto *Alternate = FindFProperty<FObjectProperty>(UMythicContainerMenuWidget::StaticClass(), TEXT("CounterAction"));
+    if (!TestNotNull(TEXT("Counter command"), Alternate)) return false;
+    const UInputMappingContext *Inspection = nullptr;
+    const UInputAction *SharedAction = nullptr;
+    auto Check = [this, Mapping, Alternate, &Inspection, &SharedAction]<class T>() {
         TArray<const T *> Menus;
         GatherAuthoredDefaults(Menus);
         const FString Name = T::StaticClass()->GetName();
         if (!TestEqual(Name, Menus.Num(), 1)) return;
-        const auto *Context = Mapping->GetObjectPropertyValue_InContainer(Menus[0]);
+        const auto *Context = Cast<UInputMappingContext>(Mapping->GetObjectPropertyValue_InContainer(Menus[0]));
+        const auto *Action = Cast<UInputAction>(Alternate->GetObjectPropertyValue_InContainer(Menus[0]));
         if (!Inspection) Inspection = Context;
+        if (!SharedAction) SharedAction = Action;
         TestTrue(Name + TEXT(" shares inspection controls"), Context && Context == Inspection);
+        TestTrue(Name + TEXT(" uses the shared counter command"), Action && Action == SharedAction);
         const auto *Tree = CastChecked<UWidgetBlueprintGeneratedClass>(Menus[0]->GetClass())->GetWidgetTreeArchetype();
+        if constexpr (std::is_same_v<T, UMythicStallMenuWidget>) {
+            auto Field = [&](FName Key) -> UObject * {
+                const auto *Property = FindFProperty<FObjectProperty>(T::StaticClass(), Key);
+                return Property ? Property->GetObjectPropertyValue_InContainer(Menus[0]) : nullptr;
+            };
+            const auto *Prices = Cast<UInputMappingContext>(Field(TEXT("PriceControls")));
+            TestTrue(TEXT("The owner has separate price controls"), Prices && Prices != Inspection);
+            auto CheckStep = [&](FName Key, FName Button, FKey Letter, FKey Shoulder) {
+                const auto *Step = Cast<UInputAction>(Field(Key));
+                TSet<FKey> Keys;
+                if (Prices && Step) {
+                    for (const auto &Binding : Prices->GetMappings()) {
+                        if (Binding.Action == Step) Keys.Add(Binding.Key);
+                    }
+                }
+                const auto *Control = Tree->FindWidget(Button);
+                TestTrue(Key.ToString(), Control && Control->GetParent() == Tree->FindWidget(TEXT("Pricing"))
+                    && Keys.Num() == 2 && Keys.Contains(Letter) && Keys.Contains(Shoulder));
+            };
+            CheckStep(TEXT("LowerPriceAction"), TEXT("AskLess"), EKeys::Q, EKeys::Gamepad_LeftShoulder);
+            CheckStep(TEXT("RaisePriceAction"), TEXT("AskMore"), EKeys::E, EKeys::Gamepad_RightShoulder);
+        }
         constexpr bool bCrafting = std::is_same_v<T, UMythicStationMenuWidget>;
         for (const TCHAR *Part : {TEXT("Meeting"), TEXT("PackHost"), TEXT("Counter"), TEXT("Inspection")}) {
             if (bCrafting && !FCString::Strcmp(Part, TEXT("Inspection"))) continue;
@@ -1834,7 +1888,7 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
                 && FMath::IsNearlyEqual(Reserved->GetSize().Value, PackWidth)
                 && FMath::IsNearlyEqual(Reading->GetSize().Value, OpeningWidth));
         } else {
-            TestTrue(TEXT("Chest inspection replaces only the contents"),
+            TestTrue(Name + TEXT(" replaces only the contents during inspection"),
                 Inspector && Inspector->GetParent() && Inspector->GetParent()->GetChildrenCount() == 1
                 && FMath::IsNearlyEqual(PackWidth + OpeningWidth, Reserved->GetSize().Value)
                 && FMath::IsNearlyEqual(Reading->GetSize().Value, StockWidth));
@@ -1843,6 +1897,14 @@ bool FMythicCounterLayoutTest::RunTest(const FString &) {
     Check.operator()<UMythicVendorMenuWidget>();
     Check.operator()<UMythicStorageMenuWidget>();
     Check.operator()<UMythicStationMenuWidget>();
+    Check.operator()<UMythicStallMenuWidget>();
+    if (!Inspection || !SharedAction) return false;
+    TSet<FKey> Keys;
+    for (const auto &Binding : Inspection->GetMappings()) {
+        if (Binding.Action == SharedAction) Keys.Add(Binding.Key);
+    }
+    TestTrue(TEXT("The secondary command leaves directions free on both devices"),
+        Keys.Num() == 2 && Keys.Contains(EKeys::F) && Keys.Contains(EKeys::Gamepad_FaceButton_Left));
     return true;
 }
 

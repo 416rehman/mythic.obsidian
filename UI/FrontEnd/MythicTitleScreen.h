@@ -20,6 +20,7 @@ class UMythicTextEntry;
 class UMythicAppearanceWidget;
 class UImage;
 class UListView;
+class UStackBox;
 class UMythicSaveGameSubsystem;
 struct FOnlineResultInformation;
 
@@ -157,6 +158,7 @@ class MYTHIC_API UMythicGameRow : public UMythicJourneyRow {
     GENERATED_BODY()
 
 public:
+    void FitColumns(float ListWidth);
     bool IsNameClipped() const;
 
 protected:
@@ -165,6 +167,11 @@ protected:
     virtual void PaintSelection(bool bSelected) override;
     virtual void NativeOnEntryReleased() override;
 
+    /** Minimum list width in logical units for player count and ping to share a line. A larger value gives names more room sooner. */
+    UPROPERTY(EditDefaultsOnly, Category = "Journey", meta = (ClampMin = "0"))
+    float SideBySideWidth = 0.f;
+
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UStackBox> TravelFacts;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ReadingLight;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonTextBlock> People;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> PeopleMark;
@@ -343,6 +350,8 @@ private:
     UListView *ActiveList() const;
     void PrepareDirectory(TArray<UObject *> Entries);
     void ReportGames(const FText &Feedback);
+    void FitGameRows();
+    void QueueGameRead();
     void ReadGameName();
     void RefreshOrder();
     void ChangeOrder(int32 Direction);
@@ -395,6 +404,9 @@ private:
     TMap<EMythicBrowse, FText> LastQuery;
     EMythicBrowse ListedSource = EMythicBrowse::Open;
     bool bWaiting = false;
+    TWeakObjectPtr<UMythicJourneyVM> OffscreenGame;
+    TWeakObjectPtr<UMythicJourneyVM> PressedGame;
+    bool bGameReadQueued = false;
     bool bSearching = false;
     FText ListingNote;
     EMythicGameOrder GameOrder = EMythicGameOrder::Connection;

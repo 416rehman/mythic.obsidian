@@ -45,9 +45,13 @@ public:
     UInventoryVM *GetInventory() const;
     UFUNCTION()
     UWidget *ReturnToPockets(EUINavigation Direction);
+    UWidget *FocusPocket(EUINavigation Direction, bool bPreferGoods);
+    enum class ECounterStep : uint8 { Default, Handled, Stock, Categories };
+    ECounterStep NavigateAtCounter(UListView &List, EUINavigation Direction);
+    static int32 NextOccupied(int32 Here, int32 Count, int32 Columns, EUINavigation Direction, TFunctionRef<bool(int32)> HasItem);
     bool HasCategoryFocus() const;
-    FText CategoryAction() const;
-    void OpenCategory();
+    FText CategoryAction(bool bAtCounter = false) const;
+    void OpenCategory(bool bAtCounter = false);
     void CycleCategory(int32 Step);
     void BrowseGems(UMythicItemInstance *Host, FGameplayTag Restriction);
     void ReturnFromGems();
@@ -161,6 +165,7 @@ private:
     bool bAbove = false;
     bool bBelow = false;
 
+    int32 PocketColumns() const;
     void ResizePockets(int32 Capacity);
     void UpdateOverflow(float Offset, float Remaining);
     void StepCategory(int32 Direction);
@@ -174,6 +179,7 @@ private:
     TWeakObjectPtr<UInventoryTabVM> DisplayedTab;
     TMap<TWeakObjectPtr<UInventoryTabVM>, TWeakObjectPtr<UObject>> PocketByTab;
     int32 PreviousPocketIndex() const;
+    TPair<UTileView *, int32> FirstEquipment() const;
     UPROPERTY(Transient) TObjectPtr<UInventoryTabVM> Gems;
     UPROPERTY(Transient) TArray<TObjectPtr<UInventoryTabVM>> Categories;
     TWeakObjectPtr<UInventoryTabVM> PreviousTab;

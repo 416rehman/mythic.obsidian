@@ -56,8 +56,9 @@ public:
     /** The price Quantity units of an item have here, or would have. Zero for a null item and for what cannot be sold. */
     int32 GetBuyPriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const;
 
-    /** What the vendor pays for Quantity units of an item, or zero when it does not want them. */
-    int32 GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const;
+    FMythicTradePlan QuoteSale(const UMythicItemInstance &Item, int32 Quantity, const FMythicPatron &Patron, int32 Purse) const;
+    int32 PurseFor(const FMythicEntityId &Customer) const;
+    FSimpleMulticastDelegate OnPricesPosted;
 
     /** The cost of mending an item, or zero when there is nothing to mend here. */
     int32 GetRepairCostForItem(UMythicItemInstance *Item) const;
@@ -68,16 +69,17 @@ public:
     /** The coin this vendor pays with. */
     UItemDefinition *ResolveCurrencyItemDefinition() const { return GetPricing().FindCoin(); }
 
-    /** SERVER: a trade with a player or an NPC. Nothing changes when the plan has no quantity. */
-    FMythicTradePlan Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity);
-    FMythicTradePlan Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity);
+    /** A quoted trade must move the exact batch at the displayed price. An unquoted request can take a smaller batch. */
+    FMythicTradePlan Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity, TOptional<int32> QuotedGold = {});
+    FMythicTradePlan Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity, TOptional<int32> QuotedGold = {});
     FMythicTradePlan Repair(FMythicParticipant &Payer, const FMythicCarriedStack &Gear);
     virtual bool Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) override;
 
     /** SERVER: the same trades for a player who has the stall open, with the slot that they picked in its window. */
-    bool MatchesOffer(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer, bool bPurchase) const;
-    FMythicTradePlan Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity);
-    FMythicTradePlan Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex, int32 Quantity);
+    bool MatchesSource(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer, bool bPurchase) const;
+    FMythicTradePlan Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity, TOptional<int32> QuotedGold = {});
+    FMythicTradePlan Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory,
+        int32 PlayerSlotIndex, int32 Quantity, TOptional<int32> QuotedGold = {});
     FMythicTradePlan Server_ExecuteRepair(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory, int32 PlayerSlotIndex);
     FMythicTradePlan Server_ExecuteRepairAll(AMythicPlayerController *Payer, UMythicInventoryComponent *PlayerInventory);
     FMythicTradePlan Server_ExecuteBuyback(AMythicPlayerController *Buyer, UMythicItemInstance *Item);
@@ -85,7 +87,6 @@ public:
     static float EnforceBuyAboveSellRate(float EffBuyMultiplier, float EffSellRate);
     static bool TradeConsumesWholeStack(int32 PlanQuantity, int32 AvailableStacks);
     static float ComputeTradingXpReward(float XpPerCoin, int32 Coins, int32 TraderLevel, int32 NoGainAtOrAboveLevel);
-    static int32 ApplyContrabandPremium(int32 Payout, float Premium);
     static float ComputeHagglingBuyMultiplier(int32 TraderLevel, float DiscountPerLevel, float MinMultiplier = 0.5f);
     static float ComputeHagglingSellMultiplier(int32 TraderLevel, float BonusPerLevel, float MaxMultiplier = 1.5f);
 

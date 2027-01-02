@@ -2,6 +2,7 @@
 
 #include "UI/Widgets/MythicCollectionBar.h"
 
+#include "Algo/Find.h"
 #include "CommonActionWidget.h"
 #include "CommonButtonBase.h"
 #include "Components/EditableText.h"
@@ -13,6 +14,10 @@
 #include "Components/TileView.h"
 #include "Engine/LocalPlayer.h"
 #include "EnhancedInputSubsystems.h"
+#include "Fonts/FontMeasure.h"
+#include "Internationalization/Culture.h"
+#include "Internationalization/FastDecimalFormat.h"
+#include "Internationalization/Internationalization.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Input/CommonUIInputTypes.h"
 #include "InputAction.h"
@@ -34,14 +39,20 @@ bool HasCollectionFocus(const UWidget &Widget) {
     return Widget.HasAnyUserFocus() || Widget.HasFocusedDescendants();
 }
 
-int32 VisibleChoices(const UListView &List) {
+struct FChoiceWindow {
+    int32 Offset;
+    int32 Capacity;
+    int32 Columns;
+};
+
+FChoiceWindow VisibleChoices(const UListView &List) {
     const auto Size = List.GetCachedGeometry().GetLocalSize();
     if (const auto *Tiles = Cast<UTileView>(&List)) {
-        const int32 Across = FMath::FloorToInt(Size.X / FMath::Max(1.f, Tiles->GetEntryWidth() + Tiles->GetHorizontalEntrySpacing()));
+        const int32 Columns = UMythicRowWindow::TileColumns(*Tiles);
         // The stamp extends past the last row. A small inset prevents Slate from drawing a spare row.
         const float Gap = Tiles->GetVerticalEntrySpacing();
         const int32 Down = FMath::RoundToInt((Size.Y + Gap) / FMath::Max(1.f, Tiles->GetEntryHeight() + Gap));
-        return FMath::Max(1, Across) * FMath::Max(1, Down);
+        return {FMath::RoundToInt(List.GetScrollOffset() / Columns) * Columns, Columns * FMath::Max(1, Down), Columns};
     }
     int32 Count = 0;
     const auto &Geometry = List.GetCachedGeometry();
@@ -50,7 +61,7 @@ int32 VisibleChoices(const UListView &List) {
         const auto Centre = Geometry.AbsoluteToLocal(Cell.LocalToAbsolute(Cell.GetLocalSize() * .5f));
         Count += Centre.X >= 0.f && Centre.X < Size.X && Centre.Y >= 0.f && Centre.Y < Size.Y;
     }
-    return FMath::Max(Count, 1);
+    return {FMath::RoundToInt(List.GetScrollOffset()), FMath::Max(Count, 1), 1};
 }
 }
 
@@ -70,6 +81,10 @@ void FMythicCollectionFilter::SetQuery(const FString &Query) {
 
 bool FMythicCollectionFilter::IsActive() const {
     return !Words.IsEmpty() || Group != INDEX_NONE;
+}
+
+bool FMythicCollectionFilter::CanHideShelfControls(int32 Count, int32 Columns, bool bGroups, bool bEditing) const {
+    return !IsActive() && !bEditing && !bGroups && Count <= FMath::Max(1, Columns);
 }
 
 bool FMythicCollectionFilter::InGroup(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const {
@@ -94,6 +109,40 @@ int32 FMythicCollectionFilter::PageTarget(int32 Selected, int32 Count, int32 Pag
     if (Selected == INDEX_NONE) return Direction < 0 ? Count - 1 : 0;
     const int32 Step = FMath::Max(PageSize, 1);
     return FMath::Clamp(Selected + Direction * Step, 0, Count - 1);
+}
+
+FMythicCollectionPage::FMythicCollectionPage(int32 Offset, int32 Capacity, int32 Found, int32 Available)
+    : Matches(Found), Total(Available) {
+    if (Capacity <= 0 || Matches <= Capacity) return;
+    First = FMythicCollectionFilter::PageEdge(Offset, Matches, Capacity, 1) + 1;
+    Last = FMythicCollectionFilter::PageEdge(Offset, Matches, Capacity, -1) + 1;
+}
+
+FText FMythicCollectionPage::Caption() const {
+    // Page numbers leave room to edit the query, including in locales with wide group separators.
+    const auto *Digits = &FNumberFormattingOptions::DefaultNoGrouping();
+    const auto Found = FText::AsNumber(Matches, Digits);
+    if (!First) {
+        return Matches == Total ? Found : FText::Format(LOCTEXT("Count", "{0} / {1}"), Found, FText::AsNumber(Total, Digits));
+    }
+    return FText::Format(LOCTEXT("PageRange", "{0}–{1} / {2}"),
+        FText::AsNumber(First, Digits), FText::AsNumber(Last, Digits), Found);
+}
+
+bool FMythicCollectionPage::HasIndex(int32 Index) const {
+    return First ? Index >= First - 1 && Index < Last : Index >= 0 && Index < Matches;
+}
+
+bool UMythicCollectionBar::SelectionOffPage() const {
+    const auto *List = Grid.Get();
+    if (!List || !List->GetSelectedItem()) return false;
+    const int32 Count = List->GetNumItems();
+    const int32 Index = List->GetIndexForItem(List->GetSelectedItem());
+    if (DisplayedPage && DisplayedPage->Matches == Count) return !DisplayedPage->HasIndex(Index);
+
+    // Short replies bypass search. Only the list knows which of those entries are in view.
+    const auto Window = VisibleChoices(*List);
+    return !FMythicCollectionPage(Window.Offset, Window.Capacity, Count, Count).HasIndex(Index);
 }
 
 void UMythicCollectionBar::NativeOnInitialized() {
@@ -172,8 +221,10 @@ void UMythicCollectionBar::NativeDestruct() {
     Super::NativeDestruct();
 }
 
-void UMythicCollectionBar::Connect(UListView &List, UCommonButtonBase *PageClear) {
+void UMythicCollectionBar::Connect(UListView &List, UCommonButtonBase *PageClear, bool bShop) {
+    bShopShelf = bShop;
     ClearOnPage = PageClear;
+    if (PageClear) ClearSize->SetVisibility(ESlateVisibility::Collapsed);
     Grid = &List;
     if (auto *Window = Cast<UMythicRowWindow>(List.GetParent())) {
         Window->OnReflow.AddUObject(this, &ThisClass::FitResults);
@@ -202,7 +253,8 @@ void UMythicCollectionBar::Connect(UListView &List, UCommonButtonBase *PageClear
 void UMythicCollectionBar::SetUpNavigation() {
     if (!Grid.IsValid()) return;
     UWidget *GroupsOrSearch = HasGroupTabs() ? static_cast<UWidget *>(GroupTabs.Get()) : SearchField->Editor.Get();
-    Grid->SetNavigationRuleExplicit(EUINavigation::Up, GroupsOrSearch);
+    if (bShortShelf) Grid->SetNavigationRuleBase(EUINavigation::Up, EUINavigationRule::Stop);
+    else Grid->SetNavigationRuleExplicit(EUINavigation::Up, GroupsOrSearch);
     GroupTabs->SetNavigationRuleExplicit(EUINavigation::Up, SearchField->Editor);
     GroupTabs->SetNavigationRuleExplicit(EUINavigation::Down, Grid.Get());
     UWidget *Below = HasGroupTabs() ? static_cast<UWidget *>(GroupTabs.Get()) : Grid.Get();
@@ -226,6 +278,7 @@ void UMythicCollectionBar::Reset() {
     bPointingAtClear = false;
     PendingReveal.Reset();
     bSubmitting = false;
+    DisplayedPage.Reset();
     Results.Reset();
     Source.Reset();
     Rotation.Reset();
@@ -274,9 +327,6 @@ void UMythicCollectionBar::Update(bool bNotify, bool bContinuingQuery) {
     ClearButton->SetVisibility(!Filter.Words.IsEmpty() && !ClearOnPage.IsValid()
         ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     LightControls();
-    ResultCount->SetText(Filter.IsActive()
-        ? FText::Format(LOCTEXT("Count", "{0} / {1}"), Results.Num(), Source.Num())
-        : FText::AsNumber(Results.Num()));
     if (bNotify) OnFilterChanged.ExecuteIfBound();
     FitResults();
 }
@@ -325,7 +375,7 @@ void UMythicCollectionBar::SyncGroupTabs() {
 }
 
 bool UMythicCollectionBar::IsBrowsing() const {
-    return IsVisible() && (!PageSource.IsBound() || PageSource.Execute());
+    return !bShortShelf && IsVisible() && (!PageSource.IsBound() || PageSource.Execute());
 }
 
 void UMythicCollectionBar::FocusSearch() {
@@ -442,6 +492,7 @@ void UMythicCollectionBar::NativeOnRemovedFromFocusPath(const FFocusEvent &Event
 void UMythicCollectionBar::ControlsChanged() {
     UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this] {
         LightControls();
+        if (bShopShelf) UpdatePageHints();
         OnControlsFocusChanged.ExecuteIfBound();
     }));
 }
@@ -515,6 +566,7 @@ void UMythicCollectionBar::Reveal(UObject *Item) {
 }
 
 UWidget *UMythicCollectionBar::EmptyTarget() const {
+    if (bShortShelf) return nullptr;
     if (Filter.Words.IsEmpty()) {
         if (HasGroupTabs() && Filter.Group != INDEX_NONE) return GroupTabs;
         return SearchField->Editor;
@@ -545,8 +597,8 @@ bool UMythicCollectionBar::PreviewShortcut(const FKeyEvent &Event) {
         && !IsInView(*List, List->GetSelectedItem())) {
         const auto Move = FSlateApplication::Get().GetNavigationDirectionFromKey(Event);
         if (Move == EUINavigation::Up || Move == EUINavigation::Down) {
-            const int32 Edge = FMythicCollectionFilter::PageEdge(FMath::RoundToInt(List->GetScrollOffset()),
-                List->GetNumItems(), VisibleChoices(*List), Move == EUINavigation::Down ? 1 : -1);
+            const auto Window = VisibleChoices(*List);
+            const int32 Edge = FMythicCollectionFilter::PageEdge(Window.Offset, List->GetNumItems(), Window.Capacity, Move == EUINavigation::Down ? 1 : -1);
             if (IsInView(*List, List->GetItemAt(Edge))) {
                 List->SetUserFocus(GetOwningPlayer());
                 List->SetSelectedIndex(Edge);
@@ -575,8 +627,9 @@ void UMythicCollectionBar::Page(int32 Direction) {
     if (!IsBrowsing() || IsSearching()) return;
     auto *List = PageSource.IsBound() ? PageSource.Execute() : Grid.Get();
     if (!List || !List->IsVisible()) return;
-    const int32 Offset = FMath::RoundToInt(List->GetScrollOffset());
-    const int32 PageSize = VisibleChoices(*List);
+    const auto Window = VisibleChoices(*List);
+    const int32 Offset = Window.Offset;
+    const int32 PageSize = Window.Capacity;
     auto *Item = List->GetSelectedItem();
     const int32 Current = List->GetIndexForItem(Item);
     const int32 Origin = IsInView(*List, Item) ? Current
@@ -591,9 +644,61 @@ void UMythicCollectionBar::Page(int32 Direction) {
     UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Page);
 }
 
+void UMythicCollectionBar::ShowCount(int32 Offset, int32 Capacity) {
+    const FMythicCollectionPage Page(Offset, Capacity, Results.Num(), Source.Num());
+    const float Scale = GetCachedGeometry().GetAccumulatedLayoutTransform().GetScale();
+    if (DisplayedPage && *DisplayedPage == Page && CountScale == Scale) return;
+
+    if (CountScale != Scale || !DisplayedPage || DisplayedPage->Matches != Page.Matches || DisplayedPage->Total != Page.Total
+        || (DisplayedPage->First == 0) != (Page.First == 0)) {
+        // The last page need not have the widest digits. Keep the caret still while dragging.
+        CountScale = Scale;
+        float Width = 0.f;
+        if (Page.First && Scale > 0.f) {
+            auto End = Page;
+            End.First = End.Last = Page.Matches;
+            const auto Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
+            const auto &Font = ResultCount->GetFont();
+            const auto &Digits = FInternationalization::Get().GetCurrentLocale()->GetDecimalNumberFormattingRules().DigitCharacters;
+            TCHAR Widest = Digits[0];
+            float Advance = 0.f;
+            for (const TCHAR Digit : Digits) {
+                const float Size = Measure->Measure(FStringView(&Digit, 1), Font, Scale).X;
+                if (Size > Advance) {
+                    Advance = Size;
+                    Widest = Digit;
+                }
+            }
+            FString Sample = End.Caption().ToString();
+            for (TCHAR &Character : Sample) {
+                if (Algo::Find(Digits, Character)) Character = Widest;
+            }
+            Width = FMath::CeilToFloat(Measure->Measure(Sample, Font, Scale).X / Scale);
+        }
+        ResultCount->SetMinDesiredWidth(Width);
+    }
+    ResultCount->SetText(Page.Caption());
+    DisplayedPage = Page;
+}
+
 void UMythicCollectionBar::UpdatePageHints() {
     const auto *List = PageSource.IsBound() ? PageSource.Execute() : Grid.Get();
-    const bool bShow = List && List->GetCachedGeometry().GetLocalSize().X > 0 && List->GetNumItems() > VisibleChoices(*List);
+    const auto Window = List && List->GetCachedGeometry().GetLocalSize().X > 0 ? VisibleChoices(*List) : FChoiceWindow{};
+    // The recipe count belongs to the search even when paging through work in progress.
+    if (List == Grid.Get() || !DisplayedPage || DisplayedPage->Matches != Results.Num() || DisplayedPage->Total != Source.Num()) {
+        ShowCount(Window.Offset, List == Grid.Get() ? Window.Capacity : 0);
+    }
+    const bool bShow = Window.Capacity > 0 && List->GetNumItems() > Window.Capacity;
+    if (bShopShelf && List && List == Grid.Get()) {
+        const bool bCompact = Filter.CanHideShelfControls(Source.Num(), Window.Columns, HasGroupTabs(), HasControlsFocus());
+        if (bShortShelf != bCompact) {
+            bShortShelf = bCompact;
+            SetUpNavigation();
+            UMythicUIManagerSubsystem::Transition(this, bCompact ? ESlateVisibility::Collapsed : ESlateVisibility::SelfHitTestInvisible);
+        }
+        const auto Thumb = bShow ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
+        if (Grid->GetScrollbarVisibility() != Thumb) Grid->SetScrollbarVisibility(Thumb);
+    }
     if (bShowingPages == bShow) return;
     bShowingPages = bShow;
     // Reserve the parent's space so hiding a page key never moves the other controls.

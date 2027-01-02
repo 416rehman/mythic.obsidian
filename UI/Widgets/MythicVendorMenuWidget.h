@@ -42,7 +42,9 @@ protected:
     virtual void ShowDetails() override;
     virtual UMythicItemInstance *SelectedItem() const override;
     virtual FText InspectionSource() const override;
-    virtual int32 GetInspectionPrice() const override { return Offer.Gold; }
+    virtual FText InspectionStock() const override;
+    virtual int32 GetInspectionPrice() const override { return Offer.Gold > 0 ? Offer.Gold : StackGold; }
+    virtual int32 GetAcceptPrice() const override { return Offer.Gold; }
     virtual int32 GetStackPrice() const override { return StackGold; }
     virtual FText GetAcceptLabel() const override;
     virtual FText GetInteractLabel() const override;
@@ -59,11 +61,13 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UMythicGoldAmount> UnitOffer;
 
 private:
+    FText TradeLabel(int32 Count) const;
     void Submit(bool bStack);
     void ReceiveTrade(int32 WalletChange, const FText &Message);
 
     UPROPERTY() TObjectPtr<UVendorMenuVM> ViewModel;
     UPROPERTY(Transient) FMythicVendorOffer Offer;
+    int32 StackCount = 0;
     int32 StackGold = 0;
     bool bWaiting = false;
 };

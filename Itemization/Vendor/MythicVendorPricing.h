@@ -7,9 +7,9 @@ class FMythicParticipant;
 class UItemDefinition;
 class UMythicContextActionDefinition;
 class UWorld;
-struct FMythicCarriedStack;
 struct FMythicOfferedGoods;
 struct FMythicVendorTerms;
+struct FMythicTradePlan;
 struct FMythicWorldActionOffer;
 
 /** What a customer brings to the price. The default is a stranger who cannot haggle. */
@@ -42,8 +42,10 @@ public:
     /** RecentlySold is how many units of this type the vendor still has to get rid of. */
     float FindSellRate(const FMythicPatron &Patron, const UItemDefinition *Goods, float RecentlySold) const;
     bool IsContraband(const UItemDefinition &Goods) const;
-    /** SERVER: true for goods taken from the vendor's own side. A black market asks no questions. */
-    bool KnowsAsStolen(const FMythicCarriedStack &Goods) const;
+    FMythicTradePlan PlanSale(const FMythicPatron &Patron, const UItemDefinition &Goods, int32 Quantity,
+        int32 Available, int32 Purse, float RecentlySold) const;
+    /** An honest vendor recognizes goods taken from their own side. */
+    bool KnowsAsStolen(const FGameplayTag &StolenFrom) const;
 
     /** SERVER: adds everything that User could buy from the shelf, sell or have mended. */
     void Offer(const FMythicParticipant &User, UMythicContextActionDefinition &Action, TConstArrayView<FMythicOfferedGoods> Shelf,

@@ -77,8 +77,7 @@ void UMythicBoundActionButton::RefreshBarLabel() {
 
 void UMythicBoundActionButton::RefreshLegend() {
     FText Name = bHasLabelOverride ? LabelOverride : MythicBindingHandle.GetDisplayName();
-    const auto *Menu = !bHasLabelOverride && MythicBindingHandle.IsValid()
-        ? Cast<UMythicContainerMenuWidget>(MythicBindingHandle.GetBoundWidget()) : nullptr;
+    const auto *Menu = GetCounter();
     if (ActionCost) ActionCost->SetPrice(Menu ? Menu->GetActionPrice(MythicBindingHandle, Name) : 0);
     const bool bWaiting = Menu && Menu->IsWaitingForReceipt(MythicBindingHandle);
     if (bWaitingForReceipt != bWaiting) {
@@ -197,6 +196,24 @@ void UMythicBoundActionButton::NativeOnActionComplete() {
     HoldIndicator.SetProgress(1.0f, GetRequiredHoldTime());
     Super::NativeOnActionComplete();
     HoldIndicator.SetProgress(0.0f);
+}
+
+const UMythicContainerMenuWidget *UMythicBoundActionButton::GetCounter() const {
+    return !bHasLabelOverride && MythicBindingHandle.IsValid()
+        ? Cast<UMythicContainerMenuWidget>(MythicBindingHandle.GetBoundWidget()) : nullptr;
+}
+
+void UMythicBoundActionButton::NativeOnPressed() {
+    const auto *Menu = GetCounter();
+    PressedRevision = Menu ? Menu->CommandRevision(MythicBindingHandle) : 0;
+    Super::NativeOnPressed();
+}
+
+void UMythicBoundActionButton::NativeOnClicked() {
+    if (const auto *Menu = GetCounter()) {
+        if (Menu->CommandRevision(MythicBindingHandle) && !Menu->CheckPress(PressedRevision)) return;
+    }
+    Super::NativeOnClicked();
 }
 
 void UMythicBoundActionButton::NativeOnReleased() {

@@ -812,7 +812,9 @@ private:
     double WatchersShownAt = 0.;
 
     UFUNCTION()
-    void OnRep_ContainerVisit();
+    void OnRep_ContainerVisit(const FMythicContainerVisit &Previous);
+
+    void RefreshMerchantCoins();
 
     void ShowOpenContainer();
 

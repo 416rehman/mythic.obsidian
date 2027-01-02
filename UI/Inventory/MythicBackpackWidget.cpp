@@ -41,6 +41,19 @@
 
 #define LOCTEXT_NAMESPACE "MythicPack"
 
+namespace {
+bool Occupied(const UObject *Item) {
+    const auto *Slot = Cast<UItemSlotVM>(Item);
+    return Slot && Slot->TryGetItemInstance();
+}
+
+UMythicBackpackWidget::ECounterStep SelectAtCounter(UListView &Target, int32 Index) {
+    Target.SetSelectedIndex(Index);
+    Target.NavigateToIndex(Index);
+    return UMythicBackpackWidget::ECounterStep::Handled;
+}
+}
+
 void UMythicBackpackWidget::NativeOnInitialized() {
     Super::NativeOnInitialized();
     // The cursor owns this visual while a source tile can be recycled by filtering or scrolling.
@@ -134,9 +147,7 @@ void UMythicBackpackWidget::AllowSorting(bool bAllowed) {
 void UMythicBackpackWidget::UpdateSortButton() {
     const auto *Tab = DisplayedTab.Get();
     const bool bCarried = SortCategory && Tab && Tab->GetGroupTag().IsValid() && Tab->GetCanPlayerTake()
-        && Tab->GetCanPlayerPut() && Tab->Slots.ContainsByPredicate([](const UItemSlotVM *Entry) {
-            return Entry && Entry->TryGetItemInstance();
-        });
+        && Tab->GetCanPlayerPut() && Tab->Slots.ContainsByPredicate(Occupied);
     UMythicUIManagerSubsystem::Transition(SortButton, bCarried ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
     SortButton->SetIsEnabled(bCarried && bSortAllowed);
 }
@@ -208,9 +219,13 @@ float UMythicBackpackWidget::WearerCentre() const {
     return 1.f - CastChecked<UHorizontalBoxSlot>(BodyPage->Slot)->GetSize().Value * .5f;
 }
 
-void UMythicBackpackWidget::ResizePockets(int32 Capacity) {
+int32 UMythicBackpackWidget::PocketColumns() const {
     const float Width = FMath::Max(1.f, BagGrid->GetEntryWidth());
-    const int32 Columns = FMath::Max(1, FMath::FloorToInt(PocketSize->GetWidthOverride() / Width));
+    return FMath::Max(1, FMath::FloorToInt(PocketSize->GetWidthOverride() / Width));
+}
+
+void UMythicBackpackWidget::ResizePockets(int32 Capacity) {
+    const int32 Columns = PocketColumns();
     const int32 Rows = FMath::DivideAndRoundUp(Capacity, Columns);
     const float Controls = ProfileMount->GetContent() ? ProfileMount->GetHeightOverride() + AbilitiesMount->GetHeightOverride() : 0.f;
     const float Height = GridTrim + FMath::Min(Rows, VisibleRowsLimit) * BagGrid->GetEntryHeight();
@@ -442,6 +457,10 @@ int32 UMythicBackpackWidget::PreviousPocketIndex() const {
 }
 
 UWidget *UMythicBackpackWidget::ReturnToPockets(EUINavigation Direction) {
+    return FocusPocket(Direction, false);
+}
+
+UWidget *UMythicBackpackWidget::FocusPocket(EUINavigation Direction, bool bPreferGoods) {
     if (!BagGrid->GetNumItems()) return Compartments;
     auto *Item = BagGrid->GetItemAt(PreviousPocketIndex());
     if (!UMythicCollectionBar::IsInView(*BagGrid, Item)) {
@@ -456,6 +475,20 @@ UWidget *UMythicBackpackWidget::ReturnToPockets(EUINavigation Direction) {
         }
         Item = BagGrid->GetItemAt(FMath::Max(0, Best));
     }
+    if (bPreferGoods && !Occupied(Item)) {
+        for (auto *Entry : BagGrid->GetDisplayedEntryWidgets()) {
+            auto *Candidate = UUserObjectListEntryLibrary::GetListItemObject(Entry);
+            if (Occupied(Candidate) && UMythicCollectionBar::IsInView(*BagGrid, Candidate)) {
+                Item = Candidate;
+                break;
+            }
+        }
+        if (!Occupied(Item)) {
+            const int32 First = BagGrid->GetListItems().IndexOfByPredicate(Occupied);
+            if (First == INDEX_NONE) return Compartments;
+            Item = BagGrid->GetItemAt(First);
+        }
+    }
     // Focus alone leaves the last counter action live.
     BagGrid->SetSelectedItem(Item);
     if (auto *Entry = BagGrid->GetEntryWidgetFromItem(Item)) return Entry;
@@ -463,17 +496,95 @@ UWidget *UMythicBackpackWidget::ReturnToPockets(EUINavigation Direction) {
     return BagGrid;
 }
 
+int32 UMythicBackpackWidget::NextOccupied(int32 Here, int32 Count, int32 Columns, EUINavigation Direction,
+    TFunctionRef<bool(int32)> HasItem) {
+    if (Here < 0 || Here >= Count || Columns <= 0) return INDEX_NONE;
+    const int32 Column = Here % Columns;
+    const int32 Row = Here - Column;
+    const int32 Step = Direction == EUINavigation::Left || Direction == EUINavigation::Up ? -1 : 1;
+    if (Direction == EUINavigation::Left || Direction == EUINavigation::Right) {
+        for (int32 Next = Here + Step; Next >= Row && Next < Count && Next < Row + Columns; Next += Step) {
+            if (HasItem(Next)) return Next;
+        }
+    } else if (Direction == EUINavigation::Up || Direction == EUINavigation::Down) {
+        for (int32 Start = Row + Step * Columns; Start >= 0 && Start < Count; Start += Step * Columns) {
+            int32 Closest = INDEX_NONE;
+            const int32 Aim = Start + Column;
+            const int32 End = FMath::Min(Start + Columns, Count);
+            for (int32 Next = Start; Next < End; ++Next) {
+                if (!HasItem(Next)) continue;
+                if (Closest == INDEX_NONE || FMath::Abs(Next - Aim) < FMath::Abs(Closest - Aim)) Closest = Next;
+            }
+            if (Closest != INDEX_NONE) return Closest;
+        }
+    }
+    return INDEX_NONE;
+}
+
+TPair<UTileView *, int32> UMythicBackpackWidget::FirstEquipment() const {
+    for (UTileView *Rail : SlotViews) {
+        if (Rail == BagGrid) continue;
+        const int32 First = Rail->GetListItems().IndexOfByPredicate(Occupied);
+        if (First != INDEX_NONE) return {Rail, First};
+    }
+    return {nullptr, INDEX_NONE};
+}
+
+UMythicBackpackWidget::ECounterStep UMythicBackpackWidget::NavigateAtCounter(UListView &List, EUINavigation Direction) {
+    if (Direction != EUINavigation::Left && Direction != EUINavigation::Right &&
+        Direction != EUINavigation::Up && Direction != EUINavigation::Down) return ECounterStep::Default;
+    const bool bPack = &List == BagGrid.Get();
+    if (!bPack && &List != Tools.Get() && &List != Pouches.Get()) return ECounterStep::Default;
+    const int32 Here = List.GetIndexForItem(List.GetSelectedItem());
+    if (Here == INDEX_NONE) return ECounterStep::Default;
+    const int32 Count = List.GetNumItems();
+    const int32 Columns = bPack ? PocketColumns() : Count;
+    const int32 Next = NextOccupied(Here, Count, Columns, Direction, [&List](int32 Index) { return Occupied(List.GetItemAt(Index)); });
+    if (Next != INDEX_NONE) return SelectAtCounter(List, Next);
+    if (Direction == EUINavigation::Right) {
+        if (&List == Tools.Get()) {
+            const int32 Pouch = Pouches->GetListItems().IndexOfByPredicate(Occupied);
+            if (Pouch != INDEX_NONE) return SelectAtCounter(*Pouches, Pouch);
+        }
+        return ECounterStep::Stock;
+    }
+    if (!bPack) {
+        if (Direction != EUINavigation::Up) return ECounterStep::Default;
+        UTileView *Above = &List == Tools.Get() ? WornGrid.Get() : Accessories.Get();
+        const int32 First = Above->GetListItems().IndexOfByPredicate(Occupied);
+        if (First != INDEX_NONE) return SelectAtCounter(*Above, First);
+        auto *Target = FocusPocket(Direction, true);
+        if (Target == Compartments) return ECounterStep::Categories;
+        Target->SetUserFocus(GetOwningPlayer());
+        return ECounterStep::Handled;
+    }
+    if (Direction == EUINavigation::Up) return ECounterStep::Categories;
+    if (Direction == EUINavigation::Down) {
+        const auto First = FirstEquipment();
+        if (First.Key) return SelectAtCounter(*First.Key, First.Value);
+    }
+    return ECounterStep::Handled;
+}
+
 bool UMythicBackpackWidget::HasCategoryFocus() const {
     return Compartments->HasAnyUserFocus() || Compartments->HasFocusedDescendants();
 }
 
-FText UMythicBackpackWidget::CategoryAction() const {
+FText UMythicBackpackWidget::CategoryAction(bool bAtCounter) const {
+    if (bAtCounter && !BagGrid->GetListItems().ContainsByPredicate(Occupied)) {
+        return FirstEquipment().Key ? LOCTEXT("BrowseEquipment", "Equipment") : FText();
+    }
     return BagGrid->GetNumItems() ? LOCTEXT("BrowseCategory", "Browse") : FText();
 }
 
-void UMythicBackpackWidget::OpenCategory() {
-    if (!BagGrid->GetNumItems()) return;
-    ReturnToPockets(EUINavigation::Down)->SetUserFocus(GetOwningPlayer());
+void UMythicBackpackWidget::OpenCategory(bool bAtCounter) {
+    auto *Target = FocusPocket(EUINavigation::Down, bAtCounter);
+    if (Target != Compartments) {
+        Target->SetUserFocus(GetOwningPlayer());
+    } else if (bAtCounter) {
+        const auto First = FirstEquipment();
+        if (First.Key) SelectAtCounter(*First.Key, First.Value);
+    }
 }
 
 void UMythicBackpackWidget::CycleCategory(int32 Step) {

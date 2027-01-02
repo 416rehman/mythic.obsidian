@@ -53,8 +53,8 @@ void UVendorStockLineVM::RequestBuy(int32 Count) {
     Offer.Source = Snapshot;
     Offer.Quantity = Count;
     Offer.Visit = Visit;
-    Offer.Gold = Count == 1 ? UnitPrice : Count == Quantity ? TotalPrice
-        : Shop->GetBuyPriceForItem(Snapshot.ExpectedItem, Count, Shop->FindPatron(Player));
+    if (UnitPrice <= 0 || Count > MAX_int32 / UnitPrice) return;
+    Offer.Gold = UnitPrice * Count;
     Player->ServerVendorBuy(Shop, Offer);
 }
 
@@ -126,7 +126,8 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
         Lines.Add(Line);
 
         const int32 Price = Vendor->GetBuyPriceForSlot(i, 1, Customer);
-        const bool bAfford = Price > 0 && Purse >= Price;
+        Line->AffordableQuantity = MythicTrade::AffordableCount(Price, Item->GetStacks(), Purse);
+        const bool bAfford = Line->AffordableQuantity > 0;
 
         Line->Vendor = Vendor;
         Line->Patron = Patron;
@@ -141,10 +142,7 @@ void UVendorMenuVM::RefreshFromVendor(UMythicVendorInventory *Vendor, AMythicPla
         Line->SetAffordable(bAfford);
         Line->SetShortfall(bAfford ? 0 : Price - Purse);
         Line->SetRarityColor(UItemDefinition::GetRarityColor(Def->Rarity));
-        const int32 Stacks = Item->GetStacks();
-        const int32 Total = Stacks > 1 ? Vendor->GetBuyPriceForSlot(i, Stacks, Customer) : Price;
-        Line->TotalPrice = Total;
-        Line->SetCanBuyAll(Total > 0 && Purse >= Total);
+        Line->SetCanBuyAll(Line->AffordableQuantity == Item->GetStacks());
     }
     Lines.StableSort([](const UVendorStockLineVM &A, const UVendorStockLineVM &B) {
         const auto *Left = A.Snapshot.ExpectedItem->GetItemDefinition();

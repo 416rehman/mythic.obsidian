@@ -29,6 +29,8 @@ public:
     /** CommonUI carries the spoken label. The visible action shows the verb, coin and number side by side. */
     int32 GetActionPrice(FUIActionBindingHandle Binding, FText &Verb) const;
     bool IsWaitingForReceipt(FUIActionBindingHandle Binding) const;
+    uint32 CommandRevision(FUIActionBindingHandle Binding) const;
+    bool CheckPress(uint32 Revision) const;
 
 protected:
     virtual void NativeOnActivated() override;
@@ -53,13 +55,20 @@ protected:
     virtual UMythicItemInstance *SelectedItem() const;
     virtual FText InspectionSource() const;
     virtual int32 GetInspectionPrice() const { return 0; }
+    virtual int32 GetAcceptPrice() const { return 0; }
     virtual int32 GetStackPrice() const { return 0; }
+    virtual FText InspectionStock() const { return {}; }
     virtual bool NativeOnHandleBackAction() override;
     virtual FReply NativeOnPreviewKeyDown(const FGeometry &Geometry, const FKeyEvent &Event) override;
     virtual FReply NativeOnAnalogValueChanged(const FGeometry &Geometry, const FAnalogInputEvent &Event) override;
     virtual FReply NativeOnMouseMove(const FGeometry &Geometry, const FPointerEvent &Event) override;
     void CloseInspection();
-    bool IsInspecting() const { return QuotedFee > 0 || (!VendorShelf && InspectedItem.IsValid() && !IsInPack() && !IsEquipment()); }
+    bool IsClosingInspection() const;
+    bool IsCounterCovered() const { return !VendorShelf && InspectedItem.IsValid(); }
+    bool IsInspecting() const { return QuotedFee > 0 || (IsCounterCovered() && !IsInPack() && !IsEquipment()); }
+
+    /** Secondary menu command for batches, order changes and socket recovery. Map it separately from movement and world interaction. */
+    UPROPERTY(EditDefaultsOnly, Category = "Mythic|Counter") TObjectPtr<UInputAction> CounterAction;
 
     /** The mapped action that opens item details. Use the same Enhanced Input action as the pack's slot comparison. */
     UPROPERTY(EditDefaultsOnly, Category = "Mythic|Inspect") TObjectPtr<UInputAction> InspectAction;
@@ -91,6 +100,10 @@ protected:
     bool CanConfirm() const;
     bool CanTrade() const;
     void ProtectReplacement();
+    void ClickRow(UObject *Entry);
+    uint32 OfferRevision = 0;
+    FSimpleDelegate OnOfferChangedDuringPress;
+    virtual FReply NativeOnPreviewMouseButtonDown(const FGeometry &Geometry, const FPointerEvent &Event) override;
 
     /** Names the lists, the one to start in first. Call once, before the window first opens. */
     void SetLists(std::initializer_list<UListView *> InLists);
@@ -121,7 +134,8 @@ protected:
     UMythicContainerInventory *GetContainer() const { return Container.Get(); }
     AMythicPlayerController *GetPatron() const { return Patron.Get(); }
 
-    /** Gives an action a key while the window is open. */
+    FUIActionBindingHandle BindKey(const UInputAction *Action, FSimpleDelegate Press, bool bShowInBar = true);
+
     template <typename WindowType>
     FUIActionBindingHandle BindKey(const UInputAction *Action, void (WindowType::*Press)()) {
         return BindKey(Action, FSimpleDelegate::CreateUObject(static_cast<WindowType *>(this), Press));
@@ -136,6 +150,7 @@ private:
     TWeakObjectPtr<UObject> OccupiedPackRow;
     FText EmptyCollection;
     TWeakObjectPtr<UObject> Replacement;
+    uint32 PressedRevision = 0;
     double AutomaticSelectionUntil = 0.;
     TWeakObjectPtr<UObject> HoveredRow;
     TWeakObjectPtr<UListView> HoveredList;
@@ -152,9 +167,12 @@ private:
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UCommonTextBlock> Txt_Receipt;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<class UMythicGoldAmount> PaidAmount;
     UPROPERTY(meta = (BindWidgetOptional)) TObjectPtr<UWidget> ReceiptLine;
-    FUIActionBindingHandle PricedBinding;
-    FText PricedVerb;
-    int32 ActionPrice = 0;
+    struct FActionPrice {
+        FText Verb;
+        int32 Coins = 0;
+    };
+    FActionPrice SinglePrice;
+    FActionPrice AlternatePrice;
     TArray<int32, TInlineAllocator<4>> OccupiedTargets;
     FGuid InspectedItem;
     FGuid DismissedPreview;
@@ -172,7 +190,6 @@ private:
     TWeakObjectPtr<UObject> CounterItem;
     int32 CounterRow = 0;
     void AcceptSelection();
-    FUIActionBindingHandle BindKey(const UInputAction *Action, FSimpleDelegate Press);
     void RefreshNow();
     void VisitChanged();
     void LeaveCounter();

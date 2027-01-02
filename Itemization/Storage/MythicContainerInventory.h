@@ -23,6 +23,10 @@ struct FMythicContainerVisit {
     UPROPERTY()
     uint8 Number = 0;
 
+    /** Amount the stall can spend on this visitor, in coins. The same faction can trade from its own stores. */
+    UPROPERTY()
+    int32 MerchantCoins = 0;
+
     /** True when the player can take goods out and put goods in. Others can only look and trade. */
     UPROPERTY()
     bool bMovesGoods = false;

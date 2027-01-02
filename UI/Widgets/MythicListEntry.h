@@ -8,6 +8,7 @@
 #include "MythicListEntry.generated.h"
 
 class UImage;
+class UTileView;
 
 /** Fit complete grid rows, strip entries or a wrapped label to the space its parent assigned. */
 UCLASS()
@@ -15,6 +16,7 @@ class MYTHIC_API UMythicRowWindow : public USizeBox {
     GENERATED_BODY()
 
 public:
+    static int32 TileColumns(const UTileView &Tiles);
     void FitEntries(float Extent, float Spacing, EOrientation Orientation);
     void ReframeSelection();
     void FitRows(int32 ResultCount);

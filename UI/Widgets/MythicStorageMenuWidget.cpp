@@ -127,12 +127,11 @@ void UMythicStorageMenuWidget::RedrawRows(const UListView &List) const {
 }
 
 void UMythicStorageMenuWidget::HandleItemClicked(UObject *Item) {
-    if (IsInspecting()) return;
-    if (UItemSlotVM *Stack = Cast<UItemSlotVM>(Item); Stack && !Stack->GetIsEquipped()) Move(*Stack);
+    if (!IsCounterCovered()) ClickRow(Item);
 }
 
 void UMythicStorageMenuWidget::Accept() {
-    if (CanAccept()) HandleItemClicked(GetSelectedRow());
+    if (CanAccept()) Move(*CastChecked<UItemSlotVM>(GetSelectedRow()));
 }
 
 void UMythicStorageMenuWidget::Interact() {

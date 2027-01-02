@@ -2,6 +2,7 @@
 #include "Misc/AutomationTest.h"
 #include "World/Trading/MythicCargoRisk.h"
 #include "Player/FastTravel/MythicFastTravelRules.h"
+#include "Itemization/Inventory/MythicCurrency.h"
 #include "Itemization/Vendor/MythicVendorInventory.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
@@ -65,11 +66,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::ProductFilter)
 
 bool FMythicTradingContrabandPremiumTest::RunTest(const FString &Parameters) {
-    TestEqual(TEXT("1.25 premium on 100"), UMythicVendorInventory::ApplyContrabandPremium(100, 1.25f), 125);
-    TestEqual(TEXT("Rounding (1.25 × 10 = 13)"), UMythicVendorInventory::ApplyContrabandPremium(10, 1.25f), 13);
-    TestEqual(TEXT("Premium below 1 clamps to par"), UMythicVendorInventory::ApplyContrabandPremium(100, 0.5f), 100);
-    TestEqual(TEXT("Zero payout stays zero"), UMythicVendorInventory::ApplyContrabandPremium(0, 2.0f), 0);
-    TestEqual(TEXT("Negative payout clamps to 0"), UMythicVendorInventory::ApplyContrabandPremium(-10, 2.0f), 0);
+    TestEqual(TEXT("1.25 premium on 100"), MythicCurrency::ComputeSalePrice(100, 1, 1.f, 1.25f), 125);
+    TestEqual(TEXT("Rounding (1.25 × 10 = 13)"), MythicCurrency::ComputeSalePrice(10, 1, 1.f, 1.25f), 13);
+    TestEqual(TEXT("Premium below 1 clamps to par"), MythicCurrency::ComputeSalePrice(100, 1, 1.f, 0.5f), 100);
+    TestEqual(TEXT("Zero payout stays zero"), MythicCurrency::ComputeSalePrice(0, 1, 1.f, 2.0f), 0);
+    TestEqual(TEXT("Negative payout clamps to 0"), MythicCurrency::ComputeSalePrice(-10, 1, 1.f, 2.0f), 0);
     return true;
 }
 

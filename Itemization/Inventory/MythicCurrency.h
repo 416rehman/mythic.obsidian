@@ -12,7 +12,7 @@ namespace MythicCurrency {
 
     MYTHIC_API int32 ComputeBalanceAfterSpend(int32 Balance, int32 Price);
 
-    MYTHIC_API int32 ComputeSalePrice(int32 UnitValue, int32 Quantity, float SellRate);
+    MYTHIC_API int32 ComputeSalePrice(int32 UnitValue, int32 Quantity, float SellRate, float Premium = 1.f);
 
     MYTHIC_API int32 ComputeBuyPrice(int32 UnitValue, int32 Quantity, float PriceMultiplier);
 

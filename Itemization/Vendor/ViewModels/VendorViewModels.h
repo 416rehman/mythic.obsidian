@@ -73,18 +73,11 @@ public:
     UPROPERTY(BlueprintReadOnly, Category = "Vendor")
     TWeakObjectPtr<AMythicPlayerController> Patron;
 
-    /**
-     * Ask the server to buy Quantity of this line. One Blueprint node for the whole transaction — the row's Buy
-     * button calls this and nothing else. Server-authoritative: this only sends the RPC, it never predicts the
-     * result, so a client cannot show itself an item it did not get.
-     */
+    /** Only the quoted price and quantity may change hands. */
     UFUNCTION(BlueprintCallable, Category = "Vendor")
     void RequestBuy(int32 Count = 1);
 
-    /**
-     * Buy the whole stack. The server clamps to whatever the player can actually afford and reports a partial,
-     * so this reads as "buy as many as I can" rather than failing outright on a short purse.
-     */
+    /** No partial purchase if funds or stock run short. */
     UFUNCTION(BlueprintCallable, Category = "Vendor")
     void RequestBuyAll();
 
@@ -92,7 +85,7 @@ public:
     UPROPERTY(Transient)
     FMythicInventorySourceLocator Snapshot;
     uint8 Visit = 0;
-    int32 TotalPrice = 0;
+    int32 AffordableQuantity = 0;
 };
 
 UCLASS(BlueprintType)

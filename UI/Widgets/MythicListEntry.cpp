@@ -23,13 +23,13 @@
 #include "UI/MythicUIManagerSubsystem.h"
 #include "UI/Widgets/MythicInterfaceAudioSubsystem.h"
 
-namespace {
-int32 TileColumns(const UTileView &Tiles) {
+int32 UMythicRowWindow::TileColumns(const UTileView &Tiles) {
     const float Width = Tiles.GetCachedGeometry().GetLocalSize().X;
     const float Pitch = Tiles.GetEntryWidth() + Tiles.GetHorizontalEntrySpacing();
     return FMath::Max(1, FMath::FloorToInt(Width / FMath::Max(1.f, Pitch)));
 }
 
+namespace {
 class SMythicScrollRow final : public SBox {
 public:
     TWeakObjectPtr<UWidget> FollowingRow;

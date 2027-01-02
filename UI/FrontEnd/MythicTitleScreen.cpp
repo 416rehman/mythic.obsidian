@@ -20,6 +20,7 @@
 #include "Components/Image.h"
 #include "Components/ListView.h"
 #include "Components/SizeBox.h"
+#include "Components/StackBox.h"
 #include "Engine/LocalPlayer.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
@@ -216,6 +217,8 @@ void UMythicJourneyRow::ShowRecord(const UMythicJourneyVM &Entry) {
 
 void UMythicGameRow::NativeOnListItemObjectSet(UObject *Object) {
     Super::NativeOnListItemObjectSet(Object);
+    // A recycled row may still have the column widths of a wider window.
+    if (const auto *List = GetOwningListView()) FitColumns(List->GetCachedGeometry().GetLocalSize().X);
     const auto &Entry = *CastChecked<UMythicJourneyVM>(Object);
     // The reason appears beside Join so a page of full games need not repeat it.
     if (!Entry.bAvailable) DetailText->SetVisibility(ESlateVisibility::Collapsed);
@@ -227,6 +230,10 @@ void UMythicGameRow::NativeOnListItemObjectSet(UObject *Object) {
     Response->SetText(Entry.Latency != INDEX_NONE
         ? FText::Format(LOCTEXT("ResponseTime", "{0} ms"), FText::AsNumber(Entry.Latency))
         : FText());
+}
+
+void UMythicGameRow::FitColumns(float ListWidth) {
+    TravelFacts->SetOrientation(ListWidth < SideBySideWidth ? Orient_Vertical : Orient_Horizontal);
 }
 
 bool UMythicGameRow::IsNameClipped() const {
@@ -288,7 +295,14 @@ void UMythicTitleScreen::NativeOnInitialized() {
     Bind(OptionsBtn, [this] { OpenSettings(); });
     Bind(CreditsBtn, [this] { Show(EPage::Credits); });
     Bind(QuitBtn, [this] { GetGameInstance<UMythicGameInstance>()->AskToQuit(); });
-    Bind(Forward, [this] { Choose(); });
+    Forward->OnPressed().AddWeakLambda(this, [this] {
+        PressedGame = Page == EPage::Join && !OffscreenGame.IsValid() ? Selected() : nullptr;
+    });
+    Bind(Forward, [this] {
+        // Releasing Show selection must never join a game that has scrolled back into view.
+        if (Page == EPage::Join && !OffscreenGame.IsValid() && Selected() != PressedGame.Get()) return;
+        Choose();
+    });
     Bind(Alternate, [this] { Other(); });
     ErasePrint = Erase->Print;
     Bind(Erase, [this] {
@@ -328,10 +342,12 @@ void UMythicTitleScreen::NativeOnInitialized() {
     NameField->Editor->OnTextCommitted.AddDynamic(this, &ThisClass::NameCommitted);
     FullGameName->SetColorAndOpacity(FMythicUIStyle::Get().AccentBright);
     FindGame->Connect(*GameList, ReturnBtn);
-    GameWindow->OnReflow.AddUObject(this, &ThisClass::ReadGameName);
+    GameWindow->OnReflow.AddUObject(this, &ThisClass::FitGameRows);
+    GameList->OnListViewScrolled().AddWeakLambda(this, [this](float, float) { QueueGameRead(); });
     GameList->OnEntryWidgetGenerated().AddWeakLambda(this, [this](UUserWidget &Row) {
-        // The selected game can arrive before the list allocates a row for it.
-        if (GameList->GetEntryWidgetFromItem(GameList->GetSelectedItem()) == &Row) ReadGameName();
+        if (GameList->GetEntryWidgetFromItem(GameList->GetSelectedItem()) == &Row) {
+            QueueGameRead();
+        }
     });
     FindGame->BindOrder(*OrderControls, *PreviousOrderKey, *NextOrderKey,
         TDelegate<void(int32)>::CreateUObject(this, &ThisClass::ChangeOrder));
@@ -937,7 +953,10 @@ void UMythicTitleScreen::Select(const FString &Id) {
 void UMythicTitleScreen::OnSelection(UObject *Object) {
     if (TurningTo || bChangingPage || !Object || ActiveList()->GetIndexForItem(Object) == INDEX_NONE) return;
     const auto *Item = CastChecked<UMythicJourneyVM>(Object);
-    if (Page == EPage::Join) LastSession.Add(Browse, Item->Id);
+    if (Page == EPage::Join) {
+        LastSession.Add(Browse, Item->Id);
+        QueueGameRead();
+    }
     Remember(ActiveList());
     RefreshButtons();
 }
@@ -1034,6 +1053,7 @@ void UMythicTitleScreen::Present(EPage Target, FText Reason) {
     Note(AccessNote, FText());
     UMythicUIManagerSubsystem::CancelTransition(FullGameName);
     FullGameName->SetVisibility(ESlateVisibility::Collapsed);
+    OffscreenGame.Reset();
     HostExplanations->SetVisibility(ESlateVisibility::Collapsed);
     ComfortRows->SetVisibility(Page == EPage::Comfort ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
     ListedSource = Browse;
@@ -1198,7 +1218,8 @@ void UMythicTitleScreen::RefreshButtons() {
     ECommand OtherMark = ECommand::SignIn;
     bool bEnabled = true;
     const bool bRetry = NeedsRosterRetry();
-    const bool bLocked = Page == EPage::Join && Item && !Item->bAvailable && !Item->Detail.IsEmpty() && !bRetry;
+    const bool bLocate = Page == EPage::Join && Item && Item == OffscreenGame.Get();
+    const bool bLocked = Page == EPage::Join && Item && !bLocate && !Item->bAvailable && !Item->Detail.IsEmpty() && !bRetry;
     if (bRetry) {
         Note(JourneyNote, UMythicSaveGameSubsystem::RosterReadError());
         Main = LOCTEXT("RetryRoster", "Try again");
@@ -1243,7 +1264,10 @@ void UMythicTitleScreen::RefreshButtons() {
             AccessChoice->ShowBrowse(Browse);
             PrimaryMark = IsCodePage() && !Item ? ECommand::Find : ECommand::Join;
             OtherMark = CanUseOnlinePlay() || OnLocalNetwork() ? ECommand::Refresh : ECommand::SignIn;
-            if (bLocked) {
+            if (bLocate) {
+                Main = LOCTEXT("RevealGame", "Show selection");
+                PrimaryMark = ECommand::Find;
+            } else if (bLocked) {
                 Refusal->SetText(Item->Detail);
             } else if (Item && (Item->Result || Item->FriendId)) {
                 Main = VisitorId.IsEmpty() ? LOCTEXT("ChooseCharacter", "Choose character") : LOCTEXT("JoinButton", "Join game");
@@ -1327,6 +1351,10 @@ void UMythicTitleScreen::Choose() {
         return;
     }
     if ((Page == EPage::Characters || Page == EPage::Join) && RevealHiddenRecord()) return;
+    if (Page == EPage::Join && OffscreenGame.IsValid() && Selected() == OffscreenGame.Get()) {
+        QueueGameRead();
+        return;
+    }
     switch (Page) {
         case EPage::Comfort: {
             if (auto *Settings = UMythicUserSettings::Get()) Settings->CompleteComfort();
@@ -1706,11 +1734,35 @@ void UMythicTitleScreen::SearchFinished(bool bSuccess, const FText &Error,
     }
 }
 
+void UMythicTitleScreen::FitGameRows() {
+    const float Width = GameList->GetCachedGeometry().GetLocalSize().X;
+    for (auto *Row : GameList->GetDisplayedEntryWidgets()) CastChecked<UMythicGameRow>(Row)->FitColumns(Width);
+    QueueGameRead();
+}
+
+void UMythicTitleScreen::QueueGameRead() {
+    // Scroll, recycling and column layout can all move the same row before Slate arranges it.
+    if (bGameReadQueued) return;
+    bGameReadQueued = true;
+    UMythicUIManagerSubsystem::NextFrame(FSimpleDelegate::CreateWeakLambda(this, [this] {
+        bGameReadQueued = false;
+        if (Page != EPage::Join || TurningTo || bWaiting || bSearching) return;
+        auto *Item = Selected();
+        auto *Away = Item && FindGame->SelectionOffPage() ? Item : nullptr;
+        if (OffscreenGame.Get() == Away) {
+            ReadGameName();
+            return;
+        }
+        OffscreenGame = Away;
+        RefreshButtons();
+    }));
+}
+
 void UMythicTitleScreen::ReadGameName() {
     if (Page != EPage::Join || TurningTo) return;
     auto *Entry = GameList->GetSelectedItem<UMythicJourneyVM>();
     const auto *Row = Entry ? GameList->GetEntryWidgetFromItem<UMythicGameRow>(Entry) : nullptr;
-    if (!Row || !Row->IsNameClipped()) {
+    if (!Entry || (Entry != OffscreenGame.Get() && (!Row || !Row->IsNameClipped()))) {
         UMythicUIManagerSubsystem::Transition(FullGameName, ESlateVisibility::Collapsed);
         return;
     }
@@ -1774,10 +1826,7 @@ void UMythicTitleScreen::PrepareDirectory(TArray<UObject *> Entries) {
     UMythicJourneyVM::SortGames(Entries, GameOrder);
     TArray<FMythicCollectionChoice> Searchable;
     Searchable.Reserve(Entries.Num());
-    for (UObject *Object : Entries) {
-        auto *Entry = CastChecked<UMythicJourneyVM>(Object);
-        Searchable.Emplace_GetRef(Entry, Entry->Name).Include(Entry->Detail);
-    }
+    for (UObject *Object : Entries) Searchable.Emplace(Object, CastChecked<UMythicJourneyVM>(Object)->Name);
     if (bOpening) {
         FindGame->RestoreSearch(LastQuery.FindRef(Browse));
         FindGame->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
@@ -1796,6 +1845,7 @@ void UMythicTitleScreen::FilterDirectory() {
     GameList->SetListItems(Matches);
     if (!Keep) Keep = UMythicJourneyVM::Preferred(Matches, LastSession.FindRef(Browse));
     if (Keep) FindGame->Reveal(Keep);
+    QueueGameRead();
     FText Feedback = ListingNote;
     if (Matches.IsEmpty()) {
         Feedback = ListingNote.IsEmpty() ? LOCTEXT("NoMatches", "No matches")
@@ -1906,11 +1956,11 @@ void UMythicTitleScreen::RefreshVisitor() {
     });
     if (!Chosen) {
         VisitorId.Reset();
-        VisitNote = LOCTEXT("FirstVisitNew", "Each host keeps a separate save. Choose your name and look to start.");
+        VisitNote = LOCTEXT("FirstVisitNew", "Each host saves your progress. Choose a name and look for your first visit.");
         return;
     }
     bCanChangeVisitor = Roster.Num() > 1 || Roster.Num() < UMythicPersistenceSettings::Get().LocalCharacterSlots;
-    VisitNote = FText::Format(LOCTEXT("FirstVisit", "Each host keeps a separate save. New characters use {0}’s name and look."),
+    VisitNote = FText::Format(LOCTEXT("FirstVisit", "Each host saves your progress. On your first visit, you bring only {0}’s name and look."),
                               FText::FromString(Chosen->DisplayName));
 }
 

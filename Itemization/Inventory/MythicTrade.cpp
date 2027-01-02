@@ -6,6 +6,10 @@
 #define LOCTEXT_NAMESPACE "MythicTrade"
 
 namespace MythicTrade {
+    int32 AffordableCount(int32 UnitPrice, int32 Stock, int32 Wallet) {
+        return UnitPrice > 0 && Wallet > 0 && Stock > 0 ? FMath::Min(Stock, Wallet / UnitPrice) : 0;
+    }
+
     FMythicTradePlan PlanBuy(int32 RequestedQty, int32 UnitValue, float PriceMultiplier, int32 AvailableStock,
                              int32 BuyerCurrency, bool bHasDeliveryTarget) {
         FMythicTradePlan Plan;
@@ -26,13 +30,13 @@ namespace MythicTrade {
             Plan.Result = EMythicTradeResult::NoRoom;
             return Plan;
         }
-        const int32 AffordableQty = BuyerCurrency / UnitPrice;
+        const int32 AffordableQty = AffordableCount(UnitPrice, AvailableStock, BuyerCurrency);
         if (AffordableQty <= 0) {
             Plan.Result = EMythicTradeResult::InsufficientFunds;
             return Plan;
         }
 
-        const int32 Qty = FMath::Min3(RequestedQty, AvailableStock, AffordableQty);
+        const int32 Qty = FMath::Min(RequestedQty, AffordableQty);
         Plan.Quantity = Qty;
         Plan.TotalPrice = UnitPrice * Qty;
         if (Qty < RequestedQty) {
@@ -45,7 +49,7 @@ namespace MythicTrade {
     }
 
     FMythicTradePlan PlanSell(int32 RequestedQty, int32 AvailableStacks, int32 UnitValue, float SellRate, bool bHasCurrencyDef,
-                              bool bCanTake, bool bIsCurrencyItem, int32 Purse) {
+                              bool bCanTake, bool bIsCurrencyItem, int32 Purse, float Premium) {
         FMythicTradePlan Plan;
         if (RequestedQty <= 0) {
             Plan.Result = EMythicTradeResult::InvalidRequest;
@@ -65,16 +69,22 @@ namespace MythicTrade {
         }
 
         int32 Qty = FMath::Min(RequestedQty, AvailableStacks);
-        int32 Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, Qty, SellRate);
+        const auto Price = [=](int32 Count) { return MythicCurrency::ComputeSalePrice(UnitValue, Count, SellRate, Premium); };
+        int32 Proceeds = Price(Qty);
         if (Proceeds <= 0) {
             Plan.Result = EMythicTradeResult::NotSellable;
             return Plan;
         }
         if (Proceeds > Purse) {
-            // Prices are rounded for the whole sale, so the share that fits can still be a coin too dear.
-            Qty = static_cast<int32>(static_cast<int64>(Qty) * FMath::Max(Purse, 0) / Proceeds);
-            Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, Qty, SellRate);
-            if (Proceeds > Purse) Proceeds = MythicCurrency::ComputeSalePrice(UnitValue, --Qty, SellRate);
+            // Several batch sizes can cost the same coin. Take the largest one the purse covers.
+            int32 TooMany = Qty;
+            Qty = 0;
+            while (TooMany - Qty > 1) {
+                const int32 Count = Qty + (TooMany - Qty) / 2;
+                if (Price(Count) <= Purse) Qty = Count;
+                else TooMany = Count;
+            }
+            Proceeds = Price(Qty);
             if (Qty <= 0 || Proceeds <= 0) {
                 Plan.Result = EMythicTradeResult::VendorCannotPay;
                 return Plan;

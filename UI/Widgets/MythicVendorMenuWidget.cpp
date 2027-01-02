@@ -53,8 +53,10 @@ void UMythicVendorMenuWidget::NativeOnInitialized() {
     ViewModel = UVendorMenuVM::CreateVendorMenuVM(this);
     SetLists({StockList});
     ConnectCollection(*StockList, *Txt_StockEmpty);
-    StockList->OnItemClicked().AddWeakLambda(this, [this](UObject *Entry) {
-        if (IsActivated() && Entry && GetSelectedRow() == Entry && CanTrade() && CanConfirm() && CanAccept()) Accept();
+    StockList->OnItemClicked().AddUObject(this, &ThisClass::ClickRow);
+    OnOfferChangedDuringPress.BindWeakLambda(this, [this] {
+        ShowReceipt(MythicTrade::DescribeResult(EMythicTradeResult::Changed), EReceipt::Refused, 0);
+        UMythicInterfaceAudioSubsystem::Respond(this, EMythicInterfaceSound::Denied);
     });
 }
 
@@ -103,17 +105,23 @@ UMythicItemInstance *UMythicVendorMenuWidget::SelectedItem() const {
 }
 
 void UMythicVendorMenuWidget::ShowDetails() {
+    const auto Before = Offer;
+    const int32 BeforeCount = StackCount;
+    const int32 BeforeTotal = StackGold;
     Offer = {};
+    StackCount = 0;
     StackGold = 0;
     if (!GetContainer() || !GetPatron()) return;
     auto *Shop = CastChecked<UMythicVendorInventory>(GetContainer());
     int32 Missing = 0;
+    FText Note;
     const auto &Style = FMythicUIStyle::Get();
     if (auto *Goods = Cast<UVendorStockLineVM>(GetSelectedRow())) {
         Offer.Source = Goods->Snapshot;
         Offer.Gold = Goods->GetUnitPrice();
         Offer.Visit = Goods->Visit;
-        StackGold = Goods->GetCanBuyAll() ? Goods->TotalPrice : 0;
+        StackCount = Goods->AffordableQuantity;
+        StackGold = StackCount * Offer.Gold;
         if (Offer.Gold > 0 && !Goods->GetAffordable()) Missing = Goods->GetShortfall();
     } else if (auto *Own = Cast<UItemSlotVM>(GetSelectedRow()); Own && Own->TryGetItemInstance()) {
         auto *Inventory = Own->TryGetOwningInventoryComponent();
@@ -121,14 +129,23 @@ void UMythicVendorMenuWidget::ShowDetails() {
             Offer.Source = Inventory->LocateItem(Own->GetAbsoluteIndex());
             Offer.Visit = GetPatron()->GetContainerVisit().Number;
             const auto Customer = Shop->FindPatron(GetPatron());
-            Offer.Gold = Shop->GetSalePriceForItem(Offer.Source.ExpectedItem, 1, Customer);
-            StackGold = Shop->GetSalePriceForItem(Offer.Source.ExpectedItem, Offer.Source.ExpectedQuantity, Customer);
+            if (const auto *Item = Offer.Source.ExpectedItem.Get()) {
+                const int32 Coins = GetPatron()->GetContainerVisit().MerchantCoins;
+                const auto Stack = Shop->QuoteSale(*Item, Offer.Source.ExpectedQuantity, Customer, Coins);
+                StackCount = Stack.Quantity;
+                StackGold = Stack.TotalPrice;
+                Offer.Gold = StackCount > 1 ? Shop->QuoteSale(*Item, 1, Customer, Coins).TotalPrice : StackGold;
+                if (Stack.Result == EMythicTradeResult::VendorCannotPay || Stack.Result == EMythicTradeResult::Stolen) {
+                    Note = MythicTrade::DescribeResult(Stack.Result);
+                }
+            }
         }
     }
     Offer.Quantity = 1;
-    FText Note;
+    // Mouse capture can outlive the offer, even when a second visitor leaves the same item selected.
+    if (!Before.SameOffer(Offer) || BeforeCount != StackCount || BeforeTotal != StackGold) ++OfferRevision;
     if (Missing > 0) Note = LOCTEXT("Shortfall", "Short by");
-    else if (IsInPack() && SelectedItem() && Offer.Gold <= 0) Note = LOCTEXT("Declined", "No offer");
+    else if (Note.IsEmpty() && IsInPack() && SelectedItem() && GetInspectionPrice() <= 0) Note = LOCTEXT("Declined", "No offer");
     else if (IsIn(*StockList) && Offer.Source.ExpectedItem.Get() && Offer.Gold <= 0) {
         Note = MythicTrade::DescribeResult(EMythicTradeResult::NotForSale);
     }
@@ -138,17 +155,29 @@ void UMythicVendorMenuWidget::ShowDetails() {
 
 FText UMythicVendorMenuWidget::InspectionSource() const {
     if (IsEquipment()) return Super::InspectionSource();
-    if (Offer.Gold <= 0) return FText();
-    if (Offer.Source.ExpectedQuantity <= 1) return GetAcceptLabel();
-    return IsInPack() ? LOCTEXT("SellOne", "Sell each") : LOCTEXT("BuyOne", "Buy each");
+    if (GetInspectionPrice() <= 0) return {};
+    return Offer.Gold > 0 ? GetAcceptLabel() : GetInteractLabel();
+}
+
+FText UMythicVendorMenuWidget::InspectionStock() const {
+    const auto *Item = Offer.Source.ExpectedItem.Get();
+    const auto *Definition = Item ? Item->GetItemDefinition() : nullptr;
+    if (!Definition || Definition->StackSizeMax <= 1) return {};
+    return FText::Format(IsInPack() ? LOCTEXT("HeldCount", "Carrying {0}  ·  Max {1}") : LOCTEXT("StockLeft", "In stock {0}  ·  Max {1}"),
+        Offer.Source.ExpectedQuantity, Definition->StackSizeMax);
+}
+
+FText UMythicVendorMenuWidget::TradeLabel(int32 Count) const {
+    if (Offer.Source.ExpectedQuantity <= 1) return IsInPack() ? LOCTEXT("Sell", "Sell") : LOCTEXT("Buy", "Buy");
+    return FText::Format(IsInPack() ? LOCTEXT("SellAmount", "Sell {0}") : LOCTEXT("BuyAmount", "Buy {0}"), Count);
 }
 
 FText UMythicVendorMenuWidget::GetAcceptLabel() const {
-    return IsInPack() ? LOCTEXT("Sell", "Sell") : LOCTEXT("Buy", "Buy");
+    return TradeLabel(Offer.Quantity);
 }
 
 FText UMythicVendorMenuWidget::GetInteractLabel() const {
-    return IsInPack() ? LOCTEXT("SellStack", "Sell all") : LOCTEXT("BuyStack", "Buy all");
+    return TradeLabel(StackCount);
 }
 
 bool UMythicVendorMenuWidget::CanAccept() const {
@@ -156,7 +185,9 @@ bool UMythicVendorMenuWidget::CanAccept() const {
 }
 
 bool UMythicVendorMenuWidget::CanInteract() const {
-    return CanAccept() && Offer.Source.ExpectedQuantity > 1 && StackGold > 0;
+    // A single piece can round to zero while several together earn a coin.
+    return !bWaiting && StackCount > 1 && StackGold > 0 && Offer.Source.ExpectedItem.Get() == SelectedItem()
+        && (IsInPack() || ViewModel->GetWallet() >= StackGold);
 }
 
 void UMythicVendorMenuWidget::Accept() {
@@ -174,7 +205,7 @@ void UMythicVendorMenuWidget::Submit(bool bStack) {
     auto Request = Offer;
     const bool bSale = IsInPack();
     if (bStack) {
-        Request.Quantity = Request.Source.ExpectedQuantity;
+        Request.Quantity = StackCount;
         Request.Gold = StackGold;
     }
     // A listen host can receive the receipt inside the RPC.

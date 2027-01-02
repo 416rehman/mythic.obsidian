@@ -22,12 +22,15 @@ namespace MythicCurrency {
         return Balance - Price;
     }
 
-    int32 ComputeSalePrice(int32 UnitValue, int32 Quantity, float SellRate) {
+    int32 ComputeSalePrice(int32 UnitValue, int32 Quantity, float SellRate, float Premium) {
         if (UnitValue <= 0 || Quantity <= 0) {
             return 0;
         }
         const float Rate = FMath::Clamp(SellRate, 0.0f, 1.0f);
-        return FMath::FloorToInt(static_cast<float>(UnitValue) * static_cast<float>(Quantity) * Rate);
+        // The fence pays a premium on the coins for the whole batch, after rounding down.
+        const float Coins = FMath::FloorToFloat(static_cast<float>(UnitValue) * static_cast<float>(Quantity) * Rate);
+        const float Proceeds = Coins * FMath::Max(Premium, 1.f);
+        return Proceeds >= float(MAX_int32) ? MAX_int32 : FMath::RoundToInt(Proceeds);
     }
 
     int32 ComputeBuyPrice(int32 UnitValue, int32 Quantity, float PriceMultiplier) {

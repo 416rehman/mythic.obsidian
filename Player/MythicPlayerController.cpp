@@ -1210,12 +1210,14 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     ContainerVisit.bSiteClosed = false;
     ContainerVisit.Container = &Container;
     ContainerVisit.Anchor = Container.GetLocation();
-    if (const auto *Shop = Cast<UMythicVendorInventory>(&Container)) {
+    const auto Id = MythicCurrency::ResolveEntityId(this);
+    if (auto *Shop = Cast<UMythicVendorInventory>(&Container)) {
+        ContainerVisit.MerchantCoins = Shop->PurseFor(Id);
+        Shop->OnPricesPosted.AddUObject(this, &ThisClass::RefreshMerchantCoins);
         if (const auto *People = GetWorld()->GetSubsystem<UMythicEntityPresentationRegistry>()) {
             People->FindAuthorityInstance(Shop->GetKeeper(), ContainerVisit.Attendant);
         }
     }
-    const auto Id = MythicCurrency::ResolveEntityId(this);
     const auto Keeper = Container.FindOwner();
     const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
     ContainerVisit.bMovesGoods = Container.LetsMoveGoods(Id);
@@ -1227,13 +1229,15 @@ bool AMythicPlayerController::OpenContainer(UMythicContainerInventory &Container
     Container.Admit(*this);
     VisitorBody = Visitor->GetRootComponent();
     VisitorBody->TransformUpdated.AddUObject(this, &ThisClass::HandleVisitorMoved);
-    if (IsLocalController()) OnRep_ContainerVisit();
+    if (IsLocalController()) OnRep_ContainerVisit({});
     return true;
 }
 
 void AMythicPlayerController::CloseContainer(bool bSiteClosed) {
     UMythicContainerInventory *Container = ContainerVisit.Container;
     if (!HasAuthority() || !Container) return;
+    if (auto *Shop = Cast<UMythicVendorInventory>(Container)) Shop->OnPricesPosted.RemoveAll(this);
+    ContainerVisit.MerchantCoins = 0;
     ContainerVisit.bSiteClosed = bSiteClosed;
     ContainerVisit.Container = nullptr;
     ContainerVisit.Anchor = FVector::ZeroVector;
@@ -1241,7 +1245,7 @@ void AMythicPlayerController::CloseContainer(bool bSiteClosed) {
     MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
     if (USceneComponent *Body = VisitorBody.Get()) Body->TransformUpdated.RemoveAll(this);
     VisitorBody.Reset();
-    if (IsLocalController()) OnRep_ContainerVisit();
+    if (IsLocalController()) OnRep_ContainerVisit({});
     Container->Dismiss(*this);
 }
 
@@ -1249,7 +1253,23 @@ void AMythicPlayerController::HandleVisitorMoved(USceneComponent *Body, EUpdateT
     if (!ContainerVisit.Container || !ContainerVisit.Container->IsInReach(Body->GetOwner())) CloseContainer();
 }
 
-void AMythicPlayerController::OnRep_ContainerVisit() {
+void AMythicPlayerController::RefreshMerchantCoins() {
+    auto *Shop = Cast<UMythicVendorInventory>(GetOpenContainer());
+    if (!Shop) return;
+    const int32 Coins = Shop->PurseFor(MythicCurrency::ResolveEntityId(this));
+    if (ContainerVisit.MerchantCoins == Coins) return;
+    ContainerVisit.MerchantCoins = Coins;
+    MARK_PROPERTY_DIRTY_FROM_NAME(AMythicPlayerController, ContainerVisit, this);
+    if (IsLocalController()) Shop->OnSlotUpdated.Broadcast(INDEX_NONE);
+}
+
+void AMythicPlayerController::OnRep_ContainerVisit(const FMythicContainerVisit &Previous) {
+    // A change in the merchant's purse must leave the same item open.
+    if (ContainerVisit.Container && ContainerVisit.Container == Previous.Container && ContainerVisit.Number == Previous.Number) {
+        if (ContainerVisit.MerchantCoins != Previous.MerchantCoins) ContainerVisit.Container->OnSlotUpdated.Broadcast(INDEX_NONE);
+        return;
+    }
+
     // The window that shows the last container leaves first.
     OnContainerVisitChanged.Broadcast();
     GetWorldTimerManager().ClearTimer(ContainerWindowTimer);
@@ -1916,22 +1936,22 @@ int32 AMythicPlayerController::GrantCurrencyOfDefinition(UItemDefinition *Curren
 
 
 void AMythicPlayerController::ServerVendorBuy_Implementation(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer) {
-    if (!IsValid(Vendor) || !Vendor->MatchesOffer(*this, Offer, true)) {
+    if (!IsValid(Vendor) || !Vendor->MatchesSource(*this, Offer, true)) {
         ClientVendorReceipt(Offer.Visit, 0, MythicTrade::DescribeResult(EMythicTradeResult::Changed));
         return;
     }
     const FText Name = Offer.Source.ExpectedItem->GetItemDefinition()->Name;
-    const auto Plan = Vendor->Server_ExecuteBuy(this, Offer.Source.SlotIndex, Offer.Quantity);
+    const auto Plan = Vendor->Server_ExecuteBuy(this, Offer.Source.SlotIndex, Offer.Quantity, Offer.Gold);
     ClientVendorReceipt(Offer.Visit, Plan.Quantity > 0 ? -Plan.TotalPrice : 0, MythicTrade::DescribeReceipt(Plan, Name, true));
 }
 
 void AMythicPlayerController::ServerVendorSell_Implementation(UMythicVendorInventory *Vendor, const FMythicVendorOffer &Offer) {
-    if (!IsValid(Vendor) || !Vendor->MatchesOffer(*this, Offer, false)) {
+    if (!IsValid(Vendor) || !Vendor->MatchesSource(*this, Offer, false)) {
         ClientVendorReceipt(Offer.Visit, 0, MythicTrade::DescribeResult(EMythicTradeResult::Changed));
         return;
     }
     const FText Name = Offer.Source.ExpectedItem->GetItemDefinition()->Name;
-    const auto Plan = Vendor->Server_ExecuteSell(this, Offer.Source.Inventory, Offer.Source.SlotIndex, Offer.Quantity);
+    const auto Plan = Vendor->Server_ExecuteSell(this, Offer.Source.Inventory, Offer.Source.SlotIndex, Offer.Quantity, Offer.Gold);
     ClientVendorReceipt(Offer.Visit, Plan.Quantity > 0 ? Plan.TotalPrice : 0, MythicTrade::DescribeReceipt(Plan, Name, false));
 }
 

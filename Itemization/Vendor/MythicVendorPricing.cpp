@@ -12,6 +12,7 @@
 #include "Settings/MythicWorldSimulationSettings.h"
 #include "World/LivingWorld/Changes/MythicStores.h"
 #include "World/LivingWorld/Factions/FactionDatabase.h"
+#include "World/LivingWorld/LivingWorldReplication.h"
 #include "World/LivingWorld/LivingWorldSubsystem.h"
 #include "World/Trading/MythicTags_Trading.h"
 
@@ -67,9 +68,24 @@ bool FMythicVendorPricing::IsContraband(const UItemDefinition &Goods) const {
     return !Terms.BannedItemTags.IsEmpty() && Goods.ItemType.MatchesAny(Terms.BannedItemTags);
 }
 
-bool FMythicVendorPricing::KnowsAsStolen(const FMythicCarriedStack &Goods) const {
-    const auto *Living = Faction.IsValid() && Goods.StolenFrom.IsValid() && !Terms.bBlackMarket ? World.GetSubsystem<UMythicLivingWorldSubsystem>() : nullptr;
-    return Living && Living->GetFactionDatabase() && Living->GetFactionDatabase()->FindFactionId(Goods.StolenFrom) == Faction;
+FMythicTradePlan FMythicVendorPricing::PlanSale(const FMythicPatron &Patron, const UItemDefinition &Goods, int32 Quantity,
+    int32 Available, int32 Purse, float RecentlySold) const {
+    const bool bBanned = IsContraband(Goods);
+    return MythicTrade::PlanSell(Quantity, Available, Goods.Value, FindSellRate(Patron, &Goods, RecentlySold), FindCoin() != nullptr,
+        !bBanned || Terms.bBlackMarket, Goods.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY), Purse,
+        bBanned ? Terms.ContrabandPremium : 1.f);
+}
+
+bool FMythicVendorPricing::KnowsAsStolen(const FGameplayTag &StolenFrom) const {
+    if (!Faction.IsValid() || !StolenFrom.IsValid() || Terms.bBlackMarket) return false;
+    if (World.GetNetMode() == NM_Client) {
+        const auto *View = AMythicLivingWorldReplicator::ForWorld(&World);
+        const auto *Side = View ? View->GetFactionProxy(Faction) : nullptr;
+        return Side && Side->FactionTag == StolenFrom;
+    }
+    const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
+    const auto *Factions = Living ? Living->GetFactionDatabase() : nullptr;
+    return Factions && Factions->FindTag(Faction) == StolenFrom;
 }
 
 void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextActionDefinition &Action,
@@ -95,7 +111,7 @@ void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextA
     TMap<const UItemDefinition *, int32> Spare;
     User.VisitCarried([&](const FMythicCarriedStack &Stack) {
         const auto &Goods = *Stack.Definition;
-        const bool bRefused = (!Terms.bBlackMarket && IsContraband(Goods)) || KnowsAsStolen(Stack);
+        const bool bRefused = (!Terms.bBlackMarket && IsContraband(Goods)) || KnowsAsStolen(Stack.StolenFrom);
         if (!Stack.bWorn && !IsCoins(Goods) && !bRefused) Spare.FindOrAdd(&Goods) += Stack.Quantity;
         const int32 Worn = Stack.MaxCondition - Stack.Condition;
         if (!Terms.bCanRepair || Worn <= 0) return true;
@@ -109,14 +125,14 @@ void FMythicVendorPricing::Offer(const FMythicParticipant &User, UMythicContextA
     const auto *Living = World.GetSubsystem<UMythicLivingWorldSubsystem>();
     const int32 Purse = Living ? MythicStores::FindPurse(*Living, Faction, User.GetId()) : MAX_int32;
     for (const auto &[Goods, Count] : Spare) {
-        const int32 Price = FMath::Min(Purse, MythicCurrency::ComputeSalePrice(Goods->Value, Count, FindSellRate(Patron, Goods, 0.f)));
-        if (Price <= 0) continue;
-        auto &Sell = Offers.Emplace_GetRef(Action, FMythicActionEffect::Gives(Coin, Price));
+        const auto Sale = PlanSale(Patron, *Goods, Count, Count, Purse, 0.f);
+        if (Sale.Quantity <= 0) continue;
+        auto &Sell = Offers.Emplace_GetRef(Action, FMythicActionEffect::Gives(Coin, Sale.TotalPrice));
         Sell.Effect.bStored = true;
         Sell.Choice = {TAG_TRADING_CHOICE_SELL, Goods->GetFName()};
         Sell.Require(User, [Goods, Pricing = *this](const FMythicCarriedStack &Stack) {
-            return Stack.Definition == Goods && !Stack.bWorn && !Pricing.KnowsAsStolen(Stack);
-        }, Count,
+            return Stack.Definition == Goods && !Stack.bWorn && !Pricing.KnowsAsStolen(Stack.StolenFrom);
+        }, Sale.Quantity,
             CONTEXT_ACTION_REASON_NO_ITEM);
     }
 }

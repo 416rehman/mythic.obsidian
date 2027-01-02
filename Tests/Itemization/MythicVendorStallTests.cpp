@@ -106,7 +106,24 @@ void CheckStall(FStorageStudy &Study) {
     constexpr int32 Purse = 5000;
     First->GrantCurrencyOfDefinition(Goods->GetTerms().CurrencyItemDefinition, Purse);
     const int32 Price = Goods->GetBuyPriceForSlot(Slot, 1, Goods->FindPatron(First));
-    const auto Bought = Goods->Server_ExecuteBuy(First, Slot, 1);
+    FMythicVendorOffer Other;
+    Other.Source = Goods->LocateItem(Slot);
+    Other.Quantity = 1;
+    Other.Gold = Goods->GetBuyPriceForSlot(Slot, 1, Goods->FindPatron(Second));
+    Other.Visit = Second->GetContainerVisit().Number;
+    Test.TestTrue(TEXT("both visitors start with the same stock"), Goods->MatchesSource(*Second, Other, true));
+    auto Held = Other;
+    Test.TestTrue(TEXT("repainting the same quote permits a click"), Held.SameOffer(Other));
+    ++Held.Gold;
+    Test.TestFalse(TEXT("a price change cancels a held press"), Held.SameOffer(Other));
+    Held = Other;
+    ++Held.Source.ExpectedQuantity;
+    Test.TestFalse(TEXT("replenishing the same stack invalidates the held quantity"), Held.SameOffer(Other));
+    const auto Costlier = Goods->Server_ExecuteBuy(First, Slot, 1, Price + 1);
+    Test.TestTrue(TEXT("a changed price spends nothing"), Costlier.Result == EMythicTradeResult::Changed
+        && First->GetCarriedCurrency() == Purse && Goods->GetItemCount(Kind) == Offered);
+    const auto Bought = Goods->Server_ExecuteBuy(First, Slot, 1, Price);
+    Test.TestFalse(TEXT("the second visitor must see the new stock before buying"), Goods->MatchesSource(*Second, Other, true));
     Test.TestTrue(TEXT("a purchase moves one unit and its price"), Bought.Result == EMythicTradeResult::Success
         && First->GetCarriedCurrency() == Purse - Price && Goods->GetItemCount(Kind) == Offered - 1);
 
@@ -250,8 +267,11 @@ void CheckSales(FStorageStudy &Study) {
     constexpr const TCHAR *BladePath = TEXT("/Game/Mythic/Itemization/ItemDefinitions/Weapons/Sword_Wayfarer.Sword_Wayfarer");
     auto *Sample = Study.Give(*Player, BladePath);
     if (!Test.TestNotNull(TEXT("a blade to compare prices with"), Sample)) return;
-    const int32 Usual = Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player));
+    const int32 Usual = Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32).TotalPrice;
     Sample->SetStolenFrom(Study.Living->GetFactionDatabase()->FindTag(Study.Living->GetVendors()->FindDuty(Study.Id)->Faction));
+    const auto Refusal = Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32);
+    Test.TestTrue(TEXT("they recognize their own goods before a sale is offered"),
+        Refusal.Result == EMythicTradeResult::Stolen && !Refusal.Quantity && !Refusal.TotalPrice);
     Test.TestTrue(TEXT("a merchant refuses what was stolen from their side"),
         Goods->Server_ExecuteSell(Player, Bag, Sample->GetSlot(), 1).Result == EMythicTradeResult::Stolen && Sample->GetSlot() != INDEX_NONE);
     Sample->SetStolenFrom({});
@@ -269,7 +289,7 @@ void CheckSales(FStorageStudy &Study) {
         Sales.Add({Item, Plan.TotalPrice});
     }
     Test.TestTrue(TEXT("every blade sold makes the next one worth less"), Sales[1].Price < Sales[0].Price && Sales[2].Price < Sales[1].Price
-        && Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player)) < Usual);
+        && Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32).TotalPrice < Usual);
 
     const auto FindGoods = [&Goods](const FGuid &Item) -> UMythicItemInstance * {
         const auto *Slot = Goods->GetAllSlots().FindByPredicate([&Item](const auto &Row) {
@@ -287,7 +307,7 @@ void CheckSales(FStorageStudy &Study) {
     };
     CheckMemory(TEXT("right away"));
 
-    const int32 Lowered = Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player));
+    const int32 Lowered = Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32).TotalPrice;
     TArray<uint8> Bytes;
     FMemoryWriter Writer(Bytes);
     Study.Living->SaveLivingWorld(Writer);
@@ -297,9 +317,9 @@ void CheckSales(FStorageStudy &Study) {
     Goods = Cast<UMythicVendorInventory>(Study.Open(*Player));
     if (!Test.TestTrue(TEXT("the stall opens in the loaded world"), !Reader.IsError() && Goods)) return;
     CheckMemory(TEXT("after a load"));
-    Test.TestEqual(TEXT("a load does not reset the price"), Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player)), Lowered);
+    Test.TestEqual(TEXT("a load does not reset the price"), Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32).TotalPrice, Lowered);
     Clock.Restore(Clock.GetWorldTime() + HalfLifeSeconds * 10.);
-    Test.TestNearlyEqual(TEXT("the price recovers with time"), float(Goods->GetSalePriceForItem(Sample, 1, Goods->FindPatron(Player))), float(Usual), 1.f);
+    Test.TestNearlyEqual(TEXT("the price recovers with time"), float(Goods->QuoteSale(*Sample, 1, Goods->FindPatron(Player), MAX_int32).TotalPrice), float(Usual), 1.f);
 
     const auto &Last = Sales.Last();
     const int32 Purse = Player->GetCarriedCurrency();
@@ -434,7 +454,31 @@ void CheckStores(FStorageStudy &Study) {
         });
     };
     auto *Bag = Player->GetInventoryView()[0];
-    const auto Sale = Goods->Server_ExecuteSell(Player, Bag, Wood->GetSlot(), Given);
+    const auto Customer = Goods->FindPatron(Player);
+    const auto Full = Goods->QuoteSale(*Wood, Given, Customer, Player->GetContainerVisit().MerchantCoins);
+    const int32 Limit = Full.TotalPrice / 2;
+    Fill(500.f, static_cast<float>(Limit) / Rules.Trading.CoinsPerUnit);
+    Before = Living.GetStores(Side);
+    const auto Smaller = Goods->QuoteSale(*Wood, Given, Customer, Limit);
+    const auto Expired = Goods->Server_ExecuteSell(Player, Bag, Wood->GetSlot(), Given, Full.TotalPrice);
+    Test.TestTrue(TEXT("a smaller offer can be shown but an expired sale takes nothing"),
+        Smaller.Quantity > 0 && Smaller.Quantity < Given && Smaller.TotalPrice <= Limit
+        && Expired.Result == EMythicTradeResult::Changed && Wood->GetStacks() == Given && Moved(0.f, 0.f));
+    Fill(500.f, 500.f);
+    Before = Living.GetStores(Side);
+    auto *Second = Study.Join(8);
+    if (!Test.TestTrue(TEXT("two sellers are at the same stall"), Study.Open(*Second) == Goods)) return;
+    const auto SecondVisit = Second->GetContainerVisit().Number;
+    const int32 Start = Player->GetContainerVisit().MerchantCoins;
+    const auto Sale = Goods->Server_ExecuteSell(Player, Bag, Wood->GetSlot(), Given, Full.TotalPrice);
+    Test.TestTrue(TEXT("the second seller sees the remaining coins without a new visit"),
+        Second->GetContainerVisit().Number == SecondVisit && Second->GetContainerVisit().MerchantCoins < Start
+        && Second->GetContainerVisit().MerchantCoins == Player->GetContainerVisit().MerchantCoins);
+    Second->CloseContainer();
+    Test.TestTrue(TEXT("a closed visit retains no balance"), Second->GetContainerVisit().MerchantCoins == 0);
+    Test.TestTrue(TEXT("the next quote uses the remaining merchant purse"),
+        Player->GetContainerVisit().MerchantCoins < Start && Player->GetContainerVisit().MerchantCoins == Goods->PurseFor(
+            Player->GetPlayerState<AMythicPlayerState>()->GetPersistentEntityId()));
     Test.TestTrue(TEXT("what a stranger sells goes into the stores, and its price out of them"),
         Sale.Result == EMythicTradeResult::Success && Sale.TotalPrice > 0 && Moved(Given, -Sale.TotalPrice));
     Player->GrantCurrencyOfDefinition(Goods->GetTerms().CurrencyItemDefinition, 5000);

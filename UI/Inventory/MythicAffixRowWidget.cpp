@@ -127,7 +127,7 @@ void UMythicItemIdentity::Present(const UMythicItemInstance *Item, const FText &
     Painted = Item;
 }
 
-void UMythicItemCondition::Present(const UMythicItemInstance *Item, TOptional<int32> Quote) {
+void UMythicItemCondition::Present(const UMythicItemInstance *Item, TOptional<int32> Quote, const FText &Stock) {
     const auto *Definition = Item ? Item->GetItemDefinition() : nullptr;
     const auto *Condition = Item ? Item->GetFragment<UDurabilityFragment>() : nullptr;
     const bool bHasWear = Condition && Condition->GetMaxDurability() > 0;
@@ -143,8 +143,11 @@ void UMythicItemCondition::Present(const UMythicItemInstance *Item, TOptional<in
         const auto &Style = FMythicUIStyle::Get();
         Remaining->SetColorAndOpacity(FSlateColor(Current > 0 ? Style.Ink : Style.Negative));
     }
-    OptionalValue(Stack, bHasStack ? FText::Format(LOCTEXT("Stack", "Stack {0} / {1}"), FText::AsNumber(Item->GetStacks()),
-        FText::AsNumber(Definition->StackSizeMax)) : FText());
+    FText Count = Stock;
+    if (bHasStack && Count.IsEmpty()) {
+        Count = FText::Format(LOCTEXT("Stack", "Stack {0} / {1}"), Item->GetStacks(), Definition->StackSizeMax);
+    }
+    OptionalValue(Stack, Count);
     Value->SetPrice(Amount);
     SetVisibility(bHasWear || Amount > 0 || bHasStack ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }

@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "UI/Inventory/MythicBackpackWidget.h"
 #include "UI/Widgets/MythicCollectionBar.h"
 #include "UI/FrontEnd/MythicTitleScreen.h"
 
@@ -78,12 +79,47 @@ bool FMythicCollectionFilterTest::RunTest(const FString &) {
     TestFalse(TEXT("all search words are required"), Filter.MatchesText(Choice.Search));
     Filter.SetQuery(TEXT("   "));
     TestFalse(TEXT("white space is an empty search"), Filter.IsActive());
+    TestTrue(TEXT("a lone item needs no filter"), Filter.CanHideShelfControls(1, 0, false, false));
+    TestTrue(TEXT("a single row fits the current width"), Filter.CanHideShelfControls(4, 4, false, false));
+    TestFalse(TEXT("a narrow window can require more rows"), Filter.CanHideShelfControls(4, 3, false, false));
+    TestFalse(TEXT("distinct groups remain available"), Filter.CanHideShelfControls(4, 4, true, false));
+    TestFalse(TEXT("the last sale cannot remove the focused control"), Filter.CanHideShelfControls(0, 4, false, true));
+    Filter.SetQuery(TEXT("wood"));
+    TestFalse(TEXT("a single matching item keeps the clear action"), Filter.CanHideShelfControls(1, 4, false, false));
+    Filter.SetQuery(FString());
     TestEqual(TEXT("the first down after a drag uses the first visible game"), Filter.PageEdge(3241, 5000, 10, 1), 3241);
     TestEqual(TEXT("the first up uses the last visible game"), Filter.PageEdge(3241, 5000, 10, -1), 3250);
     TestEqual(TEXT("an overscroll cannot select past the end"), Filter.PageEdge(5000, 5000, 10, -1), 4999);
     TestEqual(TEXT("empty lists have no edge"), Filter.PageEdge(0, 0, 10, 1), INDEX_NONE);
     TestEqual(TEXT("a partially filled last row keeps its leading tile"), Filter.PageEdge(3, 7, 6, 1), 3);
     TestEqual(TEXT("a short list stays in bounds"), Filter.PageEdge(5, 3, 10, -1), 2);
+    const auto PocketStep = [](int32 From, EUINavigation Direction) {
+        return UMythicBackpackWidget::NextOccupied(From, 11, 4, Direction, [](int32 Index) {
+            return Index == 0 || Index == 2 || Index == 8 || Index == 9;
+        });
+    };
+    TestEqual(TEXT("skip a gap on the way to stock"), PocketStep(0, EUINavigation::Right), 2);
+    TestEqual(TEXT("return across the same gap"), PocketStep(2, EUINavigation::Left), 0);
+    TestEqual(TEXT("another row does not block the way to stock"), PocketStep(2, EUINavigation::Right), INDEX_NONE);
+    TestEqual(TEXT("skip a vacant row into the nearest occupied pocket"), PocketStep(2, EUINavigation::Down), 9);
+    TestEqual(TEXT("stay in the same column on return"), PocketStep(8, EUINavigation::Up), 0);
+    TestEqual(TEXT("the short final row leads down to the belt"), PocketStep(8, EUINavigation::Down), INDEX_NONE);
+    const FMythicCollectionPage Middle(3241, 10, 5000, 5000);
+    TestTrue(TEXT("the first and last visible games are one based"), Middle.First == 3242 && Middle.Last == 3251);
+    const FMythicCollectionPage Filtered(99, 9, 105, 5000);
+    TestTrue(TEXT("the final partial row counts matches and keeps the whole catalogue"),
+        Filtered.First == 100 && Filtered.Last == 105 && Filtered.Matches == 105 && Filtered.Total == 5000);
+    TestTrue(TEXT("both visible ends belong to this page"), Middle.HasIndex(3241) && Middle.HasIndex(3250)
+        && !Middle.HasIndex(3240) && !Middle.HasIndex(3251));
+    TestTrue(TEXT("the last partial page ends at the last match"), Filtered.HasIndex(104) && !Filtered.HasIndex(105));
+    TestTrue(TEXT("the first game in a short reply stays visible after a long search"),
+        FMythicCollectionPage(0, 1, 1, 1).HasIndex(0));
+    const FMythicCollectionPage Small(0, 10, 2, 5000);
+    TestTrue(TEXT("a short search has no offscreen matches"), Small.HasIndex(0) && Small.HasIndex(1) && !Small.HasIndex(INDEX_NONE));
+    TestTrue(TEXT("while paging, use the search size as the denominator"),
+        Filtered.Caption().EqualTo(FMythicCollectionPage(99, 9, 105, 105).Caption()));
+    TestEqual(TEXT("no pages for a single screen"), FMythicCollectionPage(0, 10, 10, 10).First, 0);
+    TestEqual(TEXT("an empty search has no position"), FMythicCollectionPage(0, 10, 0, 5000).First, 0);
     for (int32 Count : {0, 1, 10, 30, 100, 200, 500, 1000, 5000}) {
         for (int32 Capacity : {1, 7, 15, 24, 48}) {
             int32 Index = Count ? 0 : INDEX_NONE;
@@ -171,7 +207,7 @@ struct FMythicCollectionStudy {
             const int32 Capacity = 4;
             const int32 Places = Count > 1 && Index % 13 == 0 ? 0 : 1 + Index % (Capacity - 1);
             auto *Row = Title.Add(EMythicJourneyRecord::World, Id, FText::FromString(Name),
-                Places ? FText() : FText::FromString(TEXT("Full")));
+                Places ? FText() : NSLOCTEXT("MythicTitle", "Full", "Full"));
             Row->Capacity = Capacity;
             Row->Players = Capacity - Places;
             Row->Places = Places;

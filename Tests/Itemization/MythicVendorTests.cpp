@@ -156,6 +156,37 @@ bool FMythicVendorTradePlanTest::RunTest(const FString &Parameters) {
         TestEqual(TEXT("a vendor who cannot pay takes nothing"), P.Quantity, 0);
     }
 
+    {
+        const auto Single = PlanSell(1, 5, 1, .4f, true, true, false, 1);
+        const auto Batch = PlanSell(5, 5, 1, .4f, true, true, false, 1);
+        TestTrue(TEXT("a single piece can have no price while four are worth a coin"),
+            Single.Quantity == 0 && Batch.Quantity == 4 && Batch.TotalPrice == 1);
+        const auto Fence = PlanSell(2, 2, 1, 1.f, true, true, false, 1, 1.25f);
+        TestTrue(TEXT("the premium rounds on the payout before the purse check"), Fence.Quantity == 1 && Fence.TotalPrice == 1);
+    }
+
+    constexpr int32 Offered = 20;
+    for (float Rate : {.1f, .4f, .5f, 1.f}) {
+        for (float Premium : {1.f, 1.25f, 2.f}) {
+            for (int32 Purse = 0; Purse <= 20; ++Purse) {
+                int32 Expected = 0;
+                for (int32 Count = 1; Count <= Offered; ++Count) {
+                    const int32 Cost = MythicCurrency::ComputeSalePrice(1, Count, Rate, Premium);
+                    if (Cost > 0 && Cost <= Purse) Expected = Count;
+                }
+                const auto Sale = PlanSell(Offered, Offered, 1, Rate, true, true, false, Purse, Premium);
+                if (Sale.Quantity != Expected || Sale.TotalPrice != MythicCurrency::ComputeSalePrice(1, Expected, Rate, Premium)) {
+                    AddError(FString::Printf(TEXT("Purse %d at %g with premium %g should buy %d, got %d for %d"),
+                        Purse, Rate, Premium, Expected, Sale.Quantity, Sale.TotalPrice));
+                    return false;
+                }
+            }
+        }
+    }
+    TestEqual(TEXT("a shopper with enough for two gets a two-piece offer"), AffordableCount(4, 5, 9), 2);
+    TestEqual(TEXT("a full purse cannot create stock"), AffordableCount(2, 1, MAX_int32), 1);
+    TestEqual(TEXT("a missing price has no batch action"), AffordableCount(0, 5, 1), 0);
+
     TestTrue(TEXT("InsufficientFunds is a shown failure"), IsFailureWorthShowing(EMythicTradeResult::InsufficientFunds));
     TestTrue(TEXT("NotForSale is a shown failure"), IsFailureWorthShowing(EMythicTradeResult::NotForSale));
     TestFalse(TEXT("Success is not a failure callout"), IsFailureWorthShowing(EMythicTradeResult::Success));

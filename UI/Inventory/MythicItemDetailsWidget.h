@@ -56,9 +56,10 @@ public:
     void ClearPresentedItem();
 
     /** A container can inspect stock using the same presentation without offering socket edits. */
-    void SetInspectionSource(const FText &InSource, int32 Quote = 0) {
+    void SetInspectionSource(const FText &InSource, int32 Quote = 0, FText Stock = {}) {
         InspectionSource = InSource;
         InspectionPrice = Quote;
+        InspectionStock = MoveTemp(Stock);
     }
     bool ShowsOffer(const FGuid &Item, int32 Price) const {
         return InspectionSource.IsSet() && Price > 0 && InspectionPrice == Price && RequestedCandidateGuid == Item;
@@ -214,6 +215,7 @@ private:
 
     TOptional<FText> InspectionSource;
     int32 InspectionPrice = 0;
+    FText InspectionStock;
     float ReadingWidth = 0.f;
 
     /** High-water affix-row pool; rows are detached, cleared, and reused rather than destroyed per selection. */

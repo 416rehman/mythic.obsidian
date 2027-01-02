@@ -461,7 +461,7 @@ void UMythicItemDetailsWidget::UpdateComparisonContextPresentation() {
     SocketRow->Present(Candidate, !InspectionSource.IsSet());
     WornSocketRow->Present(Worn, false);
     // An unpriced item at a counter has no offer. Never substitute the handbook value.
-    SelectedCondition->Present(Candidate, InspectionSource.IsSet() ? TOptional<int32>(InspectionPrice) : TOptional<int32>());
+    SelectedCondition->Present(Candidate, InspectionSource.IsSet() ? TOptional<int32>(InspectionPrice) : TOptional<int32>(), InspectionStock);
     EquippedCondition->Present(Worn, InspectionSource.IsSet() ? TOptional<int32>(0) : TOptional<int32>());
     OnComparisonContextUpdated(Context);
 }

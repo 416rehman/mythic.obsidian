@@ -69,6 +69,8 @@ void UMythicVendorInventory::EndPlay(const EEndPlayReason::Type EndPlayReason) {
 }
 
 void UMythicVendorInventory::PostPrices() {
+    // One visitor can spend the keeper's last coin without changing any scarcity percentage.
+    OnPricesPosted.Broadcast();
     const auto Now = FMythicVendorPricing::FindScarcity(*GetWorld(), FindSupplier());
     if (Algo::AllOf(MythicResources::All, [&](EMythicResourceType Resource) { return Now.GetResource(Resource) == Scarcity.GetResource(Resource); })) return;
     Scarcity = Now;
@@ -151,13 +153,6 @@ float UMythicVendorInventory::ComputeHagglingSellMultiplier(int32 TraderLevel, f
     return FMath::Clamp(1.0f + static_cast<float>(TraderLevel) * BonusPerLevel, 1.0f, Ceiling);
 }
 
-int32 UMythicVendorInventory::ApplyContrabandPremium(int32 Payout, float Premium) {
-    if (Payout <= 0) {
-        return FMath::Max(Payout, 0);
-    }
-    return FMath::Max(FMath::RoundToInt(static_cast<float>(Payout) * FMath::Max(Premium, 1.0f)), 0);
-}
-
 void UMythicVendorInventory::RecordContrabandSale(FMythicParticipant &Seller, int32 Units) {
     Seller.Record(STAT_TRADE_CONTRABAND_SOLD, Units);
     auto *Actions = GetWorld()->GetSubsystem<UMythicActionEventSubsystem>();
@@ -222,14 +217,18 @@ int32 UMythicVendorInventory::GetBuyPriceForItem(const UMythicItemInstance *Item
     return MythicCurrency::ComputeBuyPrice(Def->Value, Quantity, GetPricing().FindBuyMultiplier(Patron, Def));
 }
 
-int32 UMythicVendorInventory::GetSalePriceForItem(const UMythicItemInstance *Item, int32 Quantity, const FMythicPatron &Patron) const {
-    const UItemDefinition *Def = Item ? Item->GetItemDefinition() : nullptr;
-    if (!Def || Def->ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY) || !ResolveCurrencyItemDefinition()) return 0;
+int32 UMythicVendorInventory::PurseFor(const FMythicEntityId &Customer) const {
+    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
+    return Living ? MythicStores::FindPurse(*Living, Faction, Customer) : MAX_int32;
+}
+
+FMythicTradePlan UMythicVendorInventory::QuoteSale(const UMythicItemInstance &Item, int32 Quantity,
+    const FMythicPatron &Patron, int32 Purse) const {
+    const auto *Def = Item.GetItemDefinition();
+    if (!Def) return {};
     const auto Pricing = GetPricing();
-    const bool bContraband = Pricing.IsContraband(*Def);
-    if (bContraband && !Terms.bBlackMarket) return 0;
-    const int32 Payout = MythicCurrency::ComputeSalePrice(Def->Value, Quantity, Pricing.FindSellRate(Patron, Def, CountSold(Def->ItemType)));
-    return bContraband ? ApplyContrabandPremium(Payout, Terms.ContrabandPremium) : Payout;
+    if (Pricing.KnowsAsStolen(Item.GetStolenFrom())) return {EMythicTradeResult::Stolen};
+    return Pricing.PlanSale(Patron, *Def, Quantity, Item.GetStacks(), Purse, CountSold(Def->ItemType));
 }
 
 bool UMythicVendorInventory::Begin(FMythicParticipant &User, const FMythicActionChoice &Choice) {
@@ -252,7 +251,7 @@ bool UMythicVendorInventory::Begin(FMythicParticipant &User, const FMythicAction
     return bTraded;
 }
 
-FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity) {
+FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 StockSlotIndex, int32 Quantity, TOptional<int32> QuotedGold) {
     FMythicTradePlan Reject;
     auto *StockItem = GetItem(StockSlotIndex);
     const auto Pricing = GetPricing();
@@ -261,10 +260,13 @@ FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 St
         Reject.Result = EMythicTradeResult::OutOfStock;
         return Reject;
     }
+    if (!StockItem->GetItemDefinition()) return Reject;
     const auto &Def = *StockItem->GetItemDefinition();
+    if (Def.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY)) return {EMythicTradeResult::NotForSale};
     const auto Plan = MythicTrade::PlanBuy(Quantity, Def.Value, Pricing.FindBuyMultiplier(Pricing.FindPatron(Buyer), &Def), StockItem->GetStacks(),
         FMythicVendorPricing::CountCoins(Buyer, *Coin), Buyer.HasRoom(Def));
     if (Plan.Quantity <= 0) return Plan;
+    if (QuotedGold && (Plan.Quantity != Quantity || Plan.TotalPrice != *QuotedGold)) return {EMythicTradeResult::Changed};
 
     const bool bWhole = TradeConsumesWholeStack(Plan.Quantity, StockItem->GetStacks());
     auto *Goods = bWhole ? ReleaseFromSlot(StockSlotIndex) : StockItem->CloneForStackSplit(&Buyer.GetItemOwner(), Plan.Quantity);
@@ -282,27 +284,17 @@ FMythicTradePlan UMythicVendorInventory::Buy(FMythicParticipant &Buyer, int32 St
     return Plan;
 }
 
-FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity) {
+FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const FMythicCarriedStack &Stack, int32 Quantity, TOptional<int32> QuotedGold) {
     FMythicTradePlan Reject;
     const auto &Def = *Stack.Definition;
     const auto Pricing = GetPricing();
-    const bool bContraband = Pricing.IsContraband(Def);
-    if (bContraband && !Terms.bBlackMarket) {
-        Reject.Result = EMythicTradeResult::NotSellable;
-        return Reject;
-    }
-    if (Pricing.KnowsAsStolen(Stack)) {
+    if (Pricing.KnowsAsStolen(Stack.StolenFrom)) {
         Reject.Result = EMythicTradeResult::Stolen;
         return Reject;
     }
-    auto *Coin = Pricing.FindCoin();
-    const auto *Living = GetWorld()->GetSubsystem<UMythicLivingWorldSubsystem>();
-    const int32 Purse = Living ? MythicStores::FindPurse(*Living, Faction, Seller.GetId()) : MAX_int32;
-    auto Plan = MythicTrade::PlanSell(Quantity, Stack.Quantity, Def.Value,
-        Pricing.FindSellRate(Pricing.FindPatron(Seller), &Def, CountSold(Def.ItemType)), Coin != nullptr, true,
-        Def.ItemType.MatchesTag(ITEMIZATION_TYPE_CURRENCY), bContraband ? FMath::FloorToInt(Purse / FMath::Max(Terms.ContrabandPremium, 1.f)) : Purse);
+    const auto Plan = Pricing.PlanSale(Pricing.FindPatron(Seller), Def, Quantity, Stack.Quantity, PurseFor(Seller.GetId()), CountSold(Def.ItemType));
     if (Plan.Quantity <= 0) return Plan;
-    if (bContraband) Plan.TotalPrice = ApplyContrabandPremium(Plan.TotalPrice, Terms.ContrabandPremium);
+    if (QuotedGold && (Plan.Quantity != Quantity || Plan.TotalPrice != *QuotedGold)) return {EMythicTradeResult::Changed};
 
     auto *Goods = Seller.GiveUp(Stack, Plan.Quantity);
     if (!Goods) return Reject;
@@ -313,11 +305,11 @@ FMythicTradePlan UMythicVendorInventory::Sell(FMythicParticipant &Seller, const 
         if (Goods->GetInventoryComponent() == this) RecordBuyback(*Goods, Plan.TotalPrice);
         else Goods->Destroy();
     }
-    Seller.Earn(*Coin, Plan.TotalPrice);
+    Seller.Earn(*Pricing.FindCoin(), Plan.TotalPrice);
     RecordTrade(Seller, Plan.TotalPrice);
     Book(Seller.GetId(), TAG_TRADING_CHOICE_SELL, &Def, Plan.Quantity, -Plan.TotalPrice);
     RecordSold(Def.ItemType, Plan.Quantity);
-    if (bContraband) RecordContrabandSale(Seller, Plan.Quantity);
+    if (Pricing.IsContraband(Def)) RecordContrabandSale(Seller, Plan.Quantity);
     return Plan;
 }
 
@@ -340,7 +332,7 @@ FMythicTradePlan UMythicVendorInventory::Repair(FMythicParticipant &Payer, const
     return Plan;
 }
 
-bool UMythicVendorInventory::MatchesOffer(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer,
+bool UMythicVendorInventory::MatchesSource(const AMythicPlayerController &Player, const FMythicVendorOffer &Offer,
                                          bool bPurchase) const {
     if (!Offer.IsComplete() || Player.GetOpenContainer() != this || Player.GetContainerVisit().Number != Offer.Visit) return false;
     const auto &Source = Offer.Source;
@@ -348,24 +340,24 @@ bool UMythicVendorInventory::MatchesOffer(const AMythicPlayerController &Player,
     if (!IsValid(Inventory)) return false;
     if (bPurchase ? Inventory != this : !Player.GetInventoryView().Contains(Inventory)) return false;
     const auto *Item = Inventory->GetItem(Source.SlotIndex);
-    if (!IsValid(Item) || Item != Source.ExpectedItem || Item->GetStacks() != Source.ExpectedQuantity) return false;
-    const auto Patron = FindPatron(&Player);
-    return Offer.Gold == (bPurchase ? GetBuyPriceForItem(Item, Offer.Quantity, Patron)
-                                    : GetSalePriceForItem(Item, Offer.Quantity, Patron));
+    return IsValid(Item) && IsValid(Item->GetItemDefinition())
+        && Item == Source.ExpectedItem && Item->GetStacks() == Source.ExpectedQuantity;
 }
 
-FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity) {
+FMythicTradePlan UMythicVendorInventory::Server_ExecuteBuy(AMythicPlayerController *Buyer, int32 StockSlotIndex, int32 Quantity, TOptional<int32> QuotedGold) {
     const auto User = Serve(Buyer);
-    return User ? Buy(*User, StockSlotIndex, Quantity) : FMythicTradePlan();
+    return User ? Buy(*User, StockSlotIndex, Quantity, QuotedGold) : FMythicTradePlan();
 }
 
 FMythicTradePlan UMythicVendorInventory::Server_ExecuteSell(AMythicPlayerController *Seller, UMythicInventoryComponent *PlayerInventory,
-                                                   int32 PlayerSlotIndex, int32 Quantity) {
+                                                   int32 PlayerSlotIndex, int32 Quantity, TOptional<int32> QuotedGold) {
     FMythicTradePlan Reject;
     const auto User = Serve(Seller);
     if (!User || !PlayerInventory) return Reject;
     const auto Stack = FindStack(*User, *Seller, PlayerInventory, PlayerSlotIndex);
-    if (Stack && PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex)) return Sell(*User, *Stack, Quantity);
+    if (Stack && !Stack->bWorn && PlayerInventory->CanPlayerTakeFromSlot(PlayerSlotIndex)) {
+        return Sell(*User, *Stack, Quantity, QuotedGold);
+    }
     Reject.Result = Stack ? EMythicTradeResult::NotSellable : EMythicTradeResult::OutOfStock;
     return Reject;
 }

@@ -51,8 +51,21 @@ struct MYTHIC_API FMythicCollectionFilter {
     bool InGroup(const FMythicCollectionChoice &Choice, TConstArrayView<FMythicCollectionGroup> Groups) const;
     bool MatchesText(const FString &Text) const;
     bool IsActive() const;
+    bool CanHideShelfControls(int32 Count, int32 Columns, bool bGroups, bool bEditing) const;
     static int32 PageEdge(int32 First, int32 Count, int32 PageSize, int32 Direction);
     static int32 PageTarget(int32 Selected, int32 Count, int32 PageSize, int32 Direction);
+};
+
+struct MYTHIC_API FMythicCollectionPage {
+    int32 First = 0;
+    int32 Last = 0;
+    int32 Matches = 0;
+    int32 Total = 0;
+
+    FMythicCollectionPage(int32 Offset, int32 Capacity, int32 Found, int32 Available);
+    bool operator==(const FMythicCollectionPage &) const = default;
+    FText Caption() const;
+    bool HasIndex(int32 Index) const;
 };
 
 /** Shared controls above the shop, bench and both loadout collections. The list owns its selection. */
@@ -62,7 +75,8 @@ class MYTHIC_API UMythicCollectionBar : public UMythicActivatableWidget {
 
 public:
     /** A page with its own Clear command can take focus on an empty search. */
-    void Connect(UListView &List, UCommonButtonBase *PageClear = nullptr);
+    void Connect(UListView &List, UCommonButtonBase *PageClear = nullptr, bool bShop = false);
+    bool IsShortShelf() const { return bShortShelf; }
     void Present(TArray<FMythicCollectionChoice> Choices);
     void BindOrder(UWidget &Controls, UCommonActionWidget &Previous, UCommonActionWidget &Next, TDelegate<void(int32)> Step);
     void Reset();
@@ -82,6 +96,7 @@ public:
     void Reveal(UObject *Item);
     static bool IsInView(const UListView &List, UObject *Item);
     void UpdatePageHints();
+    bool SelectionOffPage() const;
     const TArray<UObject *> &Matches() const { return Results; }
     /** Replaces flat text search for results with several independent entries. Called even for an empty query. */
     TDelegate<bool(UObject *, TConstArrayView<FString>)> MatchEntry;
@@ -108,6 +123,7 @@ protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> BeforeGroup;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> AfterGroup;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonActionWidget> SearchGlyph;
+    UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> ClearSize;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UCommonButtonBase> ClearButton;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> TabPreview;
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UTextBlock> GroupName;
@@ -163,6 +179,7 @@ private:
         return HasGroupTabs() || (Source.Num() > 1 && OrderControls.IsValid() && OrderControls->IsVisible() && OrderStep.IsBound());
     }
     void FitResults();
+    void ShowCount(int32 Offset, int32 Capacity);
     void ClearSearch();
     void ReturnToChoices();
     void SubmitSearch();
@@ -191,5 +208,9 @@ private:
     TArray<UObject *> Results;
     FMythicCollectionFilter Filter;
     bool bUpdating = false;
+    TOptional<FMythicCollectionPage> DisplayedPage;
+    float CountScale = 0.f;
     bool bShowingPages = false;
+    bool bShopShelf = false;
+    bool bShortShelf = false;
 };

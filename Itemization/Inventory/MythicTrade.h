@@ -34,6 +34,12 @@ struct MYTHIC_API FMythicVendorOffer {
     UPROPERTY() int32 Gold = 0;
     UPROPERTY() uint8 Visit = 0;
 
+    bool SameOffer(const FMythicVendorOffer &Other) const {
+        return Source.Inventory == Other.Source.Inventory && Source.SlotIndex == Other.Source.SlotIndex
+            && Source.ExpectedItem == Other.Source.ExpectedItem && Source.ExpectedQuantity == Other.Source.ExpectedQuantity
+            && Visit == Other.Visit && Quantity == Other.Quantity && Gold == Other.Gold;
+    }
+
     bool IsComplete() const {
         return Source.IsStructurallyValid() && Quantity > 0 && Quantity <= Source.ExpectedQuantity && Gold > 0;
     }
@@ -46,12 +52,13 @@ struct FMythicTradePlan {
 };
 
 namespace MythicTrade {
+    MYTHIC_API int32 AffordableCount(int32 UnitPrice, int32 Stock, int32 Wallet);
     MYTHIC_API FMythicTradePlan PlanBuy(int32 RequestedQty, int32 UnitValue, float PriceMultiplier, int32 AvailableStock,
                                         int32 BuyerCurrency, bool bHasDeliveryTarget);
 
     /** Purse is what the vendor can pay in all. It buys as many as it has coins for. */
     MYTHIC_API FMythicTradePlan PlanSell(int32 RequestedQty, int32 AvailableStacks, int32 UnitValue, float SellRate,
-                                         bool bHasCurrencyDef, bool bCanTake, bool bIsCurrencyItem, int32 Purse);
+                                         bool bHasCurrencyDef, bool bCanTake, bool bIsCurrencyItem, int32 Purse, float Premium = 1.f);
 
     MYTHIC_API FMythicTradePlan PlanRepair(int32 CurrentDurability, int32 MaxDurability, int32 ItemValue,
                                            float RepairCostFraction, int32 PayerCurrency);

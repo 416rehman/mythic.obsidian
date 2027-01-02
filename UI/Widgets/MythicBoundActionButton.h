@@ -9,6 +9,7 @@
 
 class UCommonActionWidget;
 class UInputAction;
+class UMythicContainerMenuWidget;
 enum class EMythicControl : uint8;
 
 UCLASS(Abstract, meta = (DisableNativeTick))
@@ -64,6 +65,8 @@ protected:
     virtual void UpdateHoldData(ECommonInputType CurrentInputType) override;
     virtual void NativeOnActionProgress(float HeldPercent) override;
     virtual void NativeOnActionComplete() override;
+    virtual void NativeOnPressed() override;
+    virtual void NativeOnClicked() override;
     virtual void NativeOnReleased() override;
     virtual void NativeOnCurrentTextStyleChanged() override;
     virtual bool NativeOnHoldProgressRollback(float DeltaTime) override;
@@ -105,6 +108,8 @@ private:
     bool bWaitingForReceipt = false;
 
     FUIActionBindingHandle MythicBindingHandle;
+    const UMythicContainerMenuWidget *GetCounter() const;
+    uint32 PressedRevision = 0;
     FMythicHoldIndicator HoldIndicator;
 
     UPROPERTY(Transient)

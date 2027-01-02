@@ -95,7 +95,7 @@ class MYTHIC_API UMythicItemCondition : public UCommonUserWidget {
     GENERATED_BODY()
 
 public:
-    void Present(const UMythicItemInstance *Item, TOptional<int32> Quote);
+    void Present(const UMythicItemInstance *Item, TOptional<int32> Quote, const FText &Stock = {});
 
 protected:
     UPROPERTY(meta = (BindWidget)) TObjectPtr<UWidget> Wear;
